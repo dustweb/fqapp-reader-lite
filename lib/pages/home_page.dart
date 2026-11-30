@@ -14,6 +14,7 @@ import '../services/app_theme_style.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/desktop_platform.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/frame_stats.dart';
 import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
@@ -200,6 +201,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -214,6 +216,16 @@ class _HomePageState extends ConsumerState<HomePage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(homeProvider.notifier).load();
     });
+  }
+
+  void _onDramaChanged() {
+    _tabProgress.value = 0;
+    _blocksBody = null;
+    _onLocalDataChanged();
+    final index = ref.read(homeProvider).tabIndex;
+    if (!_liteTabs.contains(index)) {
+      _selectTab(0);
+    }
   }
 
   void _onLocalDataChanged() {
@@ -289,6 +301,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     for (final controller in _tabScrolls.values) {
       controller.dispose();
     }
+    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     _tabProgress.dispose();
     super.dispose();
   }
@@ -370,13 +383,6 @@ class _HomePageState extends ConsumerState<HomePage> {
     return owner == state.tabIndex ? cells : const [];
   }
 
-  /// 顶栏分类：固定用本地七分类（推荐/小说/短剧/漫剧/漫画/听书/短篇）。
-  ///
-  /// 2026-10-24 用户决定回退服务端 11 项方案——服务端表没有「短剧/漫剧」，
-  /// 跨媒介入口只能本地给；点击身份由 `homeProvider` 的 `usesLocalTabs`
-  /// 本地表驱动，与这里的下标一一对应。
-  List<HomeCategory> _categoriesOf(HomeState state) => _liteCategories;
-
   int _displayTabIndex(HomeState state) {
     final index = _liteTabs.indexOf(state.tabIndex);
     return index < 0 ? 0 : index;
@@ -388,7 +394,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     _tabStates[state.tabIndex] = state;
     _scheduleExternalSync();
     final palette = HomePalette.of(context);
-    final categories = _categoriesOf(state);
+    const categories = _liteCategories;
+
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Scaffold(
       backgroundColor: palette.canvas,
@@ -770,7 +777,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     final entries = <MediaItem>[];
     final seen = <String>{};
     var rendered = false;
-    for (final cell in cells) {
+    for (final original in cells) {
+      final cell = _visibleCell(original);
+      if (cell == null) continue;
       // 只有真拿到 widget 才算处理过。handles() 为真但 build() 返回 null 时
       // 要落到 card 分支，否则这个块会被静默跳过。
       final custom = HomeCellRenderers.handles(cell.showType)
@@ -1001,7 +1010,33 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
+  HomeCell? _visibleCell(HomeCell cell) {
+    if (DramaFeaturePreferences.visible) return cell;
+    if (!DramaFeaturePreferences.allowsLabel(cell.name)) return null;
+    final items = cell.items
+        .where((item) => DramaFeaturePreferences.allowsKind(item.kind))
+        .toList();
+    final children = [for (final child in cell.children) ?_visibleCell(child)];
+    if (cell.showType != kHomeCellRank &&
+        !cell.isEmpty &&
+        items.isEmpty &&
+        children.every((child) => child.isEmpty)) {
+      return null;
+    }
+    return HomeCell(
+      id: cell.id,
+      name: cell.name,
+      showType: cell.showType,
+      style: cell.style,
+      extra: cell.extra,
+      items: items,
+      children: children,
+      url: cell.url,
+    );
+  }
+
   void _openItem(MediaItem item) {
+    if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
     openBookDetail(context, item);
   }
 

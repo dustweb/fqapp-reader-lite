@@ -1,3 +1,7 @@
+import 'dart:io' show Platform, stderr;
+
+import 'services/tablet_preferences.dart';
+import 'widgets/tablet_layout.dart';
 import 'services/audio_downloader.dart';
 import 'widgets/desktop_app_frame.dart';
 import 'widgets/desktop_shell_scope.dart';
@@ -100,6 +104,11 @@ Future<void> main() async {
     // `_loadLocalData` 后面还会再读一次并纠正。
     await primeWithBudget(const Duration(milliseconds: 300));
     runApp(const ProviderScope(child: FqApp()));
+    if (isMacOSDesktop && Platform.environment['FQAPP_MACOS_SMOKE'] == '1') {
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized
+          .then((_) => stderr.writeln('fqapp: first frame rasterized'))
+          .ignore();
+    }
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
 }
 
@@ -257,10 +266,10 @@ Future<void> _loadLocalData() async {
     // 不该排在并行段之后串行等。prefs 读失败即启动失败(失败页 + 重试);
     // 样式 store 是可选外观偏好,内部吞错,读失败只回落默认外观(#421)。
     spFuture,
+    optional(() async => TabletPreferences.instance.load(await spFuture)),
     themeStyleFuture,
   ]);
   unawaited(optional(AudioPreferences.instance.load));
-  unawaited(optional(DramaFeaturePreferences.instance.load));
   // Until the saved profile loads, retain history so a startup write cannot
   // turn old cloud records into deletions.
   LibraryStore.instance.keepHistoryForSync = true;
@@ -310,6 +319,8 @@ Future<void> _loadLocalData() async {
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   FairMemoryService.instance.init();
   final sp = await spFuture;
+  // Apply the saved visibility before any shell pages mount.
+  DramaFeaturePreferences.instance.load(sp);
   // Note: Optional preference schemas cannot block local data startup; see
   // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
   final savedTheme = sp.get(themeModeKey);
@@ -322,9 +333,7 @@ Future<void> _loadLocalData() async {
   oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
   // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
   // 沉浸式，不阻塞启动。
-  PlayerLayoutPreferences.mode.value = PlayerLayoutPreferences.decode(
-    sp.getString(PlayerLayoutPreferences.key),
-  );
+  PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
   // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
   // 页面在 initState 同步取用，首帧不会先闪「推荐」。
   DramaChannelPreferences.load(sp);
@@ -418,7 +427,10 @@ class _FqAppState extends State<FqApp> {
                         key: _audioScopeKey,
                         navigatorKey: _navigatorKey,
                         recentListen: _loadRecentListenWhenReady,
-                        child: child ?? const SizedBox.shrink(),
+                        child: TabletLayout(
+                          preference: TabletPreferences.instance.enabled,
+                          child: child ?? const SizedBox.shrink(),
+                        ),
                       );
                       // One live presentation scope above the root Navigator,
                       // so pushed routes, nested Navigators and every Overlay
@@ -984,7 +996,12 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         },
       );
     }
-    AudioFloatingRouteScope.configure(context, hidden: false);
+    final tablet = TabletLayout.activeOf(context);
+    AudioFloatingRouteScope.configure(
+      context,
+      hidden: false,
+      bottomInset: tablet ? 0 : null,
+    );
     final palette = HomePalette.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // 系统导航栏（Android 底部系统自绘的那条）按当前画布取色。Flutter 的
@@ -1015,53 +1032,71 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                 ),
         // 底栏滚动自动隐藏（对齐 PiliPlus）：把用户拖动方向递送给控制器。
         // 弹层与上层路由不在本壳层子树、通知不会经过这里，不会被误触发。
-        child: NotificationListener<UserScrollNotification>(
-          onNotification: _onShellUserScroll,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              return AnimatedBuilder(
-                animation: _pageMotion,
-                builder: (context, _) {
-                  final page = _currentPage();
-                  return Stack(
-                    key: const ValueKey('root-page-stack'),
-                    fit: StackFit.expand,
-                    children: [
-                      for (final (position, i) in _visibleTabs.indexed)
-                        if (_visitedTabs.contains(i))
-                          KeyedSubtree(
-                            key: ValueKey('root-tab-$i'),
-                            child: Offstage(
-                              key: ValueKey('root-tab-offstage-$i'),
-                              // 静止时只显示当前页；预挂载帧额外显示目标页
-                              // （Transform 放在屏外，完成 layout 但不显示）；
-                              // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
-                              offstage:
-                                  !(i == _index ||
-                                      i == _premount ||
-                                      (_pageMotion.isAnimating &&
-                                          (position - page).abs() < 1)),
-                              child: Transform.translate(
-                                offset: Offset((position - page) * width, 0),
-                                // RepaintBoundary 把页面内容缓存为独立图层：
-                                // 动画期间 Transform 只移动图层（GPU 合成），
-                                // 不触发页面内容的逐帧 repaint。
-                                child: RepaintBoundary(
-                                  child: TickerMode(
-                                    enabled: i == _index,
-                                    child: _tabChild(i),
+        child: Row(
+          children: [
+            if (tablet)
+              TabletNavigation(
+                selected: _index,
+                onSelected: _selectTab,
+                showDrama: false,
+              ),
+            Expanded(
+              key: const ValueKey('root-tab-content'),
+              child: ClipRect(
+                child: NotificationListener<UserScrollNotification>(
+                  onNotification: _onShellUserScroll,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final width = constraints.maxWidth;
+                      return AnimatedBuilder(
+                        animation: _pageMotion,
+                        builder: (context, _) {
+                          final page = _currentPage();
+                          return Stack(
+                            key: const ValueKey('root-page-stack'),
+                            fit: StackFit.expand,
+                            children: [
+                              for (final (position, i) in _visibleTabs.indexed)
+                                if (_visitedTabs.contains(i))
+                                  KeyedSubtree(
+                                    key: ValueKey('root-tab-$i'),
+                                    child: Offstage(
+                                      key: ValueKey('root-tab-offstage-$i'),
+                                      // 静止时只显示当前页；预挂载帧额外显示目标页
+                                      // （Transform 放在屏外，完成 layout 但不显示）；
+                                      // 动画中显示视口范围内的页（旧页滑出 + 新页滑入）。
+                                      offstage:
+                                          !(i == _index ||
+                                              i == _premount ||
+                                              (_pageMotion.isAnimating &&
+                                                  (position - page).abs() < 1)),
+                                      child: Transform.translate(
+                                        offset: Offset(
+                                          (position - page) * width,
+                                          0,
+                                        ),
+                                        // RepaintBoundary 把页面内容缓存为独立图层：
+                                        // 动画期间 Transform 只移动图层（GPU 合成），
+                                        // 不触发页面内容的逐帧 repaint。
+                                        child: RepaintBoundary(
+                                          child: TickerMode(
+                                            enabled: i == _index,
+                                            child: _tabChild(i),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
-                            ),
-                          ),
-                    ],
-                  );
-                },
-              );
-            },
-          ),
+                            ],
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
       // 上游 Wenku8 GlassDock：胶囊、拖动预览和液态玻璃选中区；短剧视频流
@@ -1070,20 +1105,21 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       // DockAutoHideSlide 把底栏包成“下滚收起 / 上滑露出”（PiliPlus 同参：
       // 500ms 强调三段曲线）。收起只平移不改变槽位高度（extendBody 下内容
       // 本来就画在 dock 下方），滚动位置与安全区都不因它变化。
-      bottomNavigationBar: DockAutoHideSlide(
-        hide: _dockAutoHide,
-        // 墨水屏已通过 disabledProbe 完全禁用收起；此处只保证进入 eink 时
-        // reveal 回正的过渡零帧落位，不跑 500ms 残影。
-        reduceMotion: einkModeNotifier.value,
-        child: ShellDock(
-          selectedIndex: _index,
-          onSelected: _selectTab,
-          overVideo: false,
-          staticMaterial: shellDockStaticMaterial(overVideo: false),
-          animating: _pageMotion.isAnimating,
-          showDrama: false,
-        ),
-      ),
+      bottomNavigationBar: tablet
+          ? null
+          : DockAutoHideSlide(
+              hide: _dockAutoHide,
+              // 墨水屏已通过 disabledProbe 完全禁用收起；此处只保证进入 eink 时
+              // reveal 回正的过渡零帧落位，不跑 500ms 残影。
+              reduceMotion: einkModeNotifier.value,
+              child: ShellDock(
+                selectedIndex: _index,
+                onSelected: _selectTab,
+                overVideo: false,
+                staticMaterial: shellDockStaticMaterial(overVideo: false),
+                showDrama: false,
+              ),
+            ),
     );
   }
 

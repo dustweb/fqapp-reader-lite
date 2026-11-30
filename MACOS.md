@@ -11,7 +11,7 @@ Intel 和 Apple Silicon runner，产物为 `fqapp-macos-x64.zip` 和
 `fqapp-macos-arm64.zip`，附 SHA-256 校验文件。
 
 每次构建都会从源码编译 Rust/C 解密核心，随应用打包；检查所有 Mach-O 文件
-的架构、动态库路径及媒体解密入口，并验证代码签名。不会引用构建机器的
+的架构、动态库路径、图标及媒体解密入口，验证代码签名，并启动打包后的应用检查首帧。不会引用构建机器的
 Homebrew 动态库。macOS 播放库由固定版本的 media_kit macOS 插件提供。
 
 ## 本机编译
@@ -47,7 +47,7 @@ Developer ID 签名和 notarization，不要关闭系统安全检查。
 番茄登录使用系统 WebKit 窗口，仅读取官方域名登录 Cookie；TXT 导入支持
 UTF-8、带 BOM 的 UTF-16 和 GB18030。
 Windows SMTC 不在 macOS 初始化；macOS 锁屏媒体按键集成本次未实现。
-网络客户端/服务端、用户选择文件和 Keychain 权限均配置在 App Sandbox 中。
+发布包保留 App Sandbox、网络与用户选择文件权限。CI 的 ad-hoc 包不声明 `keychain-access-groups`：跨应用共享钥匙串需要签名团队及相应的授权描述文件。
 
 Linux 环境只能验证 Dart 逻辑和构建配置；实际 Xcode 编译、双架构运行、
 Keychain 持久化、文件授权及媒体播放仍需 macOS CI/真机验证。

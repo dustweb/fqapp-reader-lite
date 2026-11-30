@@ -102,7 +102,8 @@ void main() {
     Future<void> pumpSheet(
       WidgetTester tester, {
       required Future<BookCommentPage> Function(ParagraphIdeas, String?) load,
-      Future<CommentReplyPage> Function(String commentId)? replyLoader,
+      Future<CommentReplyPage> Function(BookComment comment)? replyLoader,
+      String authorId = '',
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -112,6 +113,7 @@ void main() {
               preset: ReaderThemePreset.light,
               loadComments: load,
               replyLoader: replyLoader,
+              authorId: authorId,
             ),
           ),
         ),
@@ -265,7 +267,64 @@ void main() {
       expect(loads, 1);
       expect(find.text('展开 2 条回复'), findsOneWidget);
       expect(find.textContaining('同感', findRichText: true), findsNothing);
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('同感', findRichText: true), findsOneWidget);
+      expect(loads, 1);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('作者标记只跟随本书作者账号', (tester) async {
+      await pumpSheet(
+        tester,
+        authorId: '2_123',
+        load: (_, _) async => const BookCommentPage(
+          comments: [
+            BookComment(id: 'a1', text: '作者留言', userId: '123'),
+            BookComment(
+              id: 'a2',
+              text: '其他作品的作者留言',
+              userId: '456',
+              isAuthor: true,
+            ),
+          ],
+        ),
+      );
+      expect(find.text('作者'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('作者')).dy,
+        lessThan(tester.getTopLeft(find.text('作者留言')).dy),
+      );
+    });
+
+    testWidgets('手动加载抛异常时保留重试入口，再点可看到回复', (tester) async {
+      var attempts = 0;
+      await pumpSheet(
+        tester,
+        load: (_, _) async => const BookCommentPage(
+          comments: [BookComment(id: 'a1', text: '正文', replyCount: 2)],
+        ),
+        replyLoader: (_) async => ++attempts == 1
+            ? throw StateError('temporary request failure')
+            : const CommentReplyPage(
+                replies: [CommentReply(id: 'r1', text: '重新加载的回复')],
+              ),
+      );
+      final toggle = find.text('展开 2 条回复');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final retry = find.text('回复加载失败，点击重试');
+      expect(retry, findsOneWidget);
+      expect(toggle, findsOneWidget);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(retry, findsNothing);
+      expect(
+        find.textContaining('重新加载的回复', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('收起'), findsOneWidget);
     });
 
     testWidgets('没有 replyLoader 时回复计数只读，不出现可点控件', (tester) async {
@@ -697,21 +756,27 @@ void main() {
       expect(find.byKey(const ValueKey('reader-cache')), findsOneWidget);
     });
 
-    testWidgets('more menu toggles and persists paragraph bubbles', (tester) async {
+    testWidgets('more menu toggles and persists paragraph bubbles', (
+      tester,
+    ) async {
       await pumpReader(tester, ideasLoader: (_) async => _ideas());
       expect(find.text('12'), findsOneWidget);
       await openControls(tester);
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
       await tester.pumpAndSettle();
       expect(find.text('段评气泡：已开启'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('reader-paragraph-bubbles-toggle')));
+      await tester.tap(
+        find.byKey(const ValueKey('reader-paragraph-bubbles-toggle')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('12'), findsNothing);
       expect((await ReaderPreferences.load()).showParagraphBubbles, isFalse);
       await tester.tap(find.byKey(const ValueKey('reader-header-more')));
       await tester.pumpAndSettle();
       expect(find.text('段评气泡：已关闭'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('reader-paragraph-bubbles-toggle')));
+      await tester.tap(
+        find.byKey(const ValueKey('reader-paragraph-bubbles-toggle')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('12'), findsOneWidget);
       expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);

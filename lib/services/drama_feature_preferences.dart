@@ -7,29 +7,28 @@ class DramaFeaturePreferences {
   static final instance = DramaFeaturePreferences._();
   static const _key = 'drama_feature_enabled';
 
-  // Android Reader Lite hides video entry points even after an app upgrade.
-  static bool get _available =>
-      kIsWeb || defaultTargetPlatform != TargetPlatform.android;
+  // Keep Android Reader Lite filtered even when a saved setting enables drama.
+  static bool get _isAndroidLite =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  final ValueNotifier<bool> enabled = ValueNotifier(_available);
-  Future<void>? _loading;
+  static bool get visible => instance.enabled.value;
 
-  Future<void> load() => _loading ??= _load();
+  static bool allowsKind(String? kind) =>
+      (!_isAndroidLite || kind != 'manga') &&
+      (visible || (kind != 'video' && kind != 'manju'));
 
-  Future<void> _load() async {
-    if (!_available) return;
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      enabled.value = preferences.getBool(_key) ?? true;
-    } catch (_) {
-      _loading = null;
-      rethrow;
-    }
+  static bool allowsLabel(String label) =>
+      (!_isAndroidLite || label.trim() != '漫画') &&
+      (visible || !const {'短剧', '漫剧', '视频', '有声漫画'}.contains(label.trim()));
+
+  final ValueNotifier<bool> enabled = ValueNotifier(!_isAndroidLite);
+
+  void load(SharedPreferences preferences) {
+    enabled.value = !_isAndroidLite && preferences.get(_key) != false;
   }
 
   Future<void> setEnabled(bool value) async {
-    if (!_available) return;
-    await load();
+    if (_isAndroidLite) return;
     final preferences = await SharedPreferences.getInstance();
     if (!await preferences.setBool(_key, value)) {
       throw StateError('Could not save short drama preference');

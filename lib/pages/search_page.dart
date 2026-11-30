@@ -1,3 +1,4 @@
+import '../widgets/tablet_layout.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -203,7 +204,13 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   static const _paginationThreshold = 480.0;
-  static const _categories = [SearchCategory.book, SearchCategory.audio];
+  late List<SearchCategory> _categories = _visibleCategories();
+
+  static List<SearchCategory> _visibleCategories() => const [
+    SearchCategory.book,
+    SearchCategory.audio,
+  ];
+
   static const _listViewPreference = 'search_list_view';
   static const _minimumScorePreference = 'search_minimum_score';
 
@@ -315,6 +322,7 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.enterSearch();
     // 首帧就停在该页签：分区入口（短剧/漫剧）进来的搜索不该先闪「综合」。
     final initialTab = _categories.indexOf(widget.initialCategory);
@@ -437,7 +445,9 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 当前结果视口的完整过滤:评分 + 只对番茄关键词结果生效的二次筛选。
   bool _matchesFilters(MediaItem item) =>
-      _matchesScore(item) && (!_filtersEnabled || _filters.matches(item));
+      DramaFeaturePreferences.allowsKind(item.kind) &&
+      _matchesScore(item) &&
+      (!_filtersEnabled || _filters.matches(item));
 
   /// 应用一组新的二次筛选,并在需要时补一次分页检查。
   ///
@@ -1049,8 +1059,43 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  void _onDramaChanged() {
+    final selected = _categories[_tabIndex];
+    final saved = _categories[_fanqieTab];
+    final oldCategories = _categories;
+    final feeds = Map<SearchCategory, _SearchFeed>.fromIterables(
+      oldCategories,
+      _feeds,
+    );
+    ++_requestGeneration;
+    _activeRequest?.cancel();
+    setState(() {
+      _categories = _visibleCategories();
+      _tabIndex = _categories
+          .indexOf(selected)
+          .clamp(0, _categories.length - 1);
+      _fanqieTab = _categories.indexOf(saved).clamp(0, _categories.length - 1);
+      _feeds = [
+        for (final category in _categories)
+          if (feeds[category] case final feed? when !feed.loading)
+            feed
+          else
+            _SearchFeed(),
+      ];
+    });
+    if (_query.isEmpty) return;
+    if (_shuqiSource) {
+      if (!_feeds.first.initialized) {
+        unawaited(_searchShuqi(_query, _requestGeneration));
+      }
+    } else if (!_feeds[_tabIndex].initialized) {
+      unawaited(_loadMore());
+    }
+  }
+
   @override
   void dispose() {
+    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;
     ++_suggestGeneration;
@@ -1091,7 +1136,9 @@ class _SearchPageState extends State<SearchPage> {
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: isWindowsDesktop ? 1180 : 840,
+                maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+                    ? 1180
+                    : 840,
               ),
               // Upstream pads the whole search plane by the tab height, so
               // the scroll viewport starts below the search capsule and rows
@@ -1119,7 +1166,11 @@ class _SearchPageState extends State<SearchPage> {
   Widget _header(BuildContext context) => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: isWindowsDesktop ? 1180 : 840),
+      constraints: BoxConstraints(
+        maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+            ? 1180
+            : 840,
+      ),
       child: Column(
         children: [
           SizedBox(
@@ -1729,7 +1780,9 @@ class _SearchPageState extends State<SearchPage> {
               // 与首页同一个阅读宽度：非 Windows 压到 840dp 并居中。
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: isWindowsDesktop ? 1180 : 840,
+                  maxWidth: isWindowsDesktop || TabletLayout.activeOf(context)
+                      ? 1180
+                      : 840,
                 ),
                 child: _classicContent(context, feed),
               ),
@@ -2069,7 +2122,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   void _selectTab(int index) {
-    if (_shuqiSource || index == _tabIndex) return;
+    if (_shuqiSource ||
+        index == _tabIndex ||
+        index < 0 ||
+        index >= _categories.length) {
+      return;
+    }
     setState(() => _tabIndex = index);
     if (_query.isEmpty) return;
     final feed = _feeds[index];
