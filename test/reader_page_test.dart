@@ -13,6 +13,7 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/fakes.dart';
@@ -56,9 +57,20 @@ void main() {
   testWidgets(
     'local-only reader skips ideas and offers system listening without caching',
     (tester) async {
+      setSingleChapterPrefs({'reader_page_mode': 'paged'});
       var ideaRequests = 0;
+      final store = _FakeReaderStore()
+        ..entry = {
+          'id': 'reader-test',
+          'kind': 'book',
+          'chapterId': 'chapter-1',
+          'positionVersion': 2,
+          'textOffset': 120,
+        };
       await tester.pumpWidget(
         _readerApp(
+          readerStore: store,
+          chapterLoader: _longChapterLoader,
           localOnly: true,
           ideasLoader: (_) async {
             ideaRequests++;
@@ -68,6 +80,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(ideaRequests, 0);
+      final pager = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      final layout = pager.layout;
+      final restored = layout.displayOffsetForSource(120);
+      final line = layout.textOffsetAtScroll(
+        layout.scrollForTextOffset(restored),
+      );
+      expect(layout.pages[pager.pageIndex].start, line);
+      expect(store.entry?['textOffset'], 120);
+      expect(
+        store.entry?['progress'],
+        closeTo(120 / layout.sourceTextLength / 3, .0001),
+      );
       await _openMenu(tester);
       final listenEntry = find.byType(ReaderListenButton);
       expect(listenEntry.hitTestable(), findsOneWidget);

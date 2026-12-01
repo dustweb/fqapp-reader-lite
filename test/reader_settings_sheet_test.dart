@@ -174,7 +174,7 @@ void main() {
       expect(changes.last.pageTurnStyle, ReaderPageTurnStyle.cover);
     });
 
-    testWidgets('no paged-style chip is selected with no-animation paging', (
+    testWidgets('无动画 chip is the only one selected with no-animation paging', (
       tester,
     ) async {
       await _openSheet(
@@ -186,6 +186,16 @@ void main() {
       );
       await openReaderSettingsCategory(tester, 'turn');
 
+      // 「无动画翻页」开关开着时零动画已生效，这一项要跟着亮，
+      // 否则用户看不出当前处于哪种翻页方式。
+      expect(
+        tester
+            .widget<ReaderSettingsChip>(
+              find.byKey(const ValueKey('reader-turn-none')),
+            )
+            .selected,
+        isTrue,
+      );
       for (final key in const [
         'reader-turn-curl',
         'reader-mode-paged',
@@ -200,6 +210,43 @@ void main() {
         find.byKey(const ValueKey('reader-mode-scroll')),
       );
       expect(scroll.selected, isFalse);
+    });
+
+    testWidgets('无动画 chip clears the animation and keeps paged mode', (
+      tester,
+    ) async {
+      final changes = await _openSheet(
+        tester,
+        initial: const ReaderPreferences(
+          pageTurnStyle: ReaderPageTurnStyle.curl,
+          instantSwipeTurn: true,
+        ),
+      );
+      await openReaderSettingsCategory(tester, 'turn');
+
+      final chip = find.byKey(const ValueKey('reader-turn-none'));
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(changes.last.pageMode, ReaderPageMode.paged);
+      expect(changes.last.pageTurnStyle, ReaderPageTurnStyle.none);
+      expect(changes.last.instantSwipeTurn, isFalse);
+      // 选完立刻要能看到选中态，否则等于没给入口。
+      expect(tester.widget<ReaderSettingsChip>(chip).selected, isTrue);
+      for (final key in const [
+        'reader-turn-curl',
+        'reader-mode-paged',
+        'reader-turn-slide',
+      ]) {
+        expect(
+          tester.widget<ReaderSettingsChip>(find.byKey(ValueKey(key))).selected,
+          isFalse,
+          reason: key,
+        );
+      }
     });
   });
 
