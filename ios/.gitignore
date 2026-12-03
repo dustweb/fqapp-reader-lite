@@ -37,7 +37,7 @@ Runner/GeneratedPluginRegistrant.*
 !default.pbxuser
 !default.perspectivev3
 
-# fqapp: Rust 核心静态库由 scripts/build_rust_ios.sh 生成，不入库
+# Reserved local iOS core staging; this release does not provide iOS binaries.
 Frameworks/*.a
 Frameworks/*.xcframework
 Frameworks/iphoneos/

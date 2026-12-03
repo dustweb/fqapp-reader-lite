@@ -11,7 +11,8 @@ import '../src/rust/frb_generated.dart';
 /// 里的 `-force_load`），所以没有可 `DynamicLibrary.open()` 的文件。此路径下
 /// FRB 必须走 `ExternalLibrary.process()`，从进程自身导出符号里查 Rust 入口。
 ///
-/// Linux 从可执行文件旁的 lib/ 加载；其余原生平台保持 FRB 默认加载。
+/// 桌面从应用包内加载成品；Windows 开发测试使用仓内成品。
+/// Android 由系统从 jniLibs 加载。
 Future<void> initRustRuntime() {
   if (Platform.isIOS) {
     // iKnowHowToUseIt 是 FRB 对"静态链接 + process()"这种用法的确认开关：
@@ -20,7 +21,7 @@ Future<void> initRustRuntime() {
       externalLibrary: ExternalLibrary.process(iKnowHowToUseIt: true),
     );
   }
-  if (Platform.isLinux || Platform.isMacOS) {
+  if (Platform.isLinux || Platform.isMacOS || Platform.isWindows) {
     return RustLib.init(
       externalLibrary: ExternalLibrary.open(desktopCoreLibraryPath()),
     );

@@ -26,8 +26,7 @@ enum PlaybackIssue {
 
   const PlaybackIssue(this.title, this.message);
 
-  /// Rust 核心编码门的拒绝文案（`rust/src/endpoints/video.rs` 的
-  /// `VideoSourceResolution::CodecRejected` 分支）：上游这一集只给了 bytevc2，
+  /// 预编译核心编码门的拒绝文案：上游这一集只给了 bytevc2，
   /// 没有可解码的版本。它和普通 500 同状态码，只能按文案区分；
   /// `test/rust_host_integration_test.dart` 钉住了两侧一致。
   static const unsupportedCodecError = '该视频暂不支持播放';

@@ -304,20 +304,42 @@ class ReaderSettingsRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: LayoutBuilder(
-        builder: (context, constraints) => Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: labelWidth.clamp(0.0, constraints.maxWidth * 0.35),
-              child: Text(
-                label,
-                style: TextStyle(color: preset.textColor, fontSize: 13),
+        builder: (context, constraints) {
+          // 标签右侧放不下整排 chip 时改成「标签在上、控件满行」：窄列里
+          // 折行会把最后一项甩到第二行，比统一换行更难读。「翻页」行
+          // 凑齐四种样式加滚动的五个 chip 就是这种情况（#524）。
+          final neededForChips = child is ReaderSettingsChipRow
+              ? (child as ReaderSettingsChipRow)._neededWidth(context)
+              : 0.0;
+          if (neededForChips > 0 &&
+              labelWidth + 12 + neededForChips > constraints.maxWidth) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(color: preset.textColor, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                child,
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: labelWidth.clamp(0.0, constraints.maxWidth * 0.35),
+                child: Text(
+                  label,
+                  style: TextStyle(color: preset.textColor, fontSize: 13),
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: child),
-          ],
-        ),
+              const SizedBox(width: 12),
+              Expanded(child: child),
+            ],
+          );
+        },
       ),
     );
   }

@@ -105,6 +105,8 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // Keep the pinned core byte-for-byte identical to prebuilt/core.
+            keepDebugSymbols += "**/libfqapi_core.so"
         }
     }
 
@@ -196,13 +198,37 @@ flutter {
     source = "../.."
 }
 
-// The Rust core library is the only external native build input. The crypto
-// library is compiled from native/ by externalNativeBuild. Keep this check at
-// packaging time so pure JVM tests can still run without the Rust artifact
-// (scripts/build_rust_backend.ps1 / .sh produce it).
+// Core binaries are pinned to the App version and copied byte-for-byte from
+// prebuilt/core. C crypto/tempo libraries are still built from native/.
+val coreDirectory = rootProject.file("../prebuilt/core")
+val coreVersion = rootProject.file("../pubspec.yaml").readLines()
+    .single { it.startsWith("version:") }.substringAfter(':').trim()
+val coreArtifacts = listOf(
+    "arm64-v8a" to "fqapi_core-$coreVersion-android-arm64.so",
+    "armeabi-v7a" to "fqapi_core-$coreVersion-android-armv7.so",
+)
+val preparePrecompiledCore = tasks.register("preparePrecompiledCore") {
+    group = "build setup"
+    description = "Stages the checked-in Android core binaries."
+    inputs.files(coreArtifacts.map { (_, artifact) -> coreDirectory.resolve(artifact) })
+    outputs.files(coreArtifacts.map { (abi, _) ->
+        layout.projectDirectory.file("src/main/jniLibs/$abi/libfqapi_core.so")
+    })
+    doLast {
+        for ((abi, artifact) in coreArtifacts) {
+            val source = coreDirectory.resolve(artifact)
+            val destination = layout.projectDirectory.file(
+                "src/main/jniLibs/$abi/libfqapi_core.so"
+            ).asFile
+            destination.parentFile.mkdirs()
+            source.copyTo(destination, overwrite = true)
+        }
+    }
+}
 val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibraries") {
     group = "verification"
-    description = "Checks the external Android Rust core libraries (ARM64 + ARMv7) before packaging."
+    description = "Checks the pinned Android core libraries (ARM64 + ARMv7) before packaging."
+    dependsOn(preparePrecompiledCore)
     // ABI directory -> (ELF class byte, e_machine). arm64-v8a is ELF64/AArch64
     // (class 2, machine 183); armeabi-v7a is ELF32/ARM (class 1, machine 40).
     val nativeLibraries = listOf(
@@ -261,7 +287,7 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
                 "Required Android native libraries are missing or incompatible:\n" +
                     failures.joinToString("\n") +
                     "\nSee the native library setup in the repository README.md. " +
-                    "scripts/build_rust_backend.ps1 / .sh build libfqapi_core.so. " +
+                    "Restore the matching binaries in prebuilt/core. " +
                     "The crypto library is built automatically from native/."
             )
         }
@@ -269,7 +295,8 @@ val verifyRequiredNativeLibraries = tasks.register("verifyRequiredNativeLibrarie
 }
 
 tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("NativeLibs")) {
+    if (name.startsWith("merge") &&
+        (name.endsWith("JniLibFolders") || name.endsWith("NativeLibs"))) {
         dependsOn(verifyRequiredNativeLibraries)
     }
 }
