@@ -441,6 +441,38 @@ void main() {
         expect(target.end, greaterThanOrEqualTo(anchor));
         final restoredLine = changed.textOffsetAtScroll(restored.scroll);
         expect(restoredLine, lessThanOrEqualTo(anchor));
+        final anchored = changed.withPageStartAt(restored.textOffset);
+        final anchoredPage = anchored.pages[anchored.pageForOffset(anchor)];
+        expect(anchoredPage.start, restoredLine);
+        expect(anchoredPage.fragments.first.top, 0);
+        expect(anchoredPage.fragments.first.column, 0);
+        expect(identical(anchored.blocks, changed.blocks), isTrue);
+        expect(
+          anchored.pages
+              .expand((page) => page.fragments)
+              .expand(
+                (fragment) => [
+                  for (
+                    var line = fragment.firstLine;
+                    line <= fragment.lastLine;
+                    line++
+                  )
+                    (fragment.block.index, line),
+                ],
+              ),
+          changed.pages
+              .expand((page) => page.fragments)
+              .expand(
+                (fragment) => [
+                  for (
+                    var line = fragment.firstLine;
+                    line <= fragment.lastLine;
+                    line++
+                  )
+                    (fragment.block.index, line),
+                ],
+              ),
+        );
       }
     },
   );

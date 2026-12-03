@@ -324,7 +324,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" build";
+			shellScript = "echo \"error: core-v1.0.207+212 has no iOS precompiled core. iOS builds are unavailable; see ios/Frameworks/README.md.\" >&2\nexit 1\n";
 		};
 		BDBE187046B0F670C27E659B /* [CP] Embed Pods Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;

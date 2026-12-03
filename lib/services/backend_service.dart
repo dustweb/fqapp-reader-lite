@@ -12,7 +12,7 @@ import 'network_proxy_preferences.dart';
 
 /// Manages the local backend core.
 ///
-/// The backend is the Rust native core (`rust/`, packaged as
+/// The backend is the precompiled native core (`prebuilt/core/`, packaged as
 /// `libfqapi_core.so`). Flutter calls it over flutter_rust_bridge; the same
 /// Rust core also serves `/api/v1/*` and `/src/*` resources over a loopback
 /// HTTP adapter for external readers, which is why [baseUrl] still exists for
@@ -85,7 +85,7 @@ class BackendService {
   }
 
   /// Rust 核心日志文件（`core_log` 的落盘副本）。与传给核心的 `runtimeDir` 是
-  /// 同一个目录；文件名对应 `rust/src/core_log.rs` 的 `LOG_FILE_NAME`。
+  /// 同一个目录；文件名遵循核心的日志落盘契约。
   Future<File> rustLogFile() async =>
       File('${(await _backendDir()).path}/rust.log');
 

@@ -82,17 +82,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     -Wno-error=deprecated-literal-operator)
 endif()
 
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
-set(FQAPP_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo")
-set(FQAPP_CORE "${FQAPP_CARGO_TARGET_DIR}/x86_64-unknown-linux-gnu/release/libfqapi_core.so")
-add_custom_target(fqapi_core_build ALL
-  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${FQAPP_CARGO_TARGET_DIR}"
-    "${CARGO_EXECUTABLE}" build
-    --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/../rust/Cargo.toml"
-    --release --locked --target x86_64-unknown-linux-gnu
-  BYPRODUCTS "${FQAPP_CORE}"
-  VERBATIM)
-add_dependencies(${BINARY_NAME} fqapi_core_build)
+set(FQAPP_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../prebuilt/core")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../pubspec.yaml" FQAPP_VERSION_LINE REGEX "^version:")
+string(REGEX REPLACE "^version:[ \t]*([^ \t\r\n]+).*" "\\1" FQAPP_CORE_VERSION "${FQAPP_VERSION_LINE}")
+set(FQAPP_CORE_NAME "fqapi_core-${FQAPP_CORE_VERSION}-linux-x86_64.so")
+set(FQAPP_CORE "${FQAPP_CORE_DIR}/${FQAPP_CORE_NAME}")
+if(NOT EXISTS "${FQAPP_CORE}")
+  message(FATAL_ERROR "Missing prebuilt Linux core for App ${FQAPP_CORE_VERSION}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${FQAPP_CORE}" "${CMAKE_CURRENT_SOURCE_DIR}/../pubspec.yaml")
 
 
 # === Installation ===
@@ -111,7 +110,8 @@ install(CODE "
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 
-install(FILES "${FQAPP_CORE}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+install(FILES "${FQAPP_CORE}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  RENAME "libfqapi_core.so" COMPONENT Runtime)
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
