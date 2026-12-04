@@ -323,6 +323,7 @@ class _ReaderAppearanceSheetState
             onClose: _flushAll,
             children: [
               if (widget.deviceAvailable) _classicBrightnessRow(),
+              _classicNegativeBrightnessRow(),
               _classicFontSizeRow(),
               _classicBackgroundRow(preset),
               if (_backgroundLocked) _classicBackgroundLockNotice(preset),
@@ -424,6 +425,29 @@ class _ReaderAppearanceSheetState
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _classicNegativeBrightnessRow() {
+    const key = ValueKey('reader-negative-brightness');
+    void change(double level, {bool finish = false}) {
+      if (!_alive) return;
+      _apply(value.copyWith(negativeBrightness: level));
+      if (finish) flushPreferences();
+    }
+
+    return ReaderSettingsRow(
+      label: '正文压暗',
+      child: Slider(
+        key: key,
+        value: value.negativeBrightness,
+        min: ReaderPreferences.minNegativeBrightness,
+        max: ReaderPreferences.maxNegativeBrightness,
+        divisions: 30,
+        onChanged: change,
+        onChangeEnd: (level) => change(level, finish: true),
+        semanticFormatterCallback: (level) => '正文压暗 ${(level * 100).round()}%',
       ),
     );
   }
@@ -775,6 +799,7 @@ class _ReaderAppearanceSheetState
         _brightnessSlider(),
         _adjustment(_followSystem()),
       ],
+      _negativeBrightnessSlider(),
       _behavior(ReaderBehaviorCategory.page),
     ],
     'theme' => [
@@ -1018,6 +1043,18 @@ class _ReaderAppearanceSheetState
       key,
     );
   }
+
+  Widget _negativeBrightnessSlider() => _slider(
+    id: 'reader-negative-brightness',
+    label: '正文压暗',
+    current: value.negativeBrightness,
+    min: ReaderPreferences.minNegativeBrightness,
+    max: ReaderPreferences.maxNegativeBrightness,
+    divisions: 30,
+    format: (level) => '${(level * 100).round()}%',
+    apply: (preferences, level) =>
+        preferences.copyWith(negativeBrightness: level),
+  );
 
   /// One shared action for both renderers: settle pending edits, flip the
   /// local display flag, then let the reader page apply/receive the device

@@ -17,11 +17,15 @@ Windows 10/11 x64：解压完整目录后运行 `fqapp.exe`，不要单独移动
 阅读器使用滚轮、方向键或 Page Up/Page Down，宽窗口提供可搜索的侧边目录（`Ctrl + B` 折叠/展开，`F11` 全屏）。
 最小化后按后台播放设置继续播放，关闭窗口保存进度并退出。
 
+设置 → 老板键：自定义全局隐藏/恢复快捷键；「隐藏时」可选暂停播放（默认）或继续后台播放。
+设置 → 听书：「默认倍速」与默认音色作用于同一听书链路，新会话优先沿用该书已保存倍速，再使用全局默认；系统朗读保留独立倍速。
+设置 → 全局播放快捷键：默认关闭，开启后默认 `Ctrl + Alt + P`，可自定义；在应用内外切换当前听书、系统朗读或视频的播放/暂停。与老板键、阅读器保留键或其他应用注册冲突时提示并保留原设置。
+
 ## 构建和验证
 
-需要 Flutter 3.50.0 / Dart 3.14.0、Rust stable、Visual Studio C++ 桌面工具、NuGet CLI 和 FFmpeg。
+需要 Flutter 3.50.0 / Dart 3.14.0、Visual Studio C++ 桌面工具、NuGet CLI、Node.js 和 FFmpeg，不需要 Rust 工具链或私仓权限。
 执行 `pwsh -File scripts/build_windows.ps1 -FlutterRoot <Flutter SDK 路径>`。
-原生 DLL 由 Windows CMake 构建自动调用 Cargo 编译；C 解密核心由 Rust build.rs 编译。
+Windows CMake 直接使用 `prebuilt/core/` 的 Windows x64 成品并按 `fqapi_core.dll` 安装到可执行文件旁；C 解密核心已包含在该成品中。
 构建脚本对中文工作区使用临时英文目录联接，不移动源码。
 Flutter 插件需要开发者模式或符号链接权限；本机 `.tools/flutter` 已使用仅限该工具副本的目录联接兼容处理。
 普通构建和 Windows CI 使用官方 Flutter SDK，不要求修改 SDK。

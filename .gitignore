@@ -55,13 +55,8 @@ app.*.map.json
 /android/build/
 /android/app/.cxx/
 
-# Rust 原生核心（rust/）的构建输出。/android/app/src/main/jniLibs/*/*.so 已在下面忽略，
-# 因此 Rust ARM64 库同样不入库，由 scripts/build_rust_backend.ps1 / .sh 重建。
-/rust/target/
-/rust/target-*/
-
-# Rust 原生核心（rust/）与 C 加密库都可由源码重建，不提交生成的 .so。
-# shortplay 加密库由 native/ 中的 C 源码通过 CMake 构建。
+# 核心成品在 prebuilt/core/ 跟踪；jniLibs 是直接复制出的打包中间文件。
+# shortplay 加密库仍由 native/ 中的 C 源码通过 CMake 构建。
 /assets/config/device_pool.json
 /android/app/src/main/jniLibs/*/*.so
 

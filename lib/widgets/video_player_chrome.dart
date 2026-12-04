@@ -701,6 +701,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       _bottomPanelCollapsed = false;
     }
     if (oldWidget.player != widget.player) {
+      oldWidget.player?.clearDesktopPlaybackHandler(this);
       IosAudioSession.cancelInterruption(_iosMediaOwner);
       widget.player?.iosMediaOwner = _iosMediaOwner;
       widget.player?.iosMediaAction = _handleIosMediaAction;
@@ -762,6 +763,10 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     if (oldWidget.enabled && !widget.enabled) {
       unawaited(IosAudioSession.stop(owner: _iosMediaOwner));
     }
+    if (oldWidget.player != widget.player ||
+        oldWidget.enabled != widget.enabled) {
+      _bindDesktopPlayback();
+    }
     if ((!oldWidget.playing && widget.playing ||
             !oldWidget.enabled && widget.enabled ||
             oldWidget.player != widget.player) &&
@@ -785,6 +790,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
 
   @override
   void dispose() {
+    widget.player?.clearDesktopPlaybackHandler(this);
     _detachIosMediaSession();
     WidgetsBinding.instance.removeObserver(this);
     _hideTimer?.cancel();
@@ -939,6 +945,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     unawaited(_positionSubscription?.cancel());
     unawaited(_playWhenReadySubscription?.cancel());
     final player = widget.player;
+    _bindDesktopPlayback();
     _pendingSeek = null;
     _position.value = player?.position ?? Duration.zero;
     // The native 200ms ticks belong to the timeline only. In particular, they
@@ -959,6 +966,38 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
       }
       _publishIosMedia(force: true);
       setState(() {});
+    });
+  }
+
+  void _bindDesktopPlayback() {
+    final player = widget.player;
+    if (!isMediaDesktop || player == null) return;
+    if (widget.enabled) {
+      player.setDesktopPlaybackHandler(this, _handleDesktopPlayback);
+    } else {
+      player.clearDesktopPlaybackHandler(this);
+    }
+  }
+
+  Future<void> _handleDesktopPlayback() async {
+    if (!mounted || !_ready) return;
+    _resumeOnForeground = false;
+    _cancelSeek(resume: false);
+    _endBoost();
+    final interaction = ++_interaction;
+    await _control((player) async {
+      if (player.playWhenReady) {
+        await player.pause();
+      } else {
+        if (player.completed) await player.seek(Duration.zero);
+        if (!mounted ||
+            widget.player != player ||
+            interaction != _interaction ||
+            !_ready) {
+          return;
+        }
+        await player.play();
+      }
     });
   }
 

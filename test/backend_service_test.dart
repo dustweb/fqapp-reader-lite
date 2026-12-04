@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/services/backend_service.dart';
 import 'package:fqapp/services/backend_transport.dart';
+import 'package:fqapp/services/core_library_manager.dart';
 
 /// Lifecycle tests for the Rust-backed [BackendService].
 ///
@@ -114,6 +115,47 @@ void main() {
       expect(transport.healthChecks, greaterThan(0));
     });
   });
+
+  test(
+    'an imported core health failure retries the bundled core in this launch',
+    () async {
+      final backendDir = Directory('${directory.path}/backend');
+      await backendDir.create(recursive: true);
+      await File(
+        '${backendDir.path}/imported-core.dll',
+      ).writeAsString('candidate');
+      await File('${backendDir.path}/core_library.json').writeAsString(
+        jsonEncode({
+          'selected': true,
+          'attempting': false,
+          'importedFile': 'imported-core.dll',
+        }),
+      );
+      final manager = CoreLibraryManager(
+        supportDirectory: () async => directory,
+      );
+      await manager.prepareForStartup();
+      CoreLibraryManager.setInstanceForTest(manager);
+      addTearDown(() => CoreLibraryManager.setInstanceForTest(null));
+
+      final transport = _FakeRustTransport(healthy: false)
+        ..recoverWhenBundled = true;
+      final backend = createBackend(
+        transport: transport,
+        timeout: const Duration(seconds: 2),
+      );
+
+      await backend.start();
+
+      expect(transport.fallbackCalls, 1);
+      expect(transport.initCalls, 2);
+      expect(transport.stopCalls, 1);
+      expect(backend.isRunning, isTrue);
+      expect(manager.currentState.source, CoreLibrarySource.bundled);
+      expect(manager.currentState.recoveryNotice, isTrue);
+      await backend.stop();
+    },
+  );
 
   test(
     'a hung core initialization fails by the startup timeout and retries',
@@ -325,6 +367,8 @@ class _FakeRustTransport extends RustBackendTransport {
   int initCalls = 0;
   int stopCalls = 0;
   int healthChecks = 0;
+  int fallbackCalls = 0;
+  bool recoverWhenBundled = false;
   String? configPath;
   String? poolPath;
   String? filterPath;
@@ -364,6 +408,15 @@ class _FakeRustTransport extends RustBackendTransport {
 
   @override
   Future<String> status() async => 'running';
+
+  @override
+  Future<bool> fallbackToBundledCore() async {
+    fallbackCalls++;
+    if (!recoverWhenBundled) return false;
+    await CoreLibraryManager.instance.rollBackImportedCore();
+    healthy = true;
+    return true;
+  }
 
   @override
   Future<void> stop() async {

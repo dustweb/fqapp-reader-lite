@@ -7,14 +7,34 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 
 import 'app_log.dart';
-import 'desktop_platform.dart' show isIOSPlatform;
+import 'desktop_platform.dart' show isIOSPlatform, isMediaDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
 import 'player_preferences.dart';
 
-// Codec metadata only: never log the whole platform payload or exception text.
+// Codec metadata only; exception chains are logged separately with URL redaction.
 final _decoderToken = RegExp(r'^[A-Za-z0-9_.+/-]{1,160}$');
+final _nativeDiagnosticUrl = RegExp(
+  r'''\b(?:https?|file)://[^\s"'<>]+''',
+  caseSensitive: false,
+);
+
+String _nativeExceptionDetails(Object? value) {
+  if (value is! List) return '';
+  String text(Object? raw, int limit) {
+    if (raw is! String) return '';
+    final safe = raw.replaceAll(_nativeDiagnosticUrl, '<redacted-url>');
+    return safe.length <= limit ? safe : safe.substring(0, limit);
+  }
+
+  return [
+    for (final cause in value.take(8))
+      if (cause is Map)
+        '${text(cause['type'], 200)}: ${text(cause['message'], 2048)}\n'
+            '${text(cause['stackTrace'], 16384)}',
+  ].join('\nCaused by: ');
+}
 
 Map<String, Object> _safeDecoderDiagnostics(Object? value) {
   if (value is! Map) return const {};
@@ -111,6 +131,39 @@ class NativePlayer {
   /// generation below cancels a pending play if another player pauses it.
   static Future<void> Function(NativePlayer)? beforePlay;
 
+  // Videos are eligible only while their playback UI owns a control handler.
+  static NativePlayer? _desktopPlaybackTarget;
+  Object? _desktopPlaybackOwner;
+  Future<void> Function()? _desktopPlaybackAction;
+
+  void setDesktopPlaybackHandler(Object owner, Future<void> Function() action) {
+    _desktopPlaybackOwner = owner;
+    _desktopPlaybackAction = action;
+    if (isMediaDesktop && _playWhenReady && !_disposed) {
+      _desktopPlaybackTarget = this;
+    }
+  }
+
+  void clearDesktopPlaybackHandler(Object owner) {
+    if (!identical(_desktopPlaybackOwner, owner)) return;
+    _desktopPlaybackOwner = null;
+    _desktopPlaybackAction = null;
+    if (identical(_desktopPlaybackTarget, this)) _desktopPlaybackTarget = null;
+  }
+
+  static Future<void> toggleActivePlayback() async {
+    final target = _desktopPlaybackTarget;
+    if (target != null) {
+      final action = target._desktopPlaybackAction;
+      if (!target._disposed && target.isCreated && action != null) {
+        await action();
+        return;
+      }
+      _desktopPlaybackTarget = null;
+    }
+    _remoteHandlers[_remoteOwner]?.action?.call('playPause');
+  }
+
   static Future<void> pauseOthers([NativePlayer? active]) async {
     for (final player in _instances.values.toList(growable: false)) {
       if (!identical(player, active) && player._playWhenReady) {
@@ -178,6 +231,7 @@ class NativePlayer {
   static void claimRemoteOwner(String owner) {
     final handler = _remoteHandlers[owner];
     if (handler == null) return;
+    if (isMediaDesktop) _desktopPlaybackTarget = null;
     _remoteOwner = owner;
     _onRemoteAction = handler.action;
     _onRemoteSeek = handler.seek;
@@ -422,6 +476,7 @@ class NativePlayer {
   /// 仍用 Media3 内建的 Sonic，否则视频倍速会跟着变（音频处理与视频渲染
   /// 必须同步走同一套计时）。见 issue #129。
   final bool audioOnly;
+  AudioRateEngine? _audioRateEngine;
 
   int? get textureId => _textureId;
   int? get playerId => _playerId;
@@ -507,6 +562,7 @@ class NativePlayer {
 
   Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
     _ensureGlobalListener();
+    _audioRateEngine = audioOnly ? AudioRateEngineCache.current : null;
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
     _createdCompleter.future.ignore();
@@ -525,7 +581,7 @@ class NativePlayer {
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
             if (audioOnly) ...{
               'audioOnly': true,
-              'audioRateEngine': AudioRateEngineCache.current.name,
+              'audioRateEngine': _audioRateEngine!.name,
             },
           })
           .then((result) async {
@@ -609,6 +665,11 @@ class NativePlayer {
           }
         }
       }
+      // Desktop play acknowledgments can advance the intent generation before
+      // invoke returns. Claim here, after beforePlay's cancellation check.
+      if (value && isMediaDesktop && _desktopPlaybackAction != null) {
+        _desktopPlaybackTarget = this;
+      }
       await _invoke(value ? 'play' : 'pause');
       if (!_disposed && generation == _playWhenReadyGeneration) {
         await IosAudioSession.setPlaying(owner: iosMediaOwner, playing: value);
@@ -619,6 +680,9 @@ class NativePlayer {
     } catch (_) {
       if (!_disposed && generation == _playWhenReadyGeneration) {
         _updatePlayWhenReady(previous);
+      }
+      if (value && !previous && identical(_desktopPlaybackTarget, this)) {
+        _desktopPlaybackTarget = null;
       }
       rethrow;
     }
@@ -976,6 +1040,9 @@ class NativePlayer {
       unawaited(IosAudioSession.stop(owner: iosMediaOwner));
     }
     _disposed = true;
+    _desktopPlaybackOwner = null;
+    _desktopPlaybackAction = null;
+    if (identical(_desktopPlaybackTarget, this)) _desktopPlaybackTarget = null;
     _resetPlaybackStatistics();
     final reopen = _reopenCompleter;
     _reopenCompleter = null;
@@ -1090,6 +1157,19 @@ class NativePlayer {
         }
         final error = NativePlaybackException.fromEvent(event['value']);
         final value = event['value'];
+        final exceptionDetails = _nativeExceptionDetails(
+          value is Map ? value['exceptionChain'] : null,
+        );
+        if (exceptionDetails.isNotEmpty) {
+          AppLog.w(
+            audioOnly ? 'audio' : 'player-decoder',
+            'event=native_failed player_id=$_playerId '
+            'native=${error.errorCode} http=${error.httpStatusCode} '
+            'rate_engine=${_audioRateEngine?.name ?? 'builtIn'} '
+            'position_ms=${_position.inMilliseconds} duration_ms=${_duration.inMilliseconds}\n'
+            '$exceptionDetails',
+          );
+        }
         AppLog.d(
           'player-decoder',
           jsonEncode({

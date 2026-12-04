@@ -1477,6 +1477,10 @@ void main() {
         findsNothing,
       );
       expect(find.byKey(const ValueKey('reader-brightness')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('reader-negative-brightness')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('reader-font-size')), findsOneWidget);
       expect(find.text('阅读设置'), findsOneWidget);
 
@@ -1513,6 +1517,15 @@ void main() {
       await tester.pump();
       expect(brightnesses, isNotEmpty);
       expect(brightnessEnded, greaterThan(0));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-negative-brightness')),
+      );
+      await tester.drag(
+        find.byKey(const ValueKey('reader-negative-brightness')),
+        const Offset(60, 0),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(changes.last.negativeBrightness, greaterThan(0));
 
       // 更多设置 is the current full sheet: every option stays reachable.
       // Scroll to the deep 正文替换 entry and exercise it, instead of only

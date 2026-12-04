@@ -74,7 +74,8 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   destroying_controller_ = true;
-  UnregisterBossKey();
+  UnregisterHotkey(boss_hotkey_);
+  UnregisterHotkey(playback_hotkey_);
   if (boss_key_channel_) {
     boss_key_channel_->SetMethodCallHandler(nullptr);
     boss_key_channel_.reset();
@@ -107,12 +108,16 @@ void FlutterWindow::RegisterBossKeyChannel() {
           result->Success(flutter::EncodableValue(caps));
           return;
         }
-        if (method == "unregister") {
-          UnregisterBossKey();
+        const bool playback = method == "registerPlayback" ||
+                              method == "unregisterPlayback";
+        auto& hotkey = playback ? playback_hotkey_ : boss_hotkey_;
+        const auto& other = playback ? boss_hotkey_ : playback_hotkey_;
+        if (method == "unregister" || method == "unregisterPlayback") {
+          UnregisterHotkey(hotkey);
           result->Success(flutter::EncodableValue(true));
           return;
         }
-        if (method == "register") {
+        if (method == "register" || method == "registerPlayback") {
           const auto* args =
               std::get_if<flutter::EncodableMap>(call.arguments());
           if (!args) {
@@ -131,8 +136,12 @@ void FlutterWindow::RegisterBossKeyChannel() {
           if (ReadBoolArg(*args, "meta")) modifiers |= MOD_WIN;
           const UINT vk = static_cast<UINT>(vk_raw);
 
-          if (boss_key_registered_ && boss_key_modifiers_ == modifiers &&
-              boss_key_vk_ == vk) {
+          if (other.registered && other.modifiers == modifiers && other.vk == vk) {
+            result->Error("HOTKEY_CONFLICT", "该快捷键已用于另一项全局快捷键");
+            return;
+          }
+          if (hotkey.registered && hotkey.modifiers == modifiers &&
+              hotkey.vk == vk) {
             result->Success(flutter::EncodableValue(true));
             return;
           }
@@ -144,7 +153,8 @@ void FlutterWindow::RegisterBossKeyChannel() {
           }
           // Register under a fresh ID first so a conflict keeps any existing
           // hotkey active without dropping coverage.
-          const int next_id = (boss_key_id_ == 0x4651) ? 0x4652 : 0x4651;
+          const int base_id = playback ? 0x4653 : 0x4651;
+          const int next_id = hotkey.id == base_id ? base_id + 1 : base_id;
           if (!::RegisterHotKey(hwnd, next_id, modifiers | MOD_NOREPEAT, vk)) {
             const DWORD err = ::GetLastError();
             if (err == ERROR_HOTKEY_ALREADY_REGISTERED) {
@@ -154,13 +164,13 @@ void FlutterWindow::RegisterBossKeyChannel() {
             }
             return;
           }
-          if (boss_key_registered_) {
-            ::UnregisterHotKey(hwnd, boss_key_id_);
+          if (hotkey.registered) {
+            ::UnregisterHotKey(hwnd, hotkey.id);
           }
-          boss_key_id_ = next_id;
-          boss_key_modifiers_ = modifiers;
-          boss_key_vk_ = vk;
-          boss_key_registered_ = true;
+          hotkey.id = next_id;
+          hotkey.modifiers = modifiers;
+          hotkey.vk = vk;
+          hotkey.registered = true;
           result->Success(flutter::EncodableValue(true));
           return;
         }
@@ -168,26 +178,31 @@ void FlutterWindow::RegisterBossKeyChannel() {
       });
 }
 
-void FlutterWindow::UnregisterBossKey() {
-  if (!boss_key_registered_) return;
+void FlutterWindow::UnregisterHotkey(HotkeyRegistration& hotkey) {
+  if (!hotkey.registered) return;
   if (HWND hwnd = GetHandle()) {
-    ::UnregisterHotKey(hwnd, boss_key_id_);
+    ::UnregisterHotKey(hwnd, hotkey.id);
   }
-  boss_key_registered_ = false;
-  boss_key_modifiers_ = 0;
-  boss_key_vk_ = 0;
+  hotkey.registered = false;
+  hotkey.modifiers = 0;
+  hotkey.vk = 0;
 }
 
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == WM_HOTKEY && boss_key_registered_ &&
-      wparam == static_cast<WPARAM>(boss_key_id_)) {
-    if (boss_key_channel_ && !destroying_controller_) {
-      boss_key_channel_->InvokeMethod("onTriggered", nullptr);
+  if (message == WM_HOTKEY) {
+    for (auto* hotkey : {&boss_hotkey_, &playback_hotkey_}) {
+      if (hotkey->registered && wparam == static_cast<WPARAM>(hotkey->id)) {
+        if (boss_key_channel_ && !destroying_controller_) {
+          boss_key_channel_->InvokeMethod(
+              hotkey == &playback_hotkey_ ? "onPlaybackTriggered" : "onTriggered",
+              nullptr);
+        }
+        return 0;
+      }
     }
-    return 0;
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.

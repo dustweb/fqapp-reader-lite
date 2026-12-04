@@ -4,10 +4,12 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/services/audio_preferences.dart';
 
 import 'support/controlled_player.dart';
 
@@ -22,6 +24,11 @@ Map<String, dynamic> _payload() =>
         as Map<String, dynamic>;
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
+  });
+
   test('retains the twelve voices and the exact associated novel', () {
     final tones = AudioToneSet.fromPayload(_payload());
     expect(tones.hasFixedTone, isTrue);

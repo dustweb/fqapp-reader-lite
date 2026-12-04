@@ -93,6 +93,7 @@ String settingsCategoryCode(String title) => switch (title) {
   '听书' => 'SYSTEM / LISTENING',
   '短剧' => 'SYSTEM / DRAMA',
   '老板键' => 'SYSTEM / BOSS KEY',
+  '核心库' => 'SYSTEM / CORE LIBRARY',
   '数据' => 'SYSTEM / STORAGE',
   '服务' => 'SYSTEM / SERVICE',
   '关于' => 'SYSTEM / ABOUT',

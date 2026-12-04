@@ -1,6 +1,6 @@
 # iOS 版：构建与已知限制
 
-iOS 端支持搜书、书架和阅读，并通过进程内 `media_kit` 接入视频与音频播放。平台适配仍需要在 Mac 上构建并在 iPhone 上验证；下列限制保留为交付边界。
+iOS 壳保留搜书、书架、阅读和进程内 `media_kit` 适配，但当前 `core-v1.0.207+212` 的六个平台成品不含 iOS 静态库。公开仓已移除核心源码构建，因此本批不能从本仓组装可运行的 iOS App，Xcode 会明确报缺少受支持成品。本页其余平台适配与签名说明供后续恢复支持时参考，不代表本批 iOS 已构建或验收。
 
 ## 构建环境
 
@@ -10,28 +10,11 @@ iOS 端支持搜书、书架和阅读，并通过进程内 `media_kit` 接入视
 | Xcode | 26.6 | 本地选择 `/Applications/Xcode_26.6.app/Contents/Developer` |
 | Flutter | **3.50.0** | 与 `pubspec.lock`、Android / Windows / Linux CI 保持一致 |
 | CocoaPods | 1.17.0 | `brew install cocoapods`（系统 Ruby 太旧，别用 gem 装） |
-| Rust | 1.99.1 | `rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios` |
-| flutter_rust_bridge_codegen | 2.13.0 | 必须与 `rust/Cargo.toml` 里的版本一致 |
+| 预编译 iOS 核心 | 本批未提供 | 需要另行明确静态库、SDK、架构与校验清单的分发契约 |
 
 ## 构建
 
-```bash
-flutter pub get --enforce-lockfile
-bash scripts/build_rust_ios.sh      # Rust → ios/Frameworks/iphoneos/libfqapi_core.a
-(cd ios && pod install)              # 安装 media_kit 的 iOS 播放框架
-flutter build ios --release --no-codesign
-```
-
-产物在 `build/ios/iphoneos/Runner.app`（未签名）。
-
-模拟器构建不需要签名或 Apple 开发者账号：
-
-```bash
-bash scripts/build_rust_ios.sh --simulator
-flutter build ios --simulator --debug --no-pub
-```
-
-Rust 模拟器库按当前 Mac 架构编译，Xcode 根据 SDK 自动选择，不能将真机 arm64 库用于模拟器。
+当前没有可执行的 iOS 完整构建流程；不要用 macOS dylib 代替 iOS 静态库，也不要恢复公开仓的 Rust 源码构建来绕过检查。后续 iOS 成品须分别覆盖真机与模拟器 SDK，并与 App/FRB 版本一致后才能恢复构建入口。
 
 ## 没有 Mac 或 iPhone 时
 
@@ -73,8 +56,8 @@ BUNDLE_ID=com.fqapp.fqapp IPA=/tmp/pack/fqapp_ios_unsigned.ipa ./your-sign-scrip
 ## iOS 专用改动（为什么需要）
 
 1. **Rust 核心以静态库链接**。iOS 不允许从 App 包内 dlopen 共享库，所以：
-   - `scripts/build_rust_ios.sh` 用 `--crate-type staticlib` 编出按 SDK 分目录的 `libfqapi_core.a`（`CARGO_PROFILE_RELEASE_STRIP=debuginfo`，因为 release profile 的 `strip = true` 会裁掉符号）；
-   - `ios/Flutter/{Debug,Release}.xcconfig` 共用 `Rust.xcconfig` 的三个必需设置：
+   - 既有链接契约需要按 SDK 分目录的 `libfqapi_core.a`，本批未提供；原源码构建脚本已删除；
+   - `ios/Flutter/{Debug,Release}.xcconfig` 共用 `Core.xcconfig` 的三个必需设置：
      - `-force_load` 把静态库目标文件全部装进来；
      - `DEAD_CODE_STRIPPING = NO`，否则「只在运行时 dlsym」的符号会被 dead_strip 删掉；
      - `-Wl,-export_dynamic`，主可执行文件默认不导出全局符号，dlsym 会找不到 Rust 入口；

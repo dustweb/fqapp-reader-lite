@@ -56,6 +56,18 @@ class ReaderTurnSettings extends StatelessWidget {
             selected: style(ReaderPageTurnStyle.slide),
             onTap: () => _selectPagedStyle(ReaderPageTurnStyle.slide),
           ),
+          // 与偏好设置页的「翻页动画」四项对齐。墨水屏用户在这一行找不到
+          // 无动画入口，只能去别处翻「无动画翻页」开关，反馈见 #524。
+          // 选中态不受 instantSwipeTurn 影响：那个开关同样意味着零动画，
+          // 此时其余样式 chip 全灭，这一项仍要亮着才对得上现状。
+          ReaderSettingsChip(
+            key: const ValueKey('reader-turn-none'),
+            label: '无动画',
+            selected:
+                value.pageMode == ReaderPageMode.paged &&
+                value.pageTurnStyle == ReaderPageTurnStyle.none,
+            onTap: () => _selectPagedStyle(ReaderPageTurnStyle.none),
+          ),
           ReaderSettingsChip(
             key: const ValueKey('reader-mode-scroll'),
             label: '滚动',
@@ -68,7 +80,8 @@ class ReaderTurnSettings extends StatelessWidget {
     );
   }
 
-  /// 选具体翻页方式即回到分页模式，并关掉「无动画翻页」。
+  /// 选具体翻页方式即回到分页模式，并关掉「无动画翻页」的滑动直翻；
+  /// 选「无动画」时翻页方式本身就是 none，滑动直翻交回那个开关单独控制。
   void _selectPagedStyle(ReaderPageTurnStyle style) => onChanged(
     value.copyWith(
       pageMode: ReaderPageMode.paged,

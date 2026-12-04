@@ -26,7 +26,13 @@ class FlutterWindow : public Win32Window {
 
  private:
   void RegisterBossKeyChannel();
-  void UnregisterBossKey();
+  struct HotkeyRegistration {
+    bool registered = false;
+    int id;
+    UINT modifiers = 0;
+    UINT vk = 0;
+  };
+  void UnregisterHotkey(HotkeyRegistration& hotkey);
 
   // The project to run.
   flutter::DartProject project_;
@@ -35,10 +41,8 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       boss_key_channel_;
-  bool boss_key_registered_ = false;
-  int boss_key_id_ = 0x4651;
-  UINT boss_key_modifiers_ = 0;
-  UINT boss_key_vk_ = 0;
+  HotkeyRegistration boss_hotkey_{false, 0x4651};
+  HotkeyRegistration playback_hotkey_{false, 0x4653};
   // Destroying the Flutter child sends synchronous messages to the parent.
   // Its view has already gone away by then, so do not forward those messages.
   bool destroying_controller_ = false;

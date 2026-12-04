@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -24,6 +25,79 @@ void main() {
     );
     ListeningSession.instance.clear();
   });
+
+  for (final savedRate in <double?>[null, 1.25]) {
+    for (final initialRate in <double?>[null, 2.5]) {
+      testWidgets(
+        'default rate honors history=$savedRate and explicit=$initialRate',
+        (tester) async {
+          await AudioPreferences.instance.setDefaultRate(1.75);
+          final player = ControlledNativePlayer();
+          await _mount(
+            tester,
+            player: player,
+            savedRate: savedRate,
+            initialRate: initialRate,
+          );
+          final expected = initialRate ?? savedRate ?? 1.75;
+          expect(player.calls, contains('rate:$expected'));
+          expect(
+            player.calls.indexOf('rate:$expected'),
+            lessThan(player.calls.indexOf('play')),
+          );
+          await AudioPreferences.instance.setDefaultRate(2);
+          await _flush(tester);
+          expect(player.calls, isNot(contains('rate:2.0')));
+        },
+      );
+    }
+  }
+
+  testWidgets(
+    'boss-key continue mode overrides ordinary background audio off',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        await AudioPreferences.instance.setBackgroundPlayback(false);
+        DesktopPlatform.bossKeyKeepsPlayback = true;
+        final player = ControlledNativePlayer();
+        await _mount(
+          tester,
+          player: player,
+          surfaceSize: const Size(1280, 800),
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await _flush(tester);
+        expect(player.isPlaying, isTrue);
+        DesktopPlatform.bossKeyKeepsPlayback = false;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await _flush(tester);
+        expect(player.isPlaying, isFalse);
+      } finally {
+        DesktopPlatform.bossKeyKeepsPlayback = false;
+        debugDefaultTargetPlatformOverride = null;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.binding.setSurfaceSize(null);
+      }
+    },
+  );
 
   for (final autoAdvance in [false, true]) {
     testWidgets(
@@ -248,7 +322,7 @@ void main() {
     await _flush(tester);
     expect(find.text('播放出错，请稍后重试'), findsOneWidget);
     expect(ListeningSession.instance.playing, isFalse);
-    expect(requests, ['1', '2']);
+    expect(requests, ['1', '2', '2']);
   });
 
   for (final choice in ['听完本章', '15 分钟后']) {
@@ -283,6 +357,8 @@ Future<void> _mount(
   required ControlledNativePlayer player,
   int startIndex = 0,
   bool autoAdvance = true,
+  double? savedRate,
+  double? initialRate,
   Future<AudioSource>? nextSource,
   List<String>? sourceRequests,
   Size surfaceSize = const Size(430, 932),
@@ -303,12 +379,14 @@ Future<void> _mount(
           Chapter(itemId: '2', title: '第二章', volumeName: ''),
         ],
         startIndex: startIndex,
+        initialRate: initialRate,
         historyStore: ControlledReaderStore(
           entry: {
             'id': 'boundary-book',
             'kind': 'audio',
             'chapterId': '${startIndex + 1}',
             'autoAdvance': autoAdvance,
+            'rate': ?savedRate,
           },
         ),
         playerFactory: () => created++ == 0 ? player : ControlledNativePlayer(),

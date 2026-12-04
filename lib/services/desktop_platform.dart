@@ -66,7 +66,11 @@ bool playbackAppIsActive(AppLifecycleState? state) =>
     !(isLinuxDesktop && DesktopSystemSession.instance.blocked) &&
     (state == null ||
         state == AppLifecycleState.resumed ||
-        (isMediaDesktop && state == AppLifecycleState.inactive));
+        (isMediaDesktop &&
+            (state == AppLifecycleState.inactive ||
+                (DesktopPlatform.bossKeyKeepsPlayback &&
+                    (state == AppLifecycleState.hidden ||
+                        state == AppLifecycleState.paused)))));
 
 /// 桌面窗口只是失焦时，是否仍算「在前台」。
 ///
@@ -119,6 +123,10 @@ class DesktopSystemSession extends ChangeNotifier {
 class DesktopPlatform with WindowListener {
   DesktopPlatform._();
   static final instance = DesktopPlatform._();
+
+  /// Set by the boss key before hiding, cleared after restoring. Explicit
+  /// "continue playback" applies even when ordinary background audio is off.
+  static bool bossKeyKeepsPlayback = false;
   static final navigatorKey = GlobalKey<NavigatorState>();
   static final readerBrightness = ValueNotifier<double>(1);
   static final fullscreen = ValueNotifier<bool>(false);

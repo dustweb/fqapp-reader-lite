@@ -32,7 +32,7 @@ Android 仍加载 `libshortplay_crypto.so`，保留 `com.example.shortplay.Crypt
 Gradle `externalNativeBuild` 使用本目录 [CMakeLists.txt](CMakeLists.txt)，
 固定 NDK `28.2.13676358`、CMake `3.22.1`，自动生成并打包两个 ABI 的 crypto 库。
 共享库显式设置 `max-page-size=16384` 和 `common-page-size=16384`，未增加运行时共享库依赖。
-Rust 核心库 `libfqapi_core.so` 由 `scripts/build_rust_backend.ps1` / `build_rust_backend.sh` 生成，
+核心库 `libfqapi_core.so` 从 `prebuilt/core/` 的对应 Android 成品直接复制，
 与 C 库一起打包；两者互不依赖。
 
 升级旧工作区时，把 `android/app/src/main/jniLibs/` 下两个 ABI 目录里的 `libshortplay_crypto.so`

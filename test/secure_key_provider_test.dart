@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 
 /// The bootstrap awaits this provider during startup, so a secure-storage
@@ -45,12 +46,49 @@ void main() {
   );
 
   test('a throwing store degrades to null', () async {
+    AppLog.instance.clear();
     final provider = SecureKeyProvider(
       storage: _ThrowingStorage(),
       storageTimeout: const Duration(milliseconds: 100),
     );
     expect(await provider.getOrCreateKey(), isNull);
+    final entry = AppLog.instance.entries.singleWhere((e) => e.tag == 'keys');
+    expect(entry.message, contains('no keystore'));
+    expect(entry.message, contains('_ThrowingStorage.read'));
   });
+
+  test(
+    'manual retry re-reads a failed key and keeps concurrent loads shared',
+    () async {
+      final storage = _RecoveringStorage();
+      final provider = SecureKeyProvider(storage: storage);
+      final existing = await SecureKeyProvider(
+        storage: storage,
+      ).getOrCreateKey();
+      expect(existing, isNotNull);
+      storage.fail = true;
+      storage.reads = 0;
+
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(storage.reads, 1);
+      storage.fail = false;
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(storage.reads, 1);
+
+      provider.retryFailedLoads();
+      final retry = provider.getOrCreateKey();
+      provider.retryFailedLoads();
+      expect(provider.getOrCreateKey(), same(retry));
+      final recovered = await retry;
+      expect(recovered, existing);
+      expect(storage.reads, 2);
+      // Retrying keeps the persisted key and does not replace a cached success.
+      expect(storage.writes, 1);
+      provider.retryFailedLoads();
+      expect(await provider.getOrCreateKey(), same(recovered));
+      expect(storage.reads, 2);
+    },
+  );
 
   test('a working store generates once and reuses the persisted key', () async {
     final storage = _MapStorage();
@@ -109,5 +147,24 @@ class _MapStorage implements SecureKeyStorage {
   @override
   Future<void> delete(String key) async {
     values.remove(key);
+  }
+}
+
+class _RecoveringStorage extends _MapStorage {
+  bool fail = false;
+  int reads = 0;
+  int writes = 0;
+
+  @override
+  Future<String?> read(String key) async {
+    reads++;
+    if (fail) throw StateError('temporarily unavailable');
+    return super.read(key);
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    writes++;
+    await super.write(key, value);
   }
 }

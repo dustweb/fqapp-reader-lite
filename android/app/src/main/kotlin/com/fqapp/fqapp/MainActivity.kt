@@ -1,5 +1,6 @@
 package com.fqapp.fqapp
 
+import android.content.Intent
 import android.view.KeyEvent
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -14,6 +15,7 @@ class MainActivity : FlutterActivity() {
     private var volumeKeyEnabled = false
     private var volumeChannel: MethodChannel? = null
     private var hapticsChannel: MethodChannel? = null
+    private var coreRestartChannel: MethodChannel? = null
 
     /** Read by the AI foreground-service bridge; a FGS may only start while this is true. */
     internal var isResumed = false
@@ -73,6 +75,20 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        coreRestartChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "fqapp/core_restart",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    if (call.method == "restart") {
+                        scheduleAppRestart(result)
+                    } else {
+                        result.notImplemented()
+                    }
+                }
+            }
+
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
         volumeChannel =
@@ -98,7 +114,26 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         hapticsChannel?.setMethodCallHandler(null)
         hapticsChannel = null
+        coreRestartChannel?.setMethodCallHandler(null)
+        coreRestartChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private fun scheduleAppRestart(result: MethodChannel.Result) {
+        try {
+            val intent = Intent(this, CoreRestartActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                putExtra(CoreRestartActivity.EXTRA_MAIN_PID, android.os.Process.myPid())
+            }
+            startActivity(intent)
+            result.success(true)
+        } catch (error: Exception) {
+            result.error(
+                "RESTART_FAILED",
+                "Unable to schedule app restart",
+                error.message,
+            )
+        }
     }
 
     override fun onResume() {

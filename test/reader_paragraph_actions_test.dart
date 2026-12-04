@@ -279,7 +279,10 @@ void main() {
   // GestureDetector needs the callback forwarded from ReaderPagedView. Scroll
   // mode was the only path covered, so 翻页 readers got no menu at all.
   testWidgets('paged mode also opens the menu on a long press', (tester) async {
-    setSingleChapterPrefs({'reader_page_mode': 'paged'});
+    setSingleChapterPrefs({
+      'reader_page_mode': 'paged',
+      'reader_negative_brightness': 0.45,
+    });
     final store = _MemoryUnderlines();
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -293,6 +296,24 @@ void main() {
 
     expect(find.byKey(const ValueKey('reader-action-copy')), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-action-listen')), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('reader-action-copy')),
+        matching: find.byKey(
+          const ValueKey('reader-negative-brightness-filter'),
+        ),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('reader-paragraph-press-0')),
+        matching: find.byKey(
+          const ValueKey('reader-negative-brightness-filter'),
+        ),
+      ),
+      findsOneWidget,
+    );
   });
 
   // The Wenku8 port replaced the official Fanqie #FF303030 PopupWindow with one

@@ -659,6 +659,33 @@ class ReaderChapterLayout {
   int pageForOffset(int offset) =>
       _floorIndex(pages.length, (index) => pages[index].start <= offset);
 
+  ReaderChapterLayout withPageStartAt(int offset) {
+    if (offset <= 0 || offset >= textLength || pages.isEmpty) return this;
+    final block =
+        blocks[_floorIndex(
+          blocks.length,
+          (index) => blocks[index].start <= offset,
+        )];
+    if (block.lines.isEmpty) return this;
+    final line =
+        block.lines[_floorIndex(
+          block.lines.length,
+          (index) => block.start + block.lines[index].start <= offset,
+        )];
+    final start = block.start + line.start;
+    if (pages[pageForOffset(start)].start == start) return this;
+    return ReaderChapterLayout._(
+      spec,
+      blocks,
+      List.unmodifiable(_paginate(blocks, spec, pageStart: start)),
+      textLength,
+      contentHeight,
+      legacyTextLength,
+      _sourceBlocks,
+      sourceTextLength,
+    );
+  }
+
   int offsetFromLegacyText(int offset) {
     if (offset <= 0) return 0;
     final target = offset.clamp(0, legacyTextLength);
@@ -1125,8 +1152,9 @@ class ReaderChapterLayout {
 
   static List<ReaderTextPage> _paginate(
     List<ReaderContentBlock> blocks,
-    ReaderLayoutSpec spec,
-  ) {
+    ReaderLayoutSpec spec, {
+    int? pageStart,
+  }) {
     final pages = <ReaderTextPage>[];
     var fragments = <ReaderPageFragment>[];
     var column = 0;
@@ -1143,6 +1171,7 @@ class ReaderChapterLayout {
       if (block.lines.isEmpty) continue;
       for (var i = 0; i < block.lines.length; i++) {
         final line = block.lines[i];
+        if (block.start + line.start == pageStart) finishPage();
         if (fragments.isNotEmpty &&
             used + line.height > spec.pageHeight + .001) {
           if (column + 1 < spec.columns) {

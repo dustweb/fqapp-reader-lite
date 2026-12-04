@@ -316,7 +316,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     book.replacementStore.changes.addListener(_replacementChanged);
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
-        desktopInactiveStillVisible(WidgetsBinding.instance.lifecycleState!);
+        playbackAppIsActive(WidgetsBinding.instance.lifecycleState!);
     AudioPreferences.instance.backgroundPlayback.addListener(
       _preferencesChanged,
     );
@@ -428,6 +428,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _begin(int token) async {
     await beforePlay();
     if (!_current(token)) return;
+    if (isMediaDesktop) NativePlayer.claimRemoteOwner(_mediaOwner);
     if (isIOSPlatform) {
       NativePlayer.claimRemoteOwner(_mediaOwner);
       if (!await IosAudioSession.prepare(owner: _mediaOwner, mode: 'audio')) {
@@ -795,7 +796,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appActive = desktopInactiveStillVisible(state);
+    _appActive = playbackAppIsActive(state);
     if (isLinuxDesktop && state == AppLifecycleState.detached) {
       _visibilityResumeGeneration = null;
       unawaited(close());

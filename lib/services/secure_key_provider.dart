@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
+import 'app_log.dart';
 import 'native_secure_key_storage.dart';
 import 'secure_key_storage.dart';
 
@@ -49,14 +50,17 @@ class SecureKeyProvider {
 
   /// Cooldown after a failed key load: lookups within one startup return the
   /// cached failure instead of each waiting out the full storage timeout.
-  /// A later retry (e.g. the bootstrap retry button after the cooldown)
-  /// attempts the platform channel again.
+  /// Manual startup retries clear this cooldown via [retryFailedLoads].
   static const _failureCooldown = Duration(seconds: 30);
 
   final SecureKeyStorage _storage;
   final Map<String, Uint8List> _cache = {};
   final Map<String, Future<Uint8List?>> _pending = {};
   final Map<String, DateTime> _failedAt = {};
+
+  /// Lets an explicit retry re-read unavailable keys without discarding valid
+  /// keys or starting another operation alongside an in-flight load.
+  void retryFailedLoads() => _failedAt.clear();
 
   Future<Uint8List?> getOrCreateKey({String name = hiveBoxKeyName}) {
     final cached = _cache[name];
@@ -106,13 +110,14 @@ class SecureKeyProvider {
       }
       _cache[name] = fresh;
       return fresh;
-    } catch (_) {
+    } catch (error, stack) {
       // Secure storage unavailable (or wedged past the timeout): record the
       // failure so the rest of this startup degrades immediately instead of
       // each caller waiting out another timeout. Callers decide how to
       // degrade. The generated-but-unpersisted key is deliberately NOT
       // returned: persisting it is what makes it usable next launch.
       _failedAt[name] = DateTime.now();
+      AppLog.w('keys', '读取或保存加密密钥失败（$name）', error: error, stack: stack);
       return null;
     }
   }
