@@ -7,12 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
+import 'core_library_manager.dart';
 import 'lan_share_preferences.dart';
 import 'network_proxy_preferences.dart';
 
 /// Manages the local backend core.
 ///
-/// The backend is the Rust native core (`rust/`, packaged as
+/// The backend is the precompiled native core (`prebuilt/core/`, packaged as
 /// `libfqapi_core.so`). Flutter calls it over flutter_rust_bridge; the same
 /// Rust core also serves `/api/v1/*` and `/src/*` resources over a loopback
 /// HTTP adapter for external readers, which is why [baseUrl] still exists for
@@ -85,7 +86,7 @@ class BackendService {
   }
 
   /// Rust 核心日志文件（`core_log` 的落盘副本）。与传给核心的 `runtimeDir` 是
-  /// 同一个目录；文件名对应 `rust/src/core_log.rs` 的 `LOG_FILE_NAME`。
+  /// 同一个目录；文件名遵循核心的日志落盘契约。
   Future<File> rustLogFile() async =>
       File('${(await _backendDir()).path}/rust.log');
 
@@ -320,8 +321,11 @@ class BackendService {
         }
       }
 
+      final importedStartup =
+          rustTransport is RustBackendTransport &&
+          CoreLibraryManager.instance.startupUsesImportedCore;
       final ok = await _waitHealthy(
-        _startupRemaining(clock),
+        _healthCheckBudget(clock, importedStartup: importedStartup),
         generation,
         clock,
       );
@@ -336,18 +340,43 @@ class BackendService {
         );
       }
       _running = true;
+      final coreLibrary = CoreLibraryManager.instance;
+      if (_transport is RustBackendTransport &&
+          coreLibrary.startupUsesImportedCore) {
+        await coreLibrary.markStartupHealthy();
+      }
       _log('backend healthy');
-    } catch (e) {
+    } catch (e, stack) {
       final ownsGeneration = _generation == generation;
       if (ownsGeneration) {
-        ++_generation;
         _running = false;
         _log('start error: $e');
       }
       if (_coreStarted && _coreGeneration == generation) {
         await _stopRunningBackend();
       }
-      rethrow;
+      Object failure = e;
+      StackTrace failureStack = stack;
+      final transport = _transport;
+      if (ownsGeneration &&
+          clock.elapsed < startupTimeout &&
+          transport is RustBackendTransport) {
+        try {
+          if (await transport.fallbackToBundledCore() &&
+              _generation == generation &&
+              clock.elapsed < startupTimeout) {
+            _log('imported core failed startup; retrying bundled core');
+            await _startInternal(generation, clock, null);
+            return;
+          }
+        } catch (fallbackError, fallbackStack) {
+          failure = fallbackError;
+          failureStack = fallbackStack;
+          _log('bundled core fallback failed: $fallbackError');
+        }
+      }
+      if (ownsGeneration && _generation == generation) ++_generation;
+      Error.throwWithStackTrace(failure, failureStack);
     }
   }
 
@@ -389,6 +418,17 @@ class BackendService {
   Duration _startupRemaining(Stopwatch clock) {
     final remaining = startupTimeout - clock.elapsed;
     return remaining > Duration.zero ? remaining : Duration.zero;
+  }
+
+  Duration _healthCheckBudget(
+    Stopwatch clock, {
+    required bool importedStartup,
+  }) {
+    final remaining = _startupRemaining(clock);
+    if (!importedStartup || remaining <= Duration.zero) return remaining;
+    final half = Duration(microseconds: remaining.inMicroseconds ~/ 2);
+    const retryReserve = Duration(seconds: 5);
+    return half < retryReserve ? half : retryReserve;
   }
 
   /// Polls `/health` until the backend responds or [timeout] elapses.

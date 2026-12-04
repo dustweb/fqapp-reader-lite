@@ -10,21 +10,102 @@ body:
 
         产品边界与不做的功能见 [CONTRIBUTING.md](https://github.com/ch6vip/novel-sound/blob/master/CONTRIBUTING.md)。
 
-  - type: input
-    id: version
+        请勿提交手机号、验证码、二维码、Cookie、Token、设备唯一标识等敏感信息；截图、录屏和日志请先打码。
+
+  - type: dropdown
+    id: issue_category
     attributes:
-      label: 应用版本
-      description: 设置 → 关于，形如 1.0.123
-      placeholder: "1.0.123"
+      label: 问题类型
+      description: 选择最接近的一项
+      options:
+        - 启动或崩溃
+        - 书架、收藏或历史
+        - 搜索或书城
+        - 小说阅读
+        - 短剧或漫剧播放
+        - 听书播放
+        - 漫画
+        - 下载或缓存
+        - 导入书架或历史
+        - 界面、设置或性能
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 使用平台
+      options:
+        - Android
+        - Windows
+        - Linux
+        - macOS
     validations:
       required: true
 
   - type: input
-    id: device
+    id: version
     attributes:
-      label: 设备与系统
-      description: 机型 + Android 版本
-      placeholder: "Redmi K60 Ultra / Android 15"
+      label: 应用版本
+      description: 设置 → 关于，形如 1.0.207
+      placeholder: "1.0.207"
+    validations:
+      required: true
+
+  - type: input
+    id: device_model
+    attributes:
+      label: 设备型号
+      description: 手机填品牌和型号；桌面端填电脑型号或配置概要
+      placeholder: "Redmi K60 Ultra"
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: 系统版本
+      description: 如 Android 15 / HyperOS 2、Windows 11、Ubuntu 24.04、macOS 15
+      placeholder: "Android 15"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: 安装来源
+      options:
+        - 官方 GitHub Release（正式版）
+        - 官方预览版（Preview）
+        - 第三方网站或网盘
+        - 他人转发
+        - 自行编译
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 问题频率
+      options:
+        - 每次都会出现
+        - 经常出现
+        - 偶尔出现
+        - 只出现过一次
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 影响程度
+      options:
+        - 完全不可用
+        - 主要功能受影响
+        - 有临时绕过办法
+        - 轻微问题
     validations:
       required: true
 
@@ -55,13 +136,48 @@ body:
     validations:
       required: true
 
-  - type: textarea
-    id: media
+  - type: input
+    id: error_text
     attributes:
-      label: 截图或录屏
-      description: 界面问题请附截图或录屏。播放失败截图请保留诊断行，并尽量使用「复制诊断」提供文字。
+      label: 错误文字或错误码
+      description: 报错时请原样填写，例如「播放出错，请稍后重试」或 HTTP 500
+      placeholder: 没有可以填写“无”
     validations:
       required: false
+
+  - type: input
+    id: first_seen_version
+    attributes:
+      label: 第一次出现的版本
+      description: 如果是最近更新后才出现的，请写当时的版本号
+      placeholder: "1.0.205"
+    validations:
+      required: false
+
+  - type: textarea
+    id: older_version_behavior
+    attributes:
+      label: 旧版本表现
+      description: 如果旧版本正常，请写明版本号和正常表现
+    validations:
+      required: false
+
+  - type: dropdown
+    id: tried_workarounds
+    attributes:
+      label: 已尝试的排查
+      description: 可以多选
+      multiple: true
+      options:
+        - 重启应用
+        - 重启设备
+        - 清空应用缓存
+        - 切换 Wi-Fi 或移动数据
+        - 换一部作品试过
+        - 重新安装
+        - 尚未尝试
+    validations:
+      required: true
 
   - type: dropdown
     id: content-kind
@@ -78,12 +194,51 @@ body:
     validations:
       required: false
 
+  - type: markdown
+    attributes:
+      value: |
+        ## 播放问题专项信息
+
+        如果问题涉及短剧、漫剧或听书播放，请尽量填写下一项；其他问题可以填写“不涉及”。
+
+  - type: textarea
+    id: playback_details
+    attributes:
+      label: 播放问题详情
+      description: 涉及播放时填写
+      placeholder: |
+        作品名和章节/集数：
+        倍速：
+        音色（听书）：
+        清晰度（短剧/漫剧）：
+        症状：黑屏 / 卡住 / 只有声音 / 只有画面 / 报错页 / 播完一章或一集就停
+        是否在章节或集数交界处出现：
+        换其他作品是否正常：
+    validations:
+      required: false
+
+  - type: textarea
+    id: media
+    attributes:
+      label: 截图或录屏
+      description: 界面问题请附截图或录屏。播放失败截图请保留诊断行，并尽量使用「复制诊断」提供文字。附件也可以在 Issue 创建后拖入。
+    validations:
+      required: false
+
   - type: textarea
     id: logs
     attributes:
       label: 诊断信息或日志（可选）
       description: 播放失败请粘贴错误页「复制诊断」的内容。完整日志可从「设置 → 服务 → 日志 → 日志操作 → 导出应用 + 核心」获取，作为 TXT 附件上传；拿不到可以留空。
       render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra_context
+    attributes:
+      label: 其他补充
+      description: 发生时间、特殊设置或其他线索
     validations:
       required: false
 
@@ -95,4 +250,6 @@ body:
         - label: 我已更新到最新版本后仍能复现
           required: true
         - label: 我已搜索过已有 issue，没有重复
+          required: true
+        - label: 我已删除手机号、验证码、二维码、Cookie、Token、设备唯一标识等敏感信息
           required: true

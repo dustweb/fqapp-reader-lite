@@ -482,32 +482,39 @@ extension _ReaderPageBuild on _ReaderPageState {
                               : null,
                           child: SizedBox.expand(
                             key: _viewportKey,
-                            child: AnimatedBuilder(
-                              animation: _scrollController,
-                              child: _buildContent(preset, windowPadding),
-                              builder: (context, content) => ReaderBookmarkPull(
-                                enabled:
-                                    classic &&
-                                    !_loading &&
-                                    _error == null &&
-                                    _progressReady &&
-                                    _selection == null &&
-                                    !_controlsVisible,
-                                paged: _paged,
-                                preset: preset,
-                                showSavedRibbon: !_paged,
-                                ribbonTextInset:
-                                    _chapterLayout?.spec.horizontalPadding ??
-                                    _preferences.horizontalPadding,
-                                locationKey: (
-                                  widget.bookId,
-                                  _chapter.itemId,
-                                  _paged ? _pageIndex : _textOffset,
-                                ),
-                                isBookmarked: classic && _currentPageBookmarked,
-                                onAdd: _addCurrentBookmark,
-                                onRemove: _removeVisiblePageBookmarks,
-                                child: content!,
+                            child: ColoredBox(
+                              color: _effectiveBackgroundColor,
+                              child: AnimatedBuilder(
+                                animation: _scrollController,
+                                child: _buildContent(preset, windowPadding),
+                                builder: (context, content) =>
+                                    ReaderBookmarkPull(
+                                      enabled:
+                                          classic &&
+                                          !_loading &&
+                                          _error == null &&
+                                          _progressReady &&
+                                          _selection == null &&
+                                          !_controlsVisible,
+                                      paged: _paged,
+                                      preset: preset,
+                                      showSavedRibbon: !_paged,
+                                      ribbonTextInset:
+                                          _chapterLayout
+                                              ?.spec
+                                              .horizontalPadding ??
+                                          _preferences.horizontalPadding,
+                                      locationKey: (
+                                        widget.bookId,
+                                        _chapter.itemId,
+                                        _paged ? _pageIndex : _textOffset,
+                                      ),
+                                      isBookmarked:
+                                          classic && _currentPageBookmarked,
+                                      onAdd: _addCurrentBookmark,
+                                      onRemove: _removeVisiblePageBookmarks,
+                                      child: content!,
+                                    ),
                               ),
                             ),
                           ),
@@ -936,6 +943,48 @@ extension _ReaderPageBuild on _ReaderPageState {
           ),
         ],
       ),
+    ),
+  );
+}
+
+ImageFilter _readerWhitePointFilter(double negativeBrightness) {
+  final whitePoint =
+      1 -
+      negativeBrightness
+          .clamp(
+            ReaderPreferences.minNegativeBrightness,
+            ReaderPreferences.maxNegativeBrightness,
+          )
+          .toDouble();
+  final linearScale = ColorFilter.matrix(<double>[
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
+  // Scale in linear light: black stays black while the selected paper/highlight
+  // colors lose emitted intensity without a translucent veil over the controls.
+  return ImageFilter.compose(
+    outer: const ColorFilter.linearToSrgbGamma(),
+    inner: ImageFilter.compose(
+      outer: linearScale,
+      inner: const ColorFilter.srgbToLinearGamma(),
     ),
   );
 }

@@ -34,7 +34,8 @@ try {
         $testArgs = @('test', '--no-pub')
         if ($ApplySemanticsBackport) { $testArgs += '--dart-define=FQAPP_FLUTTER_SEMANTICS_PATCH=true' }
         Invoke-Checked $flutter $testArgs
-        Invoke-Checked 'cargo' @('test', '--manifest-path', 'rust/Cargo.toml', '--locked', '--lib')
+        & (Join-Path $PSScriptRoot 'run_rust_host_tests.ps1')
+        if ($LASTEXITCODE -ne 0) { throw 'Prebuilt core FFI tests failed' }
     }
     & (Join-Path $PSScriptRoot 'prepare_windows_media.ps1')
     Invoke-Checked $flutter @('build', 'windows', '--release', '--no-pub')

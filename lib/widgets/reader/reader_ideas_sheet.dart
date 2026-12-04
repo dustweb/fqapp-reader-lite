@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/chapter_ideas.dart';
 import '../../models/comment_reply.dart';
+import '../../services/app_log.dart';
 import '../../services/reader_preferences.dart';
 import '../comment_emoji.dart';
 import '../comment_images.dart';
@@ -486,7 +487,10 @@ class _CommentRowState extends State<_CommentRow> {
   }
 
   Future<void> _toggleReplies() async {
-    if (_loading) return;
+    if (_loading) {
+      AppLog.d('reader-replies', 'event=tap_pending comment=${comment.id}');
+      return;
+    }
     // 有回复时：先把折叠的预览全展开，已全展开则收起；还没有回复才去拉。
     if (_replies != null) {
       setState(() {
@@ -497,6 +501,11 @@ class _CommentRowState extends State<_CommentRow> {
           _collapsed = true;
         }
       });
+      AppLog.d(
+        'reader-replies',
+        'event=toggle comment=${comment.id} collapsed=$_collapsed '
+            'expanded=$_expanded loaded=${_replies!.replies.length}',
+      );
       return;
     }
     await _loadReplies(manual: true);
@@ -506,6 +515,12 @@ class _CommentRowState extends State<_CommentRow> {
     if (_loading) return;
     final loader = widget.replyLoader;
     if (loader == null || comment.id.isEmpty) return;
+    final mode = manual ? 'manual' : 'preview';
+    final commentId = comment.id;
+    AppLog.d(
+      'reader-replies',
+      'event=load comment=$commentId mode=$mode advertised=${comment.replyCount}',
+    );
     var leased = false;
     if (!manual) {
       await _ReplyPreviewGate.acquire();
@@ -520,8 +535,14 @@ class _CommentRowState extends State<_CommentRow> {
       _failed = false;
       _empty = false;
     });
+    AppLog.d('reader-replies', 'event=dispatch comment=$commentId mode=$mode');
     try {
       final page = await loader(comment);
+      AppLog.d(
+        'reader-replies',
+        'event=result comment=$commentId mode=$mode mounted=$mounted '
+            'parsed=${page.replies.length} total=${page.totalCount}',
+      );
       if (!mounted) return;
       setState(() {
         // A confirmed empty page is terminal; a request exception is retryable.
@@ -532,7 +553,12 @@ class _CommentRowState extends State<_CommentRow> {
         }
         _loading = false;
       });
-    } catch (_) {
+    } catch (error) {
+      AppLog.w(
+        'reader-replies',
+        'event=error comment=$commentId mode=$mode mounted=$mounted '
+            'type=${error.runtimeType}',
+      );
       if (!mounted) return;
       setState(() {
         _failed = manual;

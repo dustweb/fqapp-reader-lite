@@ -20,12 +20,16 @@ void main() {
   late List<MethodCall> calls;
   Completer<Map<String, dynamic>>? createGate;
   Completer<void>? disposeGate;
+  Completer<void>? seekGate;
+  var acknowledgePlayback = false;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     calls = [];
     createGate = null;
     disposeGate = null;
+    seekGate = null;
+    acknowledgePlayback = false;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_eventMethods, (_) async => null);
@@ -35,6 +39,15 @@ void main() {
         return createGate?.future ?? Future.value({'playerId': 71});
       }
       if (call.method == 'dispose') await disposeGate?.future;
+      if (call.method == 'seek') await seekGate?.future;
+      if (acknowledgePlayback &&
+          (call.method == 'play' || call.method == 'pause')) {
+        await _sendEvent({
+          'playerId': 71,
+          'type': 'playWhenReady',
+          'value': call.method == 'play',
+        });
+      }
       return null;
     });
   });
@@ -114,6 +127,9 @@ void main() {
     if (disposeGate != null && !disposeGate!.isCompleted) {
       disposeGate!.complete();
     }
+    if (seekGate != null && !seekGate!.isCompleted) {
+      seekGate!.complete();
+    }
     await player.dispose();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -127,10 +143,11 @@ void main() {
 
   void nativeTest(
     String name,
-    Future<void> Function(WidgetTester, NativePlayer) body,
-  ) {
+    Future<void> Function(WidgetTester, NativePlayer) body, {
+    bool audioOnly = false,
+  }) {
     testWidgets(name, (tester) async {
-      final player = NativePlayer();
+      final player = NativePlayer(audioOnly: audioOnly);
       try {
         await body(tester, player);
       } finally {
@@ -139,6 +156,145 @@ void main() {
         await cleanUp(tester, player);
       }
     });
+  }
+
+  nativeTest(
+    'global playback targets acknowledged video or claimed audio owner',
+    (tester, player) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final owner = NativePlayer.allocateRemoteOwner();
+      final actions = <String>[];
+      try {
+        acknowledgePlayback = true;
+        NativePlayer.setRemoteCommandHandler(
+          owner: owner,
+          onAction: actions.add,
+        );
+        NativePlayer.claimRemoteOwner(owner);
+        await _createPlayer(tester, player);
+        await tester.pumpWidget(_playerApp(player));
+        await tester.pumpAndSettle();
+        await player.play();
+        await NativePlayer.toggleActivePlayback();
+        expect(calls.last.method, 'pause');
+        expect(player.playWhenReady, isFalse);
+        expect(actions, isEmpty);
+        await NativePlayer.toggleActivePlayback();
+        expect(calls.last.method, 'play');
+        expect(player.playWhenReady, isTrue);
+        NativePlayer.claimRemoteOwner(owner);
+        await NativePlayer.toggleActivePlayback();
+        expect(actions, ['playPause']);
+        NativePlayer.clearRemoteCommandHandler(owner: owner);
+        await NativePlayer.toggleActivePlayback();
+        expect(actions, ['playPause']);
+      } finally {
+        NativePlayer.clearRemoteCommandHandler(owner: owner);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  nativeTest('explicit global pause stays paused after restoring the window', (
+    tester,
+    player,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      acknowledgePlayback = true;
+      await _createPlayer(tester, player);
+      await tester.pumpWidget(_playerApp(player));
+      await tester.pumpAndSettle();
+      await player.play();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(player.playWhenReady, isFalse);
+      await NativePlayer.toggleActivePlayback();
+      expect(player.playWhenReady, isTrue);
+      await NativePlayer.toggleActivePlayback();
+      expect(player.playWhenReady, isFalse);
+      calls.clear();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(player.playWhenReady, isFalse);
+      expect(calls.where((call) => call.method == 'play'), isEmpty);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  for (final disposeVideo in [false, true]) {
+    nativeTest('retired video falls back to audio (dispose: $disposeVideo)', (
+      tester,
+      player,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final owner = NativePlayer.allocateRemoteOwner();
+      final actions = <String>[];
+      try {
+        NativePlayer.setRemoteCommandHandler(
+          owner: owner,
+          onAction: actions.add,
+        );
+        NativePlayer.claimRemoteOwner(owner);
+        await _createPlayer(tester, player);
+        await tester.pumpWidget(_playerApp(player));
+        await tester.pumpAndSettle();
+        await player.play();
+        if (disposeVideo) {
+          await player.dispose();
+        } else {
+          // A feed player may remain allocated in the pool after its UI exits.
+          await player.pause();
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        calls.clear();
+        await NativePlayer.toggleActivePlayback();
+        expect(actions, ['playPause']);
+        expect(calls.where((call) => call.method == 'play'), isEmpty);
+      } finally {
+        NativePlayer.clearRemoteCommandHandler(owner: owner);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  for (final disableVideo in [false, true]) {
+    nativeTest(
+      'pending global replay is cancelled when video retires (disabled: $disableVideo)',
+      (tester, player) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        try {
+          await _createPlayer(tester, player);
+          await tester.pumpWidget(_playerApp(player));
+          await tester.pumpAndSettle();
+          await player.play();
+          await player.pause();
+          await _sendEvent({
+            'playerId': 71,
+            'type': 'completed',
+            'value': true,
+          });
+          seekGate = Completer<void>();
+          calls.clear();
+          final toggle = NativePlayer.toggleActivePlayback();
+          await tester.pump();
+          expect(calls.where((call) => call.method == 'seek'), hasLength(1));
+          await tester.pumpWidget(
+            disableVideo
+                ? _playerApp(player, enabled: false)
+                : const SizedBox.shrink(),
+          );
+          seekGate!.complete();
+          await tester.pump();
+          await toggle;
+          expect(calls.where((call) => call.method == 'play'), isEmpty);
+          expect(player.playWhenReady, isFalse);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
   }
 
   nativeTest(
@@ -472,6 +628,69 @@ void main() {
       },
     );
   }
+  nativeTest('audio logs preserve native causes and frames while hiding media URLs', (
+    tester,
+    player,
+  ) async {
+    AppLog.instance.clear();
+    AudioPreferences.instance.rateEngine.value = AudioRateEngine.wsola;
+    await _createPlayer(tester, player);
+    // The failure belongs to the engine chosen when this player was created.
+    AudioPreferences.instance.rateEngine.value = AudioRateEngine.builtIn;
+    await _sendEvent({'playerId': 71, 'type': 'position', 'value': 606148});
+    await _sendEvent({'playerId': 71, 'type': 'duration', 'value': 607608});
+    await _sendEvent({
+      'playerId': 71,
+      'type': 'error',
+      'value': {
+        'message': 'Playback failed',
+        'errorCode': 1004,
+        'httpStatusCode': 206,
+        'exceptionChain': [
+          {
+            'type': 'androidx.media3.exoplayer.ExoPlaybackException',
+            'message': 'Unexpected runtime error',
+            'stackTrace':
+                'at androidx.media3.exoplayer.ExoPlayerImplInternal.handleMessage(ExoPlayerImplInternal.java:600)',
+          },
+          {
+            'type': 'java.lang.IllegalStateException',
+            'message':
+                'SpeechTempo nativeProcess failed https://cdn.invalid/audio?sign=secret',
+            'stackTrace':
+                'at com.fqapp.fqapp.SpeechTempoProcessor.drain(SpeechTempoProcessor.kt:180)',
+          },
+        ],
+      },
+    });
+    await tester.pump();
+    final log = AppLog.instance.entries
+        .singleWhere(
+          (entry) =>
+              entry.tag == 'audio' &&
+              entry.message.contains('event=native_failed'),
+        )
+        .message;
+    expect(log, contains('native=1004 http=206 rate_engine=wsola'));
+    expect(log, contains('position_ms=606148 duration_ms=607608'));
+    expect(
+      log,
+      contains(
+        'java.lang.IllegalStateException: SpeechTempo nativeProcess failed',
+      ),
+    );
+    expect(log, contains('Caused by:'));
+    expect(
+      log,
+      contains('SpeechTempoProcessor.drain(SpeechTempoProcessor.kt:180)'),
+    );
+    expect(log, isNot(contains('cdn.invalid')));
+    expect(log, isNot(contains('sign=secret')));
+    expect(
+      (player.lastError! as NativePlaybackException).message,
+      'Playback failed',
+    );
+  }, audioOnly: true);
   nativeTest(
     'textureChanged updates the texture id for soft-decoder fallback',
     (tester, player) async {
@@ -610,9 +829,10 @@ Future<void> _createPlayer(WidgetTester tester, NativePlayer player) async {
   await creation;
 }
 
-Widget _playerApp(NativePlayer player) => MaterialApp(
+Widget _playerApp(NativePlayer player, {bool enabled = true}) => MaterialApp(
   home: VideoPlayerChrome(
     player: player,
+    enabled: enabled,
     episodes: [Chapter(itemId: '1', title: '第一集', volumeName: '')],
     currentIndex: 0,
     duration: player.duration,

@@ -31,7 +31,7 @@ while IFS= read -r -d '' binary; do
     fi
   fi
 done < <(find "$app/Contents" -type f -print0)
-[[ -f "$app/Contents/Frameworks/libfqapi_core.dylib" ]] || { echo 'Rust core missing' >&2; exit 1; }
+[[ -f "$app/Contents/Frameworks/libfqapi_core.dylib" ]] || { echo 'Precompiled core missing' >&2; exit 1; }
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp MACOS.md "$app/Contents/Resources/MACOS.md"
 # Thinning invalidates existing signatures. Sign code inside each bundle

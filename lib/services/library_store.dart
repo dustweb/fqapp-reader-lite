@@ -9,6 +9,7 @@ import '../models/shuqi_book.dart';
 import 'encrypted_hive.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
+import 'startup_failure.dart';
 
 part 'history_trim.dart';
 
@@ -180,9 +181,18 @@ class LibraryStore implements ReaderStore {
   Future<void> init() async {
     _writes = Future<void>.value();
     _localHistoryCount = null;
-    _histBox = await EncryptedHive.openBox(Hive, _histBoxName);
-    _readTimeBox = await EncryptedHive.openBox(Hive, _readTimeBoxName);
-    _watchedBox = await EncryptedHive.openBox(Hive, _watchedBoxName);
+    _histBox = await StartupFailure.run(
+      StartupStage.history,
+      () => EncryptedHive.openBox(Hive, _histBoxName),
+    );
+    _readTimeBox = await StartupFailure.run(
+      StartupStage.readingStatistics,
+      () => EncryptedHive.openBox(Hive, _readTimeBoxName),
+    );
+    _watchedBox = await StartupFailure.run(
+      StartupStage.watchedEpisodes,
+      () => EncryptedHive.openBox(Hive, _watchedBoxName),
+    );
     // Hive has a directory now, so optional boxes may be opened too.
     ReaderUnderlineStore.hiveReady = true;
     ReaderBookmarkStore.hiveReady = true;
@@ -200,7 +210,7 @@ class LibraryStore implements ReaderStore {
     }
     // Upgrade path: bound records written before retention existed, and enforce
     // the identity cap on an already oversized box.
-    await _sweepReadTime();
+    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
   }
 
   /// Prunes every over-limit read-time record at startup and enforces the
@@ -268,7 +278,10 @@ class LibraryStore implements ReaderStore {
   }
 
   Future<void> _migrateFromSp() async {
-    final sp = await SharedPreferences.getInstance();
+    final sp = await StartupFailure.run(
+      StartupStage.sharedPreferences,
+      SharedPreferences.getInstance,
+    );
 
     // Retry incomplete migrations without overwriting newer Hive records.
     final history = sp.get('hist');

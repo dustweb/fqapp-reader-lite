@@ -102,6 +102,8 @@ class ReaderPreferences {
   /// 标题字号范围比正文高一档，保证大字号下章名不会比正文还小。
   static const double minTitleSize = 16;
   static const double maxTitleSize = 48;
+  static const double minNegativeBrightness = 0;
+  static const double maxNegativeBrightness = 0.75;
 
   static const _fontSizeKey = 'reader_font_size';
   static const _fontWeightKey = 'reader_font_weight';
@@ -121,6 +123,7 @@ class ReaderPreferences {
       'reader_show_system_navigation_bar';
   static const _followSystemBrightnessKey = 'reader_follow_system_brightness';
   static const _brightnessKey = 'reader_brightness';
+  static const _negativeBrightnessKey = 'reader_negative_brightness';
   static const _fontPathKey = 'reader_font_path';
   static const _fontNameKey = 'reader_font_name';
   static const _builtinSerifFontKey = 'reader_builtin_serif_font';
@@ -166,6 +169,7 @@ class ReaderPreferences {
   bool get showReadingInfo => readingInfoMode != ReaderInfoMode.hidden;
   final bool followSystemBrightness;
   final double brightness;
+  final double negativeBrightness;
   final String fontPath;
   final String fontName;
   final bool builtinSerifFont;
@@ -282,6 +286,7 @@ class ReaderPreferences {
     this.showSystemNavigationBar = false,
     this.followSystemBrightness = true,
     this.brightness = 0.5,
+    this.negativeBrightness = 0,
     this.fontPath = '',
     this.fontName = '',
     this.builtinSerifFont = false,
@@ -332,6 +337,7 @@ class ReaderPreferences {
     bool? showSystemNavigationBar,
     bool? followSystemBrightness,
     double? brightness,
+    double? negativeBrightness,
     String? fontPath,
     String? fontName,
     bool? builtinSerifFont,
@@ -394,6 +400,7 @@ class ReaderPreferences {
       followSystemBrightness:
           followSystemBrightness ?? this.followSystemBrightness,
       brightness: brightness ?? this.brightness,
+      negativeBrightness: negativeBrightness ?? this.negativeBrightness,
       fontPath: fontPath ?? this.fontPath,
       fontName: fontName ?? this.fontName,
       builtinSerifFont: builtinSerifFont ?? this.builtinSerifFont,
@@ -459,6 +466,12 @@ class ReaderPreferences {
       showSystemNavigationBar: showSystemNavigationBar,
       followSystemBrightness: followSystemBrightness,
       brightness: brightness.isFinite ? brightness.clamp(0.02, 1) : 0.5,
+      negativeBrightness: negativeBrightness.isFinite
+          ? negativeBrightness.clamp(
+              minNegativeBrightness,
+              maxNegativeBrightness,
+            )
+          : minNegativeBrightness,
       fontPath: fontPath,
       fontName: fontPath.isEmpty ? '' : fontName,
       builtinSerifFont: builtinSerifFont,
@@ -535,6 +548,7 @@ class ReaderPreferences {
       followSystemBrightness:
           _boolean(preferences, _followSystemBrightnessKey) ?? true,
       brightness: _number(preferences, _brightnessKey) ?? 0.5,
+      negativeBrightness: _number(preferences, _negativeBrightnessKey) ?? 0,
       fontPath: _string(preferences, _fontPathKey),
       fontName: _string(preferences, _fontNameKey),
       builtinSerifFont: _boolean(preferences, _builtinSerifFontKey) ?? false,
@@ -631,6 +645,7 @@ class ReaderPreferences {
         value.followSystemBrightness,
       ),
       preferences.setDouble(_brightnessKey, value.brightness),
+      preferences.setDouble(_negativeBrightnessKey, value.negativeBrightness),
       preferences.setString(_fontPathKey, value.fontPath),
       preferences.setString(_fontNameKey, value.fontName),
       preferences.setBool(_builtinSerifFontKey, value.builtinSerifFont),

@@ -8,3 +8,6 @@
 
 # Flutter 生成的插件注册表（与 ios/.gitignore 一致，不入库）
 Flutter/GeneratedPluginRegistrant.swift
+
+# Staged from the versioned precompiled core; never a source build.
+/Frameworks/libfqapi_core.dylib

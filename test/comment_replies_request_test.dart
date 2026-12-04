@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -10,6 +11,8 @@ import 'package:http/testing.dart';
 /// 书评 501、段评 503。传错不会报错，只会拿到空列表，所以这里把它钉住。
 void main() {
   late List<Uri> requests;
+
+  setUp(() => AppLog.instance.clear());
 
   ApiClient buildClient() {
     requests = <Uri>[];
@@ -42,6 +45,48 @@ void main() {
     expect(url.queryParameters['count'], '20');
     expect(url.queryParameters['book_id'], 'book-1');
     expect(url.queryParameters['group_id'], 'book-1');
+    final logs = AppLog.instance.entries
+        .where((entry) => entry.tag == 'comment-replies')
+        .map((entry) => entry.message)
+        .toList();
+    expect(logs.first, contains('event=request'));
+    expect(logs.first, contains('"comment_source":"501"'));
+    expect(logs[1], contains('event=received comment=comment-1 http=200'));
+    expect(logs.last, contains('http=200 code=0 raw=0 parsed=0 total=0'));
+  });
+
+  test('回复诊断区分上游条数和解析条数，不记录响应正文', () async {
+    final transport = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'code': 0,
+          'data': {
+            'data': {
+              'reply_list': [
+                {
+                  'reply_id': 'r1',
+                  'Common': {
+                    'content': {'text': 'private reply text'},
+                  },
+                },
+                {'unexpected': 'private malformed reply'},
+              ],
+              'comment_list_info': {'total': 2},
+            },
+          },
+        }),
+        200,
+      ),
+    );
+    addTearDown(transport.close);
+    final api = ApiClient(client: transport, baseUrl: 'http://localhost:9000');
+    final page = await api.commentReplies('b', 'c', groupId: 'g');
+    expect(page.replies.single.text, 'private reply text');
+    final logs = AppLog.instance.entries
+        .map((entry) => entry.message)
+        .join('\n');
+    expect(logs, contains('http=200 code=0 raw=2 parsed=1 total=2'));
+    expect(logs, isNot(contains('private')));
   });
 
   test('段评回复切到 503 命名空间', () async {
@@ -194,6 +239,12 @@ void main() {
     await expectLater(
       api.paragraphCommentReplies('book', 'chapter', comment),
       throwsA(isA<ApiException>()),
+    );
+    expect(
+      AppLog.instance.entries
+          .where((entry) => entry.tag == 'comment-replies')
+          .map((entry) => entry.message),
+      contains(contains('event=error comment=c http=503')),
     );
   });
 

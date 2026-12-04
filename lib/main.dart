@@ -53,6 +53,7 @@ import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
 import 'services/boss_key_preferences.dart';
 import 'services/boss_key_service.dart';
+import 'services/playback_hotkey_service.dart';
 import 'services/network_proxy_preferences.dart';
 import 'services/digg_store.dart';
 import 'services/drama_channel_preferences.dart';
@@ -72,6 +73,8 @@ import 'services/poster_cache.dart';
 import 'services/shelf_group_store.dart';
 import 'services/shelf_store.dart';
 import 'services/shelf_view_store.dart';
+import 'services/secure_key_provider.dart';
+import 'services/startup_failure.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
 import 'widgets/lazy_indexed_stack.dart';
@@ -158,6 +161,11 @@ Future<void> _prepareRuntime() async {
             } catch (error, stack) {
               AppLog.w('exit', '退出前注销老板键失败', error: error, stack: stack);
             }
+            try {
+              await PlaybackHotkeyService.instance.shutdown();
+            } catch (error, stack) {
+              AppLog.w('exit', '退出前注销全局播放快捷键失败', error: error, stack: stack);
+            }
             DramaDownloader.instance.pauseAll();
             AudioDownloader.instance.pauseAll();
             await FairMemoryService.instance.flushForExit();
@@ -187,7 +195,7 @@ Future<void> _initializeLocalData() {
 }
 
 Future<void> _loadLocalData() async {
-  await Hive.initFlutter();
+  await StartupFailure.run(StartupStage.hive, () => Hive.initFlutter());
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
   // （书架/历史）失败仍使启动失败，可选项各自吞错退化。
@@ -204,16 +212,17 @@ Future<void> _loadLocalData() async {
   // SharedPreferences 与主题样式原本串在并行段之后：闸门要等它们依次返回，
   // 冷启动因此多出两轮顺序 I/O。并入并行段后，闸门时长从「两段串行」变成
   // 「取最慢的一段」——等待感来自最慢的那项，不是项数之和（#318）。
-  final spFuture = SharedPreferences.getInstance();
+  final spFuture = StartupFailure.run(
+    StartupStage.sharedPreferences,
+    SharedPreferences.getInstance,
+  );
   final themeStyleFuture = AppThemeStyleStore.instance.load();
 
   await Future.wait<void>([
     // Load before interactive pages mount, so a saved opt-out applies at launch.
     optional(HapticPreferences.instance.load),
-    LibraryStore.instance.init(),
-    // The 加入书架 collection is optional data: a failure here must not block
-    // startup, which is why it shares the retryable bootstrap with the history.
-    ShelfStore.instance.init(),
+    StartupFailure.run(StartupStage.history, LibraryStore.instance.init),
+    StartupFailure.run(StartupStage.shelf, ShelfStore.instance.init),
     // 书架分组与视图偏好都在书架数据之后装配：页面首帧就能读到版式，
     // 分组只在就绪后参与筛选（未就绪时读 API 安全降级）。两者都是可选数据，
     // 打不开时页面退化为「全部 / 默认版式」而不是拖住启动。
@@ -291,6 +300,7 @@ Future<void> _loadLocalData() async {
       optional(() async {
         await BossKeyPreferences.instance.load();
         await BossKeyService.instance.initialize();
+        await PlaybackHotkeyService.instance.initialize();
       }),
     );
   }
@@ -319,24 +329,26 @@ Future<void> _loadLocalData() async {
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   FairMemoryService.instance.init();
   final sp = await spFuture;
-  // Apply the saved visibility before any shell pages mount.
-  DramaFeaturePreferences.instance.load(sp);
-  // Note: Optional preference schemas cannot block local data startup; see
-  // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
-  final savedTheme = sp.get(themeModeKey);
-  themeModeNotifier.value = themeModeFromName(
-    savedTheme is String ? savedTheme : null,
-  );
-  // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
-  einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
-  // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
-  oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
-  // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
-  // 沉浸式，不阻塞启动。
-  PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
-  // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
-  // 页面在 initState 同步取用，首帧不会先闪「推荐」。
-  DramaChannelPreferences.load(sp);
+  await StartupFailure.run(StartupStage.sharedPreferences, () {
+    // Apply the saved visibility before any shell pages mount.
+    DramaFeaturePreferences.instance.load(sp);
+    // Note: Optional preference schemas cannot block local data startup; see
+    // .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md.
+    final savedTheme = sp.get(themeModeKey);
+    themeModeNotifier.value = themeModeFromName(
+      savedTheme is String ? savedTheme : null,
+    );
+    // 墨水屏模式与深色模式同为可选偏好：读不到退化为关闭，不拖住启动。
+    einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
+    // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
+    oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    // 播放页布局（短剧上下分屏/左右分栏）同样是可选偏好：读不到退化为
+    // 沉浸式，不阻塞启动。
+    PlayerLayoutPreferences.load(sp.getString(PlayerLayoutPreferences.key));
+    // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
+    // 页面在 initState 同步取用，首帧不会先闪「推荐」。
+    DramaChannelPreferences.load(sp);
+  });
 }
 
 class FqApp extends StatefulWidget {
@@ -549,6 +561,8 @@ class _AppBootstrapState extends State<AppBootstrap> {
   bool _initializing = false;
   bool _ready = false;
   bool _failed = false;
+  StartupStage? _failedStage;
+  String _failureDiagnostics = '';
   Future<void>? _backendFuture;
 
   @override
@@ -574,13 +588,51 @@ class _AppBootstrapState extends State<AppBootstrap> {
     try {
       await (widget.initializer ?? _initializeLocalData)();
       if (mounted) setState(() => _ready = true);
-    } catch (_) {
-      // 这里不写日志：启动失败发生在持久化开启之前，而 AppLog 的写入会排到
-      // 那条尚未完成的 I/O 之后（test/app_bootstrap_test.dart 的失败路径用例
-      // 因此会挂到超时）。失败本身已经由界面的重试入口与 runZonedGuarded 呈现。
-      if (mounted) setState(() => _failed = true);
+    } catch (error, stack) {
+      final failure = error is StartupFailure ? error : null;
+      AppLog.e(
+        'startup',
+        '本地数据初始化失败，阶段：${failure?.stage.label ?? '未知'}',
+        error: failure?.cause ?? error,
+        stack: stack,
+      );
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _failedStage = failure?.stage;
+          _failureDiagnostics = formatLogLines(
+            AppLog.instance.entries
+                .where((entry) => entry.tag == 'startup' || entry.tag == 'keys')
+                .toList()
+                .reversed
+                .take(20)
+                .toList(),
+          );
+        });
+      }
     } finally {
       _initializing = false;
+    }
+  }
+
+  void _retry() {
+    if (_initializing || _ready) return;
+    SecureKeyProvider.instance.retryFailedLoads();
+    _initialize();
+  }
+
+  Future<void> _copyDiagnostics() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: _failureDiagnostics));
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('已复制诊断，请粘贴到问题反馈中')));
+    } on PlatformException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('复制失败，请重试或长按下方日志复制')));
     }
   }
 
@@ -593,23 +645,61 @@ class _AppBootstrapState extends State<AppBootstrap> {
           child: Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    LucideIcons.triangle_alert,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('无法读取本地数据'),
-                  const SizedBox(height: 8),
-                  const Text('请检查设备可用空间后重试。', textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  OutlinedButton(
-                    onPressed: _initialize,
-                    child: const Text('重试'),
-                  ),
-                ],
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 720),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      LucideIcons.triangle_alert,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('无法读取本地数据'),
+                    const SizedBox(height: 8),
+                    Text(
+                      _failedStage?.hint ?? '本地数据初始化失败，请重试；若仍失败，请提供应用日志。',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 12,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        OutlinedButton(
+                          onPressed: _retry,
+                          child: const Text('重试'),
+                        ),
+                        TextButton(
+                          onPressed: _copyDiagnostics,
+                          child: const Text('复制诊断'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    const Text('诊断日志（可长按复制）'),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      height: 240,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: SelectableText(
+                          _failureDiagnostics,
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

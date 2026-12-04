@@ -32,10 +32,9 @@ python - "$FLUTTER_ROOT" <<'PY'
 import json, pathlib, sys
 assert json.loads((pathlib.Path(sys.argv[1])/'bin/cache/flutter.version.json').read_text())['frameworkRevision'] == 'ab2912035e160d9cad6306df307576da6128ebdb'
 PY
-[[ $(rustc --version) == 'rustc 1.99.1 '* ]]
 (cd "$source_root" && flutter pub get --offline --enforce-lockfile)
 # SDK-generated analysis exclusion is not a product build input. Locks must stay exact.
-for lock in pubspec.lock rust/Cargo.lock; do cmp "$source_root/$lock" "$root/$lock"; done
+cmp "$source_root/pubspec.lock" "$root/pubspec.lock"
 (cd "$source_root" && FQAPP_SOURCE_REVISION="$revision" bash packaging/arch/build_release.sh)
 bundle="$source_root/build/linux/x64/release/bundle"
 [[ $(cat "$bundle/source-commit.txt") == "$revision" ]]
@@ -50,7 +49,6 @@ cp "$FLUTTER_ROOT/bin/cache/artifacts/engine/linux-x64/"LICENSE* "$bundle/licens
  echo "source_tree=$(git -C "$root" rev-parse "$revision^{tree}")"
  echo 'entrypoint=lib/main.dart; status=experimental; not a formal release'
  cat "$FLUTTER_ROOT/bin/cache/flutter.version.json"
- rustc --version
  pacman -Q
 } > "$output/build-manifest.txt"
 cp "$output/build-manifest.txt" "$bundle/"
