@@ -10,18 +10,23 @@ Windows 10/11 x64：解压完整目录后运行 `fqapp.exe`，不要单独移动
 首次启动需联网初始化；已下载的书籍及媒体可从应用内离线入口打开。
 数据保存在当前用户的应用数据目录，不依赖解压目录。备份使用原版 JSON 格式。
 官方网页导入需要 Microsoft Edge WebView2 Runtime，并由用户在官方网页完成登录。
-系统朗读使用已安装的 Windows 语音；缺少中文音色时在系统语音设置中安装。
+Windows 版暂不支持系统朗读，请使用智能朗读。原有系统朗读偏好会自动改为智能朗读；
+本地书没有智能朗读资源，暂不支持听书。Windows 构建不注册或打包 flutter_tts 原生插件（#581）。
 
 播放器：空格播放/暂停，左右键快退/快进 10 秒，上下键音量，F 全屏，Esc 退出全屏。
 推荐流 Page Up/Page Down 切换上一条/下一条。竖片完整显示，两侧留边。
 阅读器使用滚轮、方向键或 Page Up/Page Down，宽窗口提供可搜索的侧边目录（`Ctrl + B` 折叠/展开，`F11` 全屏）。
 最小化后按后台播放设置继续播放，关闭窗口保存进度并退出。
 
+设置 → 老板键：自定义全局隐藏/恢复快捷键；「隐藏时」可选暂停播放（默认）或继续后台播放。
+设置 → 听书：「默认倍速」与默认音色作用于同一听书链路，新会话优先沿用该书已保存倍速，再使用全局默认。
+设置 → 全局播放快捷键：默认关闭，开启后默认 `Ctrl + Alt + P`，可自定义；在应用内外切换当前听书或视频的播放/暂停。与老板键、阅读器保留键或其他应用注册冲突时提示并保留原设置。
+
 ## 构建和验证
 
-需要 Flutter 3.50.0 / Dart 3.14.0、Rust stable、Visual Studio C++ 桌面工具、NuGet CLI 和 FFmpeg。
+需要 Flutter 3.50.0 / Dart 3.14.0、Visual Studio C++ 桌面工具、NuGet CLI、Node.js 和 FFmpeg，不需要 Rust 工具链或私仓权限。
 执行 `pwsh -File scripts/build_windows.ps1 -FlutterRoot <Flutter SDK 路径>`。
-原生 DLL 由 Windows CMake 构建自动调用 Cargo 编译；C 解密核心由 Rust build.rs 编译。
+Windows CMake 直接使用 `prebuilt/core/` 的 Windows x64 成品并按 `fqapi_core.dll` 安装到可执行文件旁；C 解密核心已包含在该成品中。
 构建脚本对中文工作区使用临时英文目录联接，不移动源码。
 Flutter 插件需要开发者模式或符号链接权限；本机 `.tools/flutter` 已使用仅限该工具副本的目录联接兼容处理。
 普通构建和 Windows CI 使用官方 Flutter SDK，不要求修改 SDK。
@@ -75,6 +80,7 @@ libmpv/FFmpeg 原生库。执行 Flutter 测试后构建 Android release 时，�
 ## 第三方组件
 
 沿用 Flutter/Rust/C 架构。Windows 播放采用 media_kit/libmpv，系统媒体控制采用 smtc_windows，
-文件选择采用 file_selector，系统朗读采用 flutter_tts，窗口管理采用 window_manager。
+文件选择采用 file_selector，窗口管理采用 window_manager。flutter_tts 的固定源码副本仅用于其他平台，
+Windows 平台声明已移除；来源与更新方法见 `third_party/flutter_tts/VENDORED.md`。
 WebView2 适配器基于 webview_windows 0.4.0，其 MIT 许可和修改说明保存在 third_party/webview_windows。
 原项目及第三方许可证随源码/程序一并保留；Flutter 的许可证页面可查看 Dart 依赖许可。

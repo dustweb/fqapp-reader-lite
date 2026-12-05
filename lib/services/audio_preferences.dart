@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/audio_extra.dart';
+import 'platform_capabilities.dart';
 
 /// 听书入口默认走哪条链路。
 ///
@@ -26,6 +27,28 @@ class AudioPreferences {
 
   static const _defaultVoiceKey = 'audio_default_listening_voice';
   final defaultVoice = ValueNotifier(DefaultListeningVoice.automatic);
+  static const defaultRateKey = 'audio_default_listening_rate';
+  static const playbackRates = <double>[
+    0.5,
+    0.75,
+    1,
+    1.25,
+    1.5,
+    1.75,
+    2,
+    2.5,
+    3,
+  ];
+  final defaultRate = ValueNotifier<double>(1);
+
+  Future<void> setDefaultRate(double rate) async {
+    if (!playbackRates.contains(rate)) throw ArgumentError.value(rate, 'rate');
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setDouble(defaultRateKey, rate)) {
+      throw StateError('Could not save default listening rate');
+    }
+    defaultRate.value = rate;
+  }
 
   Future<void> setDefaultVoice(DefaultListeningVoice voice) async {
     final preferences = await SharedPreferences.getInstance();
@@ -80,10 +103,14 @@ class AudioPreferences {
   final Set<String> _skipLoaded = <String>{};
 
   bool _loaded = false;
+  Future<void>? _loading;
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> load() {
+    if (_loaded) return Future.value();
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
     try {
       final sp = await SharedPreferences.getInstance();
       final voice = sp.getString(_defaultVoiceKey);
@@ -91,15 +118,26 @@ class AudioPreferences {
         (option) => option.name == voice,
         orElse: () => DefaultListeningVoice.automatic,
       );
+      final rate = sp.get(defaultRateKey);
+      defaultRate.value = rate is num && playbackRates.contains(rate.toDouble())
+          ? rate.toDouble()
+          : 1;
       backgroundPlayback.value = sp.getBool(_backgroundPlaybackKey) ?? true;
       rateEngine.value = AudioRateEngine.fromName(sp.getString(_rateEngineKey));
       rateLocked = sp.getBool(_rateLockedKey) ?? false;
       sleepAtChapterEnd = sp.getBool(_sleepAtChapterEndKey) ?? false;
-      listenEngine.value = sp.getString(_listenEngineKey) == 'system'
+      final savedEngine = sp.getString(_listenEngineKey);
+      listenEngine.value = supportsSystemTts && savedEngine == 'system'
           ? ListenEngine.system
           : ListenEngine.smart;
+      if (!supportsSystemTts && savedEngine == 'system') {
+        await sp.setString(_listenEngineKey, ListenEngine.smart.name);
+      }
+      _loaded = true;
     } catch (_) {
       // 异常时退回默认值（后台播放开、系统变速、未锁定、分钟档）
+    } finally {
+      _loading = null;
     }
   }
 
@@ -107,7 +145,9 @@ class AudioPreferences {
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
+    _loading = null;
     defaultVoice.value = DefaultListeningVoice.automatic;
+    defaultRate.value = 1;
     backgroundPlayback.value = true;
     rateEngine.value = AudioRateEngine.builtIn;
     rateLocked = false;
@@ -191,10 +231,11 @@ class AudioPreferences {
   }
 
   Future<void> setListenEngine(ListenEngine engine) async {
-    listenEngine.value = engine;
+    final available = supportsSystemTts ? engine : ListenEngine.smart;
+    listenEngine.value = available;
     try {
       final sp = await SharedPreferences.getInstance();
-      await sp.setString(_listenEngineKey, engine.name);
+      await sp.setString(_listenEngineKey, available.name);
     } catch (_) {
       // 忽略持久化失败
     }

@@ -157,7 +157,7 @@ void main() {
     (code: 2002, status: null, title: '加载超时'),
     (code: 2004, status: 403, title: '视频暂时无法播放'),
     (code: 2004, status: 500, title: '播放服务暂时不可用'),
-    (code: 4003, status: null, title: '视频解析失败'),
+    (code: 4003, status: null, title: '播放中断（解码异常）'),
   ]) {
     testWidgets(
       'native ${scenario.code}/${scenario.status} is explained without leaking its message',

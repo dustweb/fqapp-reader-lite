@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse, AppExitType;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,8 +15,22 @@ import 'package:fqapp/services/linux_platform.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
 
+class _DesktopTestBinding extends AutomatedTestWidgetsFlutterBinding {
+  FutureOr<AppExitResponse> Function(AppExitType, int)? onExit;
+
+  @override
+  Future<AppExitResponse> exitApplication(
+    AppExitType exitType, [
+    int exitCode = 0,
+  ]) async {
+    final handler = onExit;
+    if (handler != null) return handler(exitType, exitCode);
+    return super.exitApplication(exitType, exitCode);
+  }
+}
+
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  final binding = _DesktopTestBinding();
   tearDown(() {
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
@@ -41,7 +57,41 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(channel), null);
     }
+    LinuxPlatform.exitRetryDelay = const Duration(seconds: 2);
   });
+
+  test('Windows window close never creates or calls FlutterTts', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final messenger = binding.defaultBinaryMessenger;
+    const plugin = MethodChannel('flutter_tts');
+    const window = MethodChannel('window_manager');
+    final pluginCalls = <MethodCall>[];
+    final destroyed = Completer<void>();
+    messenger.setMockMethodCallHandler(plugin, (call) async {
+      pluginCalls.add(call);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(window, (call) async {
+      if (call.method == 'destroy') destroyed.complete();
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(plugin, null);
+      messenger.setMockMethodCallHandler(window, null);
+    });
+    DesktopPlatform.instance.onWindowClose();
+    await destroyed.future;
+    expect(pluginCalls, isEmpty);
+    const codec = StandardMethodCodec();
+    ByteData? callbackReply;
+    await messenger.handlePlatformMessage(
+      plugin.name,
+      codec.encodeMethodCall(const MethodCall('speak.onComplete')),
+      (reply) => callbackReply = reply,
+    );
+    expect(callbackReply, isNull);
+  }, skip: !Platform.isWindows);
 
   test('failed reader intent must not retain an awake vote', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -324,115 +374,248 @@ void main() {
   }, skip: !Platform.isLinux);
 
   test(
-    'Linux close waits for local initialization before flush and destroy',
+    'Linux close waits for local initialization, flush and media shutdown before app exit',
     () async {
       final startup = Completer<void>();
-      final destroyed = Completer<void>();
       final stopped = Completer<void>();
       final shutdown = Completer<void>();
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('fqapp/system_tts'), (
-            call,
-          ) async {
-            expect(call.method, 'shutdown');
-            shutdown.complete();
-            await stopped.future;
-            return null;
-          });
-      var flushed = false;
+      final messenger = binding.defaultBinaryMessenger;
+      final cleanups = <String>[];
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/system_tts'),
+        (call) async {
+          cleanups.add(call.method);
+          shutdown.complete();
+          await stopped.future;
+          return null;
+        },
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          cleanups.add(call.method);
+          return null;
+        },
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/desktop_session'),
+        (call) async {
+          expect(call.arguments, {'on': false});
+          cleanups.add(call.method);
+          return null;
+        },
+      );
       LinuxPlatform.localDataInitialization = startup.future;
       LinuxPlatform.beforeClose = () async {
-        flushed = true;
+        cleanups.add('flush');
       };
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('window_manager'), (
-            call,
-          ) async {
-            if (call.method == 'destroy') {
-              expect(flushed, isTrue);
-              destroyed.complete();
-            }
-            return null;
-          });
+      const windowChannel = MethodChannel('window_manager');
+      final windowCalls = <String>[];
+      messenger.setMockMethodCallHandler(windowChannel, (call) async {
+        windowCalls.add(call.method);
+        return null;
+      });
+      binding.onExit = (type, code) {
+        expect(type, AppExitType.required);
+        expect(code, 0);
+        cleanups.add('exit');
+        return AppExitResponse.exit;
+      };
       addTearDown(() {
         LinuxPlatform.beforeClose = null;
         LinuxPlatform.localDataInitialization = null;
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(
-              const MethodChannel('window_manager'),
-              null,
-            );
+        messenger.setMockMethodCallHandler(windowChannel, null);
+        binding.onExit = null;
       });
-      LinuxPlatform().onWindowClose();
+      final closing = LinuxPlatform().onWindowClose();
       await Future<void>.delayed(Duration.zero);
-      expect(flushed, isFalse);
+      expect(cleanups, isEmpty);
       startup.complete();
-      await shutdown.future;
-      expect(flushed, isTrue);
-      expect(destroyed.isCompleted, isFalse);
+      await Future.any([closing, shutdown.future]);
+      expect(cleanups, ['flush', 'shutdown']);
       stopped.complete();
-      await destroyed.future;
+      await closing;
+      expect(cleanups, [
+        'flush',
+        'shutdown',
+        'stopListenForeground',
+        'setKeepScreenOn',
+        'exit',
+      ]);
+      expect(windowCalls, isEmpty);
     },
   );
 
-  test('Linux close destroys the window once after cleanup fails', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    const windowChannel = MethodChannel('window_manager');
-    var destroyCalls = 0;
-    messenger.setMockMethodCallHandler(windowChannel, (call) async {
-      if (call.method == 'destroy') destroyCalls++;
-      return null;
-    });
-    final logCount = AppLog.instance.entries.length;
-    LinuxPlatform.beforeClose = () async => throw StateError('flush failed');
-    addTearDown(() {
-      LinuxPlatform.beforeClose = null;
-      messenger.setMockMethodCallHandler(windowChannel, null);
-    });
+  test(
+    'Linux close logs cleanup failures, releases native media and exits once',
+    () async {
+      final messenger = binding.defaultBinaryMessenger;
+      final log = AppLog.instance;
+      final directory = await Directory.systemTemp.createTemp('linux-exit-');
+      addTearDown(() async {
+        LinuxPlatform.beforeClose = null;
+        binding.onExit = null;
+        await log.resetForTest();
+        await directory.delete(recursive: true);
+      });
+      await log.startPersistence(directory: directory);
+      final logCount = log.entries.length;
+      var ttsCalls = 0;
+      var foregroundStops = 0;
+      var exits = 0;
+      LinuxPlatform.beforeClose = () async => throw StateError('flush failed');
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/system_tts'),
+        (call) async {
+          if (call.method == 'shutdown') ttsCalls++;
+          throw PlatformException(code: 'tts_shutdown_failed');
+        },
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'stopListenForeground') foregroundStops++;
+          return null;
+        },
+      );
+      binding.onExit = (type, code) async {
+        exits++;
+        final persisted = await File(log.filePath!).readAsString();
+        expect(persisted, contains('flush failed'));
+        expect(persisted, contains('tts_shutdown_failed'));
+        return AppExitResponse.exit;
+      };
 
-    final platform = LinuxPlatform();
-    platform.onWindowClose();
-    platform.onWindowClose();
-    await Future<void>.delayed(Duration.zero);
-    platform.onWindowClose();
-    await Future<void>.delayed(Duration.zero);
+      final platform = LinuxPlatform();
+      final closing = platform.onWindowClose();
+      await platform.onWindowClose();
+      await closing;
+      await platform.onWindowClose();
 
-    expect(destroyCalls, 1);
-    expect(
-      AppLog.instance.entries
+      expect(ttsCalls, 1);
+      expect(foregroundStops, 1);
+      expect(exits, 1);
+      final messages = log.entries
           .skip(logCount)
-          .where(
-            (entry) =>
-                entry.tag == 'exit' && entry.message.contains('flush failed'),
-          ),
-      hasLength(1),
-    );
-  });
+          .where((entry) => entry.tag == 'exit')
+          .map((entry) => entry.message);
+      expect(messages, [
+        contains('flush failed'),
+        contains('tts_shutdown_failed'),
+      ]);
+    },
+  );
 
-  test('Linux close retries when window destruction fails', () async {
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    const windowChannel = MethodChannel('window_manager');
-    var destroyCalls = 0;
-    messenger.setMockMethodCallHandler(windowChannel, (call) async {
-      if (call.method == 'destroy') {
-        destroyCalls++;
-        if (destroyCalls == 1) throw PlatformException(code: 'destroy_failed');
-      }
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(windowChannel, null));
+  test('Linux close logs and retries rejected app exit requests', () async {
+    var exits = 0;
+    final logCount = AppLog.instance.entries.length;
+    binding.onExit = (type, code) {
+      exits++;
+      if (exits == 1) throw PlatformException(code: 'exit_failed');
+      if (exits == 2) return AppExitResponse.cancel;
+      return AppExitResponse.exit;
+    };
+    addTearDown(() => binding.onExit = null);
 
     final platform = LinuxPlatform();
-    platform.onWindowClose();
-    await Future<void>.delayed(Duration.zero);
-    expect(destroyCalls, 1);
-
-    platform.onWindowClose();
-    await Future<void>.delayed(Duration.zero);
-    expect(destroyCalls, 2);
+    await platform.onWindowClose();
+    await platform.onWindowClose();
+    await platform.onWindowClose();
+    await platform.onWindowClose();
+    expect(exits, 3);
+    final messages = AppLog.instance.entries
+        .skip(logCount)
+        .where((entry) => entry.tag == 'exit')
+        .map((entry) => entry.message);
+    expect(messages, [
+      contains('exit_failed'),
+      contains('Engine did not accept the required exit request'),
+    ]);
   });
+
+  test(
+    'Linux close retries only the exit request after cleanup succeeded',
+    () async {
+      final messenger = binding.defaultBinaryMessenger;
+      var flushes = 0;
+      var ttsCalls = 0;
+      var foregroundStops = 0;
+      var exits = 0;
+      LinuxPlatform.beforeClose = () async {
+        flushes++;
+      };
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/system_tts'),
+        (call) async {
+          if (call.method == 'shutdown') ttsCalls++;
+          return null;
+        },
+      );
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/native_player'),
+        (call) async {
+          if (call.method == 'stopListenForeground') foregroundStops++;
+          return null;
+        },
+      );
+      binding.onExit = (type, code) {
+        exits++;
+        if (exits < 3) throw PlatformException(code: 'exit_failed');
+        return AppExitResponse.exit;
+      };
+      addTearDown(() {
+        LinuxPlatform.beforeClose = null;
+        binding.onExit = null;
+      });
+
+      final platform = LinuxPlatform();
+      await platform.onWindowClose();
+      await platform.onWindowClose();
+      await platform.onWindowClose();
+
+      // Storage is already closed after the first attempt; only the exit
+      // request may repeat while the process is still alive.
+      expect(exits, 3);
+      expect(flushes, 1);
+      expect(ttsCalls, 1);
+      expect(foregroundStops, 1);
+    },
+  );
+
+  test(
+    'Linux close retries an exit request the engine accepted but did not apply',
+    () async {
+      final logCount = AppLog.instance.entries.length;
+      var flushes = 0;
+      var exits = 0;
+      LinuxPlatform.beforeClose = () async {
+        flushes++;
+      };
+      LinuxPlatform.exitRetryDelay = Duration.zero;
+      binding.onExit = (type, code) {
+        exits++;
+        return AppExitResponse.exit;
+      };
+      addTearDown(() {
+        LinuxPlatform.beforeClose = null;
+        binding.onExit = null;
+      });
+
+      final platform = LinuxPlatform();
+      await platform.onWindowClose();
+      expect(exits, 1);
+      // The window is still on screen: the next close must retry instead of
+      // returning silently behind the re-entrancy guard.
+      await platform.onWindowClose();
+      expect(exits, 2);
+      expect(flushes, 1);
+      final messages = AppLog.instance.entries
+          .skip(logCount)
+          .where((entry) => entry.tag == 'exit')
+          .map((entry) => entry.message);
+      expect(messages, [contains('上次应用退出请求未生效')]);
+    },
+  );
 
   // These saves exercise Linux libc and /proc, not just the platform override.
   test('Linux backup selection saves bytes, reads and cancels', () async {

@@ -188,6 +188,15 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
+Future<void> _leaveWindowsOrbit(
+  WidgetTester tester, {
+  required String channel,
+}) async {
+  if (find.byKey(const Key('windows-hongguo-home')).evaluate().isEmpty) return;
+  await tester.tap(find.widgetWithText(TextButton, channel));
+  await _flush(tester);
+}
+
 /// 横滑切标签的收尾：PageView 用 260ms 吸附到目标页。
 ///
 /// `_flush` 只推进 16ms，动画跑完之前页面还没落位，所以凡断言切换结果的
@@ -236,6 +245,8 @@ void main() {
   });
 
   tearDown(() async {
+    debugDefaultTargetPlatformOverride = null;
+    DesktopPlatform.fullscreen.value = false;
     PlayerStyleConfig.instance = PlayerStyleConfig.defaults;
     await Hive.close().timeout(
       const Duration(seconds: 10),
@@ -310,15 +321,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       await tester.tapAt(surface);
       await tester.pump(const Duration(milliseconds: 80));
+      expect(player.playing, gesture == 1);
     }
     expect(find.byKey(const ValueKey('player-like-animation')), findsNothing);
     expect(DiggStore.instance.containsItem(_item('8-0')), isFalse);
     expect(ShelfStore.instance.containsItem(_item('8-0')), isFalse);
-    expect(player.calls.where((call) => call == 'pause'), isEmpty);
-    await tester.pump(const Duration(milliseconds: 900));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'play'), hasLength(1));
+    await tester.pump(const Duration(milliseconds: 301));
     await tester.tapAt(surface);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(player.calls.where((call) => call == 'pause'), hasLength(1));
+    expect(player.calls.where((call) => call == 'pause'), hasLength(2));
     await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
     // sheet 在首帧布局后才启动 200ms 动画，再推进两帧让惰性格子挂载。
     await tester.pump();
@@ -2049,7 +2062,7 @@ void main() {
     expect(playerPage.initialSeriesDetail?.title, '2-0 作品');
   });
 
-  testWidgets('桌面宽屏 feed：停靠面板带选集与简介，标题栏剧名让位', (tester) async {
+  testWidgets('Windows 双翼首页进入推荐后显示短剧 feed 与计数', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2063,14 +2076,10 @@ void main() {
       ),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    // 停靠面板：选集段头 + 简介（来自卡片 intro）；计数条是桌面 feed 底栏。
-    expect(find.text('选集'), findsOneWidget);
-    expect(find.text('桌面简介甲'), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop-feed-player')), findsOneWidget);
     expect(find.text('1 / 3'), findsOneWidget);
-    // 剧名只在面板头部出现一份（标题栏在停靠时不再重复）。
-    expect(find.text('16-0 作品'), findsOneWidget);
-    expect(find.byTooltip('收起面板'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     debugDefaultTargetPlatformOverride = null;
   });
@@ -2085,6 +2094,7 @@ void main() {
       _scope(perTab: 3, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
     expect(find.text('1 / 3'), findsOneWidget);
 
     final pointer = TestPointer(1, PointerDeviceKind.mouse);
@@ -2095,7 +2105,7 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
     await _flush(tester);
     expect(find.text('2 / 3'), findsOneWidget);
-    expect(find.text('16-1 作品'), findsOneWidget);
+    expect(find.text('16-1 作品'), findsWidgets);
 
     // 紧接着的第二格滚轮落在冷却内：不切。
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
@@ -2142,7 +2152,12 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
+    for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
+      await _flush(tester);
+    }
+    expect(seams.players, hasLength(1));
     final player = seams.players.single;
     expect(player.isPlaying, true);
 
@@ -2204,7 +2219,12 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
+    for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
+      await _flush(tester);
+    }
+    expect(seams.players, hasLength(1));
     final player = seams.players.single;
     expect(player.isPlaying, true);
 
@@ -2234,9 +2254,16 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    expect(find.text('选集'), findsNothing);
+    // The Hongguo control bar keeps its episode entry visible, while the
+    // narrow layout opens the catalog as an overlay instead of a docked panel.
+    expect(
+      find.byKey(const Key('windows-hongguo-player-drawer')),
+      findsNothing,
+    );
     expect(find.byTooltip('收起面板'), findsNothing);
+    expect(find.widgetWithText(TextButton, '选集'), findsOneWidget);
     expect(find.text('1 / 2'), findsOneWidget);
     expect(find.text('16-0 作品'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -2254,8 +2281,12 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
-    expect(find.text('选集'), findsNothing);
+    expect(
+      find.byKey(const Key('windows-hongguo-player-drawer')),
+      findsNothing,
+    );
     expect(find.byKey(const Key('drama_search_button')), findsNothing);
     expect(find.text('1 / 2'), findsNothing);
     // 先退全屏再拆树，避免 dispose 走 window_manager 通道。
@@ -2288,6 +2319,7 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
+    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
     expect(find.byKey(const Key('drama_search_button')), findsNothing);

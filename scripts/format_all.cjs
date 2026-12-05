@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const languages = ['dart', 'rust', 'javascript'];
-const usage = `Usage: node scripts/format_all.cjs [--check] [--since <git-ref>] [--language all|dart|rust|javascript]
+const languages = ['dart', 'javascript'];
+const usage = `Usage: node scripts/format_all.cjs [--check] [--since <git-ref>] [--language all|dart|javascript]
 
 By default, format all supported tracked and non-ignored new source files.
 --check       Report differences without writing files (exit 1).
@@ -16,7 +16,7 @@ By default, format all supported tracked and non-ignored new source files.
 --language    Limit the formatter to one language (default: all).
 --help        Show this help. Invalid arguments or unavailable tools exit 2.
 
-Scope: Dart in lib/, test/, integration_test/, scripts/; Rust in rust/;
+Scope: Dart in lib/, test/, integration_test/, scripts/;
 JavaScript in scripts/. Generated bindings and third-party code are excluded.
 Setup: npm ci --ignore-scripts; see scripts/README.md for SDK versions.`;
 
@@ -57,15 +57,13 @@ function sourceLanguage(file) {
   if (
     file.startsWith('lib/src/rust/') ||
     /(?:^|\/)(?:third_party|build|target|node_modules)\//.test(file) ||
-    /\.(?:g|freezed)\.dart$/.test(file) ||
-    /(?:^|\/)frb_generated[^/]*\.rs$/.test(file)
+    /\.(?:g|freezed)\.dart$/.test(file)
   ) {
     return null;
   }
   if (/^(?:lib|test|integration_test|scripts)\/.*\.dart$/.test(file)) {
     return 'dart';
   }
-  if (/^rust\/.*\.rs$/.test(file)) return 'rust';
   if (/^scripts\/.*\.(?:js|cjs|mjs)$/.test(file)) return 'javascript';
   return null;
 }
@@ -160,20 +158,6 @@ function prepareTools(groups, check) {
       ],
     };
   }
-  if (groups.rust.length) {
-    tools.rust = {
-      executable: 'rustfmt',
-      prefix: [],
-      args: [
-        '--config-path',
-        path.join(root, 'rustfmt.toml'),
-        // Stable rustfmt accepts skip_children on the CLI but ignores it in TOML.
-        '--config',
-        'skip_children=true',
-        ...(check ? ['--check'] : []),
-      ],
-    };
-  }
   if (groups.javascript.length) {
     const manifest = path.join(
       root,
@@ -262,8 +246,7 @@ function main() {
     console.log(
       `${options.check ? 'Checking' : 'Formatting'} ${files.length} ${language} files.`,
     );
-    // Keep each invocation below Windows command-line limits. Explicit Rust
-    // files plus skip_children cover modules without entering FRB output.
+    // Keep each invocation below Windows command-line limits.
     for (let at = 0; at < files.length; at += 24) {
       const batch = files.slice(at, at + 24);
       const result = command(tool.executable, [

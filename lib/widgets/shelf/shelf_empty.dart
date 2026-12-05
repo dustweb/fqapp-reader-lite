@@ -62,7 +62,7 @@ Widget _archiveNotice(
 
 /// 空书架（官方文案延续）：书架暂无书籍 + 去书城找书。
 ///
-/// [onCachedBooks] 非空时多给一条「查看离线缓存」：书架空、又断网时
+/// [onCachedBooks] 非空时多给一条「查看已缓存」：书架空、又断网时
 /// 「去书城找书」是条死路，而用户手里可能正好有下载好的内容。
 class ShelfEmptyState extends StatelessWidget {
   final VoidCallback? onBrowse;
@@ -87,7 +87,7 @@ class ShelfEmptyState extends StatelessWidget {
         GlassTextButton(
           key: const Key('shelf-cached-books-button'),
           onPressed: onCachedBooks,
-          child: const AppText('查看离线缓存'),
+          child: const AppText('查看已缓存'),
         ),
     ],
   );
@@ -118,6 +118,27 @@ class ShelfCollectionEmptyState extends StatelessWidget {
           label: '找短剧',
           onPressed: onFindDrama,
         ),
+    ],
+  );
+}
+
+class ShelfCachedEmptyState extends StatelessWidget {
+  const ShelfCachedEmptyState({super.key, this.onBrowse});
+  final VoidCallback? onBrowse;
+
+  @override
+  Widget build(BuildContext context) => _archiveNotice(
+    context,
+    icon: LucideIcons.book_open,
+    title: '暂无已缓存内容',
+    message: '去书城发现故事，缓存后可离线阅读或收听',
+    actions: [
+      GlassPillButton(
+        key: const Key('cached-browse-button'),
+        icon: LucideIcons.compass,
+        label: '去书城找书',
+        onPressed: onBrowse,
+      ),
     ],
   );
 }

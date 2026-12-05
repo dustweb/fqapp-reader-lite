@@ -2,11 +2,13 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/audio_download_store.dart';
+import 'package:fqapp/services/audio_preferences.dart';
 
 import 'support/fakes.dart';
 
@@ -78,6 +80,8 @@ void main() {
   late _MemoryAudioStore store;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    AudioPreferences.instance.resetForTest();
     temp = await Directory.systemTemp.createTemp('fqapp-audio-offline-');
     store = _MemoryAudioStore(temp);
   });

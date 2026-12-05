@@ -103,24 +103,31 @@ class _GlassSettingMenuState<T> extends State<GlassSettingMenu<T>> {
   Future<void> _openClassic() async {
     if (_saving) return;
     final scheme = Theme.of(context).colorScheme;
+    ModalRoute<T>? chooser;
     final selected = await showDialog<T>(
       context: context,
-      builder: (dialogContext) => SimpleDialog(
-        // The fill comes from `dialogTheme`; the row style matches
-        // `showAiChoiceDialog` so both classic pickers read as one control.
-        title: Text(widget.label),
-        children: [
-          for (final option in widget.options.entries)
-            ListTile(
-              title: Text(option.value),
-              trailing: option.key == widget.value
-                  ? Icon(Icons.check, size: 18, color: scheme.onSurface)
-                  : null,
-              onTap: () => Navigator.pop(dialogContext, option.key),
-            ),
-        ],
-      ),
+      builder: (dialogContext) {
+        chooser = ModalRoute.of<T>(dialogContext);
+        return SimpleDialog(
+          // The fill comes from `dialogTheme`; the row style matches
+          // `showAiChoiceDialog` so both classic pickers read as one control.
+          title: Text(widget.label),
+          children: [
+            for (final option in widget.options.entries)
+              ListTile(
+                title: Text(option.value),
+                trailing: option.key == widget.value
+                    ? Icon(Icons.check, size: 18, color: scheme.onSurface)
+                    : null,
+                onTap: () => Navigator.pop(dialogContext, option.key),
+              ),
+          ],
+        );
+      },
     );
+    // Popping resolves before the reverse transition; a theme snapshot must
+    // capture the page after the chooser and its barrier have left the overlay.
+    await chooser?.completed;
     if (!mounted || selected == null || selected == widget.value) return;
     setState(() => _saving = true);
     try {

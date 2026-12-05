@@ -21,6 +21,20 @@ Chapter chapterAt(int index, {bool disabled = false}) => Chapter(
   disabled: disabled,
 );
 
+/// #559: upstream skips number 17, so ordinal 99 carries number/title 100.
+Map<String, dynamic> gappedVideoDirectory() => {
+  'data': {
+    'episodes': [
+      for (var index = 0; index < 120; index++)
+        {
+          'video_id': 'entry-$index',
+          'number': index < 16 ? index + 1 : index + 2,
+          'title': '第${index < 16 ? index + 1 : index + 2}集',
+        },
+    ],
+  },
+};
+
 SeriesDetail seriesDetailFixture({
   int? status = SeriesStatus.finished,
   int episodeCount = 12,

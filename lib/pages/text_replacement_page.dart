@@ -19,6 +19,7 @@ import '../services/chapter_text_formatter.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
 import '../services/app_theme_style.dart';
+import '../services/platform_capabilities.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_adaptive.dart';
@@ -147,9 +148,11 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
         ),
       ),
       const SizedBox(height: 12),
-      const SettingsHint(
-        '规则从上到下执行，仅匹配每段正文。系统朗读使用替换后的文字，'
-        '真人音频保持原样。修改规则会停止当前系统朗读。',
+      SettingsHint(
+        supportsSystemTts
+            ? '规则从上到下执行，仅匹配每段正文。系统朗读使用替换后的文字，'
+                  '真人音频保持原样。修改规则会停止当前系统朗读。'
+            : '规则从上到下执行，仅匹配每段正文。朗读音频保持原样。',
       ),
       if (_store.warning case final warning?) ...[
         const SizedBox(height: 8),

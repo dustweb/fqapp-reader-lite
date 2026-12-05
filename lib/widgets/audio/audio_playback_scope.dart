@@ -410,7 +410,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     await session?.close();
   }
 
-  Future<void> startSystemTts(SystemTtsBook book) {
+  Future<void> startSystemTts(SystemTtsBook book) async {
+    requireSystemTtsSupport();
     final next = _queue.then((_) async {
       if (!mounted || book.chapters.isEmpty) return;
       await _closeCurrent();

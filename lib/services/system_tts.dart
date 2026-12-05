@@ -1,4 +1,5 @@
 import 'platform_channel.dart';
+import 'platform_capabilities.dart';
 import 'desktop_platform.dart';
 import 'linux_platform.dart';
 import 'dart:async';
@@ -32,7 +33,8 @@ class SystemTts {
   static const _events = AppEventChannel('fqapp/system_tts_events');
   static final events = _events.receiveBroadcastStream();
 
-  static Future<T?> _call<T>(String method, [Object? arguments]) {
+  static Future<T?> _call<T>(String method, [Object? arguments]) async {
+    requireSystemTtsSupport();
     final pending = _channel.invokeMethod<T>(method, arguments);
     // Linux worker owns the operation until acknowledgement, including close.
     return isLinuxDesktop
@@ -316,7 +318,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     book.replacementStore.changes.addListener(_replacementChanged);
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
-        desktopInactiveStillVisible(WidgetsBinding.instance.lifecycleState!);
+        playbackAppIsActive(WidgetsBinding.instance.lifecycleState!);
     AudioPreferences.instance.backgroundPlayback.addListener(
       _preferencesChanged,
     );
@@ -428,6 +430,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _begin(int token) async {
     await beforePlay();
     if (!_current(token)) return;
+    if (isMediaDesktop) NativePlayer.claimRemoteOwner(_mediaOwner);
     if (isIOSPlatform) {
       NativePlayer.claimRemoteOwner(_mediaOwner);
       if (!await IosAudioSession.prepare(owner: _mediaOwner, mode: 'audio')) {
@@ -795,7 +798,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _appActive = desktopInactiveStillVisible(state);
+    _appActive = playbackAppIsActive(state);
     if (isLinuxDesktop && state == AppLifecycleState.detached) {
       _visibilityResumeGeneration = null;
       unawaited(close());

@@ -139,6 +139,12 @@ extension ReaderThemeColors on ReaderThemePreset {
   /// 与 theme() 的 bottomSheetTheme 保持一致。
   Color get sheetColor => isOled ? panelColor : backgroundColor;
 
+  /// @ 提及高亮（段评正文）。
+  Color get paraCommentMentionColor => accentColor;
+
+  /// 段评评论正文色，评论行与回复共用。
+  Color get paraCommentTextColor => textColor;
+
   /// Built themes per preset, keyed by the base theme's identity. `fromSeed`
   /// runs a full HCT palette build and `textTheme.apply` copies ~90 text
   /// styles, and the reader calls this on every setState (selection drags,
@@ -294,12 +300,18 @@ extension ReaderThemeColors on ReaderThemePreset {
 }
 
 extension ReaderPreferencesThemeColors on ReaderPreferences {
-  Color get effectiveBackgroundColor =>
-      customBackgroundColor == null || themePreset.isEink || themePreset.isOled
+  Color get effectiveBackgroundColor => useCustomImage
+      ? Colors.transparent
+      : customBackgroundColor == null ||
+            themePreset.isEink ||
+            themePreset.isOled
       ? themePreset.backgroundColor
       : Color(customBackgroundColor!);
 
   Color get effectiveTextColor {
+    if (useCustomImage) {
+      return customImageLightText ? Colors.white : Colors.black;
+    }
     if (customBackgroundColor == null ||
         themePreset.isEink ||
         themePreset.isOled) {

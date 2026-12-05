@@ -413,6 +413,11 @@ class HomeNotifier extends Notifier<HomeState> {
   /// `tab_type=16` plays inline; the 8/4 video categories render grids.
   final bool resumeVideoFeed;
 
+  /// Keep mixed-feed manju cards typed as manju so a caller can route them to
+  /// the matching directory/player flow. The standard short-drama feed keeps
+  /// its existing normalization by default.
+  final bool keepManjuInVideoFeed;
+
   HomeNotifier({
     /// 只关心 `tabType` 的加载器（测试注入点）。给了它就不再看下标，所以
     /// 这里在构造期直接把它适配成带下标的形状。
@@ -428,6 +433,7 @@ class HomeNotifier extends Notifier<HomeState> {
     this.initialTabIndex = 0,
     this.usesLocalTabs = false,
     this.resumeVideoFeed = false,
+    this.keepManjuInVideoFeed = false,
   }) : _feedCache = feedCache ?? HomeFeedCache.instance,
        // 注入的 loader 只认 `tabType`；生产路径要额外带上顶栏下标，所以
        // 缺省时直接用带下标的那个（见 [HomepageLoaderWithIndex]）；注入的
@@ -1507,7 +1513,13 @@ class HomeNotifier extends Notifier<HomeState> {
     if (kind == 'video' && usesLocalTabs) {
       return items
           .where((item) => item.kind == 'video' || item.kind == 'manju')
-          .map((item) => item.copyWith(kind: 'video'))
+          .map(
+            (item) => item.copyWith(
+              kind: keepManjuInVideoFeed && item.kind == 'manju'
+                  ? 'manju'
+                  : 'video',
+            ),
+          )
           .toList(growable: false);
     }
     // 书类分类（推荐/小说/经典…）只看书：上游的小说流里混着短剧、漫画和

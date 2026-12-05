@@ -11,6 +11,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
@@ -150,12 +151,24 @@ void main() {
     await setReaderSliderValue(tester, 'reader-brightness', 0.3);
     expect(device.calls, contains('brightness:false:0.3'));
     expect((await ReaderPreferences.load()).followSystemBrightness, isFalse);
+    await setReaderSliderValue(tester, 'reader-negative-brightness', 0.45);
+    expect(
+      tester
+          .widget<ImageFiltered>(
+            find.byKey(const ValueKey('reader-negative-brightness-filter')),
+          )
+          .enabled,
+      isTrue,
+    );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     expect(device.calls.last, 'suspend');
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(device.calls.last, 'start:false:0.3');
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('reader-follow-system')),
+    );
     await tester.tap(find.byKey(const ValueKey('reader-follow-system')));
     await tester.pumpAndSettle();
     expect(device.calls.last, 'brightness:true:0.3');
@@ -163,6 +176,7 @@ void main() {
     await tester.pump();
     expect(device.calls.last, 'close');
     expect((await ReaderPreferences.load()).followSystemBrightness, isTrue);
+    expect((await ReaderPreferences.load()).negativeBrightness, 0.45);
   });
 
   testWidgets(
@@ -232,46 +246,55 @@ void main() {
     },
   );
 
-  testWidgets('the listening source sheet follows the reader preset', (
-    tester,
-  ) async {
-    await _size(tester, const Size(390, 800));
-    await tester.pumpWidget(_app(_reader()));
-    await tester.pumpAndSettle();
-    await _openMenu(tester);
-    // 「听书方式」在「听书」分类里；从坞上的「操作」进去后退回网格才能看到它。
-    await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
-    await tester.pumpAndSettle();
-    await backToReaderSettingsCategories(tester);
-    await openReaderSettingsCategory(tester, 'listening');
-    await tester.ensureVisible(find.text('听书方式'));
-    await tester.tap(find.text('听书方式'));
-    // The entry's busy indicator runs until the source sheet closes.
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
+  testWidgets(
+    'the listening source sheet follows the reader preset',
+    (tester) async {
+      await _size(tester, const Size(390, 800));
+      await tester.pumpWidget(_app(_reader()));
+      await tester.pumpAndSettle();
+      await _openMenu(tester);
+      // 「听书方式」在「听书」分类里；从坞上的「操作」进去后退回网格才能看到它。
+      await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
+      await tester.pumpAndSettle();
+      await backToReaderSettingsCategories(tester);
+      await openReaderSettingsCategory(tester, 'listening');
+      await tester.ensureVisible(find.text('听书方式'));
+      await tester.tap(find.text('听书方式'));
+      // The entry's busy indicator runs until the source sheet closes.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
 
-    final frame = tester.widget<ReaderSettingsSheetFrame>(
-      find.byType(ReaderSettingsSheetFrame),
-    );
-    expect(frame.preset, ReaderThemePreset.light);
-    expect(find.text('听书方式'), findsOneWidget);
-    final sheet = find.byType(ReaderSettingsSheetFrame);
-    for (final icon in [
-      LucideIcons.headphones,
-      LucideIcons.locate_fixed,
-      LucideIcons.mic,
-    ]) {
-      expect(
-        find.descendant(of: sheet, matching: find.byIcon(icon)),
-        findsOneWidget,
+      final frame = tester.widget<ReaderSettingsSheetFrame>(
+        find.byType(ReaderSettingsSheetFrame),
       );
-    }
+      expect(frame.preset, ReaderThemePreset.light);
+      expect(find.text('听书方式'), findsOneWidget);
+      final sheet = find.byType(ReaderSettingsSheetFrame);
+      for (final icon in [
+        LucideIcons.headphones,
+        LucideIcons.locate_fixed,
+        if (supportsSystemTts) LucideIcons.mic,
+      ]) {
+        expect(
+          find.descendant(of: sheet, matching: find.byIcon(icon)),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.text('系统朗读'),
+        supportsSystemTts ? findsOneWidget : findsNothing,
+      );
 
-    await tester.tap(find.byTooltip('关闭'));
-    await tester.pumpAndSettle();
-    expect(find.byType(ReaderSettingsSheetFrame), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderSettingsSheetFrame), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
 
   testWidgets('a cancelled font import keeps the existing appearance', (
     tester,
@@ -295,6 +318,24 @@ void main() {
     expect((await ReaderPreferences.load()).fontPath, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('Windows local books hide system-only listening entries', (
+    tester,
+  ) async {
+    await _size(tester, const Size(390, 800));
+    await tester.pumpWidget(_app(_reader(localOnly: true)));
+    await tester.pumpAndSettle();
+    await _openMenu(tester);
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('reader-operations-entry')));
+    await tester.pumpAndSettle();
+    await backToReaderSettingsCategories(tester);
+    await openReaderSettingsCategory(tester, 'listening');
+    expect(find.text('听书方式'), findsNothing);
+    expect(find.text('系统朗读'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant({TargetPlatform.windows}));
 
   for (final layout in [
     (name: 'portrait', size: const Size(390, 844), scale: 1.0),
@@ -345,11 +386,16 @@ final _chapters = [
   Chapter(itemId: 'chapter-2', title: '第二章 远山', volumeName: '正文'),
 ];
 
-ReaderPage _reader({MemoryReaderStore? store, _Device? device}) => ReaderPage(
+ReaderPage _reader({
+  MemoryReaderStore? store,
+  _Device? device,
+  bool localOnly = false,
+}) => ReaderPage(
   bookId: 'interface-test',
   title: '山川来信',
   chapters: _chapters,
   startIndex: 0,
+  localOnly: localOnly,
   readerDevice: device ?? _Device(),
   readerStore: store ?? MemoryReaderStore(),
   chapterCache: MemoryChapterCache(),

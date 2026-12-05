@@ -13,12 +13,61 @@ import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/video_catalogue.dart';
+import 'package:fqapp/services/player_history.dart';
 import 'package:fqapp/widgets/home/home_design.dart' show HomePalette;
 
 import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
 void main() {
+  test(
+    'gapped video catalogue preserves every entry ID and resume position',
+    () async {
+      final raw = parseDirectory(gappedVideoDirectory()).single;
+      raw[16] = Chapter(
+        itemId: raw[16].itemId,
+        title: '${raw[16].title} 开工',
+        volumeName: '剧集',
+        version: 'v1',
+        trailer: true,
+        highlight: true,
+        disabled: true,
+        newlyUpdate: true,
+        vertical: true,
+      );
+      final episodes = await loadVideoCatalogue(
+        seriesId: '7711747072818416665',
+        tab: '漫剧',
+        loader: () async => [raw.sublist(0, 50), raw.sublist(50)],
+      );
+      for (var index = 0; index < raw.length; index++) {
+        expect(episodes[index].itemId, raw[index].itemId);
+        expect(
+          resumeEpisodeIndex({
+            'episodeId': raw[index].itemId,
+            'episode': 0,
+          }, episodes),
+          index,
+        );
+        expect(episodes[index].title, startsWith('第${index + 1}集'));
+      }
+      final changed = episodes[16];
+      expect(changed.title, '第17集 开工');
+      expect(changed.volumeName, '剧集');
+      expect(changed.version, 'v1');
+      expect(
+        changed.trailer &&
+            changed.highlight &&
+            changed.disabled &&
+            changed.newlyUpdate,
+        isTrue,
+      );
+      expect(changed.vertical, isTrue);
+      expect(episodes.first, same(raw.first));
+    },
+  );
+
   late Directory directory;
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('series-detail-test-');

@@ -69,6 +69,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (einkModeNotifier.value) {
       return _preferences.copyWith(
         themePreset: ReaderThemePreset.eink,
+        useCustomImage: false,
         // 墨水屏最低 500 字重：Flutter 没有关亚像素抗锯齿的 API，
         // 加粗是唯一能用的笔画加深手段。
         fontWeight: einkEffectiveFontWeight(
@@ -80,7 +81,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     // OLED：正文 / 标题颜色同样要走夜间，否则排版层会继续用保存预设的浅色
     // 纸面正文色，在纯黑底上既刺眼又和背景对不上。
     if (oledActive()) {
-      return _preferences.copyWith(themePreset: ReaderThemePreset.dark);
+      return _preferences.copyWith(
+        themePreset: ReaderThemePreset.dark,
+        useCustomImage: false,
+      );
     }
     return _preferences;
   }
@@ -132,6 +136,28 @@ extension _ReaderPagePreferences on _ReaderPageState {
       preferences = await ReaderPreferences.load();
     } catch (_) {
       preferences = const ReaderPreferences();
+    }
+    if (preferences.useCustomImage) {
+      var imageExists = false;
+      try {
+        imageExists = await ReaderBackgroundStore.instance.exists(
+          preferences.customImagePath,
+        );
+      } catch (_) {
+        imageExists = false;
+      }
+      if (!imageExists) {
+        preferences = preferences.copyWith(
+          useCustomImage: false,
+          clearCustomImagePath: true,
+          clearCustomBackground: true,
+        );
+        try {
+          await preferences.save();
+        } catch (_) {
+          // Still show the previous preset for this reader session.
+        }
+      }
     }
     if (!mounted) return;
     _setState(() {
@@ -202,6 +228,15 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
     return font;
   }
+
+  Future<ReaderBackgroundImage?> _pickBackgroundImage() async {
+    final image = await _device.pickBackgroundImage();
+    if (image == null) return null;
+    return image;
+  }
+
+  Future<void> _deleteBackgroundImage(String path) =>
+      _device.deleteBackgroundImage(path);
 
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
     if (applyKeepScreenOn) {
@@ -429,6 +464,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
         initialValue: _preferences,
         onChanged: _previewPreferences,
         onPickFont: _pickFont,
+        onPickBackgroundImage: _pickBackgroundImage,
+        onDeleteBackgroundImage: _deleteBackgroundImage,
         deviceAvailable: _deviceAvailable,
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
@@ -439,7 +476,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
         einkOverride: einkModeNotifier.value,
         oledOverride: oledActive(),
         onTextReplacement: _showTextReplacement,
-        onListeningSource: () => unawaited(_openListening()),
+        onListeningSource: _supportsReaderListening
+            ? () => unawaited(_openListening())
+            : null,
         initialSection: section,
         onPreviewChanged: _setSettingsPreview,
         onMarks: AppUiScope.isClassic(context)

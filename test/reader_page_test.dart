@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,7 +14,11 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_background_store.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
+import 'package:fqapp/widgets/reader/reader_custom_background.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/fakes.dart';
@@ -56,9 +62,20 @@ void main() {
   testWidgets(
     'local-only reader skips ideas and offers system listening without caching',
     (tester) async {
+      setSingleChapterPrefs({'reader_page_mode': 'paged'});
       var ideaRequests = 0;
+      final store = _FakeReaderStore()
+        ..entry = {
+          'id': 'reader-test',
+          'kind': 'book',
+          'chapterId': 'chapter-1',
+          'positionVersion': 2,
+          'textOffset': 120,
+        };
       await tester.pumpWidget(
         _readerApp(
+          readerStore: store,
+          chapterLoader: _longChapterLoader,
           localOnly: true,
           ideasLoader: (_) async {
             ideaRequests++;
@@ -68,6 +85,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(ideaRequests, 0);
+      final pager = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      final layout = pager.layout;
+      final restored = layout.displayOffsetForSource(120);
+      final line = layout.textOffsetAtScroll(
+        layout.scrollForTextOffset(restored),
+      );
+      expect(layout.pages[pager.pageIndex].start, line);
+      expect(store.entry?['textOffset'], 120);
+      expect(
+        store.entry?['progress'],
+        closeTo(120 / layout.sourceTextLength / 3, .0001),
+      );
       await _openMenu(tester);
       final listenEntry = find.byType(ReaderListenButton);
       expect(listenEntry.hitTestable(), findsOneWidget);
@@ -154,6 +185,51 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(store.entry, saved);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('chapter-turn transition keeps the outgoing page dimmed', (
+    tester,
+  ) async {
+    setSingleChapterPrefs({
+      'reader_page_mode': 'paged',
+      'reader_negative_brightness': 0.45,
+    });
+    final nextChapter = Completer<String>();
+    await tester.pumpWidget(
+      _readerApp(
+        chapterLoader: (chapter) => chapter.itemId == 'chapter-1'
+            ? _longChapterLoader(chapter)
+            : nextChapter.future,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _openMenu(tester);
+    await tester.tap(find.byTooltip('下一章'));
+    await tester.pump();
+
+    final outgoingText = find.textContaining('第 1 段');
+    expect(outgoingText, findsOneWidget);
+    expect(
+      find.ancestor(
+        of: outgoingText,
+        matching: find.byKey(
+          const ValueKey('reader-negative-brightness-filter'),
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<ImageFiltered>(
+            find.byKey(const ValueKey('reader-negative-brightness-filter')),
+          )
+          .enabled,
+      isTrue,
+    );
+
+    nextChapter.complete('这是下一章的正文。');
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -591,6 +667,104 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('custom background persists after reopening the novel reader', (
+    tester,
+  ) async {
+    // Real filesystem futures cannot complete in testWidgets' fake async zone.
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('reader-bg-persist-'),
+    ))!;
+    addTearDown(() async {
+      ReaderBackgroundStore.debugInstance = null;
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final backgrounds = ReaderBackgroundStore(
+      rootDirectoryProvider: () async => root,
+    );
+    ReaderBackgroundStore.debugInstance = backgrounds;
+    final source = File('${root.path}/picked.png');
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    );
+    final privatePath = (await tester.runAsync(() async {
+      await source.writeAsBytes(bytes);
+      final path = await backgrounds.importFile(source.path, 'picked.png');
+      await source.delete();
+      expect(await File(path).readAsBytes(), bytes);
+      return path;
+    }))!;
+
+    await const ReaderPreferences(
+          themePreset: ReaderThemePreset.parchment,
+          customImagePath: '',
+        )
+        .copyWith(
+          customImagePath: privatePath,
+          useCustomImage: true,
+          customImageOverlayMode: ReaderImageOverlayMode.black,
+          customImageOverlayOpacity: .4,
+          customImageLightText: true,
+        )
+        .save();
+
+    await _pumpReaderWithBackground(tester, imagePath: privatePath);
+    expect(
+      find.byKey(ValueKey('reader-custom-background-$privatePath')),
+      findsOneWidget,
+    );
+    expect((await ReaderPreferences.load()).useCustomImage, isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await _pumpReaderWithBackground(tester, imagePath: privatePath);
+    expect(
+      find.byKey(ValueKey('reader-custom-background-$privatePath')),
+      findsOneWidget,
+    );
+    final reopened = await ReaderPreferences.load();
+    expect(reopened.useCustomImage, isTrue);
+    expect(reopened.customImagePath, privatePath);
+    expect(reopened.themePreset, ReaderThemePreset.parchment);
+    expect(reopened.customImageOverlayMode, ReaderImageOverlayMode.black);
+    expect(reopened.customImageOverlayOpacity, .4);
+    expect(reopened.customImageLightText, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a missing private background returns to its saved preset safely',
+    (tester) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('reader-bg-missing-'),
+      ))!;
+      addTearDown(() async {
+        ReaderBackgroundStore.debugInstance = null;
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+      final backgrounds = ReaderBackgroundStore(
+        rootDirectoryProvider: () async => root,
+      );
+      ReaderBackgroundStore.debugInstance = backgrounds;
+      await const ReaderPreferences(
+        themePreset: ReaderThemePreset.parchment,
+        customImagePath: '/missing/private-background.png',
+        useCustomImage: true,
+      ).save();
+
+      await _pumpReaderWithBackground(tester);
+      expect(find.byType(ReaderCustomBackground), findsNothing);
+      final restored = await ReaderPreferences.load();
+      expect(restored.useCustomImage, isFalse);
+      expect(restored.customImagePath, isEmpty);
+      expect(restored.themePreset, ReaderThemePreset.parchment);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold).first).backgroundColor,
+        ReaderThemePreset.parchment.backgroundColor,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'scroll mode: dragging past the top returns to the previous chapter',
     (tester) async {
@@ -654,6 +828,31 @@ RenderParagraph _paragraphRender(WidgetTester tester, Finder paragraph) =>
     tester.renderObject<RenderParagraph>(
       find.descendant(of: paragraph, matching: find.byType(RichText)),
     );
+
+Future<void> _pumpReaderWithBackground(
+  WidgetTester tester, {
+  String? imagePath,
+}) async {
+  await tester.runAsync(() async {
+    await tester.pumpWidget(_readerApp());
+    // Yield to real file I/O, then flush fake microtasks until the reader is ready.
+    final clock = Stopwatch()..start();
+    while (find.textContaining('这是 第一章 的正文。').evaluate().isEmpty) {
+      if (clock.elapsed > const Duration(seconds: 10)) {
+        throw TimeoutException('Reader did not finish loading its background');
+      }
+      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
+    }
+    if (imagePath != null) {
+      await precacheImage(
+        FileImage(File(imagePath)),
+        tester.element(find.byType(ReaderPage)),
+      );
+    }
+  });
+  await tester.pumpAndSettle();
+}
 
 Widget _readerApp({
   ChapterTextLoader? chapterLoader,

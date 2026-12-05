@@ -1,6 +1,8 @@
 part of '../reader_page.dart';
 
 extension _ReaderPageMenuPlayers on _ReaderPageState {
+  bool get _supportsReaderListening => !widget.localOnly || supportsSystemTts;
+
   Widget _buildReaderMenuPlayers(
     ReaderThemePreset preset,
   ) => ReaderAudioBridge.buildMenuForBook(
@@ -61,7 +63,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
                 duration: reducedMotion
                     ? Duration.zero
                     : const Duration(milliseconds: 250),
-                child: currentBook
+                child: currentBook || !_supportsReaderListening
                     ? const SizedBox.shrink()
                     : Padding(
                         key: const ValueKey('reader-listen-entry'),

@@ -180,6 +180,18 @@ class _ClassicLayoutPicker extends StatelessWidget {
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final rect =
         anchor.localToGlobal(Offset.zero, ancestor: overlay) & anchor.size;
+    final labelStyle = TextStyle(fontSize: 14, color: palette.ink);
+    final labelPainter = TextPainter(
+      text: TextSpan(
+        text: labelOf(BookshelfLayout.doubleColumn),
+        style: labelStyle,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    // Padding + check lane + gap + icon lane + gap; labels are all two glyphs.
+    final menuWidth = 24 + 18 + 8 + 16 + 10 + labelPainter.width + 16;
+    labelPainter.dispose();
     final selected = await showMenu<BookshelfLayout>(
       context: context,
       position: RelativeRect.fromSize(rect, overlay.size),
@@ -189,21 +201,35 @@ class _ClassicLayoutPicker extends StatelessWidget {
         side: BorderSide(color: palette.line, width: .6),
       ),
       elevation: 4,
+      constraints: BoxConstraints.tightFor(width: menuWidth),
+      menuPadding: const EdgeInsets.symmetric(vertical: 4),
       items: [
         for (final layout in BookshelfLayout.values)
-          CheckedPopupMenuItem(
+          PopupMenuItem(
             key: Key('shelf-layout-${layout.segmentKey}'),
             value: layout,
-            checked: layout == current,
-            child: Row(
-              children: [
-                Icon(layout.menuIcon, size: 16, color: palette.ink),
-                const SizedBox(width: 10),
-                Text(
-                  labelOf(layout),
-                  style: TextStyle(fontSize: 14, color: palette.ink),
-                ),
-              ],
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Semantics(
+              selected: layout == current,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 18,
+                    child: layout == current
+                        ? Icon(Icons.check, size: 18, color: palette.ink)
+                        : null,
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 16,
+                    child: Icon(layout.menuIcon, size: 16, color: palette.ink),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(child: Text(labelOf(layout), style: labelStyle)),
+                ],
+              ),
             ),
           ),
       ],
@@ -475,7 +501,7 @@ class _ClassicEmptyNotice extends StatelessWidget {
                 onPressed: onCachedBooks,
                 style: TextButton.styleFrom(foregroundColor: palette.muted),
                 icon: const Icon(LucideIcons.download, size: 16),
-                label: const Text('查看离线缓存'),
+                label: const Text('查看已缓存'),
               ),
             ],
           ],

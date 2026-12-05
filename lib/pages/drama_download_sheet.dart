@@ -24,6 +24,7 @@ class DramaDownloadSheet extends StatefulWidget {
     required this.title,
     required this.cover,
     required this.episodes,
+    this.kind = 'video',
     this.currentIndex = 0,
     this.qualities = const [],
     this.downloader,
@@ -35,6 +36,7 @@ class DramaDownloadSheet extends StatefulWidget {
   final String title;
   final String cover;
   final List<Chapter> episodes;
+  final String kind;
 
   /// 这部剧**实际可选**的清晰度（来自当前集的取流结果）。
   ///
@@ -58,6 +60,7 @@ class DramaDownloadSheet extends StatefulWidget {
     required String title,
     required String cover,
     required List<Chapter> episodes,
+    String kind = 'video',
     int currentIndex = 0,
     List<EpisodeVariant> qualities = const [],
     DramaDownloader? downloader,
@@ -79,6 +82,7 @@ class DramaDownloadSheet extends StatefulWidget {
       title: title,
       cover: cover,
       episodes: episodes,
+      kind: kind,
       currentIndex: currentIndex,
       qualities: qualities,
       downloader: downloader,
@@ -218,6 +222,7 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
     await _downloader.enqueue(
       drama: CachedDrama(
         id: widget.seriesId,
+        kind: widget.kind,
         title: widget.title,
         cover: widget.cover,
         episodes: widget.episodes,

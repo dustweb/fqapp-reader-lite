@@ -68,8 +68,11 @@ extension _ReaderPageVideo on _ReaderPageState {
           await api.seriesDetail(seriesId),
         );
       });
-      final volumes = await parseDirectoryAsync(directory);
-      final episodes = [for (final volume in volumes) ...volume];
+      final episodes = await loadVideoCatalogue(
+        seriesId: seriesId,
+        tab: '短剧',
+        loader: () => parseDirectoryAsync(directory),
+      );
       if (episodes.isEmpty) throw const ApiException('暂无可播放的改编剧集');
       Map<String, dynamic>? saved;
       try {

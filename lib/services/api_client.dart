@@ -1065,6 +1065,8 @@ class ApiClient {
     );
   }
 
+  int _replyRequestSequence = 0;
+
   /// Replies to one review. All three ids are required by the backend.
   ///
   /// 上游按 `(comment_source, comment_type, group_type[, server_channel])` 四元组
@@ -1091,32 +1093,78 @@ class ApiClient {
     int? paraIndex,
     String? itemVersion,
   }) async {
-    final response = await _get(
-      _url('/api/v1/comments/${Uri.encodeComponent(commentId)}/replies', {
-        'comment_id': commentId,
-        'group_id': groupId,
-        'book_id': bookId,
-        'comment_source': '$commentSource',
-        'count': '$count',
-        // 上游按 (comment_source, comment_type, group_type[, server_channel])
-        // 四元组切数据空间，书评是 (501, 2, 1)，段评是 (2, 1, 15, 38)。
-        if (commentType != null) 'comment_type': '$commentType',
-        if (groupType != null) 'group_type': '$groupType',
-        if (serverChannel != null) 'server_channel': '$serverChannel',
-        // 段评回复可能还需要段落上下文（官方段评会话必带 item_id/item_version），
-        // 书评调用方不传，请求体就与旧行为完全一致。
-        if (itemId != null && itemId.isNotEmpty) 'item_id': itemId,
-        if (paraIndex != null) 'para_index': '$paraIndex',
-        if (itemVersion != null && itemVersion.isNotEmpty)
-          'item_version': itemVersion,
-      }),
-      method: 'POST',
+    final query = {
+      'comment_id': commentId,
+      'group_id': groupId,
+      'book_id': bookId,
+      'comment_source': '$commentSource',
+      'count': '$count',
+      // 上游按 (comment_source, comment_type, group_type[, server_channel])
+      // 四元组切数据空间，书评回复是 (501, 2, 1)，段评回复是 (503, 1, 1, 38)。
+      if (commentType != null) 'comment_type': '$commentType',
+      if (groupType != null) 'group_type': '$groupType',
+      if (serverChannel != null) 'server_channel': '$serverChannel',
+      if (itemId != null && itemId.isNotEmpty) 'item_id': itemId,
+      if (paraIndex != null) 'para_index': '$paraIndex',
+      if (itemVersion != null && itemVersion.isNotEmpty)
+        'item_version': itemVersion,
+    };
+    final request = ++_replyRequestSequence;
+    final watch = Stopwatch()..start();
+    // Only the request recipe and counts: never reply text, users or bodies.
+    AppLog.d(
+      'comment-replies',
+      'request=$request event=request params=${jsonEncode(query)}',
     );
-    final status = response.statusCode;
-    final bytes = response.bodyBytes;
-    return Isolate.run(
-      () => CommentReplyPage.fromPayload(_decodeEnvelope(status, bytes)),
-    );
+    int? status;
+    try {
+      final response = await _get(
+        _url(
+          '/api/v1/comments/${Uri.encodeComponent(commentId)}/replies',
+          query,
+        ),
+        method: 'POST',
+      );
+      final responseStatus = response.statusCode;
+      status = responseStatus;
+      final bytes = response.bodyBytes;
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=received comment=$commentId http=$status '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      final result = await Isolate.run(() {
+        final payload = _decodeEnvelope(responseStatus, bytes);
+        final envelope = payload['data'];
+        final data = envelope is Map && envelope['data'] is Map
+            ? envelope['data']
+            : envelope;
+        final raw = data is Map
+            ? data['reply_list'] ?? data['data_list']
+            : null;
+        return (
+          page: CommentReplyPage.fromPayload(payload),
+          code: '${payload['code']}',
+          rawCount: raw is List ? raw.length : null,
+        );
+      });
+      AppLog.d(
+        'comment-replies',
+        'request=$request event=response comment=$commentId http=$status '
+            'code=${result.code} raw=${result.rawCount ?? 'missing'} '
+            'parsed=${result.page.replies.length} total=${result.page.totalCount} '
+            'elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      return result.page;
+    } catch (error) {
+      AppLog.w(
+        'comment-replies',
+        'request=$request event=error comment=$commentId http=${status ?? 'none'} '
+            'code=${error is ApiException ? error.upstreamCode : null} '
+            'type=${error.runtimeType} elapsed_ms=${watch.elapsedMilliseconds}',
+      );
+      rethrow;
+    }
   }
 
   // Prefer the namespace that worked for the last book, never another book's.

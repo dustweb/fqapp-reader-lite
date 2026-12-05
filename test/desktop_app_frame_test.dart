@@ -127,6 +127,39 @@ void main() {
     }
   });
 
+  testWidgets('Hongguo floating navigation yields to utility routes', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() async {
+      desktopTab.value = 0;
+      DesktopShellState.reset();
+      debugDefaultTargetPlatformOverride = null;
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.pumpWidget(
+      const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+    );
+    desktopTab.value = 1;
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width, 88);
+    expect(find.byKey(const Key('desktop-sidebar-toggle')), findsNothing);
+
+    DesktopShellState.enterWindowsAuxiliaryRoute();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width,
+      200,
+    );
+    expect(find.byKey(const Key('desktop-sidebar-toggle')), findsOneWidget);
+
+    DesktopShellState.exitWindowsAuxiliaryRoute();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byKey(const Key('desktop-nav-pane'))).width, 88);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shell hides search bar when active route is SearchPage', (
     tester,
   ) async {

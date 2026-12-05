@@ -47,6 +47,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         if (focused) systemBars.reapply()
     }
     private var pendingFont: MethodChannel.Result? = null
+    private var pendingImage: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val filesExecutor = Executors.newSingleThreadExecutor()
 
@@ -156,6 +157,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         brightness.clear()
         session = null
         cancelFontPicker()
+        cancelImagePicker()
         onDetachedFromActivityForConfigChanges()
     }
 
@@ -170,6 +172,10 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "pickFont") {
             pickFont(result)
+            return
+        }
+        if (call.method == "pickImage") {
+            pickImage(result)
             return
         }
         if (call.method == "keepScreenOn") {
@@ -315,7 +321,28 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         }
     }
 
+    private fun pickImage(result: MethodChannel.Result) {
+        val activity = binding?.activity
+        if (activity == null || pendingFont != null || pendingImage != null) {
+            result.error("IMAGE_PICKER_BUSY", "请先关闭已打开的文件选择器", null)
+            return
+        }
+        pendingImage = result
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            activity.startActivityForResult(intent, IMAGE_REQUEST)
+        } catch (_: Exception) {
+            pendingImage = null
+            result.error("IMAGE_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == IMAGE_REQUEST) return onImageResult(resultCode, data)
         if (requestCode != FONT_REQUEST) return false
         val result = pendingFont ?: return true
         val uri = data?.data
@@ -337,6 +364,53 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             }
         }
         return true
+    }
+
+    private fun onImageResult(resultCode: Int, data: Intent?): Boolean {
+        val result = pendingImage ?: return true
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            pendingImage = null
+            result.success(null)
+            return true
+        }
+        filesExecutor.execute {
+            val imported = runCatching { importImage(uri) }
+            mainHandler.post {
+                if (pendingImage === result) {
+                    pendingImage = null
+                    imported.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = {
+                            result.error("IMAGE_IMPORT_FAILED", it.message ?: "图片导入失败", null)
+                        },
+                    )
+                }
+            }
+        }
+        return true
+    }
+
+    private fun importImage(uri: Uri): Map<String, Any> {
+        val resolver = context.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0)?.take(180) else null
+        } ?: "背景图片"
+        val bytes = resolver.openInputStream(uri)?.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(32 * 1024)
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                require(total <= 64 * 1024 * 1024) { "请选择小于 64 MB 的图片" }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } ?: error("无法读取所选图片")
+        require(bytes.isNotEmpty()) { "图片文件为空" }
+        return mapOf("bytes" to bytes, "name" to name)
     }
 
     private fun importFont(uri: Uri): Map<String, String> {
@@ -384,6 +458,11 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         pendingFont = null
     }
 
+    private fun cancelImagePicker() {
+        pendingImage?.error("READER_CLOSED", "阅读界面已关闭", null)
+        pendingImage = null
+    }
+
     // 导入字体按内容寻址，历史文件不会自动消失；仅保留最近导入的少量
     // 字体，删除更旧的 .font 文件，避免 app 私有存储随导入次数无限增长。
     private fun pruneImportedFonts(directory: File, keep: File) {
@@ -397,6 +476,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
 
     companion object {
         private const val FONT_REQUEST = 0x4651
+        private const val IMAGE_REQUEST = 0x4652
         private const val MAX_RETAINED_FONTS = 4
     }
 }

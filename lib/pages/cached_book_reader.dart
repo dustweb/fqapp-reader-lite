@@ -212,6 +212,7 @@ Future<bool> openCachedBook(
   ChapterCache? cache,
   ReaderStore? readerStore,
   MediaItem? shelfItem,
+  bool startAtFirstCachedChapter = false,
 }) async {
   final store = cache ?? ChapterCacheStore.instance;
   final shuqiId = shuqiBookIdFromReaderId(book.id);
@@ -241,7 +242,9 @@ Future<bool> openCachedBook(
     // An unavailable history store must not block cached chapters.
   }
   if (!context.mounted) return false;
-  final index = cachedStartIndex(book, cached, saved);
+  final index = startAtFirstCachedChapter
+      ? book.chapters.indexWhere((chapter) => cached.contains(chapter.itemId))
+      : cachedStartIndex(book, cached, saved);
   if (index < 0) return false;
   await Navigator.push(
     context,

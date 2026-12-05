@@ -8,7 +8,7 @@ import '../home/home_design.dart';
 ///
 /// 外框 32 高、内边距 2、圆角 16、[HomePalette.soft] 底；每段 28 高、
 /// 水平内边距 11、13sp。选中段浅色用 [HomePalette.surface]，深色用
-/// [HomePalette.line]，文字 ink、w700，并带一层轻阴影；未选中段 muted、
+/// [HomePalette.line]，文字 ink、w700；未选中段 muted、
 /// w500。点击区纵向撑满整条范围条，不只限于 28 高的胶囊。
 class ClassicSearchSourceSwitch extends StatelessWidget {
   static const double defaultTapHeight = 48;
@@ -101,6 +101,9 @@ class ClassicSearchSourceSwitch extends StatelessWidget {
         key: key,
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
+        splashFactory: NoSplash.splashFactory,
+        highlightColor: Colors.transparent,
+        hoverColor: Colors.transparent,
         child: SizedBox(
           height: tapHeight,
           child: Center(
@@ -113,15 +116,6 @@ class ClassicSearchSourceSwitch extends StatelessWidget {
                     ? (palette.dark ? palette.line : palette.surface)
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(14),
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.12),
-                          blurRadius: 2,
-                          offset: const Offset(0, 1),
-                        ),
-                      ]
-                    : null,
               ),
               child: Text(
                 label,

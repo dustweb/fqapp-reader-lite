@@ -20,6 +20,7 @@ import '../services/app_theme_style.dart';
 import '../services/library_backup_service.dart';
 import '../services/linux_platform.dart';
 import '../services/shelf_group_store.dart';
+import '../services/shelf_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/data_transfer_widgets.dart';
 import '../widgets/home/home_design.dart';
@@ -87,6 +88,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             ? '恢复未完成，部分记录可能已写入。可重试同一文件，已存在的数据会保留。'
             : switch (error) {
                 FormatException() => error.message,
+                StateError() => error.message,
                 PlatformException() => error.message ?? '文件操作失败，请重试',
                 MissingPluginException() => '当前运行环境不支持系统文件选择器',
                 _ => '无法完成操作，请确认本机数据已加载、存储空间充足后重试',
@@ -168,18 +170,38 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
   }
 
   Future<void> _exportBook() async {
-    final ids = await _service.aiBookIds();
+    final Set<String> ids;
+    try {
+      ids = await _service.aiBookIds();
+    } catch (error) {
+      if (mounted) aiShowSnack(context, 'AI 资产读取失败：$error');
+      return;
+    }
     if (!mounted) return;
     if (ids.isEmpty) {
       aiShowSnack(context, '本机还没有可导出的 AI 资产');
       return;
     }
     final sorted = ids.toList()..sort();
+    final titles = {
+      for (final record in ShelfStore.instance.records())
+        if (record.item.kind == 'book')
+          record.item.seriesId ?? record.item.id: record.item.title,
+    };
     final selected = await showAiChoiceDialog(
       context,
       title: '按书导出 AI 资产',
       message: '每本书一个备份文件；文件仍包含书架和进度，导入时按顺序恢复即可。',
-      options: [for (final id in sorted) (key: id, label: id, selected: false)],
+      options: [
+        for (final id in sorted)
+          (
+            key: id,
+            label: titles[id]?.trim().isNotEmpty == true
+                ? '${titles[id]}（$id）'
+                : '未在书架中的书籍（$id）',
+            selected: false,
+          ),
+      ],
     );
     if (selected == null || !mounted) return;
     await _run('正在按书导出…', () async {

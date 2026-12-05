@@ -96,6 +96,7 @@ abstract final class ReaderAudioBridge {
     BuildContext context,
     ListenEngine engine,
   ) async {
+    if (engine == ListenEngine.system) requireSystemTtsSupport();
     final owner = _owner(context);
     if (owner == null) return false;
     if (owner._switchNeedsReader(engine)) {

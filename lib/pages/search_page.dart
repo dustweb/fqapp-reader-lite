@@ -22,6 +22,7 @@ import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_hero.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
@@ -1761,10 +1762,16 @@ class _SearchPageState extends State<SearchPage> {
       backgroundColor: palette.canvas,
       appBar: AppBar(
         titleSpacing: 0,
+        toolbarHeight:
+            HomeHero.searchBarHeight +
+            HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
         scrolledUnderElevation: 0,
-        title: _classicSearchField(palette),
+        title: Padding(
+          padding: HomeHero.searchBarVerticalInsets,
+          child: _classicSearchField(palette),
+        ),
       ),
       body: Column(
         children: [
@@ -1794,35 +1801,37 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  /// 旧版搜索框：40 高、圆角 20、浅灰底；右侧清空 + 搜索两个按钮。
+  /// 沿用首页搜索框的尺寸，右侧保留清空和搜索按钮。
   ///
   /// 输入仍然走同一个 [_ctrl] 与 [_onQueryChanged]：IME 组合输入、联想
   /// 防抖、清空回发现区都与档案主题一致。
   Widget _classicSearchField(HomePalette palette) => Container(
-    constraints: const BoxConstraints(minHeight: 40),
+    key: const ValueKey('expanded-search-bar'),
+    height: HomeHero.searchBarHeight,
     margin: const EdgeInsets.only(right: homeGutter),
     decoration: BoxDecoration(
       color: palette.searchBar,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
     ),
     child: TextField(
       key: const Key('search-input'),
       controller: _ctrl,
       focusNode: _searchFocus,
       textInputAction: TextInputAction.search,
+      textAlignVertical: TextAlignVertical.center,
       style: TextStyle(fontSize: 14, color: palette.ink),
       decoration: InputDecoration(
         isDense: true,
         hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
         hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 10,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
         focusedBorder: InputBorder.none,
-        suffixIconConstraints: const BoxConstraints(minWidth: 48),
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: HomeHero.searchBarHeight,
+          maxHeight: HomeHero.searchBarHeight,
+        ),
         suffixIcon: ValueListenableBuilder<TextEditingValue>(
           valueListenable: _ctrl,
           builder: (context, value, _) => Row(

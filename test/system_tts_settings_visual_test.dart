@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/widgets/settings/settings_archive_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
@@ -46,6 +47,23 @@ void main() {
   }
 
   for (final style in AppThemeStyle.values) {
+    testWidgets(
+      'Windows $style old settings route explains unavailability without loading TTS',
+      (tester) async {
+        var requests = 0;
+        await pumpPage(tester, (_) async {
+          requests++;
+          return null;
+        }, style: style);
+        expect(requests, 0);
+        expect(find.text(windowsSystemTtsUnavailableMessage), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('打开系统语音设置'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant({TargetPlatform.windows}),
+    );
+
     for (final platform in [TargetPlatform.linux, TargetPlatform.android]) {
       testWidgets('$style $platform 语音设置动作符合平台能力', (tester) async {
         const guidance =

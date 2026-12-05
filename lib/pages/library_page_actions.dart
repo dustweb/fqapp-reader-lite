@@ -336,10 +336,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   /// 空书架上的「查看离线缓存」入口：书架空不等于本地没内容。
-  void _openCachedBooks() => Navigator.push(
-    context,
-    MaterialPageRoute<void>(builder: (_) => const CachedBooksPage()),
-  );
+  void _openCachedBooks() => _selectTab(_cachedTabIndex);
 
   List<_ShelfEntry> _entriesForScope(ShelfTabScope scope) => switch (scope) {
     ShelfTabScope.history => _browseHistory,
@@ -353,6 +350,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   /// 邻页预览只读取目标 tab 的投影，不提前切换当前索引或触发副作用。
   List<_ShelfEntry> _visibleEntriesForTab(int tab) {
+    if (tab == _cachedTabIndex) return const [];
     final category = _categoryForTab(tab);
     final view = ShelfViewStore.instance.state;
     final facts = ShelfFilterFacts(

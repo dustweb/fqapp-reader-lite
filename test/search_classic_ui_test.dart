@@ -11,6 +11,7 @@ import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/search_history_store.dart';
+import 'package:fqapp/widgets/home/home_hero.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
@@ -57,6 +58,8 @@ void main() {
 
     expect(find.byType(ClassicSearchScopeBar), findsOneWidget);
     expect(find.byKey(const Key('search-input')), findsOneWidget);
+    final searchBar = find.byKey(const ValueKey('expanded-search-bar'));
+    expect(tester.getSize(searchBar).height, HomeHero.searchBarHeight);
     expect(find.byType(ClassicSearchContentToolbar), findsOneWidget);
     expect(find.byType(ClassicSearchResultRow), findsNWidgets(2));
     expect(find.byType(HomeMediaCard), findsNothing);
@@ -70,6 +73,10 @@ void main() {
       (await SharedPreferences.getInstance()).getBool('search_list_view'),
       isFalse,
     );
+
+    await tester.tap(find.byTooltip('清空'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(searchBar).height, HomeHero.searchBarHeight);
   });
 
   testWidgets('switching style keeps the query, results and request count', (
@@ -158,14 +165,29 @@ void main() {
     expect(requests.last, ('测试', 3, 0));
     expect(find.text('3 分类作品'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('search-shuqi-source')));
+    const fanqie = Key('search-source-fanqie');
+    const shuqi = Key('search-shuqi-source');
+    BoxDecoration sourcePill(Key key) =>
+        tester
+                .widget<Container>(
+                  find.descendant(
+                    of: find.byKey(key),
+                    matching: find.byType(Container),
+                  ),
+                )
+                .decoration!
+            as BoxDecoration;
+
+    expect(sourcePill(fanqie).boxShadow, isNull);
+    await tester.tap(find.byKey(shuqi));
     await tester.pumpAndSettle();
+    expect(sourcePill(shuqi).boxShadow, isNull);
     expect(shuqiCalls, ['测试']);
     expect(find.text('书旗作品'), findsOneWidget);
     expect(find.text('书旗来源暂不提供评分'), findsOneWidget);
     expect(requests, hasLength(2), reason: '书旗不请求番茄分类');
 
-    await tester.tap(find.byKey(const Key('search-source-fanqie')));
+    await tester.tap(find.byKey(fanqie));
     await tester.pumpAndSettle();
     expect(shuqiCalls, ['测试']);
     expect(requests.last, ('测试', 3, 0));

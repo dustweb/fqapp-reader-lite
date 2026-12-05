@@ -145,18 +145,37 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
               ],
               const SizedBox(width: 8),
             ] else ...[
-              if (widget.canToggleSidebar) ...[
-                const SizedBox(width: 2),
-                _TitleBarIconButton(
-                  key: const Key('desktop-sidebar-toggle'),
-                  tooltip: widget.sidebarExpanded ? '收起导航栏' : '展开导航栏',
-                  icon: LucideIcons.panel_left,
-                  color: palette.ink,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: DesktopShellState.toggleSidebar,
-                ),
-              ],
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  desktopTab,
+                  DesktopShellState.onSearchPage,
+                  DesktopShellState.onSettingsPage,
+                  DesktopShellState.windowsAuxiliaryRoute,
+                ]),
+                builder: (context, _) {
+                  final floatingHongguo =
+                      isWindowsDesktop &&
+                      desktopTab.value == 1 &&
+                      !DesktopShellState.onSearchPage.value &&
+                      !DesktopShellState.onSettingsPage.value &&
+                      !DesktopShellState.windowsAuxiliaryRoute.value;
+                  if (!widget.canToggleSidebar || floatingHongguo) {
+                    return const SizedBox.shrink();
+                  }
+                  return Padding(
+                    padding: const EdgeInsets.only(left: 2),
+                    child: _TitleBarIconButton(
+                      key: const Key('desktop-sidebar-toggle'),
+                      tooltip: widget.sidebarExpanded ? '收起导航栏' : '展开导航栏',
+                      icon: LucideIcons.panel_left,
+                      color: palette.ink,
+                      hoverColor: hoverColor,
+                      eink: eink,
+                      onTap: DesktopShellState.toggleSidebar,
+                    ),
+                  );
+                },
+              ),
               const SizedBox(width: 8),
               ClipRRect(
                 borderRadius: BorderRadius.circular(5),

@@ -2,6 +2,19 @@ part of '../reader_page.dart';
 
 /// Reader scaffold: desktop chrome, surface, toolbar and error view.
 extension _ReaderPageBuild on _ReaderPageState {
+  void _onCustomBackgroundImageError() {
+    if (!mounted || !_preferences.useCustomImage) return;
+    _preferencesDirty = true;
+    _setState(() {
+      _preferences = _preferences.copyWith(
+        useCustomImage: false,
+        clearCustomImagePath: true,
+        clearCustomBackground: true,
+      );
+    });
+    unawaited(_savePreferences());
+  }
+
   ({
     bool isDark,
     bool isEink,
@@ -389,6 +402,18 @@ extension _ReaderPageBuild on _ReaderPageState {
             body: Stack(
               fit: StackFit.expand,
               children: [
+                if (_displayPreferences.useCustomImage &&
+                    _preferences.customImagePath.isNotEmpty)
+                  Positioned.fill(
+                    child: ReaderCustomBackground(
+                      path: _preferences.customImagePath,
+                      fallbackColor: _preferences.themePreset.backgroundColor,
+                      overlayMode: _preferences.customImageOverlayMode,
+                      overlayOpacity: _preferences.customImageOverlayOpacity,
+                      lightText: _preferences.customImageLightText,
+                      onError: _onCustomBackgroundImageError,
+                    ),
+                  ),
                 SafeArea(
                   child: Column(
                     children: [
@@ -482,32 +507,39 @@ extension _ReaderPageBuild on _ReaderPageState {
                               : null,
                           child: SizedBox.expand(
                             key: _viewportKey,
-                            child: AnimatedBuilder(
-                              animation: _scrollController,
-                              child: _buildContent(preset, windowPadding),
-                              builder: (context, content) => ReaderBookmarkPull(
-                                enabled:
-                                    classic &&
-                                    !_loading &&
-                                    _error == null &&
-                                    _progressReady &&
-                                    _selection == null &&
-                                    !_controlsVisible,
-                                paged: _paged,
-                                preset: preset,
-                                showSavedRibbon: !_paged,
-                                ribbonTextInset:
-                                    _chapterLayout?.spec.horizontalPadding ??
-                                    _preferences.horizontalPadding,
-                                locationKey: (
-                                  widget.bookId,
-                                  _chapter.itemId,
-                                  _paged ? _pageIndex : _textOffset,
-                                ),
-                                isBookmarked: classic && _currentPageBookmarked,
-                                onAdd: _addCurrentBookmark,
-                                onRemove: _removeVisiblePageBookmarks,
-                                child: content!,
+                            child: ColoredBox(
+                              color: _effectiveBackgroundColor,
+                              child: AnimatedBuilder(
+                                animation: _scrollController,
+                                child: _buildContent(preset, windowPadding),
+                                builder: (context, content) =>
+                                    ReaderBookmarkPull(
+                                      enabled:
+                                          classic &&
+                                          !_loading &&
+                                          _error == null &&
+                                          _progressReady &&
+                                          _selection == null &&
+                                          !_controlsVisible,
+                                      paged: _paged,
+                                      preset: preset,
+                                      showSavedRibbon: !_paged,
+                                      ribbonTextInset:
+                                          _chapterLayout
+                                              ?.spec
+                                              .horizontalPadding ??
+                                          _preferences.horizontalPadding,
+                                      locationKey: (
+                                        widget.bookId,
+                                        _chapter.itemId,
+                                        _paged ? _pageIndex : _textOffset,
+                                      ),
+                                      isBookmarked:
+                                          classic && _currentPageBookmarked,
+                                      onAdd: _addCurrentBookmark,
+                                      onRemove: _removeVisiblePageBookmarks,
+                                      child: content!,
+                                    ),
                               ),
                             ),
                           ),
@@ -631,8 +663,13 @@ extension _ReaderPageBuild on _ReaderPageState {
                     child: GlassIconButton(
                       key: const ValueKey('reader-header-listen'),
                       icon: CupertinoIcons.headphones,
-                      label: '听书',
-                      onPressed: _loading || _error != null
+                      label: _supportsReaderListening
+                          ? '听书'
+                          : windowsSystemTtsUnavailableMessage,
+                      onPressed:
+                          !_supportsReaderListening ||
+                              _loading ||
+                              _error != null
                           ? null
                           : () => unawaited(_openListening(fromPage: true)),
                     ),
@@ -936,6 +973,48 @@ extension _ReaderPageBuild on _ReaderPageState {
           ),
         ],
       ),
+    ),
+  );
+}
+
+ImageFilter _readerWhitePointFilter(double negativeBrightness) {
+  final whitePoint =
+      1 -
+      negativeBrightness
+          .clamp(
+            ReaderPreferences.minNegativeBrightness,
+            ReaderPreferences.maxNegativeBrightness,
+          )
+          .toDouble();
+  final linearScale = ColorFilter.matrix(<double>[
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    whitePoint,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ]);
+  // Scale in linear light: black stays black while the selected paper/highlight
+  // colors lose emitted intensity without a translucent veil over the controls.
+  return ImageFilter.compose(
+    outer: const ColorFilter.linearToSrgbGamma(),
+    inner: ImageFilter.compose(
+      outer: linearScale,
+      inner: const ColorFilter.srgbToLinearGamma(),
     ),
   );
 }

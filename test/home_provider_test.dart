@@ -1173,6 +1173,42 @@ void main() {
         tabType: 8,
       ));
     });
+
+    test(
+      'split Windows wings can retain manju identity in the short-drama feed',
+      () async {
+        final provider = NotifierProvider<HomeNotifier, HomeState>(
+          () => HomeNotifier(
+            usesLocalTabs: true,
+            initialTabIndex: HomeNotifier.tabs.indexOf('短剧'),
+            keepManjuInVideoFeed: true,
+            homepageLoader:
+                ({int tabType = 2, int offset = 0, String? sessionId}) async =>
+                    HomepagePage(
+                      items: [
+                        _item('live-action', kind: 'video'),
+                        _item('animation', kind: 'manju'),
+                      ],
+                      nextOffset: null,
+                      sessionId: null,
+                    ),
+            searchLoader: (query, {int page = 1}) async => [],
+            mangaSearchLoader: ({int offset = 0}) async => [],
+            manjuSearchLoader: ({int offset = 0}) async => [],
+          ),
+        );
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final notifier = container.read(provider.notifier);
+
+        await notifier.load();
+
+        expect(container.read(provider).items.map((item) => item.kind), [
+          'video',
+          'manju',
+        ]);
+      },
+    );
   });
 
   test('被取消的加载下次进入会回源', () async {

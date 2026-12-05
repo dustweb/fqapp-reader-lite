@@ -86,11 +86,13 @@ class DesktopShellState {
   static final canPop = ValueNotifier<bool>(false);
   static final onSearchPage = ValueNotifier<bool>(false);
   static final onSettingsPage = ValueNotifier<bool>(false);
+  static final windowsAuxiliaryRoute = ValueNotifier<bool>(false);
   static final sidebarExpanded = ValueNotifier<bool>(true);
   static final readerChrome = ValueNotifier<DesktopReaderChrome?>(null);
 
   static int _searchRoutes = 0;
   static int _settingsRoutes = 0;
+  static int _windowsAuxiliaryRoutes = 0;
   static DesktopReaderChrome? _pendingReaderChrome;
 
   static void _publish(VoidCallback fn) {
@@ -140,6 +142,22 @@ class DesktopShellState {
     }
   }
 
+  static void enterWindowsAuxiliaryRoute() {
+    _windowsAuxiliaryRoutes++;
+    final active = _windowsAuxiliaryRoutes > 0;
+    if (windowsAuxiliaryRoute.value != active) {
+      _publish(() => windowsAuxiliaryRoute.value = active);
+    }
+  }
+
+  static void exitWindowsAuxiliaryRoute() {
+    if (_windowsAuxiliaryRoutes > 0) _windowsAuxiliaryRoutes--;
+    final active = _windowsAuxiliaryRoutes > 0;
+    if (windowsAuxiliaryRoute.value != active) {
+      _publish(() => windowsAuxiliaryRoute.value = active);
+    }
+  }
+
   static void toggleSidebar() {
     sidebarExpanded.value = !sidebarExpanded.value;
   }
@@ -172,10 +190,12 @@ class DesktopShellState {
   static void reset() {
     _searchRoutes = 0;
     _settingsRoutes = 0;
+    _windowsAuxiliaryRoutes = 0;
     _pendingReaderChrome = null;
     canPop.value = false;
     onSearchPage.value = false;
     onSettingsPage.value = false;
+    windowsAuxiliaryRoute.value = false;
     sidebarExpanded.value = true;
     readerChrome.value = null;
   }

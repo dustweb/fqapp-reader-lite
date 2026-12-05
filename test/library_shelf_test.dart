@@ -13,6 +13,7 @@ import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/pages/library_page.dart';
+import 'package:fqapp/pages/library_cached_view.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
@@ -1223,23 +1224,27 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('空书架给出「查看离线缓存」入口', (tester) async {
+    testWidgets('空书架给出「查看已缓存」入口', (tester) async {
       await tester.pumpWidget(_app());
       await tester.pumpAndSettle();
       expect(find.text('书架暂无书籍'), findsOneWidget);
       final entry = find.byKey(const Key('shelf-cached-books-button'));
       expect(entry, findsOneWidget);
+      expect(
+        find.descendant(of: entry, matching: find.text('查看已缓存')),
+        findsOneWidget,
+      );
       await tester.tap(entry);
-      // 缓存页要开真实 Hive box：真实文件 I/O 只在真实事件循环里跑得完，
-      // 交替「真实一帧 + pump」直到页面标题出现（同 _settlePageWrite 的做法）。
+      // 聚合视图直接挂在同一路由；给标签切换动画和存储读取各一次推进机会。
       for (var i = 0; i < 40; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump();
-        if (find.text('小说离线缓存').evaluate().isNotEmpty) break;
+        if (find.byType(LibraryCachedView).evaluate().isNotEmpty) break;
       }
-      expect(find.text('小说离线缓存'), findsWidgets);
+      expect(find.byType(LibraryCachedView), findsOneWidget);
+      expect(find.text('书架暂无书籍'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });

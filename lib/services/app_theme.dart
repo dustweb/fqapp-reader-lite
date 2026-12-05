@@ -1,6 +1,7 @@
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_style_tokens.dart';
 import 'app_theme_style.dart';
@@ -18,6 +19,12 @@ const appSeedColor = Color(0xFFEF5038);
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(
   ThemeMode.system,
 );
+
+const themeTransitionEnabledKey = 'theme_transition_enabled';
+
+/// Device-local preference; e-ink and reduced motion override it without
+/// changing the saved choice.
+final ValueNotifier<bool> themeTransitionEnabledNotifier = ValueNotifier(true);
 
 /// Persisted e-ink mode key: 'eink_mode' = bool.
 /// #15/#9：墨水屏模式（设置 → 外观 → 主题模式的第四项）。开启时全应用
@@ -38,6 +45,24 @@ const oledModeKey = 'oled_mode';
 /// Global OLED mode notifier; the settings page writes it, MaterialApp
 /// rebuilds with the pure-black palette.
 final ValueNotifier<bool> oledModeNotifier = ValueNotifier(false);
+
+/// Settings and quick actions share one appearance preference and persistence path.
+Future<void> setAppAppearance({
+  required ThemeMode mode,
+  bool eink = false,
+}) async {
+  einkModeNotifier.value = eink;
+  themeModeNotifier.value = mode;
+  // E-ink cannot display the OLED palette; retain the existing mutual exclusion.
+  if (eink) oledModeNotifier.value = false;
+  final sp = await SharedPreferences.getInstance();
+  final modeSaved = await sp.setString(themeModeKey, mode.name);
+  final einkSaved = await sp.setBool(einkModeKey, eink);
+  final oledSaved = eink ? await sp.setBool(oledModeKey, false) : true;
+  if (!modeSaved || !einkSaved || !oledSaved) {
+    throw StateError('Appearance preference was not saved');
+  }
+}
 
 /// 当前外观实际是不是深色：墨水屏恒为浅色（纯黑白），跟随系统时取系统亮度。
 /// [systemBrightness] 供设置页传入 `MediaQuery.platformBrightnessOf(context)`，

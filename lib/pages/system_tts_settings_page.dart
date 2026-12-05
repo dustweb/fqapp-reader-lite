@@ -21,6 +21,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/linux_platform.dart';
 import '../services/system_tts.dart';
+import '../services/platform_capabilities.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_adaptive.dart';
@@ -71,6 +72,7 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
   }
 
   Future<void> _load() async {
+    if (!supportsSystemTts) return;
     final generation = ++_generation;
     setState(() {
       _loading = true;
@@ -156,7 +158,9 @@ class _SystemTtsSettingsPageState extends State<SystemTtsSettingsPage>
     return SettingsArchivePage(
       title: '系统朗读',
       code: 'AUDIO / SYSTEM ENGINES',
-      child: _loading
+      child: !supportsSystemTts
+          ? const Center(child: Text(windowsSystemTtsUnavailableMessage))
+          : _loading
           ? const Center(child: CircularProgressIndicator())
           : Align(
               alignment: Alignment.topCenter,

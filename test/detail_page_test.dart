@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,10 +17,165 @@ import 'package:fqapp/services/app_style_tokens.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 
+import 'support/controlled_player.dart';
 import 'support/fakes.dart';
+import 'support/series_detail_fixtures.dart' show gappedVideoDirectory;
 
 void main() {
+  for (final action in ['directory', 'resume']) {
+    testWidgets('Windows gapped video $action keeps ordinal 99 and entry ID', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      SharedPreferences.setMockInitialValues({});
+      const nativeChannel = MethodChannel('fqapp/native_player');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(nativeChannel, (_) async => null);
+      await tester.binding.setSurfaceSize(const Size(1366, 900));
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        messenger.setMockMethodCallHandler(nativeChannel, null);
+        debugDefaultTargetPlatformOverride = null;
+        await tester.binding.setSurfaceSize(null);
+      });
+      final raw = gappedVideoDirectory();
+      final entries = (raw['data'] as Map)['episodes'] as List;
+      expect(entries[16]['number'], 18);
+      final episodes = parseDirectory(raw).expand((volume) => volume).toList();
+      final store = ControlledReaderStore(
+        entry: action == 'resume'
+            ? {
+                'id': '7711747072818416665',
+                'kind': 'manju',
+                'episodeId': episodes[98].itemId,
+                'episode': 0, // Deliberately stale position: the ID must win.
+                'position': 37.0,
+              }
+            : null,
+      );
+      final observer = _RouteObserver();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [observer],
+          home: DetailPage(
+            item: MediaItem(
+              id: '7711747072818416665',
+              title: '废土黑作坊 第二季',
+              cover: '',
+              author: '',
+              badge: '',
+              ep: '120',
+              kind: 'manju',
+            ),
+            readerStore: store,
+            detailLoader: (id, {String tab = '小说'}) async => {},
+            directoryLoader: (id, {String tab = '小说'}) async => [episodes],
+            extrasLoader: (_) async => const DetailExtras(),
+            seriesLoader: (_) async => SeriesDetail.empty,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(DetailPage));
+      if (action == 'directory') {
+        await tester.tap(find.text('目录'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(DesktopChapterSidebar),
+            matching: find.byType(TextField),
+          ),
+          '第99集',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byWidgetPredicate(
+            (widget) => widget is Text && widget.data == '第99集',
+          ),
+        );
+      } else {
+        expect(find.text('继续观看 · 第99集'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('detail_read_button_desktop')));
+      }
+      await tester.idle();
+      final page =
+          (observer.lastRoute! as MaterialPageRoute).builder(context)
+              as PlayerPage;
+      expect(page.startIndex, 98);
+      expect(page.eps[page.startIndex].itemId, episodes[98].itemId);
+      expect(page.eps[page.startIndex].title, '第99集');
+
+      // Continue the captured production route through source resolution to
+      // the native create boundary, without opening a decoder or remote media.
+      await tester.pumpWidget(const SizedBox.shrink());
+      final players = <ControlledNativePlayer>[];
+      final requested = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            bookId: page.bookId,
+            kind: page.kind,
+            title: page.title,
+            eps: page.eps,
+            startIndex: page.startIndex,
+            historyStore: store,
+            playerFactory: () {
+              final player = ControlledNativePlayer();
+              players.add(player);
+              return player;
+            },
+            contentLoader: (chapter) async {
+              requested.add(chapter.itemId);
+              return {
+                'video_url': 'https://example.invalid/${chapter.itemId}.mp4',
+              };
+            },
+          ),
+        ),
+      );
+      await _flushGappedVideo(tester);
+      expect(requested.first, episodes[98].itemId);
+      expect(
+        players.single.calls,
+        contains('create:https://example.invalid/entry-98.mp4'),
+      );
+      if (action == 'resume') {
+        expect(players.single.createdStartMs, contains(37000));
+      } else {
+        await tester.tap(find.byTooltip('上一集'));
+        await _flushGappedVideo(tester);
+        expect(
+          players.last.calls,
+          contains('create:https://example.invalid/entry-97.mp4'),
+        );
+        await tester.tap(find.byTooltip('下一集'));
+        await _flushGappedVideo(tester);
+        expect(
+          players.last.calls,
+          contains('create:https://example.invalid/entry-98.mp4'),
+        );
+        players.last.emitCompleted();
+        await _flushGappedVideo(tester);
+        expect(
+          players.last.calls,
+          contains('create:https://example.invalid/entry-99.mp4'),
+        );
+        tester
+            .widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome))
+            .onSelectEpisode(16);
+        await _flushGappedVideo(tester);
+        expect(
+          players.last.calls,
+          contains('create:https://example.invalid/entry-16.mp4'),
+        );
+      }
+    });
+  }
+
   for (final platform in [
     TargetPlatform.linux,
     TargetPlatform.android,
@@ -751,6 +907,13 @@ void main() {
     expect(find.byType(ReaderPage), findsNothing);
     expect(tester.takeException(), isNull);
   });
+}
+
+Future<void> _flushGappedVideo(WidgetTester tester) async {
+  for (var step = 0; step < 10; step++) {
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  }
 }
 
 final _book = MediaItem(

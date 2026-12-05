@@ -27,6 +27,10 @@ Future<void> primeAppearance({AppThemeStyleStore? styleStore}) async {
     );
     einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
     oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    themeTransitionEnabledNotifier.value =
+        sp.get(themeTransitionEnabledKey) is bool
+        ? sp.getBool(themeTransitionEnabledKey)!
+        : true;
   } catch (_) {
     // 读不到就沿用初值，行为与预热前一致。
   }

@@ -28,6 +28,8 @@ Future<void> showReaderSettingsSheet({
   required ReaderPreferences initialValue,
   required ValueChanged<ReaderPreferences> onChanged,
   required Future<ReaderFont?> Function() onPickFont,
+  Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage,
+  Future<void> Function(String path)? onDeleteBackgroundImage,
   required bool deviceAvailable,
   required double? systemBrightness,
   required ValueChanged<double> onBrightness,
@@ -64,6 +66,8 @@ Future<void> showReaderSettingsSheet({
       initialValue: initialValue,
       onChanged: onChanged,
       onPickFont: onPickFont,
+      onPickBackgroundImage: onPickBackgroundImage,
+      onDeleteBackgroundImage: onDeleteBackgroundImage,
       deviceAvailable: deviceAvailable,
       systemBrightness: systemBrightness,
       onBrightness: onBrightness,
@@ -88,6 +92,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
     required this.initialValue,
     required this.onChanged,
     required this.onPickFont,
+    this.onPickBackgroundImage,
+    this.onDeleteBackgroundImage,
     required this.deviceAvailable,
     required this.systemBrightness,
     required this.onBrightness,
@@ -107,6 +113,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final ReaderPreferences initialValue;
   final ValueChanged<ReaderPreferences> onChanged;
   final Future<ReaderFont?> Function() onPickFont;
+  final Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage;
+  final Future<void> Function(String path)? onDeleteBackgroundImage;
   final bool deviceAvailable;
   final double? systemBrightness;
   final ValueChanged<double> onBrightness;
@@ -265,6 +273,37 @@ class _ReaderAppearanceSheetState
     );
   }
 
+  Future<void> _openBackgroundImagePicker() async {
+    _flushAll();
+    try {
+      final image = await widget.onPickBackgroundImage?.call();
+      if (!_alive || image == null) return;
+      final oldPath = value.customImagePath;
+      _apply(
+        value.copyWith(
+          customImagePath: image.path,
+          useCustomImage: true,
+          clearCustomBackground: true,
+        ),
+      );
+      if (oldPath.isNotEmpty && oldPath != image.path) {
+        await widget.onDeleteBackgroundImage?.call(oldPath);
+      }
+    } catch (_) {
+      if (mounted && !_closing) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('图片导入失败')));
+      }
+    }
+  }
+
+  Future<void> _deleteBackgroundImage() async {
+    final path = value.customImagePath;
+    _apply(value.copyWith(useCustomImage: false, clearCustomImagePath: true));
+    if (path.isNotEmpty) await widget.onDeleteBackgroundImage?.call(path);
+  }
+
   @override
   void dispose() {
     _flushAll();
@@ -323,8 +362,11 @@ class _ReaderAppearanceSheetState
             onClose: _flushAll,
             children: [
               if (widget.deviceAvailable) _classicBrightnessRow(),
+              _classicNegativeBrightnessRow(),
               _classicFontSizeRow(),
               _classicBackgroundRow(preset),
+              if (value.useCustomImage && !_backgroundLocked)
+                _customImageSettings(classic: true),
               if (_backgroundLocked) _classicBackgroundLockNotice(preset),
               ReaderTurnSettings(value: value, onChanged: _apply),
               _spacingRow(),
@@ -428,6 +470,29 @@ class _ReaderAppearanceSheetState
     );
   }
 
+  Widget _classicNegativeBrightnessRow() {
+    const key = ValueKey('reader-negative-brightness');
+    void change(double level, {bool finish = false}) {
+      if (!_alive) return;
+      _apply(value.copyWith(negativeBrightness: level));
+      if (finish) flushPreferences();
+    }
+
+    return ReaderSettingsRow(
+      label: '正文压暗',
+      child: Slider(
+        key: key,
+        value: value.negativeBrightness,
+        min: ReaderPreferences.minNegativeBrightness,
+        max: ReaderPreferences.maxNegativeBrightness,
+        divisions: 30,
+        onChanged: change,
+        onChangeEnd: (level) => change(level, finish: true),
+        semanticFormatterCallback: (level) => '正文压暗 ${(level * 100).round()}%',
+      ),
+    );
+  }
+
   Widget _classicFontSizeRow() => ReaderSettingsRow(
     label: '字号',
     child: _ClassicFontSizeStepper(
@@ -440,7 +505,7 @@ class _ReaderAppearanceSheetState
     label: '背景',
     child: LayoutBuilder(
       builder: (context, constraints) {
-        final count = ReaderThemePreset.values.length;
+        final count = ReaderThemePreset.values.length + 1;
         final diameter = (constraints.maxWidth / count - 4)
             .clamp(24.0, 38.0)
             .toDouble();
@@ -449,6 +514,7 @@ class _ReaderAppearanceSheetState
           children: [
             for (final choice in ReaderThemePreset.values)
               _classicSwatch(preset, choice, diameter),
+            _classicCustomImageSwatch(preset, diameter),
           ],
         );
       },
@@ -472,7 +538,8 @@ class _ReaderAppearanceSheetState
   ) {
     final selected =
         choice == _displayPreset &&
-        (_backgroundLocked || value.customBackgroundColor == null);
+        (_backgroundLocked ||
+            (!value.useCustomImage && value.customBackgroundColor == null));
     return Semantics(
       selected: selected,
       button: true,
@@ -485,6 +552,7 @@ class _ReaderAppearanceSheetState
                 value.copyWith(
                   themePreset: choice,
                   clearCustomBackground: true,
+                  useCustomImage: false,
                 ),
               ),
         borderRadius: BorderRadius.circular(diameter / 2),
@@ -518,6 +586,137 @@ class _ReaderAppearanceSheetState
       ),
     );
   }
+
+  Widget _classicCustomImageSwatch(ReaderThemePreset preset, double diameter) {
+    final selected = value.useCustomImage && !_backgroundLocked;
+    return Semantics(
+      selected: selected,
+      button: true,
+      label: '自定义图片阅读背景',
+      child: InkWell(
+        key: const ValueKey('reader-theme-customImage'),
+        onTap: _backgroundLocked
+            ? null
+            : () async {
+                if (value.customImagePath.isEmpty) {
+                  await _openBackgroundImagePicker();
+                } else {
+                  _apply(
+                    value.copyWith(
+                      useCustomImage: true,
+                      clearCustomBackground: true,
+                    ),
+                  );
+                }
+              },
+        borderRadius: BorderRadius.circular(diameter / 2),
+        child: Container(
+          width: diameter,
+          height: diameter,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: preset.fieldColor,
+            border: Border.all(
+              color: selected ? preset.accentColor : preset.borderColor,
+              width: selected ? 1.3 : 0.5,
+            ),
+          ),
+          child: Icon(LucideIcons.image, size: diameter * .52),
+        ),
+      ),
+    );
+  }
+
+  Widget _customImageSettings({bool classic = false}) => Column(
+    children: [
+      if (classic)
+        ReaderSettingsRow(
+          label: '遮罩浓度',
+          child: Slider(
+            key: const ValueKey('reader-custom-image-overlay-opacity'),
+            value: value.customImageOverlayOpacity,
+            min: 0,
+            max: .8,
+            divisions: 16,
+            onChanged: (opacity) =>
+                _apply(value.copyWith(customImageOverlayOpacity: opacity)),
+            onChangeEnd: (_) => flushPreferences(),
+            semanticFormatterCallback: (opacity) =>
+                '遮罩浓度 ${(opacity * 100).round()}%',
+          ),
+        )
+      else
+        _slider(
+          id: 'reader-custom-image-overlay-opacity',
+          label: '遮罩浓度',
+          current: value.customImageOverlayOpacity,
+          min: 0,
+          max: .8,
+          divisions: 16,
+          format: (opacity) => '${(opacity * 100).round()}%',
+          apply: (preferences, opacity) =>
+              preferences.copyWith(customImageOverlayOpacity: opacity),
+        ),
+      ReaderSettingsChipRow(
+        children: [
+          for (final mode in ReaderImageOverlayMode.values)
+            ReaderSettingsChip(
+              key: ValueKey('reader-image-overlay-${mode.name}'),
+              label: _overlayModeLabel(mode),
+              selected: value.customImageOverlayMode == mode,
+              onTap: () => _apply(value.copyWith(customImageOverlayMode: mode)),
+            ),
+        ],
+      ),
+      ReaderSettingsChipRow(
+        children: [
+          ReaderSettingsChip(
+            key: const ValueKey('reader-image-text-dark'),
+            label: '深色文字',
+            selected: !value.customImageLightText,
+            onTap: () => _apply(value.copyWith(customImageLightText: false)),
+          ),
+          ReaderSettingsChip(
+            key: const ValueKey('reader-image-text-light'),
+            label: '浅色文字',
+            selected: value.customImageLightText,
+            onTap: () => _apply(value.copyWith(customImageLightText: true)),
+          ),
+        ],
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-custom-image-replace'),
+                onPressed: _openBackgroundImagePicker,
+                icon: const Icon(LucideIcons.replace, size: 16),
+                label: const Text('更换图片'),
+              ),
+            ),
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-custom-image-delete'),
+                onPressed: _deleteBackgroundImage,
+                icon: const Icon(LucideIcons.trash, size: 16),
+                label: const Text('删除图片'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  static String _overlayModeLabel(ReaderImageOverlayMode mode) =>
+      switch (mode) {
+        ReaderImageOverlayMode.followText => '跟随文字',
+        ReaderImageOverlayMode.black => '黑色遮罩',
+        ReaderImageOverlayMode.white => '白色遮罩',
+      };
 
   Widget _classicActionsRow() => Padding(
     padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
@@ -775,10 +974,12 @@ class _ReaderAppearanceSheetState
         _brightnessSlider(),
         _adjustment(_followSystem()),
       ],
+      _negativeBrightnessSlider(),
       _behavior(ReaderBehaviorCategory.page),
     ],
     'theme' => [
       _adjustment(_backgroundChoices()),
+      if (value.useCustomImage && !_backgroundLocked) _customImageSettings(),
       if (_backgroundLocked)
         _adjustment(
           Text(
@@ -1019,6 +1220,18 @@ class _ReaderAppearanceSheetState
     );
   }
 
+  Widget _negativeBrightnessSlider() => _slider(
+    id: 'reader-negative-brightness',
+    label: '正文压暗',
+    current: value.negativeBrightness,
+    min: ReaderPreferences.minNegativeBrightness,
+    max: ReaderPreferences.maxNegativeBrightness,
+    divisions: 30,
+    format: (level) => '${(level * 100).round()}%',
+    apply: (preferences, level) =>
+        preferences.copyWith(negativeBrightness: level),
+  );
+
   /// One shared action for both renderers: settle pending edits, flip the
   /// local display flag, then let the reader page apply/receive the device
   /// brightness. Classic used to bind the Align-returning builder itself as
@@ -1096,20 +1309,25 @@ class _ReaderAppearanceSheetState
           Semantics(
             selected:
                 choice == _displayPreset &&
-                (_backgroundLocked || value.customBackgroundColor == null),
+                (_backgroundLocked ||
+                    (!value.useCustomImage &&
+                        value.customBackgroundColor == null)),
             button: true,
             label: '${choice.label}阅读背景',
             child: GlassTextButton(
               key: ValueKey('reader-theme-${choice.name}'),
               selected:
                   choice == _displayPreset &&
-                  (_backgroundLocked || value.customBackgroundColor == null),
+                  (_backgroundLocked ||
+                      (!value.useCustomImage &&
+                          value.customBackgroundColor == null)),
               onPressed: _backgroundLocked
                   ? null
                   : () => _apply(
                       value.copyWith(
                         themePreset: choice,
                         clearCustomBackground: true,
+                        useCustomImage: false,
                       ),
                     ),
               child: Row(
@@ -1130,9 +1348,46 @@ class _ReaderAppearanceSheetState
               ),
             ),
           ),
+        _customImageChoice(),
       ],
     ),
   );
+
+  Widget _customImageChoice() {
+    final selected = value.useCustomImage && !_backgroundLocked;
+    return Semantics(
+      selected: selected,
+      button: !_backgroundLocked,
+      enabled: !_backgroundLocked,
+      label: '自定义图片阅读背景',
+      child: GlassTextButton(
+        key: const ValueKey('reader-theme-customImage'),
+        selected: selected,
+        onPressed: _backgroundLocked
+            ? null
+            : () async {
+                if (value.customImagePath.isEmpty) {
+                  await _openBackgroundImagePicker();
+                } else {
+                  _apply(
+                    value.copyWith(
+                      useCustomImage: true,
+                      clearCustomBackground: true,
+                    ),
+                  );
+                }
+              },
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(LucideIcons.image, size: 18),
+            const SizedBox(width: 6),
+            const Text('自定义图片'),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// 字号步进器：A− / 当前字号 / A+（pre-#291 panel control，M3 之前的圆角块）。

@@ -35,7 +35,7 @@ extension _ReaderPageProgress on _ReaderPageState {
         _layoutDisplayRevision == _aiRevision;
     final layoutChapter = _chapter;
     final layoutIdeas = _ideas;
-    final layout = reusable
+    var layout = reusable
         ? _chapterLayout!
         : ReaderChapterLayout(
             title: _chapter.title,
@@ -90,7 +90,6 @@ extension _ReaderPageProgress on _ReaderPageState {
                 layout.scrollForTextOffset(_textOffset) +
                 _joinedScrollRemainder(spec),
           );
-    _chapterLayout = layout;
     // 阅读页可能在起播之后才打开：会话的结构性通知早于这份排版到达，若只等
     // 下一次通知，高亮（以及「高亮在屏」这条判据）会晚一拍。排版一就位就
     // 直接算一次，构建阶段不能 setState，所以只赋值。
@@ -104,6 +103,10 @@ extension _ReaderPageProgress on _ReaderPageState {
             (_keepChapterEndAnchor && _paged)
         ? layout.textLength
         : restored.textOffset;
+    if (_paged && _textOffset < layout.textLength) {
+      layout = layout.withPageStartAt(_textOffset);
+    }
+    _chapterLayout = layout;
     _pageIndex = layout.pageForOffset(_textOffset);
     _needsRestore = false;
     _progressReady = false;
@@ -414,8 +417,10 @@ extension _ReaderPageProgress on _ReaderPageState {
       maxScroll ??= _chapterLayout?.maxScroll ?? 0;
     }
     if (_paged) {
-      final pageCount = _chapterLayout?.pages.length ?? 1;
-      final fraction = pageCount > 1 ? _pageIndex / (pageCount - 1) : 0.0;
+      final layout = _chapterLayout;
+      final fraction = layout != null && layout.sourceTextLength > 0
+          ? layout.sourceOffsetForDisplay(_textOffset) / layout.sourceTextLength
+          : 0.0;
       return ((index ?? _index) + fraction) / widget.chapters.length;
     }
     final fraction =

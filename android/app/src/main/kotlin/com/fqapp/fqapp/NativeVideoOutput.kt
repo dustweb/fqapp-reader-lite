@@ -1,8 +1,11 @@
 package com.fqapp.fqapp
 
+import android.util.Log
 import android.view.Surface
 import androidx.media3.common.Player
 import io.flutter.view.TextureRegistry
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Owns the decoder and its Flutter-managed output surface on the platform thread.
@@ -17,15 +20,22 @@ import io.flutter.view.TextureRegistry
  *   renders to the overlay's SurfaceView and comes back to whichever Flutter
  *   surface is current when playback returns.
  */
-internal class NativeVideoOutput(
+internal class NativeVideoOutput @JvmOverloads constructor(
     private val player: Player,
-    private val producer: TextureRegistry.SurfaceProducer
+    private val producer: TextureRegistry.SurfaceProducer,
+    private val surfaceEventSink: ((Map<String, Any>) -> Unit)? = null
 ) : TextureRegistry.SurfaceProducer.Callback {
     private var released = false
     private var needsSurface = true
     private var surfaceTextureEntry: TextureRegistry.SurfaceTextureEntry? = null
     private var surfaceTextureSurface: Surface? = null
+    private var producerSurface: Surface? = null
     private var swapped = false
+    private var pictureInPictureSurface: Surface? = null
+    private var floatingSurface: Surface? = null
+    private var boundSurface: Surface? = null
+    private val activeSurfaces: MutableSet<Surface> =
+        Collections.newSetFromMap(IdentityHashMap<Surface, Boolean>())
 
     /**
      * True while the decoder renders to the floating overlay instead of the
@@ -46,14 +56,17 @@ internal class NativeVideoOutput(
 
     override fun onSurfaceAvailable() {
         if (released || swapped) return
-        if (floating) {
+        if (floating || pictureInPictureSurface != null) {
             needsSurface = false
             return
         }
         if (!needsSurface) return
         // A restored producer may return a different Surface. Never keep the
         // Surface returned before cleanup or bind it back to the decoder.
-        player.setVideoSurface(producer.surface)
+        val surface = producer.surface
+        producerSurface = surface
+        reportSurfaceCreated(surface, "producer_surface_available")
+        bindPlayerSurface(surface, "producer_surface_available")
         needsSurface = false
     }
 
@@ -64,21 +77,63 @@ internal class NativeVideoOutput(
         needsSurface = true
         // While floating the overlay owns the surface; only remember that the
         // Flutter side will need a rebind later.
-        if (floating || wasNeeding) return
-        player.clearVideoSurface()
+        if (!floating && pictureInPictureSurface == null && !wasNeeding) {
+            unbindPlayerSurface("producer_surface_cleanup")
+        }
+        producerSurface?.let {
+            reportSurfaceDestroyed(it, "producer_surface_cleanup")
+        }
+        producerSurface = null
+    }
+
+    /** Bind the decoder to the full-page PlatformView SurfaceView. */
+    fun attachPictureInPictureSurface(surface: Surface) {
+        if (released) return
+        val previous = pictureInPictureSurface
+        pictureInPictureSurface = surface
+        reportSurfaceCreated(surface, "picture_in_picture_surface_attached")
+        if (!floating) {
+            bindPlayerSurface(
+                surface,
+                "picture_in_picture_surface_attached"
+            )
+        }
+        if (previous != null && previous !== surface) {
+            if (boundSurface === previous) {
+                unbindPlayerSurface("picture_in_picture_surface_replaced")
+            }
+            reportSurfaceDestroyed(previous, "picture_in_picture_surface_replaced")
+        }
+    }
+
+    /** Restore the Flutter output only when this exact SurfaceView is detached. */
+    fun detachPictureInPictureSurface(surface: Surface) {
+        if (released || pictureInPictureSurface !== surface) return
+        pictureInPictureSurface = null
+        reportSurfaceDestroyed(surface, "picture_in_picture_surface_detached")
+        if (!floating) attachFlutterSurface()
     }
 
     /** Detach the Flutter texture so the decoder can render to the floating overlay. */
     fun detachForFloating() {
         if (released) return
         floating = true
-        player.clearVideoSurface()
+        unbindPlayerSurface("floating_surface_detach")
     }
 
     /** Bind the decoder to the floating overlay's surface. */
     fun attachFloating(surface: Surface) {
         if (released) return
-        player.setVideoSurface(surface)
+        val previous = floatingSurface
+        floatingSurface = surface
+        reportSurfaceCreated(surface, "floating_surface_attached")
+        bindPlayerSurface(surface, "floating_surface_attached")
+        if (previous != null && previous !== surface) {
+            if (boundSurface === previous) {
+                unbindPlayerSurface("floating_surface_replaced")
+            }
+            reportSurfaceDestroyed(previous, "floating_surface_replaced")
+        }
     }
 
     /**
@@ -86,17 +141,50 @@ internal class NativeVideoOutput(
      * cleaned up while floating, [needsSurface] stays true and the next
      * [onSurfaceAvailable] rebinds it; otherwise rebind immediately.
      */
-    fun restoreFromFloating() {
+    @JvmOverloads
+    fun restoreFromFloating(
+        reason: String = "floating_surface_restored",
+        floatingSurfaceDestroyed: Boolean = false
+    ) {
         if (released) return
         floating = false
-        player.clearVideoSurface()
+        unbindPlayerSurface(reason)
+        val previousFloatingSurface = floatingSurface
+        floatingSurface = null
+        if (floatingSurfaceDestroyed) {
+            previousFloatingSurface?.let { reportSurfaceDestroyed(it, reason) }
+        }
         // After a #2 swap the current Flutter surface is the SurfaceTexture
         // entry, not the producer.
+        if (pictureInPictureSurface != null) {
+            bindPlayerSurface(
+                pictureInPictureSurface!!,
+                reason
+            )
+            return
+        }
         if (needsSurface) return
         if (swapped) {
-            surfaceTextureSurface?.let { player.setVideoSurface(it) }
+            surfaceTextureSurface?.let {
+                bindPlayerSurface(it, reason)
+            }
         } else {
-            player.setVideoSurface(producer.surface)
+            attachFlutterSurface()
+        }
+    }
+
+    private fun attachFlutterSurface() {
+        if (released || floating || pictureInPictureSurface != null || needsSurface) return
+        if (swapped) {
+            surfaceTextureSurface?.let {
+                bindPlayerSurface(it, "flutter_surface_attached")
+            }
+        } else {
+            val surface = producerSurface ?: producer.surface.also {
+                producerSurface = it
+                reportSurfaceCreated(it, "flutter_surface_attached")
+            }
+            bindPlayerSurface(surface, "flutter_surface_attached")
         }
     }
 
@@ -117,8 +205,14 @@ internal class NativeVideoOutput(
         if (released || swapped) return null
         val entry = textureRegistry.createSurfaceTexture()
         val surface = Surface(entry.surfaceTexture())
+        reportSurfaceCreated(surface, "software_surface_texture_swap")
         try {
-            if (!floating) player.setVideoSurface(surface)
+            if (!floating && pictureInPictureSurface == null) {
+                bindPlayerSurface(
+                    surface,
+                    "software_surface_texture_swap"
+                )
+            }
         } catch (error: Throwable) {
             try {
                 surface.release()
@@ -128,6 +222,7 @@ internal class NativeVideoOutput(
                 entry.release()
             } catch (_: Throwable) {
             }
+            reportSurfaceDestroyed(surface, "software_surface_texture_swap_failed")
             throw error
         }
         // Publish the replacement before releasing the old producer: cleanup
@@ -144,22 +239,32 @@ internal class NativeVideoOutput(
             producer.release()
         } catch (_: Throwable) {
         }
+        producerSurface?.let {
+            reportSurfaceDestroyed(it, "software_surface_texture_swap")
+        }
+        producerSurface = null
         return entry.id()
     }
 
     fun rotationCorrection(formatRotationDegrees: Int): Int =
-        if (swapped) 0
+        if (pictureInPictureSurface != null &&
+            formatRotationDegrees in listOf(90, 180, 270)
+        ) formatRotationDegrees
+        else if (swapped) 0
         else if (!producer.handlesCropAndRotation() &&
             formatRotationDegrees in listOf(90, 180, 270)
         ) formatRotationDegrees else 0
 
     /** 诊断用：producer 是否已代劳裁剪与旋转（决定上面那条分支）。 */
     fun handlesCropAndRotation(): Boolean =
-        swapped || producer.handlesCropAndRotation()
+        if (pictureInPictureSurface != null) false
+        else swapped || producer.handlesCropAndRotation()
 
-    fun release() {
+    @JvmOverloads
+    fun release(reason: String = "player_dispose") {
         if (released) return
         released = true
+        var playerReleaseError: Throwable? = null
         try {
             if (!swapped) producer.setCallback(null)
         } finally {
@@ -167,17 +272,79 @@ internal class NativeVideoOutput(
             // surface. The producer owns Surface.release(), including cleanup.
             try {
                 player.release()
+            } catch (error: Throwable) {
+                playerReleaseError = error
             } finally {
+                markPlayerSurfaceUnbound(reason)
                 if (swapped) {
                     try {
                         surfaceTextureSurface?.release()
                     } finally {
                         surfaceTextureEntry?.release()
                     }
+                    surfaceTextureSurface?.let {
+                        reportSurfaceDestroyed(it, reason)
+                    }
                 } else {
                     producer.release()
+                    producerSurface?.let {
+                        reportSurfaceDestroyed(it, reason)
+                    }
                 }
+                producerSurface = null
             }
+        }
+        playerReleaseError?.let { throw it }
+    }
+
+    private fun bindPlayerSurface(surface: Surface, reason: String) {
+        val previous = boundSurface
+        player.setVideoSurface(surface)
+        if (previous != null && previous !== surface) {
+            reportSurface("unbound", reason, previous)
+        }
+        if (boundSurface !== surface) {
+            boundSurface = surface
+            reportSurface("bound", reason, surface)
+        }
+    }
+
+    private fun unbindPlayerSurface(reason: String) {
+        val surface = boundSurface ?: return
+        player.clearVideoSurface()
+        boundSurface = null
+        reportSurface("unbound", reason, surface)
+    }
+
+    private fun markPlayerSurfaceUnbound(reason: String) {
+        val surface = boundSurface ?: return
+        boundSurface = null
+        reportSurface("unbound", reason, surface)
+    }
+
+    private fun reportSurfaceCreated(surface: Surface, reason: String) {
+        if (!activeSurfaces.add(surface)) return
+        reportSurface("created", reason, surface)
+    }
+
+    private fun reportSurfaceDestroyed(surface: Surface, reason: String) {
+        if (!activeSurfaces.remove(surface)) return
+        reportSurface("destroyed", reason, surface)
+    }
+
+    private fun reportSurface(phase: String, reason: String, surface: Surface) {
+        val sink = surfaceEventSink ?: return
+        val value = mapOf(
+            "phase" to phase,
+            "reason" to reason,
+            "surfaceId" to System.identityHashCode(surface).toString(),
+            "nativeTimestampMs" to System.currentTimeMillis(),
+            "elapsedRealtimeMs" to nativeElapsedRealtimeMs(),
+        )
+        try {
+            sink(value)
+        } catch (error: Throwable) {
+            Log.w(PLAYER_LOG_TAG, "surface diagnostic delivery failed: ${error.javaClass.simpleName}")
         }
     }
 }

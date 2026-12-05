@@ -20,15 +20,17 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
+    themeTransitionEnabledNotifier.value = true;
   });
 
-  test('预热把主题 / 墨水屏 / OLED / 页面样式写进 notifier', () async {
+  test('预热把主题 / 墨水屏 / OLED / 动画 / 页面样式写进 notifier', () async {
     SharedPreferences.setMockInitialValues({
       themeModeKey: 'dark',
       // 两个 bool 都置 true：墨水屏与 OLED 在设置页互斥，但这里要证明的是
       // 两个键各自被读到——任一为 false 都与默认值相同，断言不出区别。
       einkModeKey: true,
       oledModeKey: true,
+      themeTransitionEnabledKey: false,
       AppThemeStyleStore.storageKey: AppThemeStyle.classic.name,
     });
     // 样式键走单独的 store：单例读过一次就不再读盘，测不出这一段。
@@ -39,10 +41,11 @@ void main() {
     expect(themeModeNotifier.value, ThemeMode.dark);
     expect(einkModeNotifier.value, isTrue);
     expect(oledModeNotifier.value, isTrue);
+    expect(themeTransitionEnabledNotifier.value, isFalse);
     expect(store.value, AppThemeStyle.classic);
   });
 
-  test('偏好缺失时四个键各自回落到默认值', () async {
+  test('偏好缺失时各自回落到默认值，动画默认开启', () async {
     SharedPreferences.setMockInitialValues({});
     final store = AppThemeStyleStore(missingStyle: AppThemeStyle.archive);
 
@@ -53,6 +56,7 @@ void main() {
     expect(themeModeNotifier.value, ThemeMode.system);
     expect(einkModeNotifier.value, isFalse);
     expect(oledModeNotifier.value, isFalse);
+    expect(themeTransitionEnabledNotifier.value, isTrue);
     expect(store.value, AppThemeStyle.archive);
   });
 }

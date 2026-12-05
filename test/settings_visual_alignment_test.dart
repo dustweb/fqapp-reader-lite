@@ -25,12 +25,14 @@ void main() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.light;
+    themeTransitionEnabledNotifier.value = true;
   });
 
   tearDown(() {
     einkModeNotifier.value = false;
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.system;
+    themeTransitionEnabledNotifier.value = true;
   });
 
   Future<void> pumpSettings(WidgetTester tester, {bool eink = false}) async {
@@ -68,6 +70,19 @@ void main() {
     expect(find.byType(SettingsArchivePage), findsOneWidget);
     expect(find.text('主题模式'), findsOneWidget);
     expect(find.text('浅色'), findsOneWidget);
+    expect(find.text('主题切换动画'), findsOneWidget);
+    await tester.tap(find.text('主题切换动画'));
+    await tester.pumpAndSettle();
+    expect(themeTransitionEnabledNotifier.value, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('墨水屏模式下自动禁用'), findsOneWidget);
+    await tester.tap(find.text('主题切换动画'));
+    await tester.pumpAndSettle();
+    expect(themeTransitionEnabledNotifier.value, isFalse);
+    expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
   });
 
   testWidgets('设置首页可滚动到「关于」并打开关于页', (tester) async {
@@ -217,11 +232,23 @@ void main() {
       expect(find.text('主题模式'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
+      await tester.scrollUntilVisible(
+        find.widgetWithText(SettingsRow, '服务').hitTestable(),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SettingsRow, '服务'));
       await tester.pumpAndSettle();
       expect(find.text('本地接口'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
+      await tester.scrollUntilVisible(
+        find.widgetWithText(SettingsRow, '外观').hitTestable(),
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SettingsRow, '外观'));
       await tester.pumpAndSettle();
       expect(find.text('主题模式'), findsOneWidget);

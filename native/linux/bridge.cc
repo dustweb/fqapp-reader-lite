@@ -41,11 +41,14 @@ struct FqappLinuxBridge {
   unsigned track = 0;
   GDBusNodeInfo *info = nullptr;
 #if defined(GDK_WINDOWING_X11) && defined(FQAPP_HAS_X11)
-  bool boss_key_registered = false;
+  struct HotkeyRegistration {
+    bool registered = false;
+    int keycode = 0;
+    unsigned int mods = 0;
+  };
+  HotkeyRegistration hotkeys[2];
   bool boss_key_filter_installed = false;
   GdkWindow *boss_key_root_window = nullptr;
-  int boss_key_keycode = 0;
-  unsigned int boss_key_mods = 0;
 #endif
   void event(const char *type, bool value) {
     g_autoptr(FlValue) v = fl_value_new_map();
@@ -306,7 +309,11 @@ struct FqappLinuxBridge {
     }
     return true;
   }
-  void ungrab_boss_key() {
+  void ungrab_boss_key(int index) {
+    auto& hotkey = hotkeys[index];
+    auto& boss_key_registered = hotkey.registered;
+    auto& boss_key_keycode = hotkey.keycode;
+    auto& boss_key_mods = hotkey.mods;
     if (!boss_key_registered)
       return;
     if (Display *dpy = x11_display())
@@ -316,7 +323,8 @@ struct FqappLinuxBridge {
     boss_key_mods = 0;
   }
   void cleanup_boss_key() {
-    ungrab_boss_key();
+    ungrab_boss_key(0);
+    ungrab_boss_key(1);
     if (boss_key_filter_installed && boss_key_root_window) {
       gdk_window_remove_filter(boss_key_root_window, boss_key_x11_filter, this);
       boss_key_filter_installed = false;
@@ -328,6 +336,15 @@ struct FqappLinuxBridge {
 #endif
   void boss_key(FlMethodCall *c) {
     std::string method = fl_method_call_get_name(c);
+#if defined(GDK_WINDOWING_X11) && defined(FQAPP_HAS_X11)
+    const bool playback =
+        method == "registerPlayback" || method == "unregisterPlayback";
+    auto& hotkey = hotkeys[playback ? 1 : 0];
+    const auto& other = hotkeys[playback ? 0 : 1];
+    auto& boss_key_registered = hotkey.registered;
+    auto& boss_key_keycode = hotkey.keycode;
+    auto& boss_key_mods = hotkey.mods;
+#endif
     if (method == "capabilities") {
       g_autoptr(FlValue) v = fl_value_new_map();
 #if defined(GDK_WINDOWING_X11) && defined(FQAPP_HAS_X11)
@@ -349,15 +366,15 @@ struct FqappLinuxBridge {
       reply(c, v);
       return;
     }
-    if (method == "unregister") {
+    if (method == "unregister" || method == "unregisterPlayback") {
 #if defined(GDK_WINDOWING_X11) && defined(FQAPP_HAS_X11)
-      ungrab_boss_key();
+      ungrab_boss_key(playback ? 1 : 0);
 #endif
       g_autoptr(FlValue) ok = fl_value_new_bool(true);
       reply(c, ok);
       return;
     }
-    if (method == "register") {
+    if (method == "register" || method == "registerPlayback") {
 #if defined(GDK_WINDOWING_X11) && defined(FQAPP_HAS_X11)
       Display *dpy = x11_display();
       if (!dpy) {
@@ -397,6 +414,11 @@ struct FqappLinuxBridge {
       if (flag(field(args, "meta")))
         mods |= Mod4Mask;
 
+      if (other.registered && other.keycode == static_cast<int>(keycode) &&
+          other.mods == mods) {
+        fail(c, "HOTKEY_CONFLICT", "该快捷键已用于另一项全局快捷键");
+        return;
+      }
       if (boss_key_registered &&
           boss_key_keycode == static_cast<int>(keycode) &&
           boss_key_mods == mods) {
@@ -449,17 +471,22 @@ struct FqappLinuxBridge {
 static GdkFilterReturn boss_key_x11_filter(GdkXEvent *gdk_xevent, GdkEvent *,
                                            gpointer data) {
   auto *b = static_cast<FqappLinuxBridge *>(data);
-  if (!b || !b->boss_key_registered || !gdk_xevent)
+  if (!b || !gdk_xevent)
     return GDK_FILTER_CONTINUE;
   auto *xev = static_cast<XEvent *>(gdk_xevent);
-  if (xev->type == KeyPress &&
-      xev->xkey.keycode == static_cast<unsigned int>(b->boss_key_keycode)) {
+  if (xev->type == KeyPress) {
     const unsigned int state =
         xev->xkey.state & (ControlMask | Mod1Mask | ShiftMask | Mod4Mask);
-    if (state == b->boss_key_mods && b->boss_key_channel) {
-      fl_method_channel_invoke_method(b->boss_key_channel, "onTriggered",
-                                      nullptr, nullptr, nullptr, nullptr);
-      return GDK_FILTER_REMOVE;
+    for (int index = 0; index < 2; ++index) {
+      const auto& hotkey = b->hotkeys[index];
+      if (hotkey.registered &&
+          xev->xkey.keycode == static_cast<unsigned int>(hotkey.keycode) &&
+          state == hotkey.mods && b->boss_key_channel) {
+        fl_method_channel_invoke_method(b->boss_key_channel,
+            index == 1 ? "onPlaybackTriggered" : "onTriggered",
+            nullptr, nullptr, nullptr, nullptr);
+        return GDK_FILTER_REMOVE;
+      }
     }
   }
   return GDK_FILTER_CONTINUE;

@@ -15,6 +15,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart' show AudioPlaybackScope;
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
@@ -40,6 +41,7 @@ import 'package:fqapp/widgets/reader/reader_video_button.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
+import 'support/series_detail_fixtures.dart' show gappedVideoDirectory;
 
 /// Classic reader chrome (PR #292 task C) against the one live ReaderPage.
 ///
@@ -1250,7 +1252,16 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 20));
         }
-        expect(apiPaths, contains('/api/v1/videos/ep1'));
+        expect(apiPaths, contains('/api/v1/videos/1098'));
+        expect(
+          apiPaths.where((path) => path == '/api/v1/books/9001/directory'),
+          hasLength(1),
+        );
+        final page = tester.widget<PlayerPage>(find.byType(PlayerPage));
+        expect(page.startIndex, 98);
+        expect(page.eps[98].itemId, '1098');
+        expect(page.eps[98].title, '第99集');
+        expect(page.eps[16].title, '第17集');
         expect(playerCalls, containsAllInOrder(['create', 'play']));
       } else {
         await tester.pumpAndSettle();
@@ -1340,20 +1351,23 @@ Future<http.Response> _apiHandler(
   }
   Object data = const <String, Object>{};
   if (path == '/api/v1/books/9001/directory') {
-    data = const {
+    final entries = (gappedVideoDirectory()['data'] as Map)['episodes'] as List;
+    data = {
       'episodes': [
-        {'video_id': 'ep1', 'title': '第 1 集'},
+        for (final (index, entry) in entries.indexed)
+          {...entry as Map, 'video_id': '${1000 + index}'},
       ],
     };
-  } else if (path == '/api/v1/videos/ep1') {
-    data = const {'video_url': 'https://example.invalid/ep1.mp4'};
+  } else if (path.startsWith('/api/v1/videos/')) {
+    final id = request.url.pathSegments.last;
+    data = {'video_url': 'https://example.invalid/$id.mp4'};
   } else if (path.endsWith('/video-match')) {
     data = const {
       'match_video_id': '9001',
       'novel_match_max_item_id': 'c1',
       'NovelToVideoMap': {
         'c1': [
-          {'series_id': '9001', 'video_id': 'ep1'},
+          {'series_id': '9001', 'video_id': '1098'},
         ],
       },
     };

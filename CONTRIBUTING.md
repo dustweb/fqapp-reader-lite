@@ -54,7 +54,11 @@
 
 ## 三、提交代码
 
-单人维护，直接推 `master` 即可，提交信息跟现有历史保持一致（如 `feat(search): persist the rating threshold (#90)`），提交前跑一下 `flutter analyze --no-pub` 和 `flutter test`，改了 `rust/` 再跑 `cargo test --manifest-path rust/Cargo.toml --locked`。镜像环境（`PUB_HOSTED_URL` 非 pub.dev）下这些命令会顺手改写 `pubspec.lock` 的 url，提交前核对一下，必要时 `git checkout -- pubspec.lock`。唯一请别做的是手改 `rust/src/frb_generated.rs`、`lib/src/rust/` 这两个 codegen 产物，或者改 `rust/testdata/`、`test/fixtures/` 的期望值去凑测试通过。
+请在独立分支修改 App 壳，并通过 PR 提交，提交信息跟现有历史保持一致（如 `feat(search): persist the rating threshold (#90)`）。App 本体以 GPL-3.0 开源；核心源码不公开，以 `prebuilt/core/` 中的预编译二进制随仓分发。贡献者今后只修改壳和本仓公开的原生适配，本地构建直接使用仓内成品，不需要 Rust 工具链或私仓权限。
+
+先运行 `flutter pub get --enforce-lockfile`，再执行 `flutter analyze --no-pub`、`flutter test --no-pub` 以及改动涉及的平台检查。核心成品直接存放在 [prebuilt/core/](prebuilt/core/)，构建按当前 App 版本选择文件，不依赖校验清单。维护者更新核心时须在同一个 PR 中同步六库与对应的 FRB 绑定，保持与 App 版本及接口契约一致。
+
+保留 `lib/src/rust/` 的 FRB 生成 Dart 绑定，不手改生成代码，不修改 `test/fixtures/` 的期望值去凑测试通过。镜像环境（`PUB_HOSTED_URL` 非 pub.dev）可能改写 `pubspec.lock` 的 URL，提交前核对差异，不覆盖与本次工作无关的改动。
 
 ---
 
@@ -77,6 +81,6 @@ adb shell run-as com.fqapp.fqapp cat files/logs/<文件名>
 
 ## 五、许可
 
-提交代码即表示你同意你的贡献以本项目的许可证发布。详见 [README.md](README.md) 的「许可与免责声明」。
+提交 App 壳代码即表示你同意贡献以 GPL-3.0 发布。核心按预编译二进制随仓分发、源码不公开；第三方组件保留各自许可。详见 [README.md](README.md) 的「致谢与许可」。
 
 本项目是第三方客户端，与内容提供方无隶属关系。请勿提交用于绕过上游付费、权限或风控的代码。

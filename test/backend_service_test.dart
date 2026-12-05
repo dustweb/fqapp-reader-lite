@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/services/backend_service.dart';
 import 'package:fqapp/services/backend_transport.dart';
+import 'package:fqapp/services/core_library_manager.dart';
 
 /// Lifecycle tests for the Rust-backed [BackendService].
 ///
@@ -35,11 +36,13 @@ void main() {
     Duration timeout = const Duration(seconds: 10),
     Duration shutdownTimeout = const Duration(seconds: 10),
     BackendTransport? transport,
+    Stopwatch Function()? createStopwatch,
   }) {
     final backend = BackendService(
       assets: assets ?? _BackendAssets(),
       supportDirectory: () async => directory,
       transport: transport ?? _FakeRustTransport(),
+      createStopwatch: createStopwatch,
       startupTimeout: timeout,
       shutdownTimeout: shutdownTimeout,
     );
@@ -114,6 +117,65 @@ void main() {
       expect(transport.healthChecks, greaterThan(0));
     });
   });
+
+  test(
+    'an imported core health failure retries the bundled core in this launch',
+    () async {
+      final healthPollScheduled = Completer<void>();
+      await _withControlledTimers(
+        (clock) async {
+          final backendDir = Directory('${directory.path}/backend');
+          await backendDir.create(recursive: true);
+          await File(
+            '${backendDir.path}/imported-core.dll',
+          ).writeAsString('candidate');
+          await File('${backendDir.path}/core_library.json').writeAsString(
+            jsonEncode({
+              'selected': true,
+              'attempting': false,
+              'importedFile': 'imported-core.dll',
+            }),
+          );
+          final manager = CoreLibraryManager(
+            supportDirectory: () async => directory,
+          );
+          await manager.prepareForStartup();
+          CoreLibraryManager.setInstanceForTest(manager);
+          addTearDown(() => CoreLibraryManager.setInstanceForTest(null));
+
+          final transport = _FakeRustTransport(healthy: false)
+            ..recoverWhenBundled = true;
+          final backend = createBackend(
+            transport: transport,
+            timeout: const Duration(seconds: 2),
+            createStopwatch: clock.getClock(DateTime(2026)).stopwatch,
+          );
+
+          final starting = backend.start();
+          // Disk work stays real. Expire the imported health budget only after
+          // its failed request has scheduled a retry, leaving time for fallback.
+          await transport.healthEntered.future;
+          await healthPollScheduled.future;
+          clock.elapse(const Duration(seconds: 1));
+          await starting;
+
+          expect(transport.fallbackCalls, 1);
+          expect(transport.initCalls, 2);
+          expect(transport.stopCalls, 1);
+          expect(backend.isRunning, isTrue);
+          expect(manager.currentState.source, CoreLibrarySource.bundled);
+          expect(manager.currentState.recoveryNotice, isTrue);
+          await backend.stop();
+        },
+        onTimer: (duration) {
+          if (duration == const Duration(milliseconds: 300) &&
+              !healthPollScheduled.isCompleted) {
+            healthPollScheduled.complete();
+          }
+        },
+      );
+    },
+  );
 
   test(
     'a hung core initialization fails by the startup timeout and retries',
@@ -293,13 +355,21 @@ void main() {
 
 /// Advance deadlines only after the intended stage is reached. Real file I/O
 /// and its microtasks stay in the real zone, so disk speed cannot win the timer.
-Future<void> _withControlledTimers(Future<void> Function(FakeAsync) body) {
+Future<void> _withControlledTimers(
+  Future<void> Function(FakeAsync) body, {
+  void Function(Duration)? onTimer,
+}) {
   final clock = FakeAsync();
   return runZoned(
     () => body(clock),
     zoneSpecification: ZoneSpecification(
-      createTimer: (self, parent, zone, duration, callback) =>
-          clock.run((_) => Timer(duration, zone.bindCallbackGuarded(callback))),
+      createTimer: (self, parent, zone, duration, callback) {
+        final timer = clock.run(
+          (_) => Timer(duration, zone.bindCallbackGuarded(callback)),
+        );
+        onTimer?.call(duration);
+        return timer;
+      },
     ),
   );
 }
@@ -325,6 +395,8 @@ class _FakeRustTransport extends RustBackendTransport {
   int initCalls = 0;
   int stopCalls = 0;
   int healthChecks = 0;
+  int fallbackCalls = 0;
+  bool recoverWhenBundled = false;
   String? configPath;
   String? poolPath;
   String? filterPath;
@@ -364,6 +436,15 @@ class _FakeRustTransport extends RustBackendTransport {
 
   @override
   Future<String> status() async => 'running';
+
+  @override
+  Future<bool> fallbackToBundledCore() async {
+    fallbackCalls++;
+    if (!recoverWhenBundled) return false;
+    await CoreLibraryManager.instance.rollBackImportedCore();
+    healthy = true;
+    return true;
+  }
 
   @override
   Future<void> stop() async {

@@ -12,6 +12,7 @@ import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/widgets/reader/reader_listen_capsule.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -149,6 +150,52 @@ void main() {
     expect(AudioPreferences.instance.listenEngine.value, ListenEngine.smart);
     expect(player.calls, contains('play'));
   });
+
+  testWidgets(
+    'Windows migrates the old engine and can repeatedly resume smart narration',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'audio_listen_engine': 'system'});
+      await AudioPreferences.instance.load();
+      expect(AudioPreferences.instance.listenEngine.value, ListenEngine.smart);
+      final player = ControlledNativePlayer();
+      final app = await _mount(tester);
+      await _startAudio(app, tester, player);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await tester.tap(find.byKey(toggle));
+        await _flush(tester);
+        player.calls.clear();
+        await tester.tap(find.byKey(more));
+        await _flush(tester);
+        expect(find.text('系统朗读'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('listen-engine-system')),
+          findsNothing,
+        );
+        await tester.tap(find.text('智能朗读'));
+        await _flush(tester);
+        expect(player.calls, contains('play'));
+        expect(
+          AudioPreferences.instance.listenEngine.value,
+          ListenEngine.smart,
+        );
+      }
+      await expectLater(
+        _startTts(app, tester),
+        throwsA(
+          isA<PlatformException>().having(
+            (error) => error.message,
+            'message',
+            windowsSystemTtsUnavailableMessage,
+          ),
+        ),
+      );
+      expect(ttsCalls, isEmpty);
+      expect(find.byKey(toggle), findsOneWidget);
+      expect(player.playing, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.windows}),
+  );
 
   testWidgets('音频暂停切系统朗读：有阅读页通道就交给阅读页', (tester) async {
     var switches = 0;

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,6 +10,61 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
   });
+
+  tearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    AudioPreferences.instance.resetForTest();
+  });
+
+  test(
+    'Windows migrates a saved system engine to smart and persists it',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      SharedPreferences.setMockInitialValues({'audio_listen_engine': 'system'});
+      final prefs = AudioPreferences.instance;
+      await prefs.load();
+      expect(prefs.listenEngine.value, ListenEngine.smart);
+      final storage = await SharedPreferences.getInstance();
+      expect(storage.getString('audio_listen_engine'), 'smart');
+
+      await prefs.setListenEngine(ListenEngine.system);
+      expect(prefs.listenEngine.value, ListenEngine.smart);
+      expect(storage.getString('audio_listen_engine'), 'smart');
+      prefs.resetForTest();
+      await prefs.load();
+      expect(prefs.listenEngine.value, ListenEngine.smart);
+    },
+  );
+
+  for (final platform in [
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+  ]) {
+    test(
+      '$platform preserves system narration and switching back to smart',
+      () async {
+        debugDefaultTargetPlatformOverride = platform;
+        SharedPreferences.setMockInitialValues({
+          'audio_listen_engine': 'system',
+        });
+        final prefs = AudioPreferences.instance;
+        await prefs.load();
+        expect(prefs.listenEngine.value, ListenEngine.system);
+        for (final engine in [
+          ListenEngine.smart,
+          ListenEngine.system,
+          ListenEngine.smart,
+        ]) {
+          await prefs.setListenEngine(engine);
+          prefs.resetForTest();
+          await prefs.load();
+          expect(prefs.listenEngine.value, engine);
+        }
+      },
+    );
+  }
 
   test('defaults to background playback enabled', () async {
     expect(AudioPreferences.instance.backgroundPlayback.value, true);

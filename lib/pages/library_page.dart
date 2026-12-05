@@ -21,6 +21,7 @@ import '../services/app_theme.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/cached_library.dart';
 import '../services/shell_visibility.dart';
 import '../services/classic_shelf_layout.dart';
 import '../services/connectivity_status.dart';
@@ -44,6 +45,7 @@ import '../widgets/shelf/shelf_collection_view.dart';
 import '../widgets/shelf/shelf_design.dart';
 import '../widgets/shelf/shelf_empty.dart';
 import '../widgets/shelf/shelf_groups_sheet.dart';
+import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/shelf/shelf_performance_scope.dart';
 import '../widgets/tab_swipe_area.dart';
 import '../widgets/sliding_tab_indicator.dart';
@@ -63,7 +65,7 @@ import '../widgets/wenku/wenku_overlay.dart';
 import '../widgets/wenku/wenku_reveal.dart';
 import '../widgets/wenku/wenku_segments.dart';
 import 'cached_book_reader.dart';
-import 'cached_books_page.dart';
+import 'library_cached_view.dart';
 import 'detail_page.dart';
 import 'reader_page.dart';
 import 'search_page.dart';
@@ -120,6 +122,7 @@ class LibraryPage extends StatefulWidget {
   /// 离线直读要用的三件外部依赖；都缺省走真实实现，注入后测试可完全离线
   /// （与缓存页、详情页的注入同一套路）。
   final ChapterCache? cacheStore;
+  final CachedLibrary? cachedLibrary;
   final ReaderStore? readerStore;
   final Future<ConnectivityView> Function()? connectivity;
   final BookDirectoryLoader? directoryLoader;
@@ -139,6 +142,7 @@ class LibraryPage extends StatefulWidget {
     this.onBrowse,
     this.onFindDrama,
     this.cacheStore,
+    this.cachedLibrary,
     this.readerStore,
     this.connectivity,
     this.directoryLoader,
@@ -156,8 +160,35 @@ class LibraryPage extends StatefulWidget {
 /// library_shelf_views.dart）都 `on` 这个 mixin，从而共用同一份状态。
 mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   List<String> get _tabTitles => DramaFeaturePreferences.visible
-      ? const ['书架', '浏览历史', '收藏']
-      : const ['书架', '浏览历史'];
+      ? const ['书架', '浏览历史', '收藏', '已缓存']
+      : const ['书架', '浏览历史', '已缓存'];
+
+  int get _cachedTabIndex => _tabTitles.length - 1;
+  late final CachedLibrary _cachedLibrary =
+      widget.cachedLibrary ??
+      CachedLibrary(
+        novels: widget.cacheStore is ChapterCacheStore
+            ? widget.cacheStore as ChapterCacheStore
+            : null,
+      );
+
+  Widget _cachedView() => LibraryCachedView(
+    key: const ValueKey('library-cached-view'),
+    library: _cachedLibrary,
+    active: _tab == _cachedTabIndex,
+    readerStore: widget.readerStore,
+    onBrowse: widget.onBrowse,
+    emptyBuilder: AppStyleTokens.of(context).isClassic
+        ? (_) => _ClassicEmptyNotice(
+            icon: LucideIcons.book_open,
+            title: '暂无已缓存内容',
+            message: '去书城发现故事，缓存后可离线阅读或收听',
+            actionLabel: '去书城找书',
+            actionKey: const Key('cached-browse-button'),
+            onAction: widget.onBrowse,
+          )
+        : null,
+  );
 
   /// The anchors of the classic tab buttons, used to place the underline.
   List<GlobalKey> _classicTabKeys = const [];
@@ -165,6 +196,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// The measured centres of the classic tabs.
   List<double> _classicTabCentres = const [];
   List<double> _classicTabWidths = const [];
+
+  double get _classicTabGap => _tabTitles.length > 3 ? 10 : 20;
 
   /// The reserved width of every classic tab.
   ///
@@ -225,7 +258,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     if (widths.length != _tabTitles.length) return;
     final changed = !listEquals(widths, _classicTabWidths);
     _classicTabWidths = widths;
-    _classicTabCentres = SlidingTabStrip.centres(widths, gap: 20);
+    _classicTabCentres = SlidingTabStrip.centres(widths, gap: _classicTabGap);
     if (changed && mounted) setState(() {});
   }
 
@@ -397,6 +430,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// Retained pages stay off the rebuild path while hidden: a write only marks
   /// them dirty and the snapshot is reloaded on the next visit.
   void _onDramaChanged() {
+    final wasCached = _tab == _classicTabKeys.length - 1;
     if (!DramaFeaturePreferences.visible) {
       if (_tab == 2) _tab = 0;
       if (!DramaFeaturePreferences.allowsKind(_shelfKindFilter)) {
@@ -407,6 +441,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _selected.clear();
       _tabProgress.value = 0;
     }
+    if (wasCached) _tab = _cachedTabIndex;
     _syncClassicTabKeys();
     _scheduleClassicMeasure();
     if (mounted) setState(() {});
@@ -674,13 +709,15 @@ class _LibraryPageState extends State<LibraryPage>
               },
               // 编辑态里横向拖动留给列表自身（多选/滑动删除的起手）。
               enabled: !_editing,
-              child: RefreshIndicator(
-                onRefresh: () async {
-                  await _refreshUpdates(force: true);
-                  await MultiDeviceSyncService.instance.sync();
-                },
-                child: _content(context),
-              ),
+              child: _tab == _cachedTabIndex
+                  ? _cachedView()
+                  : RefreshIndicator(
+                      onRefresh: () async {
+                        await _refreshUpdates(force: true);
+                        await MultiDeviceSyncService.instance.sync();
+                      },
+                      child: _content(context),
+                    ),
             ),
           ),
         ],

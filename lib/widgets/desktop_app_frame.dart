@@ -157,85 +157,133 @@ class _DesktopNavPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final width = expanded ? 200.0 : 68.0;
-    return AnimatedContainer(
-      duration: palette.eink
-          ? Duration.zero
-          : const Duration(milliseconds: 160),
-      curve: Curves.easeOutCubic,
-      width: width,
-      color: palette.canvas,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final visualExpanded = expanded && constraints.maxWidth >= 140;
-          return ValueListenableBuilder<int>(
-            valueListenable: desktopTab,
-            builder: (context, selectedIndex, _) =>
-                ValueListenableBuilder<bool>(
-                  valueListenable: DesktopShellState.onSettingsPage,
-                  builder: (context, inSettings, _) =>
-                      ValueListenableBuilder<bool>(
-                        valueListenable:
-                            DramaFeaturePreferences.instance.enabled,
-                        builder: (context, showDrama, _) => Column(
-                          children: [
-                            const SizedBox(height: 6),
-                            Expanded(
-                              child: SingleChildScrollView(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Column(
-                                  children: [
-                                    for (
-                                      var i = 0;
-                                      i < DesktopAppFrame._destinations.length;
-                                      i++
-                                    )
-                                      if (showDrama || i != 1)
-                                        _FluentNavItem(
-                                          key: ValueKey('desktop-nav-tab-$i'),
-                                          icon: DesktopAppFrame
-                                              ._destinations[i]
-                                              .icon,
-                                          label: DesktopAppFrame
-                                              ._destinations[i]
-                                              .label,
-                                          selected:
-                                              !inSettings && selectedIndex == i,
-                                          expanded: visualExpanded,
-                                          palette: palette,
-                                          onTap: () => onSelectTab(i),
-                                        ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              child: Divider(
-                                height: 1,
-                                thickness: 1,
-                                color: palette.line,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            _FluentNavItem(
-                              key: const Key('desktop-settings'),
-                              icon: LucideIcons.settings,
-                              label: '设置',
-                              selected: inSettings,
-                              expanded: visualExpanded,
-                              palette: palette,
-                              onTap: onOpenSettings,
-                            ),
-                            const SizedBox(height: 10),
-                          ],
-                        ),
-                      ),
+    return ValueListenableBuilder<int>(
+      valueListenable: desktopTab,
+      builder: (context, selected, _) {
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            DesktopShellState.onSearchPage,
+            DesktopShellState.onSettingsPage,
+            DesktopShellState.windowsAuxiliaryRoute,
+          ]),
+          builder: (context, _) {
+            final floating =
+                isWindowsDesktop &&
+                selected == 1 &&
+                !DesktopShellState.onSearchPage.value &&
+                !DesktopShellState.onSettingsPage.value &&
+                !DesktopShellState.windowsAuxiliaryRoute.value;
+            return LayoutBuilder(
+              builder: (context, paneConstraints) => AnimatedContainer(
+                duration: palette.eink
+                    ? Duration.zero
+                    : const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                width: floating ? 68 : width,
+                height: floating
+                    ? 360
+                    : isWindowsDesktop
+                    ? paneConstraints.maxHeight
+                    : null,
+                margin: floating
+                    ? const EdgeInsets.symmetric(horizontal: 10)
+                    : EdgeInsets.zero,
+                decoration: BoxDecoration(
+                  color: palette.canvas,
+                  borderRadius: BorderRadius.circular(floating ? 24 : 0),
+                  border: floating ? Border.all(color: palette.line) : null,
+                  boxShadow: floating
+                      ? const [
+                          BoxShadow(color: Color(0x12000000), blurRadius: 16),
+                        ]
+                      : null,
                 ),
-          );
-        },
-      ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final visualExpanded =
+                        expanded && constraints.maxWidth >= 140;
+                    return ValueListenableBuilder<int>(
+                      valueListenable: desktopTab,
+                      builder: (context, selectedIndex, _) =>
+                          ValueListenableBuilder<bool>(
+                            valueListenable: DesktopShellState.onSettingsPage,
+                            builder: (context, inSettings, _) =>
+                                ValueListenableBuilder<bool>(
+                                  valueListenable:
+                                      DramaFeaturePreferences.instance.enabled,
+                                  builder: (context, showDrama, _) => Column(
+                                    children: [
+                                      const SizedBox(height: 6),
+                                      Expanded(
+                                        child: SingleChildScrollView(
+                                          padding: const EdgeInsets.only(
+                                            bottom: 8,
+                                          ),
+                                          child: Column(
+                                            children: [
+                                              for (
+                                                var i = 0;
+                                                i <
+                                                    DesktopAppFrame
+                                                        ._destinations
+                                                        .length;
+                                                i++
+                                              )
+                                                if (showDrama || i != 1)
+                                                  _FluentNavItem(
+                                                    key: ValueKey(
+                                                      'desktop-nav-tab-$i',
+                                                    ),
+                                                    icon: DesktopAppFrame
+                                                        ._destinations[i]
+                                                        .icon,
+                                                    label: DesktopAppFrame
+                                                        ._destinations[i]
+                                                        .label,
+                                                    selected:
+                                                        !inSettings &&
+                                                        selectedIndex == i,
+                                                    expanded: visualExpanded,
+                                                    palette: palette,
+                                                    onTap: () => onSelectTab(i),
+                                                  ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        child: Divider(
+                                          height: 1,
+                                          thickness: 1,
+                                          color: palette.line,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      _FluentNavItem(
+                                        key: const Key('desktop-settings'),
+                                        icon: LucideIcons.settings,
+                                        label: '设置',
+                                        selected: inSettings,
+                                        expanded: visualExpanded,
+                                        palette: palette,
+                                        onTap: onOpenSettings,
+                                      ),
+                                      const SizedBox(height: 10),
+                                    ],
+                                  ),
+                                ),
+                          ),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }

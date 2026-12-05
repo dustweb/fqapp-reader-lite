@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
 import 'home_design.dart';
+import 'home_theme_button.dart';
 
 /// 官方书城顶栏（`res/layout/alx.xml` 的 `fua` 搜索行）。
 ///
@@ -26,6 +27,7 @@ import 'home_design.dart';
 class HomeHero extends StatefulWidget {
   static const double searchBarHeight = 40;
   static const double searchBarRadius = 20;
+  static const searchBarVerticalInsets = EdgeInsets.only(top: 8, bottom: 10);
 
   /// 搜索行在宽屏上的最大宽度。手机与平板永远吃不满这一档，只有桌面需要
   /// 它兜住：没有上限时窗口多宽、那条空胶囊就多宽，「分类」被挤到最右。
@@ -108,7 +110,7 @@ class _HomeHeroState extends State<HomeHero> {
     final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
       // 官方 fua：paddingTop 6dp / paddingBottom 9dp，左右 16dp。
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
       // 桌面宽窗里不再把搜索行拉满整条：2560 的窗口下一枚 2528 宽的空胶囊
       // 只剩一条灰带，「分类」还被推到窗口最右端。工具栏收到
       // [HomeHero.maxToolbarWidth]——约等于 6 张卡片的宽度，左端仍与网格、
@@ -150,8 +152,10 @@ class _HomeHeroState extends State<HomeHero> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
+              const HomeThemeButton(),
               if (widget.onCategory != null) ...[
-                const SizedBox(width: 16),
+                const SizedBox(width: 8),
                 _categoryPill(palette),
               ],
             ],

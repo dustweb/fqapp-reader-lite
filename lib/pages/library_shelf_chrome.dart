@@ -138,7 +138,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
     return Tooltip(message: label, child: button);
   }
 
-  /// 一级 tab：上游 `WenkuControls.segments` 三段（书架 / 浏览历史 / 收藏）。
+  /// 一级 tab：书架 / 浏览历史 / 收藏 / 已缓存共用同一切换器。
   ///
   /// dense（issue #478）：这一行只是切换器，不是阅读内容；矮 6dp 换给宫格，
   /// 与经典主题下的一级 tab 行同一套紧凑口径。
@@ -209,7 +209,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
       );
       // 浏览历史不筛来源，不需要缓存扫描状态。
       if (_tab != 0) return toolbar;
-      final kindFilter = _ShelfKindFilter(
+      final kindFilter = ShelfKindFilter(
         selected: _shelfKindFilter,
         onChanged: (value) => setState(() => _shelfKindFilter = value),
       );

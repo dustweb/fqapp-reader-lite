@@ -48,7 +48,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
     return false;
   }
 
-  /// 切 tab 是“回到入口”的明确动作，收起状态下用户看不到三个标签，
+  /// 切 tab 是“回到入口”的明确动作，收起状态下用户看不到标签，
   /// 所以与底栏的 reveal 同约定：换页必定把条子带回来。
   @override
   void _selectTab(int tab) {
@@ -142,6 +142,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
 
   /// 工具栏与内容作为同一张邻页滑动，切历史时不再改变滑动视口高度。
   Widget _classicTabBody(BuildContext context, int tab) {
+    if (tab == _cachedTabIndex) return _cachedView();
     final palette = HomePalette.of(context);
     return Column(
       children: [

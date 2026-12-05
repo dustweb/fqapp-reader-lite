@@ -11,6 +11,7 @@ import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/narration_sentence.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/desktop_platform.dart';
+import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
@@ -43,7 +44,11 @@ void main() {
         await SystemTts.initialize(loaded);
         expect((calls.last.arguments as Map)['volume'], prefs.safeVolume);
       }
-      for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+      for (final platform in [
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+        TargetPlatform.macOS,
+      ]) {
         debugDefaultTargetPlatformOverride = platform;
         await SystemTts.initialize(const SystemTtsPreferences());
         expect((calls.last.arguments as Map).containsKey('volume'), isFalse);
@@ -65,6 +70,49 @@ void main() {
       if (call.method == 'initialize') return initialization?.future ?? 4000;
       return null;
     });
+  });
+
+  test('Windows rejects old TTS requests before any plugin call', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final pluginCalls = <MethodCall>[];
+    const plugin = MethodChannel('flutter_tts');
+    messenger.setMockMethodCallHandler(plugin, (call) async {
+      pluginCalls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(plugin, null));
+    DesktopPlatform.instance.initializeSpeech();
+    ByteData? callbackReply;
+    await messenger.handlePlatformMessage(
+      plugin.name,
+      _codec.encodeMethodCall(const MethodCall('speak.onComplete')),
+      (reply) => callbackReply = reply,
+    );
+    expect(
+      callbackReply,
+      isNull,
+      reason: 'Windows must not bind a FlutterTts callback',
+    );
+    final unavailable = throwsA(
+      isA<PlatformException>().having(
+        (error) => error.message,
+        'message',
+        windowsSystemTtsUnavailableMessage,
+      ),
+    );
+    for (final call in <Future<Object?> Function()>[
+      SystemTts.engines,
+      () => SystemTts.initialize(const SystemTtsPreferences()),
+      () => SystemTts.speak('text', 'id'),
+      SystemTts.stop,
+      SystemTts.openSettings,
+      () =>
+          DesktopPlatform.instance.invoke('fqapp/system_tts', 'engines', null),
+    ]) {
+      await expectLater(call(), unavailable);
+    }
+    expect(calls, isEmpty);
+    expect(pluginCalls, isEmpty);
   });
 
   tearDown(() {

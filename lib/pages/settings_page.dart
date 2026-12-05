@@ -31,6 +31,7 @@ import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
 import '../services/audio_preferences.dart';
+import '../services/platform_capabilities.dart';
 import '../models/audio_extra.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
@@ -38,21 +39,26 @@ import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/native_player.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/pip_service.dart';
 import '../services/book_open_preferences.dart';
 import '../services/boss_key_preferences.dart';
+import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../widgets/desktop_settings_body.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/liquid_theme_reveal.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/classic_settings_icons.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
+import 'core_library_page.dart';
 import 'api_service_page.dart';
 import 'boss_key_settings_page.dart';
+import 'playback_hotkey_settings_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'library_backup_page.dart';
@@ -96,12 +102,16 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
+    unawaited(PlayerPreferences.loadPictureInPictureAutoEnter());
     if (!isMediaDesktop) return _buildContent(context);
     unawaited(BossKeyPreferences.instance.load());
+    unawaited(PlaybackHotkeyPreferences.instance.load());
     return ListenableBuilder(
       listenable: Listenable.merge([
         BossKeyPreferences.instance.enabled,
         BossKeyPreferences.instance.shortcut,
+        PlaybackHotkeyPreferences.instance.enabled,
+        PlaybackHotkeyPreferences.instance.shortcut,
       ]),
       builder: (context, _) => _buildContent(context),
     );
@@ -123,6 +133,7 @@ class _SettingsPageState extends State<SettingsPage> {
         // 播放页布局只在手机端有效（Windows/Linux 由桌面播放器承担）。
         itemsBuilder: (context) => [
           _themeModeItem(),
+          _themeTransitionItem(),
           if (!isMediaDesktop) _tabletModeItem(),
           if (isWindowsDesktop) _dramaFeatureItem(),
           if (HapticPreferences.supported) _hapticsItem(),
@@ -181,20 +192,24 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         icon: SettingsCategoryIcons.listening,
         title: '听书',
-        subtitle: '默认音色、后台播放与系统朗读',
+        subtitle: supportsSystemTts ? '默认音色、默认倍速、后台播放与系统朗读' : '默认音色、默认倍速与后台播放',
         items: [
           _defaultVoiceItem(),
+          _defaultRateItem(),
           _backgroundAudioItem(),
           if (!isMediaDesktop) _audioRateEngineItem(),
-          SettingsItem(
-            icon: CupertinoIcons.mic,
-            title: '系统朗读',
-            subtitle: '选择 TTS 引擎与语速，支持本地书',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SystemTtsSettingsPage()),
+          if (supportsSystemTts)
+            SettingsItem(
+              icon: CupertinoIcons.mic,
+              title: '系统朗读',
+              subtitle: '选择 TTS 引擎与语速，支持本地书',
+              onTap: (context, _) => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const SystemTtsSettingsPage(),
+                ),
+              ),
             ),
-          ),
         ],
       ),
       if (isWindowsDesktop)
@@ -205,6 +220,7 @@ class _SettingsPageState extends State<SettingsPage> {
           items: [
             _muteWhenColdStartItem(),
             if (!isMediaDesktop) _floatingWindowItem(),
+            if (isAndroidPlatform) _pictureInPictureAutoEnterItem(),
             if (!isMediaDesktop) _videoDecoderItem(),
           ],
         ),
@@ -212,10 +228,20 @@ class _SettingsPageState extends State<SettingsPage> {
         SettingsCategory(
           icon: SettingsCategoryIcons.bossKey,
           title: '老板键',
-          subtitle: '全局快捷键隐藏窗口并暂停播放',
+          subtitle: '全局快捷键隐藏窗口与播放行为',
           value: bossKeyValue,
           pageBuilder: (_) => const BossKeySettingsPage(),
           items: const [],
+        ),
+      if (isMediaDesktop)
+        SettingsCategory(
+          icon: CupertinoIcons.playpause,
+          title: '全局播放快捷键',
+          subtitle: '在其他应用中切换听书或视频的播放与暂停',
+          value: PlaybackHotkeyPreferences.instance.enabled.value
+              ? PlaybackHotkeyPreferences.instance.shortcut.value.formatLabel()
+              : '已关闭',
+          pageBuilder: (_) => const PlaybackHotkeySettingsPage(),
         ),
       SettingsCategory(
         icon: SettingsCategoryIcons.data,
@@ -261,6 +287,13 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           _clearHistItem(),
         ],
+      ),
+      SettingsCategory(
+        icon: CupertinoIcons.square_stack_3d_up,
+        title: '核心库',
+        subtitle: '查看、导入或恢复本机核心库',
+        pageBuilder: (_) => const CoreLibraryPage(),
+        items: const [],
       ),
       SettingsCategory(
         icon: SettingsCategoryIcons.service,
@@ -445,6 +478,7 @@ class _SettingsPageState extends State<SettingsPage> {
     BuildContext context,
     _AppearanceChoice choice,
   ) async {
+    LiquidThemeReveal.setOrigin(context);
     final eink = choice == _AppearanceChoice.eink;
     final mode = switch (choice) {
       _AppearanceChoice.system => ThemeMode.system,
@@ -452,19 +486,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _AppearanceChoice.dark => ThemeMode.dark,
       _AppearanceChoice.eink => themeModeNotifier.value,
     };
-    einkModeNotifier.value = eink;
-    themeModeNotifier.value = mode;
-    // 墨水屏恒为浅色外观，OLED 纯黑无从生效：一并关掉，否则以后切回深色
-    // 会被上一次的纯黑默默接管。
-    if (eink) oledModeNotifier.value = false;
     try {
-      final sp = await SharedPreferences.getInstance();
-      final modeSaved = await sp.setString(themeModeKey, mode.name);
-      final einkSaved = await sp.setBool(einkModeKey, eink);
-      final oledSaved = eink ? await sp.setBool(oledModeKey, false) : true;
-      if (!modeSaved || !einkSaved || !oledSaved) {
-        throw StateError('Appearance preference was not saved');
-      }
+      await setAppAppearance(mode: mode, eink: eink);
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(
@@ -473,6 +496,43 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     }
   }
+
+  SettingsItem _themeTransitionItem() => SettingsItem(
+    icon: Icons.water_drop_outlined,
+    title: '主题切换动画',
+    rowBuilder: (context) => ListenableBuilder(
+      listenable: Listenable.merge([
+        themeTransitionEnabledNotifier,
+        einkModeNotifier,
+      ]),
+      builder: (context, _) {
+        final eink = einkModeNotifier.value;
+        return SettingsToggleRow(
+          icon: Icons.water_drop_outlined,
+          title: '主题切换动画',
+          description: eink ? '墨水屏模式下自动禁用' : '深浅色切换时以液体上涨揭示新主题',
+          value: !eink && themeTransitionEnabledNotifier.value,
+          onChanged: eink
+              ? null
+              : (value) async {
+                  themeTransitionEnabledNotifier.value = value;
+                  try {
+                    final sp = await SharedPreferences.getInstance();
+                    if (!await sp.setBool(themeTransitionEnabledKey, value)) {
+                      throw StateError('Theme animation preference not saved');
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('动画设置已更新，但未能保存')),
+                      );
+                    }
+                  }
+                },
+        );
+      },
+    ),
+  );
 
   SettingsItem _tabletModeItem() => SettingsItem(
     icon: Icons.tablet_mac_outlined,
@@ -547,6 +607,34 @@ class _SettingsPageState extends State<SettingsPage> {
               ScaffoldMessenger.of(
                 context,
               ).showSnackBar(const SnackBar(content: Text('默认音色保存失败，请重试')));
+            }
+          }
+        },
+      ),
+    ),
+  );
+
+  SettingsItem _defaultRateItem() => SettingsItem(
+    icon: CupertinoIcons.speedometer,
+    title: '默认倍速',
+    rowBuilder: (context) => ValueListenableBuilder<double>(
+      valueListenable: AudioPreferences.instance.defaultRate,
+      builder: (context, value, _) => GlassSettingMenu<double>(
+        icon: CupertinoIcons.speedometer,
+        label: '默认倍速',
+        value: value,
+        options: {
+          for (final rate in AudioPreferences.playbackRates) rate: '${rate}x',
+        },
+        reduceMotion: MediaQuery.disableAnimationsOf(context),
+        onChanged: (rate) async {
+          try {
+            await AudioPreferences.instance.setDefaultRate(rate);
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('默认倍速保存失败，请重试')));
             }
           }
         },
@@ -690,6 +778,51 @@ class _SettingsPageState extends State<SettingsPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('请在系统设置中允许“显示在其他应用的上层”，然后回来再开启')),
       );
+    }
+  }
+
+  SettingsItem _pictureInPictureAutoEnterItem() => SettingsItem(
+    icon: CupertinoIcons.rectangle_on_rectangle,
+    title: '离开应用时自动进入小窗',
+    rowBuilder: (context) => FutureBuilder<bool>(
+      future: PipService.instance.supported(),
+      builder: (context, support) => ValueListenableBuilder<bool>(
+        valueListenable: PlayerPreferences.pictureInPictureAutoEnter,
+        builder: (context, value, _) {
+          final supported = support.data == true;
+          final unavailableDescription =
+              support.connectionState == ConnectionState.done
+              ? '此设备不支持系统画中画'
+              : '正在检查此设备对画中画的支持情况';
+          return SettingsToggleRow(
+            icon: CupertinoIcons.rectangle_on_rectangle,
+            title: '离开应用时自动进入小窗',
+            description: supported
+                ? '全屏播放页切到后台时进入系统画中画'
+                : unavailableDescription,
+            value: value,
+            optimistic: false,
+            onChanged: supported
+                ? (enabled) => _setPictureInPictureAutoEnter(context, enabled)
+                : null,
+          );
+        },
+      ),
+    ),
+  );
+
+  Future<void> _setPictureInPictureAutoEnter(
+    BuildContext context,
+    bool enabled,
+  ) async {
+    try {
+      await PlayerPreferences.setPictureInPictureAutoEnter(enabled);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('未能保存自动进入小窗设置')));
+      }
     }
   }
 

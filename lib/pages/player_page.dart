@@ -4,9 +4,11 @@ import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show StandardMessageCodec;
 
 import '../models/audio_extra.dart' show RelatedWork;
 import '../models/media_item.dart';
@@ -38,6 +40,7 @@ import '../services/player_history.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_load_diagnostics.dart';
 import '../services/player_preferences.dart';
+import '../services/pip_service.dart';
 import '../services/player_style_config.dart';
 import '../services/quality_memory.dart';
 import '../services/swipe_guide_store.dart';
@@ -53,6 +56,7 @@ import '../widgets/video_player_chrome.dart';
 
 part 'player_page_preload.dart';
 part 'player_page_progress.dart';
+part 'player_page_recovery.dart';
 
 class PlayerPage extends StatefulWidget {
   final String bookId;
@@ -149,12 +153,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late String _historyKind = widget.kind;
   int? _activeIndex;
   bool _hasDisplayed = false;
+  bool _decoderRecoveryUsed = false;
+  String? _decoderRecoveryEpisodeId;
+  _DecoderRecovery? _decoderRecovery;
+  Timer? _decoderRecoveryTimer;
+  double? _restoredPlaybackRate;
   NativePlayer? _player;
   Timer? _progressTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _initVideo = false;
   bool _paging = false;
+  final GlobalKey _pipVideoRectKey = GlobalKey();
+  bool _pipEntryPending = false;
+  bool? _pipSupported;
+  ({int width, int height, bool auto, Rect? sourceRect})? _lastPipUpdate;
 
   /// 悬浮窗播放中（#24）：应用切后台后画面搬进系统悬浮窗继续播。
   /// 服务在 inactive（仍属前台过渡态）时启动，hidden 确认切后台后显示；
@@ -264,11 +277,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    PipService.instance.inPictureInPicture.addListener(
+      _onPictureInPictureChanged,
+    );
     // 小米公平运行内存：KILL 广播到达时刷一次播放进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
         .registerFlushHandler(_persistProgress);
     unawaited(NativePlayer.setKeepScreenOn(true).catchError((Object _) {}));
     unawaited(PlayerPreferences.loadFloatingWindow());
+    unawaited(PlayerPreferences.loadPictureInPictureAutoEnter());
+    if (isAndroidPlatform) unawaited(_loadPictureInPictureSupport());
     _index = widget.eps.isEmpty
         ? 0
         : widget.startIndex.clamp(0, widget.eps.length - 1);
@@ -850,6 +868,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    PipService.instance.inPictureInPicture.removeListener(
+      _onPictureInPictureChanged,
+    );
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
     unawaited(NativePlayer.setKeepScreenOn(false).catchError((Object _) {}));
@@ -872,12 +893,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_persistProgress());
     unawaited(_teardownPlayer());
     // 提示挂在根 Overlay 上，页面退出必须摘掉，否则会飘到下一页上。
+    _decoderRecoveryTimer?.cancel();
     PlayerToast.hide();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    AppLog.d(
+      'player-decoder',
+      jsonEncode({
+        'phase': 'lifecycle',
+        'state': state.name,
+        'playerId': _player?.playerId,
+        'nativeTimestampMs': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
     _lastLifecycleState = state;
     _loadTrace?.setAppActive(playbackAppIsActive(state));
     _syncWatchClock();
@@ -904,12 +935,29 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _updatePrefetch();
   }
 
+  void _onPictureInPictureChanged() {
+    if (PipService.instance.inPictureInPicture.value) {
+      _pipEntryPending = false;
+      if (_externalPanelOpen) unawaited(Navigator.maybePop(context));
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPictureInPictureSupport() async {
+    final supported = await PipService.instance.supported();
+    if (!mounted || _pipSupported == supported) return;
+    setState(() => _pipSupported = supported);
+  }
+
   /// 是否满足进悬浮窗的条件：开关开 + 正在播 + 播放器就绪。
   bool _canFloat() =>
       !isWindowsDesktop &&
       !_floating &&
       !_externalPanelOpen &&
       !_switchingSeries &&
+      !_pipEntryPending &&
+      !PipService.instance.inPictureInPicture.value &&
+      !PlayerPreferences.pictureInPictureAutoEnter.value &&
       PlayerPreferences.floatingWindow.value &&
       _player != null &&
       _playing &&
@@ -1217,6 +1265,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _loadTrace?.firstFrame();
     if (!_initVideo && _activeIndex == _index) {
       _loadTrace?.finish('firstFrame');
+      _finishDecoderRecovery(player, generation);
       if (!_hasDisplayed) {
         // Native create acknowledges preparation, not a usable CDN/decoder.
         // Keep the previous resume record until this episode is visible.
@@ -1237,6 +1286,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<void> _teardownPlayer() {
+    final recovery = _decoderRecovery;
+    if (recovery != null && recovery.generation != _loadGeneration) {
+      _logDecoderRecovery('cancelled', recovery);
+      _decoderRecoveryTimer?.cancel();
+      _decoderRecovery = null;
+    }
     unawaited(_retirePendingFloating());
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
@@ -1278,6 +1333,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     bool autoplay = true,
     bool silent = false,
     String? avoidVariant,
+    _DecoderRecovery? recovery,
   }) async {
     if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
     _serviceRetryTimer?.cancel();
@@ -1285,7 +1341,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _loadTrace?.finish('superseded');
     final generation = ++_loadGeneration;
     final index = _index;
+    _decoderRecoveryTimer?.cancel();
+    if (_decoderRecovery != null && recovery == null) {
+      _logDecoderRecovery('cancelled', _decoderRecovery!);
+    }
+    _decoderRecovery = recovery;
+    _restoredPlaybackRate = recovery?.rate;
+    if (recovery != null) recovery.generation = generation;
     final episode = widget.eps[index];
+    if (_decoderRecoveryEpisodeId != episode.itemId) {
+      _decoderRecoveryEpisodeId = episode.itemId;
+      _decoderRecoveryUsed = false;
+    }
     if (!silent) {
       _silentRetriesLeft = 2;
       _silentRetryUntil = DateTime.now().add(_silentRetryWindow);
@@ -1294,7 +1361,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final trace = _loadTrace = _diagnostics.begin(
       attempt: generation,
       episode: index + 1,
-      trigger: silent
+      trigger: recovery != null
+          ? 'decoderRecovery'
+          : silent
           ? 'autoRetry'
           : refresh
           ? 'retry'
@@ -1312,9 +1381,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _progressTimer?.cancel();
     _watchTime.stop();
     unawaited(_persistProgress());
+    // Include the speculative decoder's release in the recovery barrier.
+    if (recovery != null) _dropWarm();
     final release = _teardownPlayer();
     // 重试一律重新取流：预热的播放器可能就是用旧地址建的。
-    final warm = refresh ? null : _takeWarm(episode.itemId);
+    final warm = refresh || recovery != null ? null : _takeWarm(episode.itemId);
     if (refresh) _dropWarm();
     _watchTime.reset();
     setState(() {
@@ -1343,7 +1414,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       final EpisodeSource source;
       int? renditionQualityHeight;
-      if (warmSource != null) {
+      if (recovery != null) {
+        source = recovery.source;
+        renditionQualityHeight = _renditionQualityHeight;
+        trace.source = 'recovery';
+      } else if (warmSource != null) {
         source = warmSource;
         renditionQualityHeight = warm!.renditionQualityHeight;
       } else {
@@ -1389,10 +1464,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
       trace.stage('history');
       Map<String, dynamic>? saved;
-      try {
-        saved = await _history.load(widget.bookId);
-      } catch (_) {
-        // Local storage is optional for starting a video.
+      if (recovery == null) {
+        try {
+          saved = await _history.load(widget.bookId);
+        } catch (_) {
+          // Local storage is optional for starting a video.
+        }
       }
       trace.stage('pagingBeforeCreate');
       if (!await _waitForPaging(generation)) {
@@ -1421,18 +1498,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : initialPosition?.inMilliseconds.toDouble() ?? savedPosition * 1000;
       // 记录已播到末尾的不给起播位置（从头播）；记录没时长时由首个时长事件再校正。
       final startMs =
-          (listenResumeMs >= 0 ||
-                  initialPosition != null ||
-                  resumeEpisodeIndex(saved, widget.eps) == index) &&
-              requestedMs.isFinite &&
-              requestedMs > 0 &&
-              requestedMs < 0x7fffffffffffffff &&
-              (savedDuration <= 0 || requestedMs < savedDuration * 1000)
-          ? requestedMs.round()
-          : null;
+          recovery?.positionMs ??
+          ((listenResumeMs >= 0 ||
+                      initialPosition != null ||
+                      resumeEpisodeIndex(saved, widget.eps) == index) &&
+                  requestedMs.isFinite &&
+                  requestedMs > 0 &&
+                  requestedMs < 0x7fffffffffffffff &&
+                  (savedDuration <= 0 || requestedMs < savedDuration * 1000)
+              ? requestedMs.round()
+              : null);
       trace.stage('create');
       final player = candidate =
           adopted ?? widget.playerFactory?.call() ?? NativePlayer();
+      if (recovery != null) player.decoderOverride = 'software';
       _player = player;
       if (adopted == null) {
         await player.create(source.url, source.keyHex, startMs: startMs);
@@ -1450,10 +1529,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _subscribe(player, generation, startMs: startMs);
       _onFirstFrame(player, generation);
       setState(() {});
-      var rate = 1.0;
-      try {
-        rate = await PlayerPreferences.loadPlaybackRate();
-      } catch (_) {}
+      var rate = recovery?.rate ?? 1.0;
+      if (recovery == null) {
+        try {
+          rate = await PlayerPreferences.loadPlaybackRate();
+        } catch (_) {}
+      }
       if (!_current(generation, player)) return;
       await player.setRate(rate);
       if (!_current(generation, player)) return;
@@ -1461,9 +1542,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // 播放器都要重新套一遍。音量失败不能拖垮播放：官方音量只是表现层。
       try {
         await player.setVolume(
-          _defaultMute ? 0 : PlayerPanelPreferences.volumeLevel,
+          recovery?.volume ??
+              (_defaultMute ? 0 : PlayerPanelPreferences.volumeLevel),
         );
       } catch (_) {
+        if (recovery != null) rethrow;
         // 忽略：默认音量不成立时保持播放器的默认音量。
       }
       if (!_current(generation, player)) return;
@@ -1493,6 +1576,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _initVideo = false;
       });
       trace.stage('autoplayWait');
+      if (recovery != null) _watchDecoderRecovery(player, generation);
       _onFirstFrame(player, generation);
       _pendingAutoplay = autoplay ? player : null;
       if (_floating) await _swapFloatingPlayer(player);
@@ -1519,6 +1603,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _fail(Object error, int generation) {
     if (!_current(generation)) return;
+    if (_tryDecoderRecovery(error)) return;
+    final recovery = _decoderRecovery;
+    if (recovery != null) {
+      _logDecoderRecovery('failed', recovery, error: error);
+      _decoderRecoveryTimer?.cancel();
+      _decoderRecovery = null;
+    }
     final errorCode = error is NativePlaybackException ? error.errorCode : null;
     final httpStatusCode = switch (error) {
       NativePlaybackException() => error.httpStatusCode,
@@ -1537,7 +1628,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _sources.invalidate(widget.eps[_index].itemId);
     final issue = PlaybackIssue.fromError(error);
     // 编码不受支持是确定结论：静默重试只会再拿到同一种编码，直接给出原因。
-    if (issue.retryable &&
+    if (recovery == null &&
+        issue.retryable &&
         _retrySilently(
           backoff: error is ApiException && (error.statusCode ?? 0) >= 500,
         )) {
@@ -1560,7 +1652,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               sample?.outcome == 'error'
           ? sample
           : null,
-      duringPlayback: _hasDisplayed,
+      duringPlayback: _hasDisplayed || recovery != null,
       errorCode: errorCode,
       httpStatusCode: httpStatusCode,
       upstreamCode: error is ApiException ? error.upstreamCode : null,
@@ -1611,6 +1703,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (source.variants.every((v) => v.url != variant.url)) return;
     if (variant.url == source.url) return;
     final generation = ++_loadGeneration;
+    _restoredPlaybackRate = null;
     final resume = player.position;
     final resumeMs = resume.inMilliseconds;
     final wasPlaying = _playing;
@@ -1824,6 +1917,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       listenable: Listenable.merge([
         PlayerLayoutPreferences.mode,
         PlayerLayoutPreferences.hasSavedMode,
+        PlayerPreferences.pictureInPictureAutoEnter,
       ]),
       builder: (context, _) => _chrome(PlayerLayoutPreferences.mode.value),
     );
@@ -1844,6 +1938,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : layoutMode,
       splitPanel: _buildSplitPanel(),
       player: _player,
+      restoredPlaybackRate: _restoredPlaybackRate,
       title: widget.title,
       episodes: widget.eps,
       currentIndex: _index,
@@ -1882,6 +1977,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       onComments: widget.shortSeries ? _openComments : null,
       hotComments: _hotComments,
       onHotCommentTap: widget.shortSeries ? _openHotComment : null,
+      seriesId: isWindowsDesktop && widget.shortSeries ? widget.bookId : '',
       seriesTitle: _seriesTitle,
       synopsis: _seriesDetail?.intro ?? '',
       // 官方播放页标题行「剧名 >」（ql3/v0 `a1()`）与选集面板头部箭头
@@ -1941,7 +2037,118 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       padNewBottomStyle: style.padNewBottomStyle,
       reverseClearScreen: style.reverseClearScreen,
       landscapeLockEnabled: style.landscapeLockEnabled,
+      pictureInPictureMode: isAndroidPlatform
+          ? PipService.instance.inPictureInPicture
+          : null,
+      showPictureInPictureButton: isAndroidPlatform,
+      onEnterPictureInPicture: isAndroidPlatform
+          ? () => unawaited(_enterPictureInPicture())
+          : null,
+      onPictureInPictureLayoutChanged: isAndroidPlatform
+          ? _schedulePictureInPictureUpdate
+          : null,
       child: _videoArea(),
+    );
+  }
+
+  Future<void> _enterPictureInPicture() async {
+    if (_pipEntryPending || PipService.instance.inPictureInPicture.value) {
+      return;
+    }
+    _pipEntryPending = true;
+    final pip = PipService.instance;
+    try {
+      if (!await pip.supported()) {
+        if (mounted) PlayerToast.show(context, '此设备不支持画中画');
+        return;
+      }
+      var player = _player;
+      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
+        if (mounted) PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
+        return;
+      }
+
+      await _stopFloating();
+      if (!mounted) return;
+      player = _player;
+      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
+        PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
+        return;
+      }
+      final dimensions = pipDisplayDimensions(
+        player.videoWidth,
+        player.videoHeight,
+        player.videoRotationCorrection,
+      );
+      final entered = await pip.enter(
+        auto: PlayerPreferences.pictureInPictureAutoEnter.value,
+        width: dimensions.width,
+        height: dimensions.height,
+        sourceRect: _pictureInPictureSourceRect(),
+      );
+      if (!entered && mounted) {
+        PlayerToast.show(context, '无法进入画中画，请稍后重试');
+      }
+    } catch (_) {
+      if (mounted) PlayerToast.show(context, '无法进入画中画，请稍后重试');
+    } finally {
+      if (!PipService.instance.inPictureInPicture.value) {
+        _pipEntryPending = false;
+      }
+    }
+  }
+
+  void _schedulePictureInPictureUpdate() {
+    if (!isAndroidPlatform || _pipSupported != true) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final player = _player;
+      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
+        return;
+      }
+      final dimensions = pipDisplayDimensions(
+        player.videoWidth,
+        player.videoHeight,
+        player.videoRotationCorrection,
+      );
+      final auto = PlayerPreferences.pictureInPictureAutoEnter.value;
+      final sourceRect = _pictureInPictureSourceRect();
+      final update = (
+        width: dimensions.width,
+        height: dimensions.height,
+        auto: auto,
+        sourceRect: sourceRect,
+      );
+      if (_lastPipUpdate == update) return;
+      _lastPipUpdate = update;
+      unawaited(
+        PipService.instance
+            .update(
+              auto: update.auto,
+              width: update.width,
+              height: update.height,
+              sourceRect: update.sourceRect,
+            )
+            .then((ok) {
+              if (!ok && _lastPipUpdate == update) _lastPipUpdate = null;
+            }),
+      );
+    });
+  }
+
+  Rect? _pictureInPictureSourceRect() {
+    final context = _pipVideoRectKey.currentContext;
+    if (context == null) return null;
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
+    final logicalRect =
+        renderObject.localToGlobal(Offset.zero) & renderObject.size;
+    final scale = MediaQuery.devicePixelRatioOf(context);
+    return Rect.fromLTRB(
+      logicalRect.left * scale,
+      logicalRect.top * scale,
+      logicalRect.right * scale,
+      logicalRect.bottom * scale,
     );
   }
 
@@ -1991,6 +2198,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     await DramaDownloadSheet.show(
       context,
       seriesId: widget.bookId,
+      kind: widget.kind,
       title: _seriesTitle,
       cover: widget.cover,
       episodes: widget.eps,
@@ -2010,7 +2218,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       final cached = await store.episode(episode.itemId);
       if (cached == null) return null;
-      if (!File(cached.filePath).existsSync()) return null;
+      final stat = File(cached.filePath).statSync();
+      if (stat.type != FileSystemEntityType.file || stat.size != cached.bytes) {
+        return null;
+      }
       return cached.toSource();
     } catch (_) {
       return null;
@@ -2077,6 +2288,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
     final player = _player;
     final texture = player?.textureId;
+    final inPictureInPicture = PipService.instance.inPictureInPicture.value;
+    _schedulePictureInPictureUpdate();
     // 加载期不铺封面：封面是竖图，铺进 16:9 盒里会被裁成一条，也容易让人
     // 以为盒子尺寸来自封面（实际是屏幕/解码尺寸）。这里只留黑底 + 加载圈。
     final waiting =
@@ -2086,14 +2299,24 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         !player.firstFrameRendered ||
         player.videoWidth <= 0 ||
         player.videoHeight <= 0;
+    final playerId = player?.playerId;
     return Stack(
+      key: _pipVideoRectKey,
       fit: StackFit.expand,
       children: [
         if (texture != null)
           RotatedBox(
             quarterTurns: _player!.videoRotationCorrection ~/ 90,
             // iOS 与桌面一样由进程内的 media_kit 出画,没有 Texture 可画。
-            child: isWindowsDesktop || isMacOSDesktop || isIOSPlatform
+            child:
+                isAndroidPlatform && _pipSupported == true && playerId != null
+                ? AndroidView(
+                    key: ValueKey('pip-player-surface-$playerId'),
+                    viewType: 'fqapp/native_player_surface',
+                    creationParams: {'playerId': playerId},
+                    creationParamsCodec: const StandardMessageCodec(),
+                  )
+                : isWindowsDesktop || isMacOSDesktop || isIOSPlatform
                 ? DesktopPlatform.instance.videoSurface(
                     texture,
                     key: const ValueKey('player-texture'),
@@ -2103,14 +2326,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                     textureId: texture,
                   ),
           ),
-        if (_error != null)
+        if (!inPictureInPicture && _error != null)
           PlayerErrorFeedback(
             key: const ValueKey('player-error'),
             issue: _error!,
             report: _failureReport,
             onRetry: widget.eps.isEmpty || !_error!.retryable ? null : retry,
           ),
-        if (_error == null && (waiting || _player!.buffering))
+        if (!inPictureInPicture &&
+            _error == null &&
+            (waiting || _player!.buffering))
           PlayerLoadingFeedback(
             key: ValueKey('player-loading-$generation'),
             label: waiting

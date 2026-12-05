@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/desktop_platform.dart';
 import '../../models/media_item.dart' show Chapter;
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
 import '../home/home_design.dart';
@@ -55,7 +56,9 @@ class SeriesDetailEpisodes extends StatefulWidget {
 }
 
 class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
-  static const _columns = 6;
+  int get _columns => isWindowsDesktop ? 14 : 6;
+  int get _collapsedCount =>
+      isWindowsDesktop ? widget.pageSize : SeriesDetailEpisodes.collapsedCount;
 
   late int _range = widget.initialRange;
   bool _reversed = false;
@@ -187,7 +190,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           const SizedBox(height: 10),
         ],
         _grid(palette, _order(start, end)),
-        if (!_expanded && end - start > SeriesDetailEpisodes.collapsedCount)
+        if (!_expanded && end - start > _collapsedCount)
           _expandLink(palette, start, end),
       ],
     );
@@ -196,8 +199,8 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
   List<int> _order(int start, int end) {
     final order = [for (var i = start; i < end; i++) i];
     if (_reversed) order.setAll(0, order.reversed.toList());
-    if (!_expanded && order.length > SeriesDetailEpisodes.collapsedCount) {
-      return order.take(SeriesDetailEpisodes.collapsedCount).toList();
+    if (!_expanded && order.length > _collapsedCount) {
+      return order.take(_collapsedCount).toList();
     }
     return order;
   }
@@ -212,7 +215,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           child: Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-              '展开 ${start + SeriesDetailEpisodes.collapsedCount + 1}–$end 集',
+              '展开 ${start + _collapsedCount + 1}–$end 集',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: palette.muted),
             ),
@@ -322,9 +325,11 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
   Widget _grid(HomePalette palette, List<int> order) => LayoutBuilder(
     builder: (context, constraints) {
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      final columns = ((constraints.maxWidth + 6) / (44 * scale + 6))
-          .floor()
-          .clamp(3, _columns);
+      final columns =
+          ((constraints.maxWidth + 6) /
+                  ((isWindowsDesktop ? 76 : 44) * scale + 6))
+              .floor()
+              .clamp(3, _columns);
       return GridView.builder(
         key: const ValueKey('series-episode-grid'),
         shrinkWrap: true,

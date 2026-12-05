@@ -174,7 +174,7 @@ void main() {
       expect(changes.last.pageTurnStyle, ReaderPageTurnStyle.cover);
     });
 
-    testWidgets('no paged-style chip is selected with no-animation paging', (
+    testWidgets('无动画 chip is the only one selected with no-animation paging', (
       tester,
     ) async {
       await _openSheet(
@@ -186,6 +186,16 @@ void main() {
       );
       await openReaderSettingsCategory(tester, 'turn');
 
+      // 「无动画翻页」开关开着时零动画已生效，这一项要跟着亮，
+      // 否则用户看不出当前处于哪种翻页方式。
+      expect(
+        tester
+            .widget<ReaderSettingsChip>(
+              find.byKey(const ValueKey('reader-turn-none')),
+            )
+            .selected,
+        isTrue,
+      );
       for (final key in const [
         'reader-turn-curl',
         'reader-mode-paged',
@@ -200,6 +210,43 @@ void main() {
         find.byKey(const ValueKey('reader-mode-scroll')),
       );
       expect(scroll.selected, isFalse);
+    });
+
+    testWidgets('无动画 chip clears the animation and keeps paged mode', (
+      tester,
+    ) async {
+      final changes = await _openSheet(
+        tester,
+        initial: const ReaderPreferences(
+          pageTurnStyle: ReaderPageTurnStyle.curl,
+          instantSwipeTurn: true,
+        ),
+      );
+      await openReaderSettingsCategory(tester, 'turn');
+
+      final chip = find.byKey(const ValueKey('reader-turn-none'));
+      await tester.ensureVisible(chip);
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(changes.last.pageMode, ReaderPageMode.paged);
+      expect(changes.last.pageTurnStyle, ReaderPageTurnStyle.none);
+      expect(changes.last.instantSwipeTurn, isFalse);
+      // 选完立刻要能看到选中态，否则等于没给入口。
+      expect(tester.widget<ReaderSettingsChip>(chip).selected, isTrue);
+      for (final key in const [
+        'reader-turn-curl',
+        'reader-mode-paged',
+        'reader-turn-slide',
+      ]) {
+        expect(
+          tester.widget<ReaderSettingsChip>(find.byKey(ValueKey(key))).selected,
+          isFalse,
+          reason: key,
+        );
+      }
     });
   });
 
@@ -326,6 +373,69 @@ void main() {
       expect(changed.last.themePreset, ReaderThemePreset.mistBlue);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('自定义图片可导入、更换、删除并退回预设', (tester) async {
+      final oldPath = '/private/reader-backgrounds/old.png';
+      final newPath = '/private/reader-backgrounds/new.png';
+      final deleted = <String>[];
+      final changed = await _openSheet(
+        tester,
+        initial: ReaderPreferences(
+          themePreset: ReaderThemePreset.parchment,
+          customImagePath: oldPath,
+          useCustomImage: true,
+        ),
+        onPickBackgroundImage: () async =>
+            ReaderBackgroundImage(path: newPath, name: 'new.png'),
+        onDeleteBackgroundImage: (path) async => deleted.add(path),
+      );
+
+      await openReaderSettingsCategory(tester, 'theme');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-custom-image-replace')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('reader-custom-image-replace')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(changed.last.useCustomImage, isTrue);
+      expect(changed.last.customImagePath, newPath);
+      expect(changed.last.themePreset, ReaderThemePreset.parchment);
+      expect(deleted, [oldPath]);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-custom-image-delete')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('reader-custom-image-delete')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(changed.last.useCustomImage, isFalse);
+      expect(changed.last.customImagePath, isEmpty);
+      expect(changed.last.themePreset, ReaderThemePreset.parchment);
+      expect(deleted, [oldPath, newPath]);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('自定义图片档位首次点击直接进入选图', (tester) async {
+      final chosenPath = '/private/reader-backgrounds/first.png';
+      final changed = await _openSheet(
+        tester,
+        onPickBackgroundImage: () async =>
+            ReaderBackgroundImage(path: chosenPath, name: 'first.png'),
+      );
+      await openReaderSettingsCategory(tester, 'theme');
+      await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(changed.last.useCustomImage, isTrue);
+      expect(changed.last.customImagePath, chosenPath);
+      expect(changed.last.customBackgroundColor, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
     for (final layout in [
       (name: 'portrait', size: const Size(390, 844), scale: 1.0),
       (name: 'narrow large text', size: const Size(280, 600), scale: 2.0),
@@ -476,6 +586,8 @@ Future<List<ReaderPreferences>> _openSheet(
   bool oledOverride = false,
   AppThemeStyleStore? store,
   ReaderSettingsSection section = ReaderSettingsSection.all,
+  Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage,
+  Future<void> Function(String path)? onDeleteBackgroundImage,
 }) async {
   _sizeView(tester, size);
   final changes = <ReaderPreferences>[];
@@ -497,6 +609,8 @@ Future<List<ReaderPreferences>> _openSheet(
                 initialSection: section,
                 onChanged: changes.add,
                 onPickFont: () async => null,
+                onPickBackgroundImage: onPickBackgroundImage,
+                onDeleteBackgroundImage: onDeleteBackgroundImage,
                 deviceAvailable: true,
                 systemBrightness: 0.45,
                 onBrightness: (_) {},

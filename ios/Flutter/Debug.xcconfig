@@ -6,6 +6,6 @@
 // Xcode 里「Automatically manage signing」选的 Team 会读这个构建设置。
 #include? "Signing.xcconfig"
 
-#include "Rust.xcconfig"
+#include "Core.xcconfig"
 
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEBUG

@@ -8,8 +8,9 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书没有服务端
   /// 音频，无论偏好如何都固定系统朗读。
   bool get _defaultListenEngineIsSystem =>
-      widget.localOnly ||
-      AudioPreferences.instance.listenEngine.value == ListenEngine.system;
+      supportsSystemTts &&
+      (widget.localOnly ||
+          AudioPreferences.instance.listenEngine.value == ListenEngine.system);
 
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
   /// 「从本页听」共用。
@@ -22,6 +23,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     bool fromPage = false,
   }) async {
     if (_openingListening || _loading || _error != null) return;
+    if (widget.localOnly && !supportsSystemTts) {
+      _showMessage(windowsSystemTtsUnavailableMessage);
+      return;
+    }
     if (fromPage) {
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
@@ -186,7 +191,11 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     final paragraphAnchored = textId != null;
     if (_openingListening) return;
     if (_readerAudioUnavailable) {
-      _showMessage('本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读');
+      _showMessage(
+        supportsSystemTts
+            ? '本书暂无可用听书资源，可在更多阅读操作 → 阅读设置 → 听书 → 听书方式中选择系统朗读'
+            : '本书暂无可用智能朗读资源',
+      );
       return;
     }
     _setState(() => _openingListening = true);
@@ -448,13 +457,14 @@ class _ListeningSourceSheet extends StatelessWidget {
         subtitle: '从当前页第一段开始听',
         value: 1,
       ),
-      _row(
-        context,
-        icon: LucideIcons.mic,
-        title: '系统朗读',
-        subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
-        value: 2,
-      ),
+      if (supportsSystemTts)
+        _row(
+          context,
+          icon: LucideIcons.mic,
+          title: '系统朗读',
+          subtitle: '手机已装的 TTS 引擎，离线可用，音色由系统决定',
+          value: 2,
+        ),
     ],
   );
 

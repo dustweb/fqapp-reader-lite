@@ -5,12 +5,46 @@ class PlayerPreferences {
   static const _playbackRateKey = 'player_playback_rate';
   static const _autoAdvanceKey = 'player_auto_advance';
   static const _floatingWindowKey = 'player_floating_window_enabled';
+  static const _pictureInPictureAutoEnterKey =
+      'player_picture_in_picture_auto_enter';
   static Future<void>? _autoAdvanceWrites;
 
   /// 切后台悬浮窗播放（#24，默认关）：开启且已授予悬浮窗权限时，切到
   /// 后台或锁屏用悬浮小窗继续播；关闭则切后台暂停（现有行为）。
   static final ValueNotifier<bool> floatingWindow = ValueNotifier<bool>(false);
   static bool _floatingLoaded = false;
+
+  /// Automatically enter Android system PiP when leaving the full-page player.
+  static final ValueNotifier<bool> pictureInPictureAutoEnter =
+      ValueNotifier<bool>(false);
+  static bool _pictureInPictureAutoEnterLoaded = false;
+
+  static Future<void> loadPictureInPictureAutoEnter() async {
+    if (_pictureInPictureAutoEnterLoaded) return;
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      pictureInPictureAutoEnter.value =
+          preferences.getBool(_pictureInPictureAutoEnterKey) ?? false;
+      _pictureInPictureAutoEnterLoaded = true;
+    } catch (_) {
+      // Keep PiP disabled when the saved preference cannot be read.
+    }
+  }
+
+  @visibleForTesting
+  static void resetPictureInPictureAutoEnterForTest() {
+    _pictureInPictureAutoEnterLoaded = false;
+    pictureInPictureAutoEnter.value = false;
+  }
+
+  static Future<void> setPictureInPictureAutoEnter(bool enabled) async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!await preferences.setBool(_pictureInPictureAutoEnterKey, enabled)) {
+      throw StateError('Could not save automatic picture-in-picture');
+    }
+    _pictureInPictureAutoEnterLoaded = true;
+    pictureInPictureAutoEnter.value = enabled;
+  }
 
   static Future<void> loadFloatingWindow() async {
     if (_floatingLoaded) return;
