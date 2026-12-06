@@ -7,7 +7,7 @@ import 'home_archive.dart';
 import 'home_design.dart';
 import 'home_theme_button.dart';
 
-/// 书城顶栏：店名、档案编号、搜索 / 主题模式 / 分类入口。
+/// 书城顶栏：店名、档案编号、搜索 / 分类 / 主题模式入口。
 ///
 /// 2026-11 首页重做后不再有搜索胶囊和热搜轮换：顶栏只留身份和快捷动作，
 /// 热搜词仍在搜索页里。高度固定，不随内容滚动。
@@ -66,9 +66,7 @@ class HomeMasthead extends StatelessWidget {
             onTap: onSearch,
           ),
           const SizedBox(width: 8),
-          const HomeThemeButton(),
           if (onCategory != null) ...[
-            const SizedBox(width: 8),
             _HeaderAction(
               key: const Key('home_category_button'),
               icon: LucideIcons.layout_grid,
@@ -76,7 +74,9 @@ class HomeMasthead extends StatelessWidget {
               palette: palette,
               onTap: onCategory!,
             ),
+            const SizedBox(width: 8),
           ],
+          const HomeThemeButton(),
         ],
       ),
     );

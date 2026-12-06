@@ -100,7 +100,9 @@ class SecureKeyPlugin :
                 val value: String? = body()
                 main.post { result.success(value) }
             } catch (error: Throwable) {
-                val message = error.message ?: error.javaClass.simpleName
+                // Preserve AEADBadTagException even when the provider's text
+                // only says "Signature/MAC verification failed".
+                val message = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                 // Keystore failures can be Errors on some OEM builds; catching
                 // Throwable keeps a wedged key from killing the process.
                 main.post { result.error(ERROR, message, null) }
@@ -126,7 +128,9 @@ class SecureKeyPlugin :
     }
 
     private fun delete(name: String) {
-        preferences().edit().remove(name).commit()
+        if (!preferences().edit().remove(name).commit()) {
+            throw IllegalStateException("密钥删除失败")
+        }
     }
 
     private fun preferences() = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)

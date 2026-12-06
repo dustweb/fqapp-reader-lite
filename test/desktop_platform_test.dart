@@ -12,6 +12,7 @@ import 'package:fqapp/services/desktop_media.dart';
 import 'package:flutter/foundation.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/linux_platform.dart';
+import 'package:fqapp/services/native_player.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
 
@@ -46,6 +47,16 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(channel), (_) async => null);
     }
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('fqapp/windows_awake'),
+      (call) async => {
+        'threadId': 101,
+        'ownerThreadId': 101,
+        'flags': 0x80000000 | ((call.arguments as Map)['on'] == true ? 3 : 0),
+        'previousState': 0x80000000,
+        'error': 0,
+      },
+    );
   });
   tearDown(() {
     for (final channel in [
@@ -53,12 +64,149 @@ void main() {
       'fqapp/desktop_session_events',
       'fqapp/system_tts',
       'fqapp/native_player',
+      'fqapp/windows_awake',
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(MethodChannel(channel), null);
     }
     LinuxPlatform.exitRetryDelay = const Duration(seconds: 2);
   });
+
+  test(
+    'Windows reader and player votes survive either owner releasing',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final requests = <bool>[];
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/windows_awake'),
+        (call) async {
+          final on = (call.arguments as Map)['on'] == true;
+          requests.add(on);
+          return {
+            'threadId': 101,
+            'ownerThreadId': 101,
+            'flags': 0x80000000 | (on ? 3 : 0),
+            'previousState': 0x80000000,
+            'error': 0,
+          };
+        },
+      );
+      final desktop = DesktopPlatform.instance;
+      for (final releaseReaderFirst in [true, false]) {
+        await desktop.invoke('fqapp/reader', 'keepScreenOn', {'on': true});
+        await desktop.invoke('fqapp/native_player', 'setKeepScreenOn', {
+          'on': true,
+        });
+        if (releaseReaderFirst) {
+          await desktop.invoke('fqapp/reader', 'stop', null);
+          await desktop.invoke('fqapp/native_player', 'setKeepScreenOn', {
+            'on': false,
+          });
+        } else {
+          await desktop.invoke('fqapp/native_player', 'setKeepScreenOn', {
+            'on': false,
+          });
+          await desktop.invoke('fqapp/reader', 'stop', null);
+        }
+      }
+      expect(requests, [true, true, true, false, true, true, true, false]);
+    },
+  );
+
+  test(
+    'Windows channel failures log without escaping and retry both directions',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      PlatformChannels.invoke = DesktopPlatform.instance.invoke;
+      final requests = <bool>[];
+      var failNext = true;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('fqapp/windows_awake'),
+        (call) async {
+          final on = (call.arguments as Map)['on'] == true;
+          requests.add(on);
+          if (failNext) {
+            failNext = false;
+            throw PlatformException(code: 'AWAKE_UNAVAILABLE');
+          }
+          return {
+            'threadId': 101,
+            'ownerThreadId': 101,
+            'previousState': 0x80000000,
+          };
+        },
+      );
+      final offset = AppLog.instance.entries.length;
+      try {
+        await NativePlayer.setKeepScreenOn(true);
+        expect(requests, [true]);
+        expect(
+          AppLog.instance.entries
+              .skip(offset)
+              .any(
+                (entry) =>
+                    entry.tag == 'player-awake' &&
+                    entry.message.contains('AWAKE_UNAVAILABLE'),
+              ),
+          isTrue,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        expect(requests, [true, true]);
+        failNext = true;
+        await NativePlayer.setKeepScreenOn(false);
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        expect(requests, [true, true, false, false]);
+      } finally {
+        failNext = false;
+        await NativePlayer.setKeepScreenOn(false);
+        await Future<void>.delayed(const Duration(milliseconds: 2100));
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  for (final reply in [
+    {'threadId': 101, 'ownerThreadId': 101, 'previousState': 0, 'error': 5},
+    {'threadId': 102, 'ownerThreadId': 101, 'previousState': 0x80000000},
+  ]) {
+    test(
+      'Windows rejects unsuccessful or foreign-thread execution state: $reply',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('fqapp/windows_awake'),
+          (_) async => reply,
+        );
+        final offset = AppLog.instance.entries.length;
+        await expectLater(
+          DesktopPlatform.instance.invoke(
+            'fqapp/native_player',
+            'setKeepScreenOn',
+            {'on': true},
+          ),
+          throwsA(
+            isA<PlatformException>().having(
+              (e) => e.code,
+              'code',
+              'WINDOWS_AWAKE_FAILED',
+            ),
+          ),
+        );
+        expect(
+          AppLog.instance.entries
+              .skip(offset)
+              .any(
+                (e) =>
+                    e.tag == 'player-awake' &&
+                    e.message.contains('votes rolled back'),
+              ),
+          isTrue,
+        );
+      },
+    );
+  }
 
   test('Windows window close never creates or calls FlutterTts', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
@@ -119,6 +267,34 @@ void main() {
       false,
     ], reason: 'a rejected reader vote must roll back');
   });
+  test(
+    'Windows pending enable reconciles a newer pause after failure',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final gate = Completer<void>();
+      final requests = <bool>[];
+      PlatformChannels.invoke = (channel, method, args) async {
+        requests.add((args as Map)['on'] == true);
+        if (requests.length == 1) {
+          await gate.future;
+          throw PlatformException(code: 'COLD_START_CHANNEL_UNAVAILABLE');
+        }
+        return null;
+      };
+      try {
+        final enable = NativePlayer.setKeepScreenOn(true);
+        final pause = NativePlayer.setKeepScreenOn(false);
+        gate.complete();
+        await Future.wait([enable, pause]);
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, [true, false]);
+      } finally {
+        await NativePlayer.setKeepScreenOn(false);
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
   test('unknown native player operation is unsupported', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);

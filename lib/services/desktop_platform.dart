@@ -270,6 +270,9 @@ class DesktopPlatform with WindowListener {
             controller: host.video,
             controls: NoVideoControls,
             fit: BoxFit.fill,
+            // media_kit's own Windows wakelock overwrites thread execution
+            // flags outside the reader/player vote. Keep one Windows owner.
+            wakelock: !isWindowsDesktop,
             pauseUponEnteringBackgroundMode: false,
             resumeUponEnteringForegroundMode: false,
           );
@@ -355,8 +358,7 @@ class DesktopPlatform with WindowListener {
       if (supportsSystemTts) await _tts.stop();
       await _smtc?.disableSmtc();
       _readerTimer?.cancel();
-      _readerAwake = _playerAwake = false;
-      _updateAwake();
+      await _setAwake(reader: false, player: false);
     } finally {
       await windowManager.destroy();
     }
@@ -405,6 +407,7 @@ class DesktopPlatform with WindowListener {
           return null;
         }
         if (method == 'setKeepScreenOn') {
+          AppLog.d('player-awake', 'desktop channel arrived on=${args['on']}');
           await _setAwake(player: args['on'] == true);
           return null;
         }
@@ -700,11 +703,21 @@ class DesktopPlatform with WindowListener {
       final oldReader = _readerAwake, oldPlayer = _playerAwake;
       _readerAwake = reader ?? oldReader;
       _playerAwake = player ?? oldPlayer;
+      AppLog.d(
+        'player-awake',
+        'votes reader=$oldReader->$_readerAwake player=$oldPlayer->$_playerAwake',
+      );
       try {
         await _updateAwake();
-      } catch (_) {
+      } catch (error, stack) {
         _readerAwake = oldReader;
         _playerAwake = oldPlayer;
+        AppLog.w(
+          'player-awake',
+          'apply failed; votes rolled back reader=$oldReader player=$oldPlayer',
+          error: error,
+          stack: stack,
+        );
         rethrow;
       }
     });
@@ -727,6 +740,34 @@ class DesktopPlatform with WindowListener {
         await WakelockPlus.enable();
       } else {
         await WakelockPlus.disable();
+      }
+      return;
+    }
+    if (isWindowsDesktop) {
+      // Thread execution state belongs to an OS thread, not a Dart isolate.
+      // The runner applies and clears it on its persistent platform thread.
+      final result = await const MethodChannel('fqapp/windows_awake')
+          .invokeMapMethod<String, dynamic>('setKeepScreenOn', {
+            'on': _readerAwake || _playerAwake,
+          })
+          .timeout(const Duration(seconds: 3));
+      AppLog.i(
+        'player-awake',
+        'SetThreadExecutionState thread=${result?['threadId']} '
+            'owner=${result?['ownerThreadId']} flags=${result?['flags']} '
+            'result=${result?['previousState']} error=${result?['error']}',
+      );
+      if (result == null ||
+          result['previousState'] == 0 ||
+          result['previousState'] is! int ||
+          result['threadId'] is! int ||
+          result['ownerThreadId'] is! int ||
+          result['threadId'] != result['ownerThreadId']) {
+        throw PlatformException(
+          code: 'WINDOWS_AWAKE_FAILED',
+          message: 'Windows rejected the keep-screen-on request',
+          details: result,
+        );
       }
       return;
     }

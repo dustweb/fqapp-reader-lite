@@ -26,6 +26,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   void RegisterBossKeyChannel();
+  void RegisterAwakeChannel();
   struct HotkeyRegistration {
     bool registered = false;
     int id;
@@ -41,6 +42,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       boss_key_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> awake_channel_;
+  DWORD awake_thread_id_ = 0;
+  bool awake_ = false;
   HotkeyRegistration boss_hotkey_{false, 0x4651};
   HotkeyRegistration playback_hotkey_{false, 0x4653};
   // Destroying the Flutter child sends synchronous messages to the parent.

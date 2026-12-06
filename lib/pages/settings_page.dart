@@ -36,10 +36,8 @@ import '../models/audio_extra.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
-import '../services/native_player.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
-import '../services/pip_service.dart';
 import '../services/book_open_preferences.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
@@ -102,7 +100,6 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
-    unawaited(PlayerPreferences.loadPictureInPictureAutoEnter());
     if (!isMediaDesktop) return _buildContent(context);
     unawaited(BossKeyPreferences.instance.load());
     unawaited(PlaybackHotkeyPreferences.instance.load());
@@ -219,8 +216,6 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: '播放',
           items: [
             _muteWhenColdStartItem(),
-            if (!isMediaDesktop) _floatingWindowItem(),
-            if (isAndroidPlatform) _pictureInPictureAutoEnterItem(),
             if (!isMediaDesktop) _videoDecoderItem(),
           ],
         ),
@@ -291,7 +286,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsCategory(
         icon: CupertinoIcons.square_stack_3d_up,
         title: '核心库',
-        subtitle: '查看、导入或恢复本机核心库',
+        subtitle: isIOSPlatform ? '查看内置核心，iOS 不支持导入' : '查看、导入或恢复本机核心库',
         pageBuilder: (_) => const CoreLibraryPage(),
         items: const [],
       ),
@@ -742,89 +737,6 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   // ── 阅读 ──────────────────────────────────────────────────────────────
-
-  /// issue #19 第 3 条：点书跳过详情页，直接按上次进度进阅读器（小说/漫画）。
-  /// 切后台悬浮窗播放（#24，默认关）：开启且已授予悬浮窗权限时，切到
-  /// 后台或锁屏用悬浮小窗继续播；关闭则切后台暂停（现有行为）。
-  /// 开启时若无权限，先打开系统设置让用户授予，授予后回来再点一次。
-  SettingsItem _floatingWindowItem() => SettingsItem(
-    icon: CupertinoIcons.rectangle_on_rectangle,
-    title: '切后台悬浮窗播放',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: PlayerPreferences.floatingWindow,
-      builder: (context, value, _) => SettingsToggleRow(
-        icon: CupertinoIcons.rectangle_on_rectangle,
-        title: '切后台悬浮窗播放',
-        description: '切到后台或锁屏时用悬浮小窗继续播放，需要悬浮窗权限',
-        value: value,
-        // 系统授权页期间不能先把开关画成「开」；授权回来后才跟随偏好翻转。
-        optimistic: false,
-        onChanged: (enabled) => _setFloatingWindow(context, enabled),
-      ),
-    ),
-  );
-
-  Future<void> _setFloatingWindow(BuildContext context, bool enabled) async {
-    if (!enabled) {
-      await PlayerPreferences.setFloatingWindow(false);
-      return;
-    }
-    if (await NativePlayer.canDrawOverlays()) {
-      await PlayerPreferences.setFloatingWindow(true);
-      return;
-    }
-    await NativePlayer.requestOverlayPermission();
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请在系统设置中允许“显示在其他应用的上层”，然后回来再开启')),
-      );
-    }
-  }
-
-  SettingsItem _pictureInPictureAutoEnterItem() => SettingsItem(
-    icon: CupertinoIcons.rectangle_on_rectangle,
-    title: '离开应用时自动进入小窗',
-    rowBuilder: (context) => FutureBuilder<bool>(
-      future: PipService.instance.supported(),
-      builder: (context, support) => ValueListenableBuilder<bool>(
-        valueListenable: PlayerPreferences.pictureInPictureAutoEnter,
-        builder: (context, value, _) {
-          final supported = support.data == true;
-          final unavailableDescription =
-              support.connectionState == ConnectionState.done
-              ? '此设备不支持系统画中画'
-              : '正在检查此设备对画中画的支持情况';
-          return SettingsToggleRow(
-            icon: CupertinoIcons.rectangle_on_rectangle,
-            title: '离开应用时自动进入小窗',
-            description: supported
-                ? '全屏播放页切到后台时进入系统画中画'
-                : unavailableDescription,
-            value: value,
-            optimistic: false,
-            onChanged: supported
-                ? (enabled) => _setPictureInPictureAutoEnter(context, enabled)
-                : null,
-          );
-        },
-      ),
-    ),
-  );
-
-  Future<void> _setPictureInPictureAutoEnter(
-    BuildContext context,
-    bool enabled,
-  ) async {
-    try {
-      await PlayerPreferences.setPictureInPictureAutoEnter(enabled);
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('未能保存自动进入小窗设置')));
-      }
-    }
-  }
 
   /// 默认关＝现有行为（先进详情页）。听书/短剧与加载失败时仍停留在详情页。
   ///

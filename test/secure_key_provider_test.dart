@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/app_log.dart';
@@ -11,6 +12,119 @@ import 'package:fqapp/services/secure_key_provider.dart';
 /// forever — a wedged Keystore, or an unmocked platform channel in widget
 /// tests, both present as a Future that never completes.
 void main() {
+  test('AEADBadTag read permits an Android Hive-only reset', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final storage = _FaultStorage();
+    final original = await SecureKeyProvider(storage: storage).getOrCreateKey();
+    final provider = SecureKeyProvider(storage: storage);
+    final pool = await provider.devicePoolKey();
+    final poolEntry = storage.values[SecureKeyProvider.devicePoolKeyName];
+    storage.readError = PlatformException(
+      code: 'KEYSTORE',
+      message: 'javax.crypto.AEADBadTagException',
+    );
+    expect(await provider.getOrCreateKey(), isNull);
+    expect(provider.isHiveKeyCorrupted, isTrue);
+    expect(provider.canResetHiveKey, isTrue);
+    provider.retryFailedLoads();
+    expect(provider.isHiveKeyCorrupted, isFalse);
+    expect(await provider.getOrCreateKey(), isNull);
+    expect(provider.isHiveKeyCorrupted, isTrue);
+    await provider.resetCorruptedHiveKey();
+    expect(storage.deleted, [SecureKeyProvider.hiveBoxKeyName]);
+    expect(
+      storage.values.containsKey(SecureKeyProvider.hiveBoxKeyName),
+      isFalse,
+    );
+    expect(provider.isHiveKeyCorrupted, isFalse);
+    expect(provider.isHiveKeyResetPending, isTrue);
+    storage.readError = null;
+    final fresh = await provider.getOrCreateKey();
+    expect(fresh, hasLength(32));
+    expect(fresh, isNot(original));
+    expect(provider.isHiveKeyResetPending, isFalse);
+    expect(await provider.devicePoolKey(), same(pool));
+    expect(storage.values[SecureKeyProvider.devicePoolKeyName], poolEntry);
+  });
+
+  for (final error in [
+    TimeoutException('secure storage timed out'),
+    PlatformException(code: 'KEYSTORE', message: 'temporarily unavailable'),
+    MissingPluginException('no channel'),
+    StateError('AEADBadTagException'),
+  ]) {
+    test('non-corruption read failure cannot reset: $error', () async {
+      final storage = _FaultStorage()..readError = error;
+      final provider = SecureKeyProvider(storage: storage);
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(provider.isHiveKeyCorrupted, isFalse);
+      expect(provider.canResetHiveKey, isFalse);
+      await expectLater(provider.resetCorruptedHiveKey(), throwsStateError);
+      expect(storage.deleted, isEmpty);
+    });
+  }
+
+  test(
+    'AEADBadTag from write or device-pool read never enables reset',
+    () async {
+      final storage = _FaultStorage()
+        ..writeError = PlatformException(
+          code: 'KEYSTORE',
+          message: 'AEADBadTag',
+        );
+      final provider = SecureKeyProvider(storage: storage);
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(provider.isHiveKeyCorrupted, isFalse);
+      storage.readError = storage.writeError;
+      expect(await provider.devicePoolKey(), isNull);
+      expect(provider.isHiveKeyCorrupted, isFalse);
+    },
+  );
+
+  test(
+    'a later transient read clears corruption; Linux forbids reset',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final storage = _FaultStorage()
+        ..readError = PlatformException(
+          code: 'KEYSTORE',
+          message: 'AEADBadTag',
+        );
+      final provider = SecureKeyProvider(storage: storage);
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(provider.isHiveKeyCorrupted, isTrue);
+      expect(provider.canResetHiveKey, isFalse);
+      await expectLater(provider.resetCorruptedHiveKey(), throwsStateError);
+      provider.retryFailedLoads();
+      expect(provider.isHiveKeyCorrupted, isFalse);
+      storage.readError = TimeoutException('temporary');
+      expect(await provider.getOrCreateKey(), isNull);
+      expect(provider.isHiveKeyCorrupted, isFalse);
+      expect(storage.deleted, isEmpty);
+    },
+  );
+
+  test('failed replacement write keeps plaintext fallback disabled', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final storage = _FaultStorage()
+      ..readError = PlatformException(code: 'KEYSTORE', message: 'AEADBadTag');
+    final provider = SecureKeyProvider(storage: storage);
+    expect(await provider.getOrCreateKey(), isNull);
+    await provider.resetCorruptedHiveKey();
+    expect(provider.isHiveKeyResetPending, isTrue);
+    storage.readError = null;
+    storage.writeError = TimeoutException('write timed out');
+    expect(await provider.getOrCreateKey(), isNull);
+    expect(provider.isHiveKeyResetPending, isTrue);
+    storage.writeError = null;
+    provider.retryFailedLoads();
+    expect(await provider.getOrCreateKey(), isNotNull);
+    expect(provider.isHiveKeyResetPending, isFalse);
+  });
+
   test('Linux never replaces a malformed persisted key', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -100,6 +214,8 @@ void main() {
     expect(key, isNotNull);
     expect(key!.length, 32);
     expect(await first.getOrCreateKey(), same(key));
+    expect(first.isHiveKeyCorrupted, isFalse);
+    expect(first.canResetHiveKey, isFalse);
 
     // A fresh provider reads the persisted key instead of generating anew.
     final second = SecureKeyProvider(
@@ -166,5 +282,29 @@ class _RecoveringStorage extends _MapStorage {
   Future<void> write(String key, String value) async {
     writes++;
     await super.write(key, value);
+  }
+}
+
+class _FaultStorage extends _MapStorage {
+  Object? readError;
+  Object? writeError;
+  final deleted = <String>[];
+
+  @override
+  Future<String?> read(String key) async {
+    if (readError case final error?) throw error;
+    return super.read(key);
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (writeError case final error?) throw error;
+    await super.write(key, value);
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    deleted.add(key);
+    await super.delete(key);
   }
 }

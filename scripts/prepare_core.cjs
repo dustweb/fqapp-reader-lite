@@ -12,6 +12,9 @@ const targets = {
   'linux-x86_64': 'so',
   'macos-arm64': 'dylib',
   'macos-x86_64': 'dylib',
+  'ios-arm64': 'a',
+  'ios-sim-arm64': 'a',
+  'ios-sim-x86_64': 'a',
 };
 
 function parseArgs(argv) {

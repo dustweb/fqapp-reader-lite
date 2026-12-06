@@ -17,6 +17,7 @@ class ReaderBookmarkPull extends StatefulWidget {
     required this.enabled,
     required this.paged,
     required this.preset,
+    this.backgroundColor,
     required this.onAdd,
     required this.child,
     this.isBookmarked = false,
@@ -28,6 +29,10 @@ class ReaderBookmarkPull extends StatefulWidget {
   final bool enabled;
   final bool paged;
   final ReaderThemePreset preset;
+
+  /// Surface behind the pulled content. Custom-image readers pass transparent
+  /// so the page background remains visible through the gesture wrapper.
+  final Color? backgroundColor;
   final Future<void> Function() onAdd;
   final Widget child;
 
@@ -232,12 +237,16 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
     final safeTop = MediaQuery.paddingOf(context).top;
     final safeRight = MediaQuery.paddingOf(context).right;
     final armed = _distance >= _threshold;
-    final backing = widget.preset.isEink
-        ? Colors.white
-        : Color.alphaBlend(
-            widget.preset.textColor.withValues(alpha: 0.10),
-            widget.preset.backgroundColor,
-          );
+    final surfaceColor =
+        widget.backgroundColor ?? widget.preset.backgroundColor;
+    final backing =
+        widget.backgroundColor ??
+        (widget.preset.isEink
+            ? Colors.white
+            : Color.alphaBlend(
+                widget.preset.textColor.withValues(alpha: 0.10),
+                widget.preset.backgroundColor,
+              ));
     final savedRibbon = widget.isBookmarked && widget.showSavedRibbon;
     return Listener(
       onPointerDown: _begin,
@@ -293,10 +302,7 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
                 Transform.translate(
                   key: const ValueKey('reader-bookmark-content'),
                   offset: Offset(0, offset),
-                  child: ColoredBox(
-                    color: widget.preset.backgroundColor,
-                    child: body,
-                  ),
+                  child: ColoredBox(color: surfaceColor, child: body),
                 ),
                 if (offset > 0 || savedRibbon)
                   ReaderBookmarkRibbon(

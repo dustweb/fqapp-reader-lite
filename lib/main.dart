@@ -21,6 +21,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
+import 'dart:convert';
+
+import 'services/core_library_manager.dart';
+import 'src/rust/frb_generated.dart';
 
 import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
@@ -50,6 +54,7 @@ import 'services/audio_preferences.dart';
 import 'services/drama_feature_preferences.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
+import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
 import 'services/boss_key_preferences.dart';
@@ -57,6 +62,7 @@ import 'services/boss_key_service.dart';
 import 'services/playback_hotkey_service.dart';
 import 'services/network_proxy_preferences.dart';
 import 'services/digg_store.dart';
+import 'services/encrypted_hive.dart';
 import 'services/drama_channel_preferences.dart';
 import 'services/drama_download_store.dart';
 import 'services/drama_downloader.dart';
@@ -94,6 +100,18 @@ Future<void> main() async {
   // 噪声里。因此整条启动流程收进同一个受保护的 Zone。
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    // Explicitly clear Android's previous auto-enter parameters before playback.
+    unawaited(PipService.instance.update(auto: false, width: 16, height: 9));
+    unawaited(
+      PlayerPreferences.disableAutomaticWindows().catchError(
+        (Object error, StackTrace stack) => AppLog.w(
+          'startup',
+          '清理自动小窗旧设置失败，功能仍强制关闭',
+          error: error,
+          stack: stack,
+        ),
+      ),
+    );
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
     try {
       await _prepareRuntime();
@@ -293,8 +311,6 @@ Future<void> _loadLocalData() async {
   // 短剧「边看边往后缓存」的开关与集数：同一条装配链里读，避免播放页
   // 起来时还没加载完、拿默认值把用户关掉的开关又打开。
   unawaited(DramaCachePreferences.instance.load());
-  // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
-  unawaited(PlayerPreferences.loadFloatingWindow());
   // 桌面端老板键偏好与全局热键监听：可选能力，失败只退化为未启用。
   if (isMediaDesktop) {
     unawaited(
@@ -595,6 +611,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
   StartupStage? _failedStage;
   String _failureDiagnostics = '';
   Future<void>? _backendFuture;
+  bool _confirmingReset = false;
 
   @override
   void initState() {
@@ -602,7 +619,7 @@ class _AppBootstrapState extends State<AppBootstrap> {
     _initialize();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize({bool resetEncryptedData = false}) async {
     if (_initializing || _ready) return;
     setState(() {
       _initializing = true;
@@ -617,6 +634,14 @@ class _AppBootstrapState extends State<AppBootstrap> {
     // the original future still observes the error.
     unawaited(_backendFuture?.then<void>((_) {}, onError: (_) {}));
     try {
+      if (resetEncryptedData) {
+        await StartupFailure.run(StartupStage.hive, () async {
+          final keys = SecureKeyProvider.instance;
+          if (!keys.canResetHiveKey) throw StateError('当前密钥故障不允许重置');
+          EncryptedHive.quarantineEncryptedBoxes();
+          await keys.resetCorruptedHiveKey();
+        });
+      }
       await (widget.initializer ?? _initializeLocalData)();
       if (mounted) setState(() => _ready = true);
     } catch (error, stack) {
@@ -650,6 +675,64 @@ class _AppBootstrapState extends State<AppBootstrap> {
     if (_initializing || _ready) return;
     SecureKeyProvider.instance.retryFailedLoads();
     _initialize();
+  }
+
+  Future<void> _confirmResetEncryptedData() async {
+    if (_confirmingReset ||
+        _initializing ||
+        _ready ||
+        !SecureKeyProvider.instance.canResetHiveKey) {
+      return;
+    }
+    _confirmingReset = true;
+    bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('重置加密数据？'),
+          content: const SingleChildScrollView(
+            child: Text(
+              '请先重启手机，再重试一次；仍无法进入时再重置。\n\n'
+              '系统报告 Hive 加密密钥已损坏。以下加密数据本身已无法解密、无法找回，'
+              '重置后将从空数据重新开始：\n'
+              '历史记录、阅读时长统计、已看集记录；\n'
+              '书架、书架分组；\n'
+              '点赞、新手引导标记；\n'
+              '阅读书签、划线；\n'
+              '小说正文（含本地导入）与目录缓存；\n'
+              '短剧离线索引及解密信息；\n'
+              '听书离线索引及解密信息；\n'
+              '下载续传记录；\n'
+              '首页内容缓存、排行榜缓存；\n'
+              'AI 设置、优化缓存、运行与请求记录、反馈保护、提示词、候选与试验、'
+              '用量统计、待绑定记录及章节状态；\n'
+              '多端同步的本地元数据。\n\n'
+              '未加密的本地设置、明文箱中的数据、账号侧数据及设备池密钥均保留，'
+              '本地 Hive 明文箱记录会迁移到新加密箱；不会删除账号侧内容，'
+              '另存于系统安全存储的 AI 服务商凭据也会保留。\n\n'
+              '旧加密箱文件只会移入本地 quarantine 隔离目录，不直接删除；'
+              '这仅为极端误判保留原文件，不代表能够恢复。',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('确认重置'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingReset = false;
+    }
+    if (confirmed == true && mounted) {
+      await _initialize(resetEncryptedData: true);
+    }
   }
 
   Future<void> _copyDiagnostics() async {
@@ -692,6 +775,13 @@ class _AppBootstrapState extends State<AppBootstrap> {
                       _failedStage?.hint ?? '本地数据初始化失败，请重试；若仍失败，请提供应用日志。',
                       textAlign: TextAlign.center,
                     ),
+                    if (SecureKeyProvider.instance.canResetHiveKey) ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        '检测到加密密钥损坏。请先重启手机，再重试一次；仍无法进入时，可重置加密数据。',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     Wrap(
                       spacing: 12,
@@ -705,6 +795,11 @@ class _AppBootstrapState extends State<AppBootstrap> {
                           onPressed: _copyDiagnostics,
                           child: const Text('复制诊断'),
                         ),
+                        if (SecureKeyProvider.instance.canResetHiveKey)
+                          TextButton(
+                            onPressed: _confirmResetEncryptedData,
+                            child: const Text('重置加密数据并进入'),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -1010,6 +1105,16 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
+      if (Platform.isIOS && const bool.fromEnvironment('FQAPP_IOS_SMOKE')) {
+        // Report only after the real backend is healthy and RootShell has drawn.
+        await WidgetsBinding.instance.endOfFrame;
+        await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+        if (mounted) {
+          stderr.writeln(
+            'FQAPP_IOS_SMOKE ${jsonEncode({'version': CoreLibraryManager.instance.currentState.version, 'hash': RustLib.instance.rustContentHash, 'backendHealthy': BackendService.instance.isRunning, 'rootShellRendered': true})}',
+          );
+        }
+      }
       // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
       if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {

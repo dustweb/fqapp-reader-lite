@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+bash scripts/prepare_ios_core.sh
+flutter build ios --release --no-codesign --no-pub
+app="$ROOT/build/ios/iphoneos/Runner.app"
+executable="$app/Runner"
+xcrun lipo "$executable" -verify_arch arm64
+if codesign -d "$app" 2>/dev/null; then
+  echo 'Expected an unsigned device application' >&2; exit 1
+fi
+for symbol in frb_get_rust_content_hash frb_init_frb_dart_api_dl fq_desktop_media_open; do
+  xcrun nm -gU "$executable" | awk '{print $NF}' | grep -Fx "_$symbol"
+done
+mkdir -p dist
+version="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | tr -d '\r')"
+ipa="$ROOT/dist/fqapp-$version-ios-unsigned.ipa"
+package="$(mktemp -d "${TMPDIR:-/tmp}/fqapp-ipa.XXXXXX")"
+mkdir "$package/Payload"
+ditto "$app" "$package/Payload/Runner.app"
+(cd "$package" && zip -qry "$ipa" Payload)
+(cd dist && shasum -a 256 "$(basename "$ipa")" > "$(basename "$ipa").sha256")
+# The simulator runs the full application with a CI-only startup diagnostic.
+flutter build ios --simulator --debug --no-codesign --no-pub --dart-define=FQAPP_IOS_SMOKE=true

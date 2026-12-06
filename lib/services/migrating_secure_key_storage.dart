@@ -64,7 +64,15 @@ class MigratingSecureKeyStorage implements SecureKeyStorage {
     try {
       await legacy.delete(key);
     } catch (_) {
-      // Same as write: best effort, the native store is authoritative.
+      // Preserve best-effort deletion semantics for ordinary secure values.
     }
+  }
+
+  /// Recovery for the Hive key must remove both entries: a surviving legacy
+  /// value would otherwise be imported again after resetting the primary.
+  /// Delete the legacy copy first and keep the primary intact on failure.
+  Future<void> deleteHiveKeyForReset(String key) async {
+    await legacy.delete(key);
+    await primary.delete(key);
   }
 }
