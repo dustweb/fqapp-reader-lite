@@ -107,7 +107,9 @@ class AiSettingsStore extends ChangeNotifier {
     mode: mode,
   );
 
-  Future<void> init() => _initFuture ??= _init();
+  Future<void> init() => _initFuture ??= _init().whenComplete(() {
+    if (!_available) _initFuture = null;
+  });
 
   Future<void> _init() async {
     try {

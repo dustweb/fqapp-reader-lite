@@ -523,6 +523,10 @@ extension _ReaderPageBuild on _ReaderPageState {
                                           !_controlsVisible,
                                       paged: _paged,
                                       preset: preset,
+                                      backgroundColor:
+                                          _displayPreferences.useCustomImage
+                                          ? _effectiveBackgroundColor
+                                          : null,
                                       showSavedRibbon: !_paged,
                                       ribbonTextInset:
                                           _chapterLayout

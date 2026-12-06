@@ -53,7 +53,9 @@ class AiStore {
   bool get isAvailable => _available;
   String? get status => _status;
 
-  Future<void> init() => _initFuture ??= _init();
+  Future<void> init() => _initFuture ??= _init().whenComplete(() {
+    if (!_available) _initFuture = null;
+  });
 
   Future<void> _init() async {
     try {

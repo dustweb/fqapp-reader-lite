@@ -86,6 +86,7 @@ test('public platform workflows consume checked-in binaries without private acce
     'windows.yml',
     'linux.yml',
     'macos.yml',
+    'ios.yml',
   ]) {
     const workflow = fs.readFileSync(
       path.join(appDir, '.github/workflows', name),

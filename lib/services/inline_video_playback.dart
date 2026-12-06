@@ -14,6 +14,7 @@ import 'app_log.dart';
 import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
 import 'drama_mute_preferences.dart';
+import 'desktop_platform.dart' show isWindowsDesktop;
 import 'episode_source_cache.dart';
 import 'library_store.dart';
 import 'native_player.dart';
@@ -1003,6 +1004,12 @@ class InlineVideoPlayback {
       }),
       player.playWhenReadyStream.listen((requested) {
         if (_current(generation, player)) {
+          if (isWindowsDesktop) {
+            AppLog.d(
+              'player-awake',
+              'InlineVideoPlayback player=${player.playerId} requested=$requested',
+            );
+          }
           if (requested) _progressDirty = true;
           playing.value = _playbackRequested(player);
         }

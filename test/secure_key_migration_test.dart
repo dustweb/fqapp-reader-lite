@@ -82,6 +82,41 @@ void main() {
     expect(await storage.read('k'), 'fresh');
   });
 
+  test('a failed legacy delete does not block ordinary key deletion', () async {
+    final primary = _FakeStorage({'k': 'native-key'});
+    final storage = MigratingSecureKeyStorage(
+      primary: primary,
+      legacy: _ThrowingStorage(),
+    );
+    await storage.delete('k');
+    expect(primary.values, isEmpty);
+  });
+
+  test(
+    'confirmed Hive reset removes the legacy entry before primary deletion',
+    () async {
+      final primary = _FakeStorage({'k': 'native-key'});
+      final legacy = _FakeStorage({'k': 'legacy-key'});
+      final storage = MigratingSecureKeyStorage(
+        primary: primary,
+        legacy: legacy,
+      );
+      await storage.deleteHiveKeyForReset('k');
+      expect(primary.values, isEmpty);
+      expect(legacy.values, isEmpty);
+    },
+  );
+
+  test('failed legacy reset deletion preserves primary key', () async {
+    final primary = _FakeStorage({'k': 'native-key'});
+    final storage = MigratingSecureKeyStorage(
+      primary: primary,
+      legacy: _ThrowingStorage(),
+    );
+    await expectLater(storage.deleteHiveKeyForReset('k'), throwsStateError);
+    expect(primary.values['k'], 'native-key');
+  });
+
   test('SecureKeyProvider round-trips through the migrating store', () async {
     final primary = _FakeStorage({'fqapp_hive_encryption_key_v1': _key32});
     final provider = SecureKeyProvider(

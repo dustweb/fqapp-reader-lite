@@ -234,6 +234,15 @@ class _ReaderPageState extends State<ReaderPage>
   /// member use, so they call through here instead.
   void _setState(VoidCallback fn) => setState(fn);
 
+  @visibleForTesting
+  ReaderPreferences get debugPreferences => _preferences;
+
+  @visibleForTesting
+  ReaderPreferences get debugDisplayPreferences => _displayPreferences;
+
+  @visibleForTesting
+  Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
+
   Future<void> _onReplacementChanged() async {
     if (!mounted || _loading || _error != null) return;
     final generation = ++_replacementGeneration;

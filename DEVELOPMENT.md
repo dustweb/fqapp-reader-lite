@@ -96,7 +96,7 @@ novel-sound/
 │   ├── services/                    # 请求、缓存、历史和平台服务
 │   ├── widgets/                     # 按界面分组的组件与通用组件
 │   └── src/rust/                    # FRB 生成绑定
-├── prebuilt/core/                   # 六平台核心成品、原始清单与版本来源
+├── prebuilt/core/                   # 九份核心成品（含 iOS 真机与模拟器）
 ├── android/                         # Android 工程、原生插件与 JVM 测试
 ├── native/                          # CENC 流式 C 解密库、JNI 与 CMake
 ├── assets/                          # 配置示例、过滤器、图片和动画
@@ -106,7 +106,7 @@ novel-sound/
 └── pubspec.yaml                     # Flutter 版本、依赖与资源声明
 ```
 
-> **仓内核心成品**：六个平台核心库直接随仓分发，见 [prebuilt/core](prebuilt/core/)。Android Gradle 直接复制两个 ABI；桌面打包安装为既有运行时库名。`libshortplay_crypto.so` 仍由公开 `native/` 的 C 源码在 Android 构建时生成。
+> **仓内核心成品**：九份核心库直接随仓分发，见 [prebuilt/core](prebuilt/core/)。Android Gradle 直接复制两个 ABI；桌面打包安装为既有运行时库名；iOS 构建校验三份静态库后按 SDK 分发，合并两种模拟器架构。`libshortplay_crypto.so` 仍由公开 `native/` 的 C 源码在 Android 构建时生成。
 
 ## 注释与公开依据
 
@@ -192,7 +192,7 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 node scripts/prepare_core.cjs
 ```
 
-该入口按 App 版本列出六库路径，不读取清单或拦截哈希。核心来自私仓 Release，但公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。当前批次不含 iOS 核心，见 [IOS.md](IOS.md)。
+该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。iOS 三份原始库来自私仓 run `47621814039`，由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
 
 `lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译留在私仓。
 

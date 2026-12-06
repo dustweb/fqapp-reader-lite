@@ -153,11 +153,11 @@ class _HomeHeroState extends State<HomeHero> {
                 ),
               ),
               const SizedBox(width: 8),
-              const HomeThemeButton(),
               if (widget.onCategory != null) ...[
-                const SizedBox(width: 8),
                 _categoryPill(palette),
+                const SizedBox(width: 8),
               ],
+              const HomeThemeButton(),
             ],
           ),
         ),

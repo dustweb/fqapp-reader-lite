@@ -519,6 +519,109 @@ void main() {
     expect(player.playWhenReady, false);
   });
 
+  nativeTest(
+    'Windows video awake vote follows play, buffering, pause, end and disposal',
+    (tester, player) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      List<bool> votes() => calls
+          .where((c) => c.method == 'setKeepScreenOn')
+          .map((c) => (c.arguments as Map)['on'] as bool)
+          .toList();
+      try {
+        await _createPlayer(tester, player);
+        expect(
+          votes(),
+          isEmpty,
+          reason: 'a prepared/preloaded video is not playing',
+        );
+        await player.play();
+        await tester.pump();
+        expect(votes(), [true]);
+        await _sendEvent({'playerId': 71, 'type': 'playing', 'value': false});
+        await _sendEvent({'playerId': 71, 'type': 'buffering', 'value': true});
+        await tester.pump();
+        expect(votes(), [true], reason: 'buffering retains playback intent');
+        await player.pause();
+        await tester.pump();
+        expect(votes(), [true, false]);
+        await player.play();
+        await tester.pump();
+        await _sendEvent({'playerId': 71, 'type': 'completed', 'value': true});
+        await tester.pump();
+        expect(votes(), [true, false, true, false]);
+        await _sendEvent({'playerId': 71, 'type': 'completed', 'value': false});
+        await tester.pump();
+        await player.dispose();
+        await tester.pump();
+        expect(votes(), [true, false, true, false, true, false]);
+      } finally {
+        await player.dispose();
+        await tester.pump();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    },
+  );
+
+  nativeTest('Windows audio-only playback never requests display wakefulness', (
+    tester,
+    player,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await _createPlayer(tester, player);
+      await player.play();
+      await tester.pump();
+      await player.pause();
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'setKeepScreenOn'), isEmpty);
+    } finally {
+      await player.dispose();
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, audioOnly: true);
+
+  nativeTest('Windows retiring one video preserves another active video vote', (
+    tester,
+    player,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final second = NativePlayer();
+    try {
+      await _createPlayer(tester, player);
+      await player.play();
+      await tester.pump();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(_methods, (call) async {
+        calls.add(call);
+        return call.method == 'create' ? {'playerId': 72} : null;
+      });
+      final creation = second.create('https://example.invalid/next.mp4', '');
+      await tester.pump();
+      await _sendEvent({'playerId': 72, 'type': 'created', 'value': 10});
+      await tester.pump();
+      await creation;
+      await second.play();
+      await tester.pump();
+      await player.dispose();
+      await tester.pump();
+      List<bool> votes() => calls
+          .where((c) => c.method == 'setKeepScreenOn')
+          .map((c) => (c.arguments as Map)['on'] as bool)
+          .toList();
+      expect(votes(), [true]);
+      await second.pause();
+      await tester.pump();
+      expect(votes(), [true, false]);
+    } finally {
+      await second.dispose();
+      await player.dispose();
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   for (final paused in [false, true]) {
     nativeTest(
       'buffering survives backgrounding only when playback is requested (paused: $paused)',
@@ -704,6 +807,8 @@ void main() {
           'phase': 'destroyed',
           'reason': 'player_dispose',
           'surfaceId': '1234',
+          'generation': 8,
+          'requestedGeneration': 7,
           'nativeTimestampMs': 1796453798001,
         },
       });
@@ -718,6 +823,8 @@ void main() {
       expect(logs.first.message, contains('1796453798000'));
       expect(logs.last.message, contains('"phase":"destroyed"'));
       expect(logs.last.message, contains('"surfaceId":"1234"'));
+      expect(logs.last.message, contains('"generation":8'));
+      expect(logs.last.message, contains('"requestedGeneration":7'));
     },
   );
 

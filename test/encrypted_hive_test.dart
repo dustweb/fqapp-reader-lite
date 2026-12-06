@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'dart:io';
 
@@ -28,6 +29,84 @@ void main() {
     await Hive.close();
     await dir.delete(recursive: true);
   });
+
+  test(
+    'confirmed reset quarantines ciphertext and reopens empty boxes',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final originalKey = await keys.getOrCreateKey();
+      final history = await EncryptedHive.openBox<String>(
+        Hive,
+        'history',
+        keys: keys,
+      );
+      await history.put('record', 'private history');
+      await history.close();
+      final chapters = await EncryptedHive.openLazyBox<String>(
+        Hive,
+        'chapter_cache_v1',
+        keys: keys,
+      );
+      await chapters.put('chapter', 'private chapter');
+      await chapters.close();
+      File('${dir.path}/history_enc.hivec').writeAsStringSync('compaction');
+      File('${dir.path}/history_enc.lock').writeAsStringSync('lock');
+      final ciphertext = <String, List<int>>{
+        for (final file in dir.listSync().whereType<File>())
+          file.uri.pathSegments.last: file.readAsBytesSync(),
+      };
+      final plain = await Hive.openBox<String>('plain_settings');
+      await plain.put('theme', 'dark');
+      final other = File('${dir.path}/notes_enc_backup.hive')
+        ..writeAsStringSync('keep');
+      final broken = _CorruptedStorage();
+      final failedKeys = SecureKeyProvider(storage: broken);
+      expect(await failedKeys.getOrCreateKey(), isNull);
+      await expectLater(
+        EncryptedHive.openBox(Hive, 'missing', keys: failedKeys),
+        throwsStateError,
+      );
+      final batch = EncryptedHive.quarantineEncryptedBoxes();
+      expect(batch.parent.path, Directory('${dir.path}/quarantine').path);
+      for (final entry in ciphertext.entries) {
+        expect(
+          File('${batch.path}/${entry.key}').readAsBytesSync(),
+          entry.value,
+        );
+        expect(File('${dir.path}/${entry.key}').existsSync(), isFalse);
+      }
+      await failedKeys.resetCorruptedHiveKey();
+      final fresh = await failedKeys.getOrCreateKey();
+      expect(fresh, isNot(originalKey));
+      expect(broken.deleted, [SecureKeyProvider.hiveBoxKeyName]);
+      final reopened = await EncryptedHive.openBox<String>(
+        Hive,
+        'history',
+        keys: failedKeys,
+      );
+      final reopenedLazy = await EncryptedHive.openLazyBox<String>(
+        Hive,
+        'chapter_cache_v1',
+        keys: failedKeys,
+      );
+      expect(reopened.isEmpty, isTrue);
+      expect(reopenedLazy.isEmpty, isTrue);
+      expect(plain.isOpen, isTrue);
+      expect(plain.get('theme'), 'dark');
+      expect(other.readAsStringSync(), 'keep');
+    },
+  );
+
+  test(
+    'quarantine refuses in-use boxes without moving any ciphertext',
+    () async {
+      await EncryptedHive.openBox(Hive, 'history', keys: keys);
+      expect(EncryptedHive.quarantineEncryptedBoxes, throwsStateError);
+      expect(File('${dir.path}/history_enc.hive').existsSync(), isTrue);
+      expect(Directory('${dir.path}/quarantine').existsSync(), isFalse);
+    },
+  );
 
   test('Linux refuses plaintext fallback when key storage fails', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -245,6 +324,34 @@ void main() {
     );
     expect(await Hive.boxExists('shelf_enc'), isTrue, reason: '真数据必须还在');
   });
+
+  test(
+    'failed replacement key write never degrades reset to plaintext',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final broken = _CorruptedStorage()..failWrites = true;
+      final noKeyYet = SecureKeyProvider(storage: broken);
+      expect(await noKeyYet.getOrCreateKey(), isNull);
+      await noKeyYet.resetCorruptedHiveKey();
+      noKeyYet.retryFailedLoads();
+      await expectLater(
+        EncryptedHive.openBox<dynamic>(Hive, 'shelf', keys: noKeyYet),
+        throwsStateError,
+      );
+      expect(await Hive.boxExists('shelf'), isFalse);
+      expect(noKeyYet.isHiveKeyResetPending, isTrue);
+      broken.failWrites = false;
+      noKeyYet.retryFailedLoads();
+      final fresh = await EncryptedHive.openBox<dynamic>(
+        Hive,
+        'shelf',
+        keys: noKeyYet,
+      );
+      expect(fresh.isEmpty, isTrue);
+      expect(noKeyYet.isHiveKeyResetPending, isFalse);
+    },
+  );
 }
 
 class _ThrowingStorage implements SecureKeyStorage {
@@ -261,5 +368,32 @@ class _ThrowingStorage implements SecureKeyStorage {
   @override
   Future<void> delete(String key) async {
     throw StateError('secure storage unavailable');
+  }
+}
+
+class _CorruptedStorage extends InMemorySecureKeyStorage {
+  bool broken = true;
+  bool failWrites = false;
+  final deleted = <String>[];
+
+  @override
+  Future<String?> read(String key) async {
+    if (broken) {
+      throw PlatformException(code: 'KEYSTORE', message: 'AEADBadTagException');
+    }
+    return super.read(key);
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    deleted.add(key);
+    broken = false;
+    await super.delete(key);
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failWrites) throw StateError('replacement key cannot be saved');
+    await super.write(key, value);
   }
 }

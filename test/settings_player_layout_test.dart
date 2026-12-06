@@ -56,6 +56,38 @@ void main() {
     matching: find.text(label),
   );
 
+  for (final style in AppThemeStyle.values) {
+    testWidgets('Android ${style.name} 短剧设置移除两个自动小窗入口', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      SharedPreferences.setMockInitialValues({
+        'player_floating_window_enabled': true,
+        'player_picture_in_picture_auto_enter': true,
+      });
+      final enabled = DramaFeaturePreferences.instance.enabled;
+      final wasEnabled = enabled.value;
+      enabled.value = true;
+      addTearDown(() => enabled.value = wasEnabled);
+      final store = AppThemeStyleStore()..value = style;
+      addTearDown(store.dispose);
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(
+        AppUiHost(store: store, home: const SettingsPage()),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('短剧'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('开启应用时默认静音'), findsOneWidget);
+      expect(find.text('视频解码器'), findsOneWidget);
+      expect(find.text('离开应用时自动进入小窗'), findsNothing);
+      expect(find.text('切后台悬浮窗播放'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('关闭短剧后隐藏播放和缓存设置，开关仍能重新打开', (tester) async {
     final enabled = DramaFeaturePreferences.instance.enabled;
     addTearDown(() => enabled.value = true);

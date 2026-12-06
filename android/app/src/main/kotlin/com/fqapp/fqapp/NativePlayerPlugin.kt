@@ -1379,8 +1379,17 @@ class NativePlayerPlugin internal constructor(
 
     private fun maybeSwapToSurfaceTexture(playerId: Int) {
         val instance = players[playerId] ?: return
+        val generation = instance.videoOutput.surfaceGeneration
         handler.post {
             if (!attachedToEngine || players[playerId] !== instance) return@post
+            if (!instance.videoOutput.isSurfaceGenerationCurrent(
+                    generation, "software_surface_texture_swap"
+                )) {
+                // The decoder still needs the crop-correct Flutter backend,
+                // but the old task must not act on a later output lifecycle.
+                maybeSwapToSurfaceTexture(playerId)
+                return@post
+            }
             try {
                 val newTextureId =
                     instance.videoOutput.swapToSurfaceTexture(textureRegistry)
@@ -1393,20 +1402,32 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
-    private fun attachPictureInPictureSurface(playerId: Int, surface: android.view.Surface) {
-        handler.post {
-            if (!attachedToEngine) return@post
-            val instance = players[playerId] ?: return@post
-            instance.videoOutput.attachPictureInPictureSurface(surface)
+    private fun attachPictureInPictureSurface(playerId: Int, surface: android.view.Surface): Long {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!attachedToEngine) return -1L
+        val instance = players[playerId] ?: return -1L
+        val generation = instance.videoOutput.attachPictureInPictureSurface(surface)
+        try {
             publishVideoSize(instance, instance.player.videoSize)
+        } catch (error: Throwable) {
+            // Delivery failure must not hide the token needed to detach the
+            // Surface that was just bound successfully.
+            Log.w(TAG, "video size delivery failed for player $playerId", error)
         }
+        return generation
     }
 
-    private fun detachPictureInPictureSurface(playerId: Int, surface: android.view.Surface) {
-        handler.post {
-            if (!attachedToEngine) return@post
-            players[playerId]?.videoOutput?.detachPictureInPictureSurface(surface)
-        }
+    private fun detachPictureInPictureSurface(
+        playerId: Int,
+        surface: android.view.Surface,
+        generation: Long,
+        reason: String,
+    ) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!attachedToEngine) return
+        // ExoPlayer's output replacement waits for its renderer messages here.
+        // Posting this work would let SurfaceHolder destroy the old output first.
+        players[playerId]?.videoOutput?.detachPictureInPictureSurface(surface, generation, reason)
     }
 
     private fun publishVideoSize(instance: PlayerInstance, videoSize: VideoSize) {
@@ -2008,6 +2029,7 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
         .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
         .build()
     return ExoPlayer.Builder(context, renderers)
+        .setLooper(Looper.getMainLooper())
         .setLoadControl(loadControl)
         .build()
 }
