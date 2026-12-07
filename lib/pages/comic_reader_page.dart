@@ -3,11 +3,14 @@ import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/chapter_media.dart';
+import '../models/comic_reading_mode.dart';
 import '../models/media_item.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
@@ -29,6 +32,7 @@ import '../widgets/comic/comic_reader_viewport.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
+import '../widgets/home/home_sheet.dart';
 
 // 漫画图的默认提供方放在 ComicImageTile 里（墨水屏包装也在那），这里转出
 // 给既有调用方 / 测试继续从本页面导入。
@@ -40,6 +44,7 @@ part 'comic/comic_reader_session.dart';
 typedef ComicChapterLoader = Future<List<ComicImage>> Function(Chapter chapter);
 typedef ComicImageProviderFactory =
     ImageProvider<Object> Function(ComicImage image);
+typedef _ComicChapterSpan = ({int chapter, int start, int length});
 
 class ComicReaderPage extends StatefulWidget {
   final String bookId;
@@ -81,6 +86,8 @@ class ComicReaderPage extends StatefulWidget {
 
 class _ComicReaderPageState extends State<ComicReaderPage>
     with WidgetsBindingObserver {
+  static const _defaultReadingModeKey = 'comic_reader_default_reading_mode';
+
   final _scroll = ScrollController(keepScrollOffset: false);
   // 翻页模式专用；条漫模式不用控制器，位置由 _scroll 负责。
   PageController? _pageController;
@@ -106,8 +113,10 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   late int _chapterIndex;
   List<ComicImage> _images = const [];
   List<double> _ratios = const [];
+  final List<_ComicChapterSpan> _spans = [];
   final Set<int> _readyImages = {};
   ComicPageLayout? _layout;
+  ComicPageLayout? _previousLayout;
   double _layoutWidth = 0;
   int _layoutRevision = 0;
   int _builtLayoutRevision = -1;
@@ -118,11 +127,16 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   /// In-flight comic image request; cancelled when a newer chapter load wins or
   /// the page is disposed.
   BackendRequest? _imageRequest;
+  BackendRequest? _nextImageRequest;
+  String? _nextChapterError;
   int _visiblePage = 0;
+  int _lastReadPage = 0;
   double _lastPosition = 0;
   bool _restoring = true;
   bool _loading = true;
-  bool _pagedMode = false;
+  ComicReadingMode _comicMode = ComicReadingMode.inherit;
+  ComicReadingMode _defaultMode = ComicReadingMode.strip;
+  late final Future<void> _readingModesReady = _loadReadingModes();
   bool _progressReady = false;
   bool _appActive = true;
   bool _sessionActive = false;
@@ -134,6 +148,10 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   String? _error;
 
   Chapter get _chapter => widget.chapters[_chapterIndex];
+  String get _comicModeKey => 'comic_reader_mode.${widget.bookId}';
+  ComicReadingMode get _readingMode =>
+      _comicMode == ComicReadingMode.inherit ? _defaultMode : _comicMode;
+  bool get _pagedMode => _readingMode.isPaged;
 
   /// part 里的扩展不是 [State] 子类，不能直接调受保护的 `setState`，
   /// 统一转一层（与 reader_page 的 `_setState` 相同）。
@@ -171,6 +189,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   @override
   void dispose() {
     _imageRequest?.cancel();
+    _nextImageRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;

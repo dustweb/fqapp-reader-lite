@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/legacy_encrypted_hive_migration.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/startup_failure.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
@@ -20,6 +22,71 @@ import 'support/pump_until.dart';
 void main() {
   // Initialize the shared log queue outside widget tests' fake clock.
   setUpAll(() => AppLog.instance.resetForTest());
+
+  testWidgets(
+    'corrupt legacy Hive key still enters the app without a reset action',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      late Directory directory;
+      late List<int> original;
+      await tester.runAsync(() async {
+        directory = await Directory.systemTemp.createTemp(
+          'fqapp-legacy-bootstrap-',
+        );
+        Hive.init(directory.path);
+        final old = await Hive.openBox<dynamic>(
+          'history_enc',
+          encryptionCipher: HiveAesCipher(List.filled(32, 7)),
+        );
+        await old.put('old', {'id': 'old', 'title': 'unrecoverable'});
+        await old.close();
+        original = File('${directory.path}/history_enc.hive').readAsBytesSync();
+      });
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          await Hive.close();
+          await directory.delete(recursive: true);
+        });
+      });
+      late Future<void> initialization;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: app.AppBootstrap(
+            initializer: () => initialization = tester
+                .runAsync<Object?>(() async {
+                  try {
+                    await LegacyEncryptedHiveMigration.run(
+                      keys: SecureKeyProvider(storage: _CorruptHiveStorage()),
+                    );
+                    await LibraryStore.instance.init();
+                    await ShelfStore.instance.init();
+                    return null;
+                  } catch (error) {
+                    return error;
+                  }
+                })
+                .then((error) {
+                  if (error != null) throw error;
+                }),
+            child: const Text('ready with plaintext storage'),
+          ),
+        ),
+      );
+      await initialization;
+      await tester.pumpAndSettle();
+      expect(find.text('ready with plaintext storage'), findsOneWidget);
+      expect(find.text('重置加密数据并进入'), findsNothing);
+      expect(find.text('无法读取本地数据'), findsNothing);
+      expect(Hive.box<dynamic>('history').isEmpty, isTrue);
+      expect(ShelfStore.instance.isReady, isTrue);
+      expect(
+        File('${directory.path}/history_enc.hive').readAsBytesSync(),
+        original,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('retrying initialization retains existing Hive history', (
     tester,
@@ -265,8 +332,8 @@ void main() {
       MaterialApp(
         home: app.AppBootstrap(
           initializer: () => StartupFailure.run(StartupStage.history, () async {
-            if (await provider.getOrCreateKey() == null) {
-              throw StateError('encrypted history key unavailable');
+            if (await provider.readHiveKey() == null) {
+              throw StateError('test storage unavailable');
             }
           }),
           child: const Text('ready'),
@@ -275,12 +342,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(reads, 1);
+    expect(find.text('重置加密数据并进入'), findsNothing);
     expect(find.text(StartupStage.history.hint), findsOneWidget);
     final failure = AppLog.instance.entries.lastWhere(
       (entry) => entry.tag == 'startup',
     );
     expect(failure.message, contains('阶段：历史记录'));
-    expect(failure.message, contains('encrypted history key unavailable'));
+    expect(failure.message, contains('test storage unavailable'));
     expect(failure.message, contains('app_bootstrap_test.dart'));
     final diagnostics = tester
         .widget<SelectableText>(find.byType(SelectableText))
@@ -303,13 +371,24 @@ void main() {
     expect(copied, diagnostics);
 
     fail = false;
-    expect(await provider.getOrCreateKey(), isNull);
+    expect(await provider.readHiveKey(), isNull);
     expect(reads, 1);
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
     expect(reads, 2);
     expect(find.text('ready'), findsOneWidget);
-    expect(await provider.getOrCreateKey(), base64Decode(key));
+    expect(await provider.readHiveKey(), base64Decode(key));
     expect(tester.takeException(), isNull);
   });
+}
+
+class _CorruptHiveStorage implements SecureKeyStorage {
+  @override
+  Future<String?> read(String key) async =>
+      throw PlatformException(code: 'KEYSTORE', message: 'AEADBadTagException');
+  @override
+  Future<void> write(String key, String value) async =>
+      throw StateError('must not write');
+  @override
+  Future<void> delete(String key) async => throw StateError('must not delete');
 }

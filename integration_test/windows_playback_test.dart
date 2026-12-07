@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -100,9 +101,24 @@ void main() {
 
     await waitFor(() => player.position.inMilliseconds > 1500, 'autoplay');
     expect(player.playing, isTrue);
+    expect(tester.widget<Video>(find.byType(Video).first).wakelock, isFalse);
+    Future<void> waitForAwake(bool on) => waitFor(() {
+      final records = AppLog.instance.entries.where(
+        (entry) =>
+            entry.tag == 'player-awake' &&
+            entry.message.startsWith('SetThreadExecutionState'),
+      );
+      return records.isNotEmpty &&
+          records.last.message.contains(
+            'flags=${on ? 0x80000003 : 0x80000000}',
+          ) &&
+          !records.last.message.contains('result=0 ');
+    }, 'Windows execution-state acknowledgement on=$on');
+    await waitForAwake(true);
     await tester.tap(find.byTooltip('播放 / 暂停（空格）'));
     await tester.pump();
     await waitFor(() => !player.playing, 'pause');
+    await waitForAwake(false);
 
     Future<void> scrub(double fraction) async {
       final slider = find.byType(Slider).first;
@@ -120,6 +136,7 @@ void main() {
     await tester.pump();
     await waitFor(() => player.position.inMilliseconds > 4500, 'seek/resume');
     expect(player.playing, isTrue);
+    await waitForAwake(true);
     await scrub(.25);
     await waitFor(() => player.position.inMilliseconds < 3000, 'playing seek');
     await waitFor(
@@ -141,6 +158,8 @@ void main() {
           'slider seek preserves pause intent',
           'resume through production controls',
           'slider seek while playing continues playback',
+          'Windows awake acknowledgement follows play/pause/resume',
+          'Video automatic wakelock disabled in favor of reader/player votes',
         ],
         'positionMs': player.position.inMilliseconds,
         'lifecycle': tester.binding.lifecycleState.toString(),
@@ -150,5 +169,12 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await player.dispose();
+    await waitForAwake(false);
+    await File('build/validation/windows-awake-diagnostics.log').writeAsString(
+      AppLog.instance.entries
+          .where((entry) => entry.tag == 'player-awake')
+          .map((entry) => '${entry.time} ${entry.message}')
+          .join('\n'),
+    );
   });
 }

@@ -49,8 +49,8 @@ class LibraryBackupService {
       } on FormatException {
         rethrow;
       } catch (error) {
-        // The shelf/progress backup must still work when the encrypted AI box
-        // is locked. This is reported in the export message, not hidden.
+        // Shelf/progress backup must still work when AI storage is unavailable.
+        // Report the omission in the export message.
         aiData = null;
         lastAiExportStatus = AiExportStatus.unavailable;
         lastAiExportNote = 'AI 数据暂不可用，本次备份未包含：$error';

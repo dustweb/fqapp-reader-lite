@@ -1,14 +1,23 @@
-# iOS core status
+# iOS static core link inputs
 
-`core-v1.0.207+212` supplies Android, Windows, Linux and macOS binaries only.
-It does **not** contain an iOS device or simulator static library. iOS builds
-therefore stop with an explicit error before the Flutter build phase.
+The three original `fqapi_core-1.0.207+212-ios*.a` archives are tracked once in
+`prebuilt/core/`, alongside the six existing platform libraries. They add
+46,210,432 bytes (46.21 MB / 44.07 MiB) of uncompressed binary content.
 
-This public repository no longer contains core source or a Rust build path.
-Installing a Rust toolchain cannot resolve the missing iOS artifact. iOS
-support requires a separately approved private-core build and distribution
-plan; do not substitute a macOS library (its Mach-O platform differs).
+`scripts/prepare_ios_core.sh` verifies all three SHA256 values against the
+`assembly-verification` record from novel-core CI run `47621814039`, then stages:
 
-`ios/Flutter/Core.xcconfig` retains the static-link consumption settings for
-that future decision. It does not fetch or build a library and does not claim
-that iOS is supported by the current precompiled release.
+| Original archive suffix | Generated link input |
+| --- | --- |
+| `ios-arm64.a` | `iphoneos/libfqapi_core.a` (copy) |
+| `ios-sim-arm64.a` + `ios-sim-x86_64.a` | `iphonesimulator/libfqapi_core.a` (`lipo -create`) |
+
+Only the simulator slices are combined. Device arm64 and simulator arm64 have
+different Mach-O platforms. Generated inputs are ignored by Git and recreated
+before Flutter's Xcode build phase, including ordinary local Xcode builds.
+
+`ios/Flutter/Core.xcconfig` retains `-force_load`, `-Wl,-export_dynamic`, the
+Security/CoreFoundation frameworks, iconv/zlib and stripping settings. The App
+continues to use `ExternalLibrary.process()`; `.a` files are link inputs, never
+embedded frameworks or bundle resources. iOS cannot import a replacement core
+at runtime. See [IOS.md](../../IOS.md) for unsigned IPA and simulator CI usage.

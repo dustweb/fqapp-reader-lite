@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "heic_image_channel.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -26,6 +27,8 @@ class FlutterWindow : public Win32Window {
 
  private:
   void RegisterBossKeyChannel();
+  void RegisterAwakeChannel();
+  void RegisterHeicImageChannel();
   struct HotkeyRegistration {
     bool registered = false;
     int id;
@@ -41,6 +44,12 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       boss_key_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> awake_channel_;
+  DWORD awake_thread_id_ = 0;
+  bool awake_ = false;
+  // Decodes HEIC illustration bytes Flutter cannot decode. Owned here so it
+  // can be shut down while the window handle is still valid.
+  std::unique_ptr<heic_image::Channel> heic_image_channel_;
   HotkeyRegistration boss_hotkey_{false, 0x4651};
   HotkeyRegistration playback_hotkey_{false, 0x4653};
   // Destroying the Flutter child sends synchronous messages to the parent.

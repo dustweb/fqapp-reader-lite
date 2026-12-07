@@ -1,4 +1,4 @@
-// Reserved consumption contract; core-v1.0.207+212 does not include iOS binaries.
+// Link inputs staged from prebuilt/core/ by scripts/prepare_ios_core.sh.
 // 真机和模拟器的 arm64 指令集相同,Mach-O 平台不同,不能共用静态库。
 FQAPI_CORE_LIBRARY[sdk=iphoneos*] = $(SRCROOT)/Frameworks/iphoneos/libfqapi_core.a
 FQAPI_CORE_LIBRARY[sdk=iphonesimulator*] = $(SRCROOT)/Frameworks/iphonesimulator/libfqapi_core.a

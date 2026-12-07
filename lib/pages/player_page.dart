@@ -283,9 +283,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 小米公平运行内存：KILL 广播到达时刷一次播放进度，避免被杀丢进度。
     _unregisterFairMemoryFlush = FairMemoryService.instance
         .registerFlushHandler(_persistProgress);
-    unawaited(NativePlayer.setKeepScreenOn(true).catchError((Object _) {}));
-    unawaited(PlayerPreferences.loadFloatingWindow());
-    unawaited(PlayerPreferences.loadPictureInPictureAutoEnter());
+    if (!isWindowsDesktop) {
+      unawaited(
+        NativePlayer.setKeepScreenOn(true).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          AppLog.w(
+            'player-awake',
+            'PlayerPage keep screen on failed',
+            error: error,
+            stack: stack,
+          );
+        }),
+      );
+    }
     if (isAndroidPlatform) unawaited(_loadPictureInPictureSupport());
     _index = widget.eps.isEmpty
         ? 0
@@ -873,7 +885,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
-    unawaited(NativePlayer.setKeepScreenOn(false).catchError((Object _) {}));
+    if (!isWindowsDesktop) {
+      unawaited(
+        NativePlayer.setKeepScreenOn(false).catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          AppLog.w(
+            'player-awake',
+            'PlayerPage release failed',
+            error: error,
+            stack: stack,
+          );
+        }),
+      );
+    }
     unawaited(_stopFloating());
     _serviceRetryTimer?.cancel();
     _progressTimer?.cancel();
@@ -957,8 +983,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       !_switchingSeries &&
       !_pipEntryPending &&
       !PipService.instance.inPictureInPicture.value &&
-      !PlayerPreferences.pictureInPictureAutoEnter.value &&
-      PlayerPreferences.floatingWindow.value &&
+      !PlayerPreferences.pictureInPictureAutoEnter &&
+      PlayerPreferences.floatingWindow &&
       _player != null &&
       _playing &&
       _error == null;
@@ -1810,6 +1836,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }),
       player.playingStream.listen((playing) {
         if (!_current(generation, player)) return;
+        if (isWindowsDesktop) {
+          AppLog.d(
+            'player-awake',
+            'PlayerPage player=${player.playerId} playing=$playing',
+          );
+        }
         // 官方在暂停时写 video_progress：心跳改成 5s 后不能只靠它兜底。
         if (_playing && !playing) unawaited(_persistProgress());
         if (_playing != playing) setState(() => _playing = playing);
@@ -1917,7 +1949,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       listenable: Listenable.merge([
         PlayerLayoutPreferences.mode,
         PlayerLayoutPreferences.hasSavedMode,
-        PlayerPreferences.pictureInPictureAutoEnter,
       ]),
       builder: (context, _) => _chrome(PlayerLayoutPreferences.mode.value),
     );
@@ -2081,7 +2112,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         player.videoRotationCorrection,
       );
       final entered = await pip.enter(
-        auto: PlayerPreferences.pictureInPictureAutoEnter.value,
+        auto: PlayerPreferences.pictureInPictureAutoEnter,
         width: dimensions.width,
         height: dimensions.height,
         sourceRect: _pictureInPictureSourceRect(),
@@ -2111,7 +2142,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         player.videoHeight,
         player.videoRotationCorrection,
       );
-      final auto = PlayerPreferences.pictureInPictureAutoEnter.value;
+      final auto = PlayerPreferences.pictureInPictureAutoEnter;
       final sourceRect = _pictureInPictureSourceRect();
       final update = (
         width: dimensions.width,

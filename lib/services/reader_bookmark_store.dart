@@ -3,8 +3,6 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
-import 'encrypted_hive.dart';
-
 /// A local reading location, independent of underlines and shelf membership.
 @immutable
 class ReaderBookmark {
@@ -95,16 +93,10 @@ class ReaderBookmarkStore {
   Future<Box<dynamic>> _box() async {
     if (!hiveReady) throw StateError('书签存储尚未就绪');
     try {
-      final box = await (_opening ??= EncryptedHive.openBox<dynamic>(
-        _hive,
-        _boxName,
-      ));
+      final box = await (_opening ??= _hive.openBox<dynamic>(_boxName));
       if (box.isOpen) return box;
       _opening = null;
-      final reopened = await (_opening = EncryptedHive.openBox<dynamic>(
-        _hive,
-        _boxName,
-      ));
+      final reopened = await (_opening = _hive.openBox<dynamic>(_boxName));
       if (!reopened.isOpen) throw StateError('书签存储已关闭');
       return reopened;
     } catch (_) {

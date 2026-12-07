@@ -339,6 +339,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     ReaderChapterTurn? chapterTurn,
   }) async {
     if (widget.chapters.isEmpty) return;
+    _resetAutoRead();
     _cancelVideoOpen();
     _locationHighlightTimer?.cancel();
     _locationHighlight = null;
@@ -443,6 +444,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       }
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
+      _stopAutoTurn();
       _setState(() {
         _error = '$e';
         _loading = false;

@@ -233,8 +233,7 @@ class ReaderFullSearchController extends ChangeNotifier {
         );
         final size = replacement.content.blocks.fold<int>(
           0,
-          (sum, block) =>
-              sum + (block is ChapterParagraph ? block.text.length : 1),
+          (sum, block) => sum + block.readerText.length,
         );
         final group = size > 64 * 1024
             ? await compute(_scanChapter, input)
@@ -331,23 +330,23 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   for (final block in body.blocks) {
     final i = indices[block]!;
     final display = replacement.content.blocks[i];
-    if (block is ChapterParagraph && display is ChapterParagraph) {
+    if (block is! ChapterImage && display is! ChapterImage) {
+      final text = display.readerText;
       final map = replacement.paragraphMaps[i];
-      final hash = display.text.hashCode;
-      for (final match in pattern.allMatches(display.text)) {
+      final hash = text.hashCode;
+      for (final match in pattern.allMatches(text)) {
         ++count;
         if (hits.length >= input.limit) continue;
-        var from = (match.start - 32).clamp(0, display.text.length);
-        var to = (match.end + 48).clamp(0, display.text.length);
+        var from = (match.start - 32).clamp(0, text.length);
+        var to = (match.end + 48).clamp(0, text.length);
         // Do not cut a surrogate pair in a snippet.
-        if (from > 0 && _lowSurrogate(display.text.codeUnitAt(from))) --from;
-        if (to < display.text.length &&
-            _lowSurrogate(display.text.codeUnitAt(to))) {
+        if (from > 0 && _lowSurrogate(text.codeUnitAt(from))) --from;
+        if (to < text.length && _lowSurrogate(text.codeUnitAt(to))) {
           ++to;
         }
         final prefix = from > 0 ? '…' : '';
         final excerpt =
-            '$prefix${display.text.substring(from, to)}${to < display.text.length ? '…' : ''}';
+            '$prefix${text.substring(from, to)}${to < text.length ? '…' : ''}';
         hits.add(
           ReaderFullSearchHit(
             chapterIndex: input.chapterIndex,
@@ -365,7 +364,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
                     match.end),
             localStart: match.start,
             localEnd: match.end,
-            paragraphLength: display.text.length,
+            paragraphLength: text.length,
             paragraphHash: hash,
             matchedText: match.group(0)!,
             excerpt: excerpt,
@@ -375,7 +374,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
         );
       }
     }
-    sourceOffset += (block is ChapterParagraph ? block.text.length : 1) + 1;
+    sourceOffset += block.readerText.length + 1;
   }
   return ReaderFullSearchGroup(
     chapterIndex: input.chapterIndex,

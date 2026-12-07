@@ -55,10 +55,8 @@ void main() {
     await ShelfStore.instance.init();
     await ShelfGroupStore.instance.init();
     novels = _WidgetChapterCache();
-    audio = HiveAudioDownloadStore(
-      keys: SecureKeyProvider(storage: InMemorySecureKeyStorage()),
-      directoryResolver: () async => root,
-    );
+    await novels.books();
+    audio = HiveAudioDownloadStore(directoryResolver: () async => root);
     await audio.warmUp();
     library = _WidgetCachedLibrary(novels, audio);
     ReaderUnderlineStore.hiveReady = false;

@@ -11,7 +11,6 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -139,7 +138,14 @@ void main() {
   testWidgets('per-book export explains unavailable AI storage', (
     tester,
   ) async {
-    await tester.runAsync(AiStore.instance.init);
+    await tester.runAsync(() async {
+      // Missing secure keys no longer disable plaintext AI storage. Block the
+      // actual box file to retain coverage of the unavailable-storage state.
+      await Directory(
+        '${directory.path}/${AiStore.formalBoxName}.hive',
+      ).create();
+      await AiStore.instance.init();
+    });
     expect(AiStore.instance.isAvailable, isFalse);
     await pumpPage(tester);
     await tester.ensureVisible(find.text('按书导出 AI 资产'));
@@ -156,7 +162,7 @@ void main() {
   ) async {
     mockChannel(tester);
     await tester.runAsync(
-      () => EncryptedHive.box<dynamic>(Hive, ShelfGroupStore.boxName).close(),
+      () => Hive.box<dynamic>(ShelfGroupStore.boxName).close(),
     );
     expect(groups.isReady, isFalse);
     await pumpPage(tester);

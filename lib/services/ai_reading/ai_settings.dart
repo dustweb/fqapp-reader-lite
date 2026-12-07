@@ -5,14 +5,13 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
-import '../encrypted_hive.dart';
 import 'ai_client.dart';
 import 'ai_models.dart';
 import 'ai_prompt.dart';
 
 /// Persistent field-level settings: built-in defaults -> global -> book.
 ///
-/// Keys are kept in a single encrypted settings box. Credentials themselves
+/// Keys are kept in a single plaintext settings box. Credentials themselves
 /// live in platform secure storage and only a random `credentialRef` appears
 /// here. A malformed entry falls back to defaults instead of blocking reading.
 class AiSettingsStore extends ChangeNotifier {
@@ -107,15 +106,13 @@ class AiSettingsStore extends ChangeNotifier {
     mode: mode,
   );
 
-  Future<void> init() => _initFuture ??= _init();
+  Future<void> init() => _initFuture ??= _init().whenComplete(() {
+    if (!_available) _initFuture = null;
+  });
 
   Future<void> _init() async {
     try {
-      _box = await EncryptedHive.openBox<dynamic>(
-        Hive,
-        boxName,
-        requireEncryption: true,
-      );
+      _box = await Hive.openBox<dynamic>(boxName);
       for (final key in _box!.keys) {
         final value = _box!.get(key);
         if (key == _globalKey) {

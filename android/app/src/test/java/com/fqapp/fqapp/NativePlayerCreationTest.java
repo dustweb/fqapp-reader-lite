@@ -6,9 +6,12 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -26,6 +29,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -43,6 +48,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.platform.PlatformViewRegistry;
+import io.flutter.plugin.platform.PlatformView;
+import io.flutter.plugin.platform.PlatformViewFactory;
 import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
@@ -58,6 +65,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 public class NativePlayerCreationTest {
     private static final String URL = "https://example.invalid/video.mp4";
@@ -89,7 +98,9 @@ public class NativePlayerCreationTest {
 
         Fixture() {
             loopers = mockStatic(Looper.class);
-            loopers.when(Looper::getMainLooper).thenReturn(mock(Looper.class));
+            Looper mainLooper = mock(Looper.class);
+            loopers.when(Looper::getMainLooper).thenReturn(mainLooper);
+            loopers.when(Looper::myLooper).thenReturn(mainLooper);
             uris = mockStatic(Uri.class);
             uris.when(() -> Uri.parse(anyString())).thenReturn(uri);
             clocks = mockStatic(SystemClock.class);
@@ -132,7 +143,9 @@ public class NativePlayerCreationTest {
             when(binding.getTextureRegistry()).thenReturn(textures);
             when(binding.getApplicationContext()).thenReturn(mock(Context.class));
             when(textures.createSurfaceProducer()).thenReturn(producer);
-            when(producer.getSurface()).thenReturn(mock(Surface.class));
+            Surface surface = mock(Surface.class);
+            when(surface.isValid()).thenReturn(true);
+            when(producer.getSurface()).thenReturn(surface);
             when(producer.id()).thenReturn(23L);
             when(stream.open(URL, KEY)).thenReturn(7L);
             when(stream.size(7L)).thenReturn(100L);
@@ -200,6 +213,79 @@ public class NativePlayerCreationTest {
                 uris.close();
                 loopers.close();
             }
+        }
+    }
+
+    @Test
+    public void platformViewDestroyAndDisposeFinishTheHandoffWithoutDrainingMainQueue() {
+        try (Fixture f = new Fixture();
+             MockedStatic<android.util.Log> logs = mockStatic(android.util.Log.class)) {
+            f.create("");
+            f.drain();
+            when(f.player.getVideoSize()).thenReturn(new androidx.media3.common.VideoSize(640, 360));
+            doThrow(new IllegalStateException("size delivery failed")).when(f.sink).success(argThat(
+                    value -> value instanceof Map<?, ?> event && "videoSize".equals(event.get("type"))));
+            ArgumentCaptor<PlatformViewFactory> factory = ArgumentCaptor.forClass(PlatformViewFactory.class);
+            verify(f.platformViews).registerViewFactory(eq("fqapp/native_player_surface"), factory.capture());
+            SurfaceHolder holder = mock(SurfaceHolder.class);
+            Surface pip = mock(Surface.class);
+            when(pip.isValid()).thenReturn(true);
+            when(holder.getSurface()).thenReturn(pip);
+            try (MockedConstruction<SurfaceView> views = mockConstruction(SurfaceView.class, (view, ignored) -> {
+                when(view.getHolder()).thenReturn(holder);
+            })) {
+                PlatformView view = factory.getValue().create(mock(Context.class), 1, Map.of("playerId", 1));
+                ArgumentCaptor<SurfaceHolder.Callback> callback = ArgumentCaptor.forClass(SurfaceHolder.Callback.class);
+                verify(holder).addCallback(callback.capture());
+                callback.getValue().surfaceCreated(holder);
+                verify(f.player).setVideoSurface(pip);
+                clearInvocations(f.player);
+
+                callback.getValue().surfaceDestroyed(holder);
+                verify(f.player).setVideoSurface(f.producer.getSurface());
+                clearInvocations(f.player);
+
+                callback.getValue().surfaceCreated(holder);
+                view.dispose();
+                InOrder order = inOrder(f.player);
+                order.verify(f.player).setVideoSurface(pip);
+                order.verify(f.player).setVideoSurface(f.producer.getSurface());
+                verify(f.player, never()).pause();
+                logs.verify(() -> android.util.Log.w(anyString(), anyString(), any(Throwable.class)), times(2));
+            }
+        }
+    }
+
+    @Test
+    public void queuedSoftwareSwapDropsOldGenerationAndRetriesAgainstTheCurrentOutput() {
+        try (Fixture f = new Fixture()) {
+            f.create("");
+            f.drain();
+            ArgumentCaptor<TextureRegistry.SurfaceProducer.Callback> callback =
+                    ArgumentCaptor.forClass(TextureRegistry.SurfaceProducer.Callback.class);
+            verify(f.producer).setCallback(callback.capture());
+            TextureRegistry.SurfaceTextureEntry entry = mock(TextureRegistry.SurfaceTextureEntry.class);
+            when(f.textures.createSurfaceTexture()).thenReturn(entry);
+            when(entry.id()).thenReturn(31L);
+            f.analyticsListeners.get(0).onVideoDecoderInitialized(
+                    mock(AnalyticsListener.EventTime.class), "c2.android.hevc.decoder", 1L, 1L);
+            callback.getValue().onSurfaceCleanup();
+            verify(f.textures, never()).createSurfaceTexture();
+
+            try (MockedConstruction<Surface> surfaces = mockConstruction(Surface.class, (surface, ignored) -> {
+                when(surface.isValid()).thenReturn(true);
+            })) {
+                f.drain();
+                verify(f.textures).createSurfaceTexture();
+                verify(f.player).setVideoSurface(surfaces.constructed().get(0));
+            }
+            assertTrue(f.events.stream().anyMatch(event -> "surface".equals(event.get("type"))
+                    && event.get("value") instanceof Map<?, ?> value
+                    && "discarded".equals(value.get("phase"))
+                    && "software_surface_texture_swap".equals(value.get("reason"))
+                    && (long) value.get("requestedGeneration") < (long) value.get("generation")));
+            assertTrue(f.events.stream().anyMatch(event -> "textureChanged".equals(event.get("type"))
+                    && Long.valueOf(31L).equals(event.get("value"))));
         }
     }
 

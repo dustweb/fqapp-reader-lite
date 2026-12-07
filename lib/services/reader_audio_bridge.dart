@@ -20,6 +20,135 @@ enum VoicePickerOutcome { changed, dismissed, unavailable, failed }
 
 /// Reader playback requests and the menu's borrowed global player.
 abstract final class ReaderAudioBridge {
+  /// Classic chrome borrows the same sessions and commands as the capsule.
+  static Widget buildClassicMenu(
+    BuildContext context, {
+    required String bookId,
+    required double? systemRate,
+    required ValueChanged<double> onSystemRate,
+    required Widget Function(BuildContext, ReaderMenuPlayback?) builder,
+  }) {
+    final owner = _owner(context);
+    if (owner == null) return builder(context, null);
+    return ListenableBuilder(
+      listenable: owner._tick,
+      builder: (context, _) {
+        final tts = owner._tts;
+        if (tts != null && !tts.closed && tts.book.bookId == bookId) {
+          return builder(
+            context,
+            ReaderMenuPlayback(
+              playing: tts.wantPlay,
+              progress: tts.progress,
+              rate: systemRate ?? 1,
+              onToggle: () => unawaited(tts.toggle()),
+              onStop: () => unawaited(owner.stopTts(tts)),
+              onMore: () => unawaited(owner._showTtsMore(context, tts)),
+              onPreviousChapter: tts.index > 0
+                  ? () => unawaited(tts.openChapter(tts.index - 1))
+                  : null,
+              onNextChapter: tts.index + 1 < tts.book.chapters.length
+                  ? () => unawaited(tts.openChapter(tts.index + 1))
+                  : null,
+              onRate: systemRate == null ? null : onSystemRate,
+            ),
+          );
+        }
+        final session = owner._session;
+        if (session == null ||
+            session._closed ||
+            !owner._sessionBookMatches(bookId)) {
+          return builder(context, null);
+        }
+        return ValueListenableBuilder<Duration>(
+          valueListenable: session._position,
+          builder: (context, position, _) {
+            final duration = session._duration.inMilliseconds;
+            final cues = session._subtitles.cues;
+            final cueIndex = session._subtitles.indexAt(position);
+            VoidCallback? sentence(int target) =>
+                session._ready && target >= 0 && target < cues.length
+                ? () => unawaited(
+                    session._seekTo(
+                      Duration(milliseconds: cues[target].startMs),
+                    ),
+                  )
+                : null;
+            return builder(
+              context,
+              ReaderMenuPlayback(
+                playing:
+                    (session._player?.playing ?? false) &&
+                    session._wantPlay &&
+                    !session._completed,
+                progress: duration <= 0
+                    ? 0
+                    : (position.inMilliseconds / duration).clamp(0, 1),
+                rate: session._rate,
+                onToggle: session._error != null
+                    ? () => unawaited(
+                        session._openChapter(
+                          session._index,
+                          restoreHistory: true,
+                        ),
+                      )
+                    : session._ready
+                    ? () => unawaited(session._togglePlayback())
+                    : null,
+                onStop: () => unawaited(owner.stop(session)),
+                onMore: () =>
+                    unawaited(owner._showCapsuleMore(context, session)),
+                onPreviousSentence: sentence(cueIndex - 1),
+                onNextSentence: sentence(cueIndex + 1),
+                onPreviousChapter: session._index > 0
+                    ? () => unawaited(session._openChapter(session._index - 1))
+                    : null,
+                onNextChapter: session._index + 1 < session._chapters.length
+                    ? () => unawaited(session._openChapter(session._index + 1))
+                    : null,
+                onSeek: session._ready && duration > 0
+                    ? (fraction) => unawaited(
+                        session._seekTo(
+                          Duration(milliseconds: (duration * fraction).round()),
+                        ),
+                      )
+                    : null,
+                onRate: session._ready
+                    ? (rate) => unawaited(session._setRate(rate))
+                    : null,
+                sleepMinutes: ((session._sleepRemaining?.inSeconds ?? 0) / 60)
+                    .ceil(),
+                sleepAtChapterEnd: session._sleepAtChapterEnd,
+                onSleepMinutes: (minutes) => _applySleepTimerChoice(
+                  session,
+                  minutes == 0
+                      ? const SleepTimerChoice.off()
+                      : SleepTimerChoice.minutes(minutes),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  static Future<void> setClassicSystemRate(
+    BuildContext context,
+    double rate,
+  ) async {
+    final tts = _owner(context)?._tts;
+    if (tts == null || tts.closed) return;
+    final preferences = await SystemTtsPreferences.load();
+    if (tts.closed) return;
+    await SystemTts.setRate(rate);
+    await SystemTtsPreferences(
+      engine: preferences.engine,
+      rate: rate,
+      volume: preferences.volume,
+    ).save();
+  }
+
   /// Live sessions include paused/loading playback, but not an idle history card.
   static Widget buildMenuForBook(
     BuildContext context, {

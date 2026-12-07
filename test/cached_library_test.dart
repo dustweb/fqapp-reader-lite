@@ -8,7 +8,6 @@ import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/cached_library.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/drama_download_store.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
 void main() {
@@ -22,16 +21,9 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('cached-library-');
     Hive.init(root.path);
-    final keys = SecureKeyProvider(storage: InMemorySecureKeyStorage());
-    novels = ChapterCacheStore(keys: keys);
-    videos = HiveDramaDownloadStore(
-      keys: keys,
-      directoryResolver: () async => root,
-    );
-    audio = HiveAudioDownloadStore(
-      keys: keys,
-      directoryResolver: () async => root,
-    );
+    novels = ChapterCacheStore();
+    videos = HiveDramaDownloadStore(directoryResolver: () async => root);
+    audio = HiveAudioDownloadStore(directoryResolver: () async => root);
     library = CachedLibrary(
       novels: novels,
       videos: videos,
@@ -168,7 +160,7 @@ void main() {
     () async {
       await novel();
       await Hive.close();
-      await Hive.deleteBoxFromDisk('chapter_cache_v1_enc');
+      await Hive.deleteBoxFromDisk('chapter_cache_v1');
       expect((await library.load()).entries, isEmpty);
       expect((await novels.stats()).chapterCount, 0);
       expect(await novels.cachedChapterIds('same'), isEmpty);
@@ -180,7 +172,7 @@ void main() {
     'lazy reconciliation reads persisted bodies and repairs a same-count wrong index',
     () async {
       await novel();
-      final catalog = Hive.box<dynamic>('chapter_cache_catalog_v1_enc');
+      final catalog = Hive.box<dynamic>('chapter_cache_catalog_v1');
       final raw = Map<String, dynamic>.from(catalog.get('book:same'));
       raw['cachedChapterIds'] = ['wrong'];
       raw['cachedByteCount'] = 1000;
@@ -189,7 +181,7 @@ void main() {
       final snapshot = await library.load();
       expect(snapshot.entries.single.cachedIds, {'n'});
       expect(snapshot.bytes, 6);
-      expect(Hive.isBoxOpen('chapter_cache_v1_enc'), isFalse);
+      expect(Hive.isBoxOpen('chapter_cache_v1'), isFalse);
     },
   );
 

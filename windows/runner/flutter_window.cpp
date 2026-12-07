@@ -58,6 +58,8 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterBossKeyChannel();
+  RegisterAwakeChannel();
+  RegisterHeicImageChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -74,8 +76,22 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   destroying_controller_ = true;
+  // Stop accepting decodes while the window handle is still alive: in-flight
+  // workers post their results here, and a dangling HWND would drop them.
+  if (heic_image_channel_) {
+    heic_image_channel_->Shutdown();
+    heic_image_channel_.reset();
+  }
   UnregisterHotkey(boss_hotkey_);
   UnregisterHotkey(playback_hotkey_);
+  if (awake_channel_) {
+    awake_channel_->SetMethodCallHandler(nullptr);
+    awake_channel_.reset();
+  }
+  if (awake_) {
+    ::SetThreadExecutionState(ES_CONTINUOUS);
+    awake_ = false;
+  }
   if (boss_key_channel_) {
     boss_key_channel_->SetMethodCallHandler(nullptr);
     boss_key_channel_.reset();
@@ -86,6 +102,50 @@ void FlutterWindow::OnDestroy() {
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::RegisterAwakeChannel() {
+  awake_thread_id_ = ::GetCurrentThreadId();
+  awake_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "fqapp/windows_awake",
+          &flutter::StandardMethodCodec::GetInstance());
+  awake_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() != "setKeepScreenOn") {
+          result->NotImplemented();
+          return;
+        }
+        const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+        if (!args) {
+          result->Error("INVALID_ARGUMENT", "Missing awake vote");
+          return;
+        }
+        const bool on = ReadBoolArg(*args, "on");
+        const DWORD thread = ::GetCurrentThreadId();
+        const EXECUTION_STATE flags = ES_CONTINUOUS |
+            (on ? ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED : 0);
+        // Set and clear on the same long-lived platform thread.
+        ::SetLastError(ERROR_SUCCESS);
+        const EXECUTION_STATE previous = thread == awake_thread_id_
+            ? ::SetThreadExecutionState(flags) : 0;
+        const DWORD error = thread == awake_thread_id_
+            ? ::GetLastError() : ERROR_INVALID_THREAD_ID;
+        if (previous != 0) awake_ = on;
+        flutter::EncodableMap reply;
+        reply[flutter::EncodableValue("threadId")] =
+            flutter::EncodableValue(static_cast<int64_t>(thread));
+        reply[flutter::EncodableValue("ownerThreadId")] =
+            flutter::EncodableValue(static_cast<int64_t>(awake_thread_id_));
+        reply[flutter::EncodableValue("flags")] =
+            flutter::EncodableValue(static_cast<int64_t>(flags));
+        reply[flutter::EncodableValue("previousState")] =
+            flutter::EncodableValue(static_cast<int64_t>(previous));
+        reply[flutter::EncodableValue("error")] =
+            flutter::EncodableValue(static_cast<int64_t>(error));
+        result->Success(flutter::EncodableValue(reply));
+      });
 }
 
 void FlutterWindow::RegisterBossKeyChannel() {
@@ -178,6 +238,11 @@ void FlutterWindow::RegisterBossKeyChannel() {
       });
 }
 
+void FlutterWindow::RegisterHeicImageChannel() {
+  heic_image_channel_ = std::make_unique<heic_image::Channel>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+}
+
 void FlutterWindow::UnregisterHotkey(HotkeyRegistration& hotkey) {
   if (!hotkey.registered) return;
   if (HWND hwnd = GetHandle()) {
@@ -192,6 +257,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (heic_image_channel_ &&
+      heic_image_channel_->HandleMessage(message, wparam, lparam)) {
+    return 0;
+  }
+
   if (message == WM_HOTKEY) {
     for (auto* hotkey : {&boss_hotkey_, &playback_hotkey_}) {
       if (hotkey->registered && wparam == static_cast<WPARAM>(hotkey->id)) {

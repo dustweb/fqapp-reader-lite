@@ -105,10 +105,12 @@ class ReaderFindPanel extends StatefulWidget {
     super.key,
     required this.paragraphs,
     required this.preset,
+    this.autofocus = false,
   });
 
   final List<ReaderFindParagraph> paragraphs;
   final ReaderThemePreset preset;
+  final bool autofocus;
 
   /// Both debounce and explicit submission must wait for the IME to commit.
   static bool isComposing(TextEditingValue value) =>
@@ -475,6 +477,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                   inputKey: const ValueKey('reader-find-field'),
                   controller: _query,
                   hint: '查找当前章节文字',
+                  autofocus: widget.autofocus,
                   onSubmitted: (_) => _search(),
                 ),
                 const SizedBox(height: 12),

@@ -11,7 +11,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive_ce/hive.dart';
 
 import '../../models/library_backup.dart';
-import '../encrypted_hive.dart';
 import '../library_store.dart';
 import '../shelf_store.dart';
 import '../webdav_client.dart';
@@ -187,11 +186,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     _legacyWebDav = null;
     _pendingRecovery = null;
     try {
-      _box ??= await EncryptedHive.openBox(
-        Hive,
-        'multi_device_sync_v1',
-        requireEncryption: true,
-      );
+      _box ??= await Hive.openBox('multi_device_sync_v1');
       final saved = await _secrets.read(
         key: 'fqapp.multi-device-sync.config.v1',
       );

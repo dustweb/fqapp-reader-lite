@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,9 +12,11 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/audio_extra.dart';
+import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/pages/audio_page.dart' show AudioPlaybackScope;
+import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
@@ -33,7 +36,6 @@ import 'package:fqapp/widgets/reader/reader_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_more_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
-import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_toast.dart';
@@ -41,6 +43,7 @@ import 'package:fqapp/widgets/reader/reader_video_button.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
+import 'support/controlled_player.dart';
 import 'support/series_detail_fixtures.dart' show gappedVideoDirectory;
 
 /// Classic reader chrome (PR #292 task C) against the one live ReaderPage.
@@ -111,9 +114,74 @@ void main() {
     }
   });
 
-  testWidgets('经典主题顶部与单行动作齐全，入口都接真实 callbacks', (tester) async {
+  for (final (platform, style, modifier) in [
+    (
+      TargetPlatform.windows,
+      AppThemeStyle.archive,
+      LogicalKeyboardKey.controlLeft,
+    ),
+    (TargetPlatform.macOS, AppThemeStyle.classic, LogicalKeyboardKey.metaLeft),
+  ]) {
+    testWidgets('章内查找快捷键在 ${platform.name} 聚焦、取消和跳转', (tester) async {
+      final theme = AppThemeStyleStore();
+      addTearDown(theme.dispose);
+      await theme.select(style);
+      final history = MemoryReaderStore();
+      await _mountReader(
+        tester,
+        theme,
+        size: const Size(960, 600),
+        readerStore: history,
+        preferences: const {'reader_scroll_chapter_mode': 'replace'},
+        disableAnimations: true,
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final editor = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      final before = history.entry?['textOffset'];
+
+      Future<void> shortcut() async {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+
+      await shortcut();
+      expect(field, findsOneWidget);
+      expect(tester.widget<EditableText>(editor).focusNode.hasFocus, isTrue);
+      await shortcut();
+      expect(field, findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(history.entry?['textOffset'], before);
+
+      await shortcut();
+      expect(field, findsOneWidget);
+      await tester.enterText(field, '第 29 段');
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('reader-find-result-0')));
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(history.entry?['chapterId'], 'c1');
+      expect(history.entry?['textOffset'], greaterThan(0));
+    }, variant: TargetPlatformVariant({platform}));
+  }
+
+  testWidgets('经典紧凑菜单使用图标选章、四列两行功能且 AI 在首行末格，底部仅留安全区', (tester) async {
     final semantics = tester.ensureSemantics();
     try {
+      tester.view.padding = const FakeViewPadding(bottom: 24);
+      addTearDown(tester.view.resetPadding);
       final store = AppThemeStyleStore();
       addTearDown(store.dispose);
       await store.select(AppThemeStyle.classic);
@@ -156,34 +224,82 @@ void main() {
       expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
       expect(find.byType(Slider), findsOneWidget);
       expect(find.text('本章进度'), findsNothing);
-      expect(find.text('上一章'), findsOneWidget);
-      expect(find.text('下一章'), findsOneWidget);
+      expect(find.text('上一章'), findsNothing);
+      expect(find.text('下一章'), findsNothing);
+      for (final (key, icon, label) in [
+        ('reader-classic-previous-chapter', LucideIcons.chevron_first, '上一章'),
+        ('reader-classic-next-chapter', LucideIcons.chevron_last, '下一章'),
+      ]) {
+        final entry = find.byKey(ValueKey(key));
+        expect(tester.widget<IconButton>(entry).tooltip, label);
+        expect(
+          find.descendant(of: entry, matching: find.byIcon(icon)),
+          findsOneWidget,
+        );
+      }
       final seekSemantics = tester.getSemantics(
         find.byKey(const ValueKey('reader-classic-chapter-seek-semantics')),
       );
       expect(seekSemantics.label, '整书选章');
       expect(seekSemantics.value, '第 1 章 / 共 4 章');
-      final actionTops = <double>{};
+      _expectClassicActionGrid(tester);
       for (final key in [
+        'reader-full-search-entry',
+        'reader-auto-turn-entry',
+        'reader-replace-entry',
+        'reader-ai',
         'reader-catalogue-entry',
-        'reader-night-entry',
+        'reader-classic-listen-entry',
         'reader-settings',
+        'reader-more-settings-entry',
       ]) {
-        expect(find.byKey(ValueKey(key)), findsOneWidget);
         expect(_actionEnabled(tester, key), isTrue);
-        actionTops.add(_topOf(tester, key));
       }
-      expect(actionTops, hasLength(1), reason: '目录/夜间/设置同排');
+      final panel = find.byKey(const ValueKey('reader-classic-controls-panel'));
+      final actions = find.byKey(const ValueKey('reader-classic-actions'));
+      expect(
+        tester.getBottomLeft(panel).dy - tester.getBottomLeft(actions).dy,
+        24,
+      );
+      expect(tester.getSize(panel).height, lessThan(250));
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('reader-classic-action-row')))
+            .height,
+        lessThanOrEqualTo(60),
+      );
+      for (final (key, icon) in [
+        ('reader-auto-turn-entry', LucideIcons.circle_play),
+        ('reader-replace-entry', LucideIcons.replace),
+        ('reader-settings', LucideIcons.a_large_small),
+        ('reader-ai', LucideIcons.sparkles),
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byIcon(icon),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(
+        find.byKey(const ValueKey('reader-classic-playback-layer')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('reader-classic-speed-layer')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey('reader-classic-action-row')),
         findsOneWidget,
       );
       expect(find.text('目录'), findsOneWidget);
-      expect(find.text('夜间'), findsOneWidget);
+      expect(find.text('AI 校对'), findsOneWidget);
+      expect(find.text('夜间'), findsNothing);
       expect(find.text('查找'), findsNothing);
 
-      // 听/看胶囊仍走当前 _buildReaderMenuPlayers。
-      expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
+      expect(find.byKey(const ValueKey('reader-listen-entry')), findsNothing);
       // 经典分支不画玻璃坞与边缘模糊。
       expect(find.byKey(const ValueKey('reader-liquid-dock')), findsNothing);
       expect(find.byType(ReaderEdgeBlur), findsNothing);
@@ -195,6 +311,36 @@ void main() {
     } finally {
       semantics.dispose();
     }
+  });
+
+  testWidgets('经典磨砂底板在各阅读预设下沿用表面色和前景色', (tester) async {
+    for (final preset in ReaderThemePreset.values) {
+      await tester.pumpWidget(
+        _chromeHarness(const Size(390, 844), [], preset: preset),
+      );
+      await tester.pumpAndSettle();
+      final panel = find.byKey(const ValueKey('reader-classic-controls-panel'));
+      final color = tester.widget<Material>(panel).color!;
+      expect(color.a, inExclusiveRange(0, 1));
+      expect(color.withValues(alpha: 1), preset.panelColor);
+      expect(
+        find.ancestor(of: panel, matching: find.byType(BackdropFilter)),
+        findsOneWidget,
+      );
+      final clip = tester.widget<ClipRRect>(
+        find.ancestor(of: panel, matching: find.byType(ClipRRect)).first,
+      );
+      expect(
+        clip.borderRadius,
+        const BorderRadius.vertical(top: Radius.circular(16)),
+      );
+      final scheme = Theme.of(
+        tester.element(find.byKey(const ValueKey('reader-ai'))),
+      ).colorScheme;
+      expect(scheme.onSurface, preset.textColor);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('经典更多底部面板显示书籍信息和四个动作，关闭后保留控件', (tester) async {
@@ -831,7 +977,7 @@ void main() {
       );
       expect(
         tester
-            .widget<TextButton>(
+            .widget<IconButton>(
               find.byKey(const ValueKey('reader-classic-previous-chapter')),
             )
             .onPressed,
@@ -862,7 +1008,7 @@ void main() {
       expect(tester.getSemantics(seek).value, '第 2 章 / 共 4 章');
       expect(
         tester
-            .widget<TextButton>(
+            .widget<IconButton>(
               find.byKey(const ValueKey('reader-classic-previous-chapter')),
             )
             .onPressed,
@@ -1069,8 +1215,7 @@ void main() {
     ).pop();
     await tester.pumpAndSettle();
 
-    // 设置：经典一屏面板（不是档案分类网格）；操作入口已移除，操作项仍从
-    // 更多设置里的“操作”分类进入。
+    // 界面：夜间通过外观预设切换；操作项仍从更多设置里的“操作”分类进入。
     await openAction('reader-settings');
     expect(
       find.byKey(const ValueKey('reader-appearance-scroll')),
@@ -1082,6 +1227,8 @@ void main() {
       find.byKey(const ValueKey('reader-settings-category-grid')),
       findsNothing,
     );
+    await tester.tap(find.byKey(const ValueKey('reader-theme-dark')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('reader-more-appearance')));
     await tester.pumpAndSettle();
     expect(
@@ -1093,6 +1240,18 @@ void main() {
     Navigator.of(tester.element(find.text('点击区域'))).pop();
     await tester.pumpAndSettle();
     await closePanel('reader-appearance-scroll');
+    expect(
+      tester
+          .widget<ReaderClassicControls>(
+            find.byType(ReaderClassicControls, skipOffstage: false),
+          )
+          .preset,
+      ReaderThemePreset.dark,
+    );
+    expect(
+      (await SharedPreferences.getInstance()).getString('reader_theme_preset'),
+      'dark',
+    );
 
     // 更多 → 添加书签直接写入当前章，不打开管理面板。
     await openAction('reader-classic-more');
@@ -1182,7 +1341,7 @@ void main() {
     expect(find.byType(ReaderVideoButton), findsNothing);
 
     // Tapping the keyed Padding would miss the 42dp circle it centres.
-    final listen = find.byType(ReaderListenButton).hitTestable();
+    final listen = find.byKey(const ValueKey('reader-classic-listen-entry'));
     expect(listen, findsOneWidget);
     await tester.tap(listen);
     for (var i = 0; i < 12; i++) {
@@ -1195,7 +1354,209 @@ void main() {
     );
     expect(ListeningSession.instance.playing, isTrue);
     expect(apiPaths.where((path) => path.endsWith('/video-match')), isEmpty);
-    ListeningSession.instance.clear();
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader-classic-playback-layer')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('reader-classic-speed-layer')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('reader-classic-sleep-slider')),
+      findsNothing,
+      reason: '系统 TTS 没有现成睡眠定时，不新增引擎能力',
+    );
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('reader-classic-next-sentence')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(const ValueKey('reader-classic-listen-seek')),
+          )
+          .onChanged,
+      isNull,
+    );
+
+    await tester.drag(
+      find.byKey(const ValueKey('reader-classic-rate-slider')),
+      const Offset(70, 0),
+    );
+    await tester.pumpAndSettle();
+    final preferences = await SharedPreferences.getInstance();
+    final rate = preferences.getDouble('system_tts_rate')!;
+    expect(rate, greaterThan(1));
+    expect(
+      nativeCalls.where((call) => call.method == 'setRate').last.arguments,
+      {'rate': rate},
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-classic-rate-minus')));
+    await tester.pumpAndSettle();
+    expect(preferences.getDouble('system_tts_rate'), closeTo(rate - .1, .001));
+
+    await tester.tap(find.byKey(const ValueKey('reader-classic-toggle')));
+    await tester.pumpAndSettle();
+    expect(ListeningSession.instance.playing, isFalse);
+    expect(
+      find.byKey(const ValueKey('reader-classic-speed-layer')),
+      findsOneWidget,
+      reason: '暂停保留朗读面板',
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-classic-toggle')));
+    await tester.pumpAndSettle();
+    expect(ListeningSession.instance.playing, isTrue);
+    await tester.tap(find.byKey(const ValueKey('reader-classic-stop')));
+    await tester.pumpAndSettle();
+    expect(ListeningSession.instance.bookId, isNull);
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-classic-speed-layer')),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('经典音频面板接句跳转、seek、语速持久化和已有睡眠定时', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    await _mountReader(tester, store, audioScope: true);
+    await _openControls(tester);
+    final idleHeight = tester
+        .getSize(find.byKey(const ValueKey('reader-classic-controls-panel')))
+        .height;
+    final player = ControlledNativePlayer();
+    final history = MemoryReaderStore();
+    final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(
+      await ReaderAudioBridge.startListeningInBackground(
+        tester.element(find.byType(ReaderPage)),
+        AudioPage(
+          bookId: reader.bookId,
+          title: reader.title,
+          chapters: reader.chapters,
+          historyStore: history,
+          sourceLoader: (id, {toneId}) async => AudioSource(
+            itemId: id,
+            url: 'https://example.invalid/a.mp3',
+            toneId: '1',
+          ),
+          voicesLoader: () async => const [],
+          subtitleLoader: (id, toneId) async => const SubtitleTrack([
+            SubtitleCue(startMs: 0, text: '第一句。'),
+            SubtitleCue(startMs: 10000, text: '第二句。'),
+            SubtitleCue(startMs: 20000, text: '第三句。'),
+          ]),
+          playerFactory: () => player,
+        ),
+      ),
+      isTrue,
+    );
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    player.emitDuration(const Duration(seconds: 60));
+    player.emitPosition(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('reader-classic-controls-panel'));
+    expect(tester.getSize(panel).height, greaterThan(idleHeight));
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('reader-classic-speed-layer')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('reader-classic-next-sentence')),
+    );
+    await tester.pumpAndSettle();
+    expect(player.calls, contains('seek:20000ms'));
+    await tester.tap(
+      find.byKey(const ValueKey('reader-classic-previous-sentence')),
+    );
+    await tester.pumpAndSettle();
+    expect(player.calls, contains('seek:10000ms'));
+    await tester.drag(
+      find.byKey(const ValueKey('reader-classic-listen-seek')),
+      const Offset(60, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(player.position, greaterThan(const Duration(seconds: 10)));
+    await tester.tap(find.byKey(const ValueKey('reader-classic-rate-plus')));
+    await tester.pumpAndSettle();
+    expect(player.calls, contains('rate:1.1'));
+    expect(history.entry?['rate'], 1.1);
+    await tester.drag(
+      find.byKey(const ValueKey('reader-classic-rate-slider')),
+      const Offset(50, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(history.entry?['rate'], player.rate);
+    expect(player.rate, greaterThan(1.1));
+    await tester.drag(
+      find.byKey(const ValueKey('reader-classic-sleep-slider')),
+      const Offset(60, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Slider>(
+            find.byKey(const ValueKey('reader-classic-sleep-slider')),
+          )
+          .value,
+      greaterThan(0),
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-classic-stop')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-classic-playback-layer')),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('经典自动翻页通过浮层激活与停止并保留阅读位置', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    await _mountReader(tester, store);
+    await _openControls(tester);
+    int page() =>
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex;
+    final initialPage = page();
+    final entry = find.byKey(const ValueKey('reader-auto-turn-entry'));
+    await tester.tap(entry);
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byKey(const ValueKey('reader-page-surface')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('reader-auto-read-sheet')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<ReaderPagedView>(find.byType(ReaderPagedView))
+          .autoReadProgress,
+      isNotNull,
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-auto-read-stop')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('reader-auto-read-sheet')), findsNothing);
+    await _openControls(tester);
+    expect(
+      tester
+          .widget<ReaderClassicControls>(find.byType(ReaderClassicControls))
+          .autoTurnActive,
+      isFalse,
+    );
+    expect(page(), initialPage);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1303,8 +1664,12 @@ void main() {
         'reader-classic-next-chapter': 'next',
         'reader-catalogue-entry': 'directory',
         'reader-ai': 'ai',
-        'reader-night-entry': 'night',
         'reader-settings': 'appearance',
+        'reader-full-search-entry': 'search',
+        'reader-auto-turn-entry': 'auto',
+        'reader-replace-entry': 'replace',
+        'reader-classic-listen-entry': 'listen',
+        'reader-more-settings-entry': 'settings',
       };
       for (final entry in entries.entries) {
         final finder = find.byKey(ValueKey(entry.key));
@@ -1321,12 +1686,13 @@ void main() {
         expect(tester.takeException(), isNull);
       }
 
-      // 动作合并为一行后，窄屏/横屏也不拆回两行。
+      _expectClassicActionGrid(tester);
       expect(
-        tester.getTopLeft(find.byKey(const ValueKey('reader-settings'))).dy,
-        tester
-            .getTopLeft(find.byKey(const ValueKey('reader-catalogue-entry')))
-            .dy,
+        find.descendant(
+          of: find.byKey(const ValueKey('reader-ai')),
+          matching: find.text('AI 已校对'),
+        ),
+        findsOneWidget,
       );
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1460,7 +1826,11 @@ Future<void> _mountReader(
   await tester.pumpAndSettle();
 }
 
-Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
+Widget _chromeHarness(
+  Size size,
+  List<String> fired, {
+  ReaderThemePreset preset = ReaderThemePreset.light,
+}) => MaterialApp(
   theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
   home: MediaQuery(
     data: MediaQueryData(size: size, textScaler: const TextScaler.linear(2)),
@@ -1468,7 +1838,7 @@ Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
       body: Column(
         children: [
           ReaderClassicToolbar(
-            preset: ReaderThemePreset.light,
+            preset: preset,
             showCache: true,
             showComments: true,
             inShelf: true,
@@ -1481,7 +1851,7 @@ Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
           ),
           const Spacer(),
           ReaderClassicControls(
-            preset: ReaderThemePreset.light,
+            preset: preset,
             chapterIndex: 11,
             chapterCount: 345,
             chapterTitleAt: (index) => '第 ${index + 1} 章 · 很长的章节名',
@@ -1489,9 +1859,14 @@ Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
             onNext: () => fired.add('next'),
             onSeekEnd: (_) => fired.add('seek'),
             onDirectory: () => fired.add('directory'),
-            onNight: () => fired.add('night'),
             onAppearance: () => fired.add('appearance'),
+            onSearch: () => fired.add('search'),
+            onAutoTurn: () => fired.add('auto'),
+            onReplace: () => fired.add('replace'),
+            onListen: () => fired.add('listen'),
+            onSettings: () => fired.add('settings'),
             onAi: () => fired.add('ai'),
+            aiLabel: 'AI 已校对',
           ),
         ],
       ),
@@ -1500,6 +1875,65 @@ Widget _chromeHarness(Size size, List<String> fired) => MaterialApp(
 );
 
 // ── helpers ─────────────────────────────────────────────────────────────────
+
+void _expectClassicActionGrid(WidgetTester tester) {
+  const rows = [
+    [
+      'reader-full-search-entry',
+      'reader-auto-turn-entry',
+      'reader-replace-entry',
+      'reader-ai',
+    ],
+    [
+      'reader-catalogue-entry',
+      'reader-classic-listen-entry',
+      'reader-settings',
+      'reader-more-settings-entry',
+    ],
+  ];
+  final actionsFinder = find.byKey(const ValueKey('reader-classic-actions'));
+  final actions = tester.getRect(actionsFinder);
+  expect(
+    find.descendant(of: actionsFinder, matching: find.byType(TextButton)),
+    findsNWidgets(8),
+  );
+  expect(
+    find.descendant(of: actionsFinder, matching: find.byType(Divider)),
+    findsNothing,
+  );
+  expect(find.byKey(const ValueKey('reader-night-entry')), findsNothing);
+  double? previousBottom;
+  for (final row in rows) {
+    final cells = [
+      for (final key in row) tester.getRect(find.byKey(ValueKey(key))),
+    ];
+    if (previousBottom != null) {
+      expect(cells.first.top, closeTo(previousBottom, .01));
+    } else {
+      expect(cells.first.top, actions.top);
+    }
+    for (var column = 0; column < cells.length; column++) {
+      expect(cells[column].top, cells.first.top);
+      expect(cells[column].height, cells.first.height);
+      expect(cells[column].width, closeTo(actions.width / 4, .01));
+      expect(
+        cells[column].left,
+        closeTo(actions.left + actions.width / 4 * column, .01),
+      );
+    }
+    previousBottom = cells.first.bottom;
+  }
+  expect(previousBottom, closeTo(actions.bottom, .01));
+  final ai = find.byKey(const ValueKey('reader-ai'));
+  final icon = tester.getRect(
+    find.descendant(of: ai, matching: find.byIcon(LucideIcons.sparkles)),
+  );
+  final label = tester.getRect(
+    find.descendant(of: ai, matching: find.byType(Text)),
+  );
+  expect(icon.center.dx, closeTo(label.center.dx, .01));
+  expect(label.top, closeTo(icon.bottom + 3, .01));
+}
 
 void _expectClassicToast(WidgetTester tester, String message) {
   final toast = find.byKey(const ValueKey('reader-toast'));
@@ -1556,9 +1990,6 @@ Future<void> _closeControls(WidgetTester tester) async {
 
 String _textOf(WidgetTester tester, String key) =>
     tester.widget<Text>(find.byKey(ValueKey(key))).data ?? '';
-
-double _topOf(WidgetTester tester, String key) =>
-    tester.getTopLeft(find.byKey(ValueKey(key))).dy;
 
 bool _actionEnabled(WidgetTester tester, String key) =>
     tester

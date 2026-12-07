@@ -25,6 +25,33 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'search locates code and table text without shifting following prose',
+    () async {
+      final source = parseChapterContent(
+        '<pre>  find code\n</pre><table><tr>'
+        '<td>find cell</td><td>other</td></tr></table><p>find prose</p>',
+      );
+      final controller = ReaderFullSearchController(
+        chapters: [_chapter('a')],
+        loadChapter: (_) async => TextReplacementResult(
+          source: source,
+          content: source,
+          snapshotRevision: 0,
+        ),
+      );
+      addTearDown(controller.dispose);
+      await controller.search('find');
+      expect(controller.state.matchCount, 3);
+      final layout = _layout('第a章', source);
+      for (final hit in controller.state.groups.single.hits) {
+        final anchor = layout.displayOffsetForSource(hit.sourceParagraphStart);
+        final block = layout.blockAtOffset(anchor)!;
+        expect(hit.displayRange(block.text, block.start), isNotNull);
+      }
+    },
+  );
+
+  test(
     'searches every chapter in order and reports partial failures honestly',
     () async {
       final calls = <String>[];

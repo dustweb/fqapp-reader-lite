@@ -45,7 +45,7 @@ void main() {
   for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
     for (final enabled in [false, true]) {
       testWidgets(
-        '${style.name}, AI enabled=$enabled: entries follow the current view',
+        '${style.name}, AI enabled=$enabled: classic stays visible, archive follows the view',
         (tester) async {
           final classic = style == AppThemeStyle.classic;
           final bookId = 'local:ai-entry-${style.name}-$enabled';
@@ -106,8 +106,9 @@ void main() {
           );
           await _pumpLoading(tester);
           expect(loads, contains('a'));
-          _expectEntry(tester, classic: classic, visible: false);
+          _expectEntry(tester, classic: classic, visible: classic);
           if (classic) {
+            await _expectLoadingAiPrompt(tester);
             await _expectBookPanel(tester, visible: false);
           }
 
@@ -126,7 +127,7 @@ void main() {
             await _closeAiSheet(tester);
           }
 
-          // A valid view for A must not leave an entry behind while B loads.
+          // Classic keeps its guarded entry; archive hides the stale A view.
           final next = classic
               ? tester
                     .widget<ReaderClassicControls>(
@@ -142,8 +143,9 @@ void main() {
           next!();
           await _pumpLoading(tester);
           expect(loads, contains('b'));
-          _expectEntry(tester, classic: classic, visible: false);
+          _expectEntry(tester, classic: classic, visible: classic);
           if (classic) {
+            await _expectLoadingAiPrompt(tester);
             await _expectBookPanel(tester, visible: false);
           }
 
@@ -187,6 +189,23 @@ void _expectEntry(
     find.byKey(const ValueKey('reader-ai'), skipOffstage: false),
     visible ? findsOneWidget : findsNothing,
   );
+  if (classic) {
+    final row = tester.widget<Row>(
+      find.byKey(
+        const ValueKey('reader-classic-action-row'),
+        skipOffstage: false,
+      ),
+    );
+    expect(row.children, hasLength(4));
+    expect(
+      find.descendant(
+        of: find.byWidget(row.children.last, skipOffstage: false),
+        matching: find.byKey(const ValueKey('reader-ai'), skipOffstage: false),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+  }
 }
 
 void _expectCurrentComposition(
@@ -253,16 +272,40 @@ Future<void> _closeAiSheet(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _openControls(WidgetTester tester) async {
+Future<void> _expectLoadingAiPrompt(WidgetTester tester) async {
+  final controls = tester.widget<ReaderClassicControls>(
+    find.byType(ReaderClassicControls, skipOffstage: false),
+  );
+  expect(controls.aiLabel, 'AI 校对');
+  await _openControls(tester, loading: true);
+  final entry = find.byKey(const ValueKey('reader-ai'));
+  expect(entry.hitTestable(), findsOneWidget);
+  await tester.tap(entry);
+  await _pumpLoading(tester);
+  expect(find.text('本章还在加载，稍后再打开 AI 校对'), findsOneWidget);
+  expect(find.widgetWithText(SwitchListTile, '本次看原文'), findsNothing);
+}
+
+Future<void> _openControls(WidgetTester tester, {bool loading = false}) async {
   final toolbar = find.byKey(const ValueKey('reader-classic-toolbar'));
   final archiveToolbar = find.byKey(const ValueKey('reader-toolbar'));
   if (toolbar.evaluate().isNotEmpty || archiveToolbar.evaluate().isNotEmpty) {
     return;
   }
   await tester.tapAt(
-    tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
+    tester
+        .getRect(
+          loading
+              ? find.byType(ReaderPage)
+              : find.byKey(const ValueKey('reader-page-surface')),
+        )
+        .center,
   );
-  await tester.pumpAndSettle();
+  if (loading) {
+    await _pumpLoading(tester);
+  } else {
+    await tester.pumpAndSettle();
+  }
 }
 
 // A held chapter loader leaves an indeterminate progress indicator animating;

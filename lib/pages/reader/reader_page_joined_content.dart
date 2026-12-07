@@ -134,6 +134,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
     if (!mounted || !_joined || !_progressReady || _changingChapter) return;
     final changed = position.index != _index;
     if (position.index != _index) {
+      _resetAutoRead();
       _settleReadTime();
       _pauseListenFollow();
       _closeSelectionBar(clearSelection: true);

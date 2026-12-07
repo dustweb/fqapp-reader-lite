@@ -72,6 +72,10 @@ class SystemTts {
       _call<void>('setVolume', {'volume': value});
   static Future<void> stop() => _call<void>('stop');
 
+  /// Uses the same live rate control as the system media session.
+  static Future<void> setRate(double rate) =>
+      _call<void>('setRate', {'rate': rate});
+
   /// Stops the engine but **keeps** the audio focus: a pause must not abandon
   /// the focus, or the system never sends the GAIN that follows a call, and
   /// `focus_resume` can never bring the narration back.

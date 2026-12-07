@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/chapter_text_formatter.dart';
@@ -13,6 +14,8 @@ import 'reader_illustration.dart';
 import '../../models/chapter_ideas.dart';
 import 'reader_text_selection.dart';
 import 'reader_theme.dart';
+
+part 'reader_structured_blocks.dart';
 
 /// Layout inputs exclude brightness and page mode, which do not change text.
 @immutable
@@ -28,6 +31,9 @@ class ReaderLayoutSpec {
   final bool firstLineIndent;
   final bool justifyText;
   final int columns;
+  final Color blockBackground;
+  final Color blockBorder;
+  final bool paged;
 
   ReaderLayoutSpec({
     required this.viewport,
@@ -35,6 +41,9 @@ class ReaderLayoutSpec {
     required ReaderPreferences preferences,
     required String? fontFamily,
   }) : horizontalPadding = preferences.horizontalPadding,
+       blockBackground = preferences.themePreset.fieldColor,
+       blockBorder = preferences.themePreset.borderColor,
+       paged = preferences.pageMode == ReaderPageMode.paged,
        verticalPadding = preferences.verticalPadding,
        paragraphSpacing = preferences.paragraphSpacing,
        firstLineIndent = preferences.firstLineIndent,
@@ -91,7 +100,10 @@ class ReaderLayoutSpec {
       paragraphSpacing == other.paragraphSpacing &&
       firstLineIndent == other.firstLineIndent &&
       justifyText == other.justifyText &&
-      columns == other.columns;
+      columns == other.columns &&
+      blockBackground == other.blockBackground &&
+      blockBorder == other.blockBorder &&
+      paged == other.paged;
 
   @override
   int get hashCode => Object.hash(
@@ -106,6 +118,9 @@ class ReaderLayoutSpec {
     firstLineIndent,
     justifyText,
     columns,
+    blockBackground,
+    blockBorder,
+    paged,
   );
 }
 
@@ -133,6 +148,8 @@ class ReaderContentBlock {
   final TextAlign align;
   final List<ReaderTextLine> lines;
   final ChapterImage? illustration;
+  final ChapterCodeBlock? code;
+  final ChapterTableBlock? table;
 
   /// Upstream paragraph id, when the source carried one. Paragraph-comment
   /// bubbles are keyed by this, not by the block's ordinal position.
@@ -180,6 +197,8 @@ class ReaderContentBlock {
     required this.align,
     required this.lines,
     this.illustration,
+    this.code,
+    this.table,
     this.paraIndex,
     this.textId,
     this.startMs,
@@ -192,6 +211,9 @@ class ReaderContentBlock {
   int get end => start + text.length;
   bool get isTitle => index == 0;
   bool get isImage => illustration != null;
+  bool get isCode => code != null;
+  bool get isTable => table != null;
+  bool get isProse => !isImage && !isCode && !isTable;
   bool get hasBubble => bubbleCount != null;
 }
 
@@ -213,7 +235,7 @@ class ReaderContentBlock {
   var layoutEnd = -1;
   for (var i = 1; i < layout.blocks.length; i++) {
     final block = layout.blocks[i];
-    if (block.isImage) continue;
+    if (!block.isProse) continue;
     final ttsStart = ttsCursor;
     final ttsEnd = ttsCursor + block.text.length;
     final from = math.max(ttsRange.start, ttsStart) - ttsStart;
@@ -439,14 +461,12 @@ class ReaderChapterLayout {
     var legacyCursor = 0;
     var top = 0.0;
     for (final element in [ChapterParagraph(title), ...body.blocks]) {
-      final sourceText = element is ChapterParagraph ? element.text : '\uFFFC';
+      final sourceText = element.readerText;
       final originalIndex = sourceIndices[element];
       final transformed = originalIndex == null
           ? element
           : replacement?.content.blocks[originalIndex] ?? element;
-      final text = transformed is ChapterParagraph
-          ? transformed.text
-          : '\uFFFC';
+      final text = transformed.readerText;
       sourceBlocks.add(
         _SourceBlock(
           sourceOffset,
@@ -506,6 +526,24 @@ class ReaderChapterLayout {
               top: top,
               spec: spec,
             )
+          : element is ChapterTableBlock
+          ? _measureTable(
+              element,
+              index: blockIndex,
+              start: offset,
+              legacyStart: legacyStart,
+              top: top,
+              spec: spec,
+            )
+          : element is ChapterCodeBlock
+          ? _measureCode(
+              element,
+              index: blockIndex,
+              start: offset,
+              legacyStart: legacyStart,
+              top: top,
+              spec: spec,
+            )
           : _measureBlock(
               text,
               index: blockIndex,
@@ -553,7 +591,7 @@ class ReaderChapterLayout {
     final byBlock = <int, List<(int, int)>>{};
     var first = 0;
     for (final block in body) {
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       while (first < ranges.length && ranges[first].$2 + base <= block.start) {
         first++;
       }
@@ -880,7 +918,7 @@ class ReaderChapterLayout {
       textScaler: spec.textScaler,
       locale: const Locale('zh', 'CN'),
     );
-    if (!title) {
+    if (!title && block.isProse) {
       painter.setPlaceholderDimensions([
         _indentPlaceholder(style, spec),
         if (placeholders >= 2)
@@ -917,10 +955,12 @@ class ReaderChapterLayout {
   /// excluded — a selection cannot begin on a title).
   (int, int)? get selectableTextRange {
     for (final block in blocks) {
-      if (block.isTitle || block.isImage || block.lines.isEmpty) continue;
+      if (block.isTitle || !block.isProse || block.lines.isEmpty) continue;
       var last = block;
       for (final candidate in blocks.reversed) {
-        if (candidate.isTitle || candidate.isImage || candidate.lines.isEmpty) {
+        if (candidate.isTitle ||
+            !candidate.isProse ||
+            candidate.lines.isEmpty) {
           continue;
         }
         last = candidate;
@@ -948,7 +988,7 @@ class ReaderChapterLayout {
     if (holding != null) return holding;
     ReaderContentBlock? previous;
     for (final block in blocks) {
-      if (block.isTitle || block.isImage || block.lines.isEmpty) continue;
+      if (block.isTitle || !block.isProse || block.lines.isEmpty) continue;
       if (block.start >= offset) return isStart ? block : previous;
       previous = block;
     }
@@ -1169,6 +1209,14 @@ class ReaderChapterLayout {
 
     for (final block in blocks) {
       if (block.lines.isEmpty) continue;
+      if (block.isTable) {
+        finishPage();
+        fragments.add(
+          ReaderPageFragment(block: block, firstLine: 0, lastLine: 0, top: 0),
+        );
+        finishPage();
+        continue;
+      }
       for (var i = 0; i < block.lines.length; i++) {
         final line = block.lines[i];
         if (block.start + line.start == pageStart) finishPage();
@@ -1270,6 +1318,16 @@ class ReaderBlockContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (block.table case final table?) {
+      return _ReaderTable(
+        table: table,
+        spec: spec,
+        selection: selection == null
+            ? null
+            : blockSelectionRange(block, selection!.start, selection!.end),
+        highlightColor: selectionScope?.washColor ?? spec.blockBorder,
+      );
+    }
     final image = block.illustration;
     if (image != null) {
       return ReaderIllustration(
@@ -1278,7 +1336,13 @@ class ReaderBlockContent extends StatelessWidget {
         providerFactory: imageProviderFactory,
       );
     }
-    Widget text = ReaderBlockText(block: block, spec: spec);
+    Widget text = ReaderBlockText(
+      block: block,
+      spec: spec,
+      selection: selection,
+      highlightColor: selectionScope?.washColor,
+    );
+    if (block.isCode) return text;
     // Marks live in the block's own coordinate space, so they scroll with the
     // text; the title never takes part in a selection.
     if (selectionScope != null && !block.isTitle && block.lines.isNotEmpty) {
@@ -1314,11 +1378,51 @@ class ReaderBlockContent extends StatelessWidget {
 class ReaderBlockText extends StatelessWidget {
   final ReaderContentBlock block;
   final ReaderLayoutSpec spec;
+  final ReaderTextSelection? selection;
+  final Color? highlightColor;
 
-  const ReaderBlockText({super.key, required this.block, required this.spec});
+  const ReaderBlockText({
+    super.key,
+    required this.block,
+    required this.spec,
+    this.selection,
+    this.highlightColor,
+  });
 
   @override
   Widget build(BuildContext context) {
+    if (block.isCode) {
+      final range = selection == null
+          ? null
+          : blockSelectionRange(block, selection!.start, selection!.end);
+      final span = range == null
+          ? block.span
+          : TextSpan(
+              style: block.span.style,
+              children: [
+                TextSpan(text: block.text.substring(0, range.$1)),
+                TextSpan(
+                  text: block.text.substring(range.$1, range.$2),
+                  style: TextStyle(
+                    backgroundColor: highlightColor ?? spec.blockBorder,
+                  ),
+                ),
+                TextSpan(text: block.text.substring(range.$2)),
+              ],
+            );
+      return ColoredBox(
+        key: ValueKey('reader-code-${block.index}'),
+        color: spec.blockBackground,
+        child: Text.rich(
+          span,
+          textAlign: TextAlign.start,
+          textScaler: spec.textScaler,
+          textDirection: TextDirection.ltr,
+          locale: const Locale('zh', 'CN'),
+          softWrap: true,
+        ),
+      );
+    }
     final key = block.isTitle
         ? const ValueKey('reader-chapter-title')
         : ValueKey('reader-paragraph-${block.index - 1}');

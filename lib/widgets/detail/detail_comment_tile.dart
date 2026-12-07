@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/comment_reply.dart';
 import '../../services/poster_cache.dart';
+import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
@@ -143,15 +144,18 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
             // #477：书评正文可长按选中复制。
             CopyableText(
               comment.text,
-              textKey: ValueKey('detail_review_text_${comment.id}'),
-              maxLines: widget.maxTextLines,
-              overflow: widget.maxTextLines == null
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.ink,
-                fontSize: 13.5,
-                height: 1.65,
+              child: CommentEmojiText(
+                key: ValueKey('detail_review_text_${comment.id}'),
+                text: comment.text,
+                maxLines: widget.maxTextLines,
+                overflow: widget.maxTextLines == null
+                    ? TextOverflow.visible
+                    : TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.ink,
+                  fontSize: 13.5,
+                  height: 1.65,
+                ),
               ),
             ),
           if (comment.imageUrls.isNotEmpty) ...[
@@ -386,11 +390,14 @@ class _ReplyTile extends StatelessWidget {
                 if (reply.text.isNotEmpty)
                   CopyableText(
                     reply.text,
-                    textKey: ValueKey('detail_reply_text_${reply.id}'),
-                    style: TextStyle(
-                      color: palette.ink,
-                      fontSize: 12.5,
-                      height: 1.55,
+                    child: CommentEmojiText(
+                      key: ValueKey('detail_reply_text_${reply.id}'),
+                      text: reply.text,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 12.5,
+                        height: 1.55,
+                      ),
                     ),
                   ),
                 if (reply.imageUrls.isNotEmpty) ...[

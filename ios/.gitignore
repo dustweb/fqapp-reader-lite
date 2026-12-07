@@ -37,7 +37,7 @@ Runner/GeneratedPluginRegistrant.*
 !default.pbxuser
 !default.perspectivev3
 
-# Reserved local iOS core staging; this release does not provide iOS binaries.
+# Generated link inputs; the original archives live in prebuilt/core/.
 Frameworks/*.a
 Frameworks/*.xcframework
 Frameworks/iphoneos/

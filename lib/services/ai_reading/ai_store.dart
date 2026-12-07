@@ -3,10 +3,9 @@ import 'dart:convert';
 
 import 'package:hive_ce/hive.dart';
 
-import '../encrypted_hive.dart';
 import 'ai_models.dart';
 
-/// Encrypted persistence for the AI reading feature.
+/// Plaintext persistence for the AI reading feature.
 ///
 /// Formal results, feedback/protection aggregates, prompts, trials and usage
 /// are deliberately separate boxes. A formal cache write can never overwrite a
@@ -53,71 +52,25 @@ class AiStore {
   bool get isAvailable => _available;
   String? get status => _status;
 
-  Future<void> init() => _initFuture ??= _init();
+  Future<void> init() => _initFuture ??= _init().whenComplete(() {
+    if (!_available) _initFuture = null;
+  });
 
   Future<void> _init() async {
     try {
       final opened = await Future.wait([
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          formalBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          runsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          requestsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          feedbackBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          promptsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          candidatesBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          trialsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          trialResultsBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          usageBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          pendingBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          chapterStatusBoxName,
-          requireEncryption: true,
-        ),
-        EncryptedHive.openBox<dynamic>(
-          Hive,
-          metaBoxName,
-          requireEncryption: true,
-        ),
+        Hive.openBox<dynamic>(formalBoxName),
+        Hive.openBox<dynamic>(runsBoxName),
+        Hive.openBox<dynamic>(requestsBoxName),
+        Hive.openBox<dynamic>(feedbackBoxName),
+        Hive.openBox<dynamic>(promptsBoxName),
+        Hive.openBox<dynamic>(candidatesBoxName),
+        Hive.openBox<dynamic>(trialsBoxName),
+        Hive.openBox<dynamic>(trialResultsBoxName),
+        Hive.openBox<dynamic>(usageBoxName),
+        Hive.openBox<dynamic>(pendingBoxName),
+        Hive.openBox<dynamic>(chapterStatusBoxName),
+        Hive.openBox<dynamic>(metaBoxName),
       ]);
       _formal = opened[0];
       _runs = opened[1];
