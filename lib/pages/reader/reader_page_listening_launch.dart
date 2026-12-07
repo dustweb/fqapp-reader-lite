@@ -21,6 +21,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     int? fromMs,
     int? textId,
     bool fromPage = false,
+    bool keepControls = false,
   }) async {
     if (_openingListening || _loading || _error != null) return;
     if (widget.localOnly && !supportsSystemTts) {
@@ -47,6 +48,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
           fromMs: fromMs,
           textId: textId,
           openPage: false,
+          keepControls: keepControls,
         );
         return;
       }

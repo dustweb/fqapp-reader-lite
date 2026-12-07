@@ -6,7 +6,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
   Future<void> _showFullSearch() async {
     if (widget.chapters.isEmpty) return;
     final generation = ++_readerNavigationGeneration;
-    _stopAutoTurn();
+    _pauseAutoTurn();
     _takeOverListening();
     _readerPanelOpen = true;
     _setControlsVisible(false);

@@ -100,7 +100,9 @@ class SecureKeyPlugin :
                 val value: String? = body()
                 main.post { result.success(value) }
             } catch (error: Throwable) {
-                val message = error.message ?: error.javaClass.simpleName
+                // Preserve AEADBadTagException even when the provider's text
+                // only says "Signature/MAC verification failed".
+                val message = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                 // Keystore failures can be Errors on some OEM builds; catching
                 // Throwable keeps a wedged key from killing the process.
                 main.post { result.error(ERROR, message, null) }
@@ -126,7 +128,9 @@ class SecureKeyPlugin :
     }
 
     private fun delete(name: String) {
-        preferences().edit().remove(name).commit()
+        if (!preferences().edit().remove(name).commit()) {
+            throw IllegalStateException("密钥删除失败")
+        }
     }
 
     private fun preferences() = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
@@ -162,7 +166,7 @@ class SecureKeyPlugin :
     /**
      * Keystore 里的 AES 密钥，首次使用时创建。`getEntry` 返回 null 说明应用数据被
      * 清过或系统删除了密钥：此时新建密钥会让旧密文解不开，Dart 侧按“密钥丢失”
-     * 处理（`EncryptedHive` 会隔离旧箱文件而不是删除）。
+     * 处理（旧 Hive 箱迁移保留不可读原文件）。
      */
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

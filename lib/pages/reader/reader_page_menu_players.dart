@@ -4,8 +4,9 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
   bool get _supportsReaderListening => !widget.localOnly || supportsSystemTts;
 
   Widget _buildReaderMenuPlayers(
-    ReaderThemePreset preset,
-  ) => ReaderAudioBridge.buildMenuForBook(
+    ReaderThemePreset preset, {
+    bool classic = false,
+  }) => ReaderAudioBridge.buildMenuForBook(
     context,
     bookId: widget.bookId,
     builder: (context, currentBook) {
@@ -25,18 +26,21 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
       return Stack(
         alignment: Alignment.bottomLeft,
         children: [
-          ReaderEngineSwitch(
-            bookId: widget.bookId,
-            // 换引擎接续走阅读页自己的起播逻辑：偏好已在面板里写好，这里
-            // 只管按它起播。起点仍是当前页第一段，跟随与高亮留在书页上。
-            onSwitch: () => _openListening(fromPage: true),
-            child: ReaderListenCapsuleHost(
-              key: _readerCapsuleKey,
-              monochrome: preset.isEink,
-              // 只在同一本书里收起菜单；借用别书胶囊时保留回到朗读书籍的跳转。
-              onOpenBook: currentBook ? () => _setControlsVisible(false) : null,
+          if (!classic || !currentBook)
+            ReaderEngineSwitch(
+              bookId: widget.bookId,
+              // 换引擎接续走阅读页自己的起播逻辑：偏好已在面板里写好，这里
+              // 只管按它起播。起点仍是当前页第一段，跟随与高亮留在书页上。
+              onSwitch: () => _openListening(fromPage: true),
+              child: ReaderListenCapsuleHost(
+                key: _readerCapsuleKey,
+                monochrome: preset.isEink,
+                // 只在同一本书里收起菜单；借用别书胶囊时保留回到朗读书籍的跳转。
+                onOpenBook: currentBook
+                    ? () => _setControlsVisible(false)
+                    : null,
+              ),
             ),
-          ),
           if (video)
             // 73 = 听书钮的下边距 20 + 直径 42 + 两颗钮之间 11 的间隙；两颗
             // 钮一起缩到 42 后这条留白得跟着收，否则「看」会飘到正文里。
@@ -55,39 +59,41 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
                 ),
               ),
             ),
-          IgnorePointer(
-            ignoring: currentBook,
-            child: ExcludeSemantics(
-              excluding: currentBook,
-              child: AnimatedSwitcher(
-                duration: reducedMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 250),
-                child: currentBook || !_supportsReaderListening
-                    ? const SizedBox.shrink()
-                    : Padding(
-                        key: const ValueKey('reader-listen-entry'),
-                        padding: const EdgeInsets.only(right: 16, bottom: 20),
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: ReaderListenButton(
-                            preset: preset,
-                            loading: _openingListening,
-                            unavailable: _readerAudioUnavailable,
-                            // 默认引擎直接起播：不再弹「听书方式」面板挡在
-                            // 起播前面。引擎由设置里存的偏好决定，想换引擎
-                            // 去听书胶囊上那个三点（未播放时它就是「选择
-                            // 播放引擎」）。起点仍是当前页第一段。
-                            onTap: _loading || _error != null
-                                ? null
-                                : () =>
-                                      unawaited(_openListening(fromPage: true)),
+          if (!classic)
+            IgnorePointer(
+              ignoring: currentBook,
+              child: ExcludeSemantics(
+                excluding: currentBook,
+                child: AnimatedSwitcher(
+                  duration: reducedMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 250),
+                  child: currentBook || !_supportsReaderListening
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          key: const ValueKey('reader-listen-entry'),
+                          padding: const EdgeInsets.only(right: 16, bottom: 20),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: ReaderListenButton(
+                              preset: preset,
+                              loading: _openingListening,
+                              unavailable: _readerAudioUnavailable,
+                              // 默认引擎直接起播：不再弹「听书方式」面板挡在
+                              // 起播前面。引擎由设置里存的偏好决定，想换引擎
+                              // 去听书胶囊上那个三点（未播放时它就是「选择
+                              // 播放引擎」）。起点仍是当前页第一段。
+                              onTap: _loading || _error != null
+                                  ? null
+                                  : () => unawaited(
+                                      _openListening(fromPage: true),
+                                    ),
+                            ),
                           ),
                         ),
-                      ),
+                ),
               ),
             ),
-          ),
         ],
       );
     },

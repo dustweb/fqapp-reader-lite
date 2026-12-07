@@ -648,16 +648,6 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   ),
                 ),
               ),
-              _stepperRow(
-                label: '自动翻页间隔',
-                value: _value.autoTurnSeconds,
-                suffix: '秒',
-                min: 3,
-                max: 60,
-                onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(autoTurnSeconds: value),
-                ),
-              ),
               _switchRow(
                 '音量键翻页',
                 _value.volumeKeyTurn,

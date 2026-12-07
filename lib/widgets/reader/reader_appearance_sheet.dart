@@ -37,6 +37,7 @@ Future<void> showReaderSettingsSheet({
   required VoidCallback onFollowSystem,
   required bool autoTurnActive,
   required VoidCallback? onAutoTurn,
+  ValueChanged<TransitionRoute<dynamic>>? onRoute,
   bool einkOverride = false,
   bool oledOverride = false,
   VoidCallback? onTextReplacement,
@@ -62,27 +63,31 @@ Future<void> showReaderSettingsSheet({
     // Dragging a value must not compete with the route's dismiss gesture.
     enableDrag: false,
     sheetAnimationStyle: noMotion ? AnimationStyle.noAnimation : null,
-    builder: (context) => ReaderAppearanceSheet(
-      initialValue: initialValue,
-      onChanged: onChanged,
-      onPickFont: onPickFont,
-      onPickBackgroundImage: onPickBackgroundImage,
-      onDeleteBackgroundImage: onDeleteBackgroundImage,
-      deviceAvailable: deviceAvailable,
-      systemBrightness: systemBrightness,
-      onBrightness: onBrightness,
-      onBrightnessEnd: onBrightnessEnd,
-      onFollowSystem: onFollowSystem,
-      autoTurnActive: autoTurnActive,
-      onAutoTurn: onAutoTurn,
-      einkOverride: einkOverride,
-      oledOverride: oledOverride,
-      onTextReplacement: onTextReplacement,
-      onListeningSource: onListeningSource,
-      initialSection: initialSection,
-      onPreviewChanged: onPreviewChanged,
-      onMarks: onMarks,
-    ),
+    builder: (context) {
+      final route = ModalRoute.of(context);
+      if (route != null) onRoute?.call(route);
+      return ReaderAppearanceSheet(
+        initialValue: initialValue,
+        onChanged: onChanged,
+        onPickFont: onPickFont,
+        onPickBackgroundImage: onPickBackgroundImage,
+        onDeleteBackgroundImage: onDeleteBackgroundImage,
+        deviceAvailable: deviceAvailable,
+        systemBrightness: systemBrightness,
+        onBrightness: onBrightness,
+        onBrightnessEnd: onBrightnessEnd,
+        onFollowSystem: onFollowSystem,
+        autoTurnActive: autoTurnActive,
+        onAutoTurn: onAutoTurn,
+        einkOverride: einkOverride,
+        oledOverride: oledOverride,
+        onTextReplacement: onTextReplacement,
+        onListeningSource: onListeningSource,
+        initialSection: initialSection,
+        onPreviewChanged: onPreviewChanged,
+        onMarks: onMarks,
+      );
+    },
   );
 }
 
@@ -728,9 +733,9 @@ class _ReaderAppearanceSheetState
         _classicActionButton(
           key: const ValueKey('reader-auto-turn'),
           icon: widget.autoTurnActive
-              ? LucideIcons.circle_pause
+              ? LucideIcons.sliders_horizontal
               : LucideIcons.circle_play,
-          label: widget.autoTurnActive ? '停止自动翻页' : '自动翻页',
+          label: widget.autoTurnActive ? '管理自动阅读' : '自动翻页',
           onTap: widget.onAutoTurn == null
               ? null
               : () => _close(widget.onAutoTurn),
@@ -877,12 +882,12 @@ class _ReaderAppearanceSheetState
       _displayPreset.label,
     ),
     // 翻页属于外观层面，坞上只有「外观」「操作」两个入口，所以它必须留在
-    // 外观网格里，否则翻页动画与自动翻页没有入口。
+    // 外观网格里，否则页面模式与翻页动画没有入口。
     ReaderSettingsCategory(
       'turn',
       '翻页',
       CupertinoIcons.arrow_left_right,
-      value.pageMode == ReaderPageMode.scroll ? '滚动 · 跨章设置' : '翻页动画 · 自动翻页',
+      value.pageMode == ReaderPageMode.scroll ? '滚动 · 跨章设置' : '翻页动画 · 页面模式',
     ),
     if (widget.initialSection != ReaderSettingsSection.appearance) ...[
       const ReaderSettingsCategory(
@@ -1261,9 +1266,9 @@ class _ReaderAppearanceSheetState
   Widget _autoTurn() => _adjustment(
     ReaderSettingsNavRow(
       key: const ValueKey('reader-auto-turn'),
-      label: widget.autoTurnActive ? '停止自动翻页' : '自动翻页',
+      label: widget.autoTurnActive ? '管理自动阅读' : '自动翻页',
       icon: widget.autoTurnActive
-          ? LucideIcons.circle_pause
+          ? LucideIcons.sliders_horizontal
           : LucideIcons.circle_play,
       onTap: widget.onAutoTurn == null ? null : () => _close(widget.onAutoTurn),
     ),

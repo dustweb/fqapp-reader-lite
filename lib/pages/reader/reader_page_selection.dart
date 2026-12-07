@@ -70,9 +70,18 @@ extension _ReaderPageSelection on _ReaderPageState {
     if (block.isTitle || block.isImage || block.textId == null) return;
     _clearLocationHighlight();
     _longPressDragging = false;
+    // Suppress only text selection for the whole session, including pauses.
+    // Keep the paragraph's existing ideas route available without a selection.
+    if (_autoRead.isActive) {
+      final paraIndex = block.paraIndex;
+      if (paraIndex == null || !_paragraphHasIdeas(paraIndex)) return;
+      _pauseAutoTurn();
+      await _showIdeas(focusParaIndex: paraIndex, anchor: position);
+      return;
+    }
     // 选中文字,暂停自动翻页 — the official selection helper does the same
     // (selection/h.java#a).
-    _stopAutoTurn();
+    _pauseAutoTurn();
     // A second long press replaces the selection; the old bar pops without
     // cancelling — the new selection takes over.
     _closeSelectionBar(clearSelection: false);

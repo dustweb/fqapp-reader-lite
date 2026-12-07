@@ -11,7 +11,9 @@
 | [verify_android_apk.py](verify_android_apk.py) | 检查 APK 签名、库、版本、资源及 16 KiB 对齐 | Python 3、Android Build-Tools；报告目录由参数指定 |
 | [check_native_alignment.cjs](check_native_alignment.cjs) | 检查一个或多个 ELF 库（ARM64/ARM）的 LOAD 段对齐 | Node.js；只读取指定 `.so` |
 | [check_line_budget.sh](check_line_budget.sh) | 仅供参考的源码行数报告，无固定上限，不判断通过/失败 | Bash、Python 3、Git；只读已跟踪源码，列出最大的 20 个文件；无预算更新操作，CI 不因此阻塞 |
-| [prepare_core.cjs](prepare_core.cjs) | 按 App 版本列出六平台成品路径；`--stage-android` 复制 Android 成品，`--host-library` 选择宿主库 | Node.js；直接使用 `prebuilt/core/` 中的库，不需要清单 |
+| [prepare_core.cjs](prepare_core.cjs) | 按 App 版本列出九份成品路径；`--stage-android` 复制 Android 成品，`--host-library` 选择宿主库 | Node.js；直接使用 `prebuilt/core/` 中的库 |
+| [prepare_ios_core.sh](prepare_ios_core.sh) / [build_ios.sh](build_ios.sh) | 校验三份 iOS 静态库，按 SDK 分发与合并模拟器库；构建未签名 IPA 和模拟器 App | macOS、Xcode、Flutter；输出 `dist/*.ipa` 与 SHA256 |
+| [smoke_ios_launch.py](smoke_ios_launch.py) | 将完整 App 装到已有 iOS 模拟器，核对主界面渲染、核心握手和后端健康 | Python 3、Xcode；日志、截图及记录位于 `build/validation/ios/` |
 | [verify_audio_cenc.cjs](verify_audio_cenc.cjs) | 检查播放响应和加密 AAC 样本 | Node.js；会按响应中的地址有限下载 HTTPS 音频，属于在线诊断 |
 | [generate_app_icons.py](generate_app_icons.py) | 从品牌源图生成 Android 图标、Windows 图标及应用 Logo | Python 3、Pillow ≥ 9.1；修改已提交图片，普通构建直接使用现有图片 |
 | [make_test_media.py](make_test_media.py) | 用 ffmpeg 内置信号源合成播放夹具（MP4 + HLS + 密钥素材） | Python 3、ffmpeg/ffprobe；缺工具时 `--check` 退出码 2，输出到 `build/test-media/`；参数错误先于工具链检查报告，回归见 `test/make_test_media_test.cjs` |

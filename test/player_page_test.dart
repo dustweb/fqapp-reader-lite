@@ -26,6 +26,100 @@ void main() {
         );
   });
 
+  testWidgets('legacy automatic PiP opt-in stays off while manual PiP works', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    SharedPreferences.setMockInitialValues({
+      'player_floating_window_enabled': true,
+      'player_picture_in_picture_auto_enter': true,
+    });
+    const channel = MethodChannel('app/pip');
+    final calls = <MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    final player = ControlledNativePlayer();
+    await tester.pumpWidget(
+      _app(store: ControlledReaderStore(), player: player),
+    );
+    await _flush(tester);
+    await _flush(tester);
+    expect(player.isPlaying, isTrue);
+    final updates = calls.where((call) => call.method == 'update');
+    expect(updates, isNotEmpty);
+    expect(updates.every((call) => call.arguments['auto'] == false), isTrue);
+    expect(calls.where((call) => call.method == 'enter'), isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('player-pip-button')));
+    await _flush(tester);
+    expect(calls.last.method, 'enter');
+    expect(calls[calls.length - 2].method, 'update');
+    expect(calls[calls.length - 2].arguments['auto'], isFalse);
+    expect(player.isPlaying, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('legacy floating opt-in cannot start a background window', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    SharedPreferences.setMockInitialValues({
+      'player_floating_window_enabled': true,
+      'player_picture_in_picture_auto_enter': false,
+    });
+    final nativeCalls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('fqapp/native_player'),
+      (call) async {
+        nativeCalls.add(call.method);
+        if (call.method == 'allocateFloatingOwner') return 1;
+        if (call.method == 'canDrawOverlays') return true;
+        return null;
+      },
+    );
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    final player = _FloatingCapablePlayer();
+    await tester.pumpWidget(
+      _app(store: ControlledReaderStore(), player: player),
+    );
+    await _flush(tester);
+    expect(player.isPlaying, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await _flush(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await _flush(tester);
+
+    expect(player.isPlaying, isFalse);
+    for (final method in [
+      'allocateFloatingOwner',
+      'canDrawOverlays',
+      'startFloating',
+      'showFloating',
+    ]) {
+      expect(nativeCalls, isNot(contains(method)));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'visible Windows window autoplays while it has no keyboard focus',
     (tester) async {
@@ -97,6 +191,11 @@ void main() {
     await _flush(tester);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
+}
+
+class _FloatingCapablePlayer extends ControlledNativePlayer {
+  @override
+  int get playerId => 73;
 }
 
 Map<String, dynamic> _source(String id) => {

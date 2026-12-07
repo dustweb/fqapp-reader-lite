@@ -5,8 +5,6 @@ import 'package:hive_ce/hive.dart';
 
 import '../models/media_item.dart';
 import 'chapter_cache_bytes.dart';
-import 'encrypted_hive.dart';
-import 'secure_key_provider.dart';
 
 abstract interface class ChapterCache {
   Future<String?> read({required String bookId, required String chapterId});
@@ -131,7 +129,6 @@ class CachedBookSummary {
 class ChapterCacheStore implements ChapterCache {
   ChapterCacheStore({
     HiveInterface? hive,
-    this._keys,
     this.maxEntries = 500,
     this.maxBytes = 80 * 1024 * 1024,
     this.catalogTtl = const Duration(days: 30),
@@ -142,11 +139,6 @@ class ChapterCacheStore implements ChapterCache {
   static const _catalogBoxName = 'chapter_cache_catalog_v1';
 
   final HiveInterface _hive;
-
-  /// Encryption-key source. Production uses the shared secure-storage
-  /// provider; tests inject an in-memory one. Chapter text must never fall
-  /// back to a plaintext box, so [_box] opens with `requireEncryption`.
-  final SecureKeyProvider? _keys;
 
   /// Chapters the automatic cache keeps before evicting the least recently read
   /// ones. What the user downloads is pinned and lives outside this budget, so
@@ -183,11 +175,8 @@ class ChapterCacheStore implements ChapterCache {
     // opened. Migration only reads book records from the old box lazily, so it
     // never loads the 200 MB chapter payload into the UI isolate.
     await _catalogBox();
-    final box = await (_opening ??= EncryptedHive.openBox<dynamic>(
-      _hive,
+    final box = await (_opening ??= _hive.openBox<dynamic>(
       _boxName,
-      keys: _keys,
-      requireEncryption: true,
       compactionStrategy: (entries, deleted) =>
           deleted >= 50 && deleted > entries ~/ 2,
     ));
@@ -197,11 +186,8 @@ class ChapterCacheStore implements ChapterCache {
   }
 
   Future<Box<dynamic>> _catalogBox() async {
-    final box = await (_catalogOpening ??= EncryptedHive.openBox<dynamic>(
-      _hive,
+    final box = await (_catalogOpening ??= _hive.openBox<dynamic>(
       _catalogBoxName,
-      keys: _keys,
-      requireEncryption: true,
       compactionStrategy: (entries, deleted) =>
           deleted >= 50 && deleted > entries ~/ 2,
     ));
@@ -469,23 +455,13 @@ class ChapterCacheStore implements ChapterCache {
   Future<List<CachedBookSummary>> verifiedBooks() => _serializeCatalog((
     catalog,
   ) async {
-    final name = EncryptedHive.encryptedBoxName(_boxName);
-    final openName = _hive.isBoxOpen(name)
-        ? name
-        : _hive.isBoxOpen(_boxName)
-        ? _boxName
-        : null;
+    final openName = _hive.isBoxOpen(_boxName) ? _boxName : null;
     LazyBox<dynamic>? lazy;
     final Box<dynamic>? data = openName == null
         ? null
         : _hive.box<dynamic>(openName);
     if (data == null) {
-      lazy = await EncryptedHive.openLazyBox<dynamic>(
-        _hive,
-        _boxName,
-        keys: _keys,
-        requireEncryption: true,
-      );
+      lazy = await _hive.openLazyBox<dynamic>(_boxName);
     }
     try {
       final chapters = <String, List<Chapter>>{};
@@ -728,13 +704,9 @@ class ChapterCacheStore implements ChapterCache {
   /// pass only runs when the chapter box is already open (so it can never be
   /// the thing that opens a 200 MB box on the UI isolate).
   Future<void> _ensureCatalogueCoverage(Box<dynamic> catalog) async {
-    final encName = EncryptedHive.encryptedBoxName(_boxName);
-    Box<dynamic>? data;
-    if (_hive.isBoxOpen(encName)) {
-      data = _hive.box<dynamic>(encName);
-    } else if (_hive.isBoxOpen(_boxName)) {
-      data = _hive.box<dynamic>(_boxName);
-    }
+    final data = _hive.isBoxOpen(_boxName)
+        ? _hive.box<dynamic>(_boxName)
+        : null;
     if (data == null) return;
 
     var catalogCount = 0;
@@ -812,21 +784,14 @@ class ChapterCacheStore implements ChapterCache {
 
   /// Copies old `book:` records from the monolithic v1 box into the new
   /// catalogue box. The old box is opened lazily, so only the small book
-  /// records are decrypted here; chapter values are read to compute the
+  /// records are read here; chapter values are read to compute the
   /// per-book byte totals and are never kept in memory after the pass.
   Future<void> _migrateLegacyCatalogue(Box<dynamic> catalog) async {
-    final encName = EncryptedHive.encryptedBoxName(_boxName);
-    final exists =
-        await _hive.boxExists(encName) || await _hive.boxExists(_boxName);
+    final exists = await _hive.boxExists(_boxName);
     if (!exists) return;
     if (catalog.isNotEmpty) return;
 
-    final old = await EncryptedHive.openLazyBox<dynamic>(
-      _hive,
-      _boxName,
-      keys: _keys,
-      requireEncryption: true,
-    );
+    final old = await _hive.openLazyBox<dynamic>(_boxName);
     try {
       final keys = old.keys.toList();
       final bookKeys = <String>[];

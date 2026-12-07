@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
-import 'encrypted_hive.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
 import 'startup_failure.dart';
@@ -170,7 +169,7 @@ class LibraryStore implements ReaderStore {
 
   /// Hive-backed notifications for retained tabs. Visible pages update after
   /// writes; hidden pages defer their snapshots until the next visit.
-  bool get isInitialized => EncryptedHive.isBoxOpen(Hive, _histBoxName);
+  bool get isInitialized => Hive.isBoxOpen(_histBoxName);
   ValueListenable<Box<dynamic>> get historyListenable => _histBox.listenable();
   Stream<BoxEvent> get historyChanges => _histBox.watch();
   ValueListenable<Box<dynamic>> get watchedListenable =>
@@ -183,15 +182,15 @@ class LibraryStore implements ReaderStore {
     _localHistoryCount = null;
     _histBox = await StartupFailure.run(
       StartupStage.history,
-      () => EncryptedHive.openBox(Hive, _histBoxName),
+      () => Hive.openBox(_histBoxName),
     );
     _readTimeBox = await StartupFailure.run(
       StartupStage.readingStatistics,
-      () => EncryptedHive.openBox(Hive, _readTimeBoxName),
+      () => Hive.openBox(_readTimeBoxName),
     );
     _watchedBox = await StartupFailure.run(
       StartupStage.watchedEpisodes,
-      () => EncryptedHive.openBox(Hive, _watchedBoxName),
+      () => Hive.openBox(_watchedBoxName),
     );
     // Hive has a directory now, so optional boxes may be opened too.
     ReaderUnderlineStore.hiveReady = true;

@@ -7,10 +7,12 @@ import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/ai_reading/ai_prompt.dart';
 import '../../../services/ai_reading/ai_settings.dart';
 import '../../../services/ai_reading/ai_store.dart';
+import '../../../services/chapter_cache_store.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/settings/settings_widgets.dart';
 import '../feedback/ai_feedback_manage_page.dart';
+import 'ai_book_proofread_page.dart';
 import 'ai_local_rebind_page.dart';
 import 'ai_prompt_candidate_page.dart';
 import 'ai_prompt_editor_page.dart';
@@ -626,6 +628,23 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                       sources['prefetchEnabled'],
                     ),
                     onTap: _editPrefetch,
+                  ),
+                  // 与「预校对」平级：预校对只管接下来几章，整本走这里。
+                  SettingsRow(
+                    key: const ValueKey('ai_book_proofread_entry'),
+                    icon: Icons.fact_check_outlined,
+                    title: '全本校对',
+                    subtitle: '从第一章逐章校对整本，可随时停止',
+                    onTap: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => AiBookProofreadPage(
+                          bookId: widget.bookId,
+                          title: widget.title,
+                          chapters: widget.chapters ?? const [],
+                          cache: ChapterCacheStore.instance,
+                        ),
+                      ),
+                    ),
                   ),
                   SettingsRow(
                     icon: Icons.toll_outlined,

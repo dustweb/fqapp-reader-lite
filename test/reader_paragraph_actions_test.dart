@@ -42,8 +42,8 @@ String _legacyHtml() {
     '</article>',
   );
   final cached =
-      '\u001efqapp:chapter:2\n'
-      '{"version":2,"illustrationsChecked":true,"paragraphIdsChecked":true,'
+      '\u001efqapp:chapter:3\n'
+      '{"version":3,"blockTypesChecked":true,"illustrationsChecked":true,"paragraphIdsChecked":true,'
       '"paragraphParserRevision":1,"legacyText":${jsonEncode(content.legacyText)},'
       '"blocks":[{"type":"text","text":"“对不起......”","idx":0},'
       '{"type":"text","text":"“老子是兔子啊！”","idx":1}]}';

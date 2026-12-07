@@ -292,14 +292,33 @@ void main() {
         chapterCount: 2,
         longFirstChapter: true,
       );
-      await _startAutoTurn(tester);
+      await _tapReaderCenter(tester);
+      await tester.pumpAndSettle();
+      await _openSettings(tester);
+      await openReaderSettingsCategory(tester, 'turn');
+      await tester.tap(find.byKey(const ValueKey('reader-auto-turn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      // The auto mode is independent from the manual page mode.
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(
+        find.byKey(const ValueKey('reader-auto-read-mode-scroll')),
+      );
+      await tester.pump();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pump(const Duration(milliseconds: 400));
       final controller = tester
           .widget<ListView>(find.byKey(const ValueKey('reader-paragraph-list')))
           .controller!;
-      expect(controller.offset, 0);
-      await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
-      expect(controller.offset, greaterThan(0));
+      final initialOffset = controller.offset;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(controller.offset, greaterThan(initialOffset));
       expect(
         tester
             .widget<ReaderStatusBar>(find.byType(ReaderStatusBar))
@@ -309,7 +328,7 @@ void main() {
       controller.jumpTo(controller.position.maxScrollExtent);
       await tester.pump();
       await tester.pump(const Duration(seconds: 4));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(
         tester
             .widget<ReaderStatusBar>(find.byType(ReaderStatusBar))

@@ -175,6 +175,12 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                     }
                 }
                 "stop" -> { stop(); result.success(null) }
+                "setRate" -> {
+                    val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+                    val accepted = tts?.setSpeechRate(rate) == TextToSpeech.SUCCESS
+                    if (accepted) result.success(null)
+                    else result.error("tts_failed", "无法调整朗读语速", null)
+                }
                 // 暂停：停引擎但保住焦点，等 focus_resume 或用户点继续。
                 "pause" -> { pauseKeepingFocus(); result.success(null) }
                 "shutdown" -> { shutdown(); result.success(null) }

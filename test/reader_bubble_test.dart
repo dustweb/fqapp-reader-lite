@@ -525,7 +525,7 @@ void main() {
       testWidgets(
         hasIdeas
             ? 'failed paragraph-id refresh preserves readable cached text'
-            : 'old caches without ideas do not request paragraph ids',
+            : 'v2 block refresh preserves readable cache without ideas',
         (tester) async {
           final cache = MemoryChapterCache();
           final old = _legacyCache();
@@ -551,7 +551,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          expect(requests, hasIdeas ? 1 : 0);
+          expect(requests, 1);
           expect(cache.content['book']!['c1'], old);
           expect(
             find.textContaining('第一段话。', findRichText: true),

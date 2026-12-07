@@ -1,6 +1,6 @@
 part of '../reader_page.dart';
 
-/// Listening follow: cue/narration sync, auto turn and the 10Hz follow poll.
+/// Listening follow: cue/narration sync and the 10Hz follow poll.
 extension _ReaderPageListening on _ReaderPageState {
   /// 高亮与翻页都按「耳朵听到」的时刻**提前** [readAheadMs] 取句：人眼对
   /// 略微超前的视觉变化无感，滞后才有「字追不上声音」的拖沓感。
@@ -11,25 +11,6 @@ extension _ReaderPageListening on _ReaderPageState {
   /// 起点常早于上一句真正念完，硬切会让句尾最后几个字只亮一瞬；配合提前
   /// [readAheadMs] 取句，净滞后约 130ms。
   static const int crossCueHoldMs = 200;
-
-  void _toggleAutoTurn() {
-    if (_autoTurnTimer != null) {
-      _stopAutoTurn();
-      return;
-    }
-    _setControlsVisible(false);
-    _autoTurnTimer = Timer.periodic(
-      Duration(seconds: _preferences.autoTurnSeconds),
-      (_) => _autoTurnStep(),
-    );
-    if (mounted) _setState(() {});
-  }
-
-  void _stopAutoTurn() {
-    _autoTurnTimer?.cancel();
-    _autoTurnTimer = null;
-    if (mounted) _setState(() {});
-  }
 
   void _pauseListenFollow() {
     _listenFollowPausedUntil = DateTime.now().add(const Duration(seconds: 15));
@@ -173,7 +154,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (cue == null || cue.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final at = block.text.indexOf(cue);
       if (at >= 0) return (block.start + at, block.start + at + cue.length);
     }
@@ -181,7 +162,7 @@ extension _ReaderPageListening on _ReaderPageState {
     if (needle.isEmpty) return null;
     for (var i = 1; i < layout.blocks.length; i++) {
       final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
+      if (!block.isProse || block.text.isEmpty) continue;
       final hit = _ReaderPageState._strippedIndex(block.text, needle);
       if (hit != null) {
         return (block.start + hit.start, block.start + hit.end);
@@ -197,7 +178,7 @@ extension _ReaderPageListening on _ReaderPageState {
       final tail = needle.substring(needle.length - take);
       for (var i = 1; i < layout.blocks.length && i <= 3; i++) {
         final block = layout.blocks[i];
-        if (block.isImage || block.text.isEmpty) continue;
+        if (!block.isProse || block.text.isEmpty) continue;
         final hit = _ReaderPageState._strippedIndex(block.text, tail);
         if (hit != null) {
           return (block.start + hit.start, block.start + hit.end);
@@ -205,21 +186,6 @@ extension _ReaderPageListening on _ReaderPageState {
       }
     }
     return null;
-  }
-
-  void _autoTurnStep() {
-    if (!mounted) return _stopAutoTurn();
-    if (_loading || !_progressReady || _changingChapter) return;
-    if (_index == widget.chapters.length - 1) {
-      final atEnd = _paged
-          ? _pagedKey.currentState?.isAtEndPage == true
-          : _scrollController.hasClients &&
-                _scrollController.position.pixels >=
-                    _scrollController.position.maxScrollExtent - 2;
-      if (atEnd) return _stopAutoTurn();
-    }
-    // Share the manual page-turn path so scrolling also crosses chapters.
-    unawaited(_turnPage(1));
   }
 
   /// Long press on a paragraph: select it whole and open the action bar.
@@ -246,7 +212,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // 设置里的「跟随翻页」是总闸，关掉就永不跟。
     if (!_preferences.listeningFollow) return;
     // 工具条展开时不翻页（用户正在操作页面），自动翻页进行时也不抢。
-    if (_controlsVisible || _autoTurnTimer != null) return;
+    if (_controlsVisible || _autoRead.isActive) return;
     final session = ListeningSession.instance;
     if (!session.playing) return;
     if (!session.matchesBook(widget.bookId)) return;
@@ -405,6 +371,7 @@ extension _ReaderPageListening on _ReaderPageState {
   }
 
   Future<void> _seekToTappedSentence(Offset globalPosition) async {
+    _pauseAutoTurn();
     final layout = _chapterLayout;
     if (layout == null) return;
     final session = ListeningSession.instance;

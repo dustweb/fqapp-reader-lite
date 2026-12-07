@@ -11,17 +11,18 @@ import io.flutter.plugin.platform.PlatformView
 internal class PipVideoPlatformView(
     context: Context,
     private val playerId: Int,
-    private val attachSurface: (Int, Surface) -> Unit,
-    private val detachSurface: (Int, Surface) -> Unit,
+    private val attachSurface: (Int, Surface) -> Long,
+    private val detachSurface: (Int, Surface, Long, String) -> Unit,
 ) : PlatformView {
     private val surfaceView = SurfaceView(context)
     private var surface: Surface? = null
+    private var surfaceGeneration = -1L
 
     private val callback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             val current = holder.surface
             surface = current
-            attachSurface(playerId, current)
+            surfaceGeneration = attachSurface(playerId, current)
         }
 
         override fun surfaceChanged(
@@ -32,8 +33,7 @@ internal class PipVideoPlatformView(
         ) = Unit
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
-            surface?.let { detachSurface(playerId, it) }
-            surface = null
+            detachSurface("surface_destroyed")
         }
     }
 
@@ -45,7 +45,14 @@ internal class PipVideoPlatformView(
 
     override fun dispose() {
         surfaceView.holder.removeCallback(callback)
-        surface?.let { detachSurface(playerId, it) }
+        detachSurface("platform_view_dispose")
+    }
+
+    private fun detachSurface(reason: String) {
+        // This call must finish the renderer handoff before the holder can
+        // destroy its Surface. Never defer it to another main-looper turn.
+        surface?.let { detachSurface(playerId, it, surfaceGeneration, reason) }
         surface = null
+        surfaceGeneration = -1L
     }
 }

@@ -6,13 +6,13 @@ import 'dart:math';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
-import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 
 import '../models/media_item.dart';
+import 'chapter_text_formatter.dart';
 
 part 'imported_manifest_cache.dart';
 
@@ -144,7 +144,7 @@ class ParsedImportedBook {
 }
 
 /// Local imported-book persistence. Book text is stored as private chapter
-/// files; the source document is not retained and is never uploaded.
+/// files; EPUB sources are retained privately for parser upgrades, never uploaded.
 class ImportedBookStore {
   ImportedBookStore({Future<Directory> Function()? rootDirectoryProvider})
     : _rootDirectoryProvider =
@@ -161,6 +161,7 @@ class ImportedBookStore {
   /// Manifests read by [chapterText], LRU-bounded so a large shelf cannot grow
   /// it without limit; import and delete invalidate the affected book.
   final _chapterManifests = ImportedManifestCache<ImportedBook>();
+  final _epubMigrations = <String, Future<void>>{};
 
   Future<Directory> _root() => _rootFuture ??= _createRoot();
 
@@ -288,6 +289,11 @@ class ImportedBookStore {
         ).writeAsBytes(cover.bytes, flush: true);
         coverFile = name;
       }
+      if (parsed.format == 'epub') {
+        await File(
+          '${staging.path}${Platform.pathSeparator}source.epub',
+        ).writeAsBytes(bytes, flush: true);
+      }
       final book = ImportedBook._(
         id: id,
         title: parsed.title,
@@ -380,7 +386,67 @@ class ImportedBookStore {
         record._chapterFiles[index],
       ].join(Platform.pathSeparator),
     );
-    return file.readAsString(encoding: utf8);
+    final text = await file.readAsString(encoding: utf8);
+    if (record.format != 'epub' ||
+        ChapterContent.fromCacheText(text).blockTypesChecked) {
+      return text;
+    }
+    try {
+      final migration = _epubMigrations.putIfAbsent(
+        bookId,
+        () => _migrateEpub(record),
+      );
+      try {
+        await migration;
+      } finally {
+        if (identical(_epubMigrations[bookId], migration)) {
+          _epubMigrations.remove(bookId);
+        }
+      }
+      return await file.readAsString(encoding: utf8);
+    } catch (_) {
+      return text;
+    }
+  }
+
+  Future<void> _migrateEpub(ImportedBook record) async {
+    final source = File(
+      '${record.directory}${Platform.pathSeparator}source.epub',
+    );
+    // Historical imports have no source: their flattened chapters stay readable.
+    if (!await source.exists()) return;
+    final outdated = <int>[];
+    for (var i = 0; i < record._chapterFiles.length; i++) {
+      final file = File(
+        '${record.directory}${Platform.pathSeparator}${record._chapterFiles[i]}',
+      );
+      if (!ChapterContent.fromCacheText(
+        await file.readAsString(encoding: utf8),
+      ).blockTypesChecked) {
+        outdated.add(i);
+      }
+    }
+    if (outdated.isEmpty) return;
+    final chapters = await compute(
+      _reparseStoredEpub,
+      await source.readAsBytes(),
+    );
+    if (chapters.length != record.chapters.length) return;
+    for (var i = 0; i < chapters.length; i++) {
+      if (chapters[i].title != record.chapters[i].title) return;
+    }
+    for (final i in outdated) {
+      final file = File(
+        '${record.directory}${Platform.pathSeparator}${record._chapterFiles[i]}',
+      );
+      final pending = File('${file.path}.tmp');
+      await pending.writeAsString(
+        chapters[i].text,
+        encoding: utf8,
+        flush: true,
+      );
+      await pending.rename(file.path);
+    }
   }
 
   String _newId() {
@@ -389,6 +455,9 @@ class ImportedBookStore {
     return 'local_${timestamp}_$salt';
   }
 }
+
+List<ParsedBookChapter> _reparseStoredEpub(Uint8List bytes) =>
+    parseImportedBookBytes(fileName: 'source.epub', bytes: bytes).chapters;
 
 /// Parses a local document synchronously. Production calls this through
 /// [Isolate.run]; keeping the pure parser public makes its format handling
@@ -575,24 +644,26 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
     final contentFile = archive.findFile(path);
     if (contentFile == null) continue;
     final source = _decodeXmlBytes(contentFile.content);
-    final document = html_parser.parse(source);
+    final document = html_parser.parse(source, generateSpans: true);
     final body = document.body;
     if (body == null) continue;
     final chapterTitle =
         body.querySelector('h1, h2, h3, h4, h5, h6')?.text.trim() ?? '';
-    final text = _normalizeHtmlText(_htmlNodeText(body));
-    if (text.isEmpty) continue;
+    for (final hidden in body.querySelectorAll('nav')) {
+      hidden.remove();
+    }
+    final content = parseChapterContent(source, parsedBody: body);
+    if (content.isEmpty) continue;
     // 只有标题、没有正文的文档（如 spine 里的 nav 目录页、只有标题的
     // 前言页）会让阅读器报“正文为空”，直接丢弃。
     if (chapterTitle.isNotEmpty &&
-        text.replaceAll(RegExp(r'\s+'), '') ==
-            chapterTitle.replaceAll(RegExp(r'\s+'), '')) {
+        content.withoutLeadingTitle(chapterTitle).isEmpty) {
       continue;
     }
     chapters.add(
       ParsedBookChapter(
         title: chapterTitle.isEmpty ? '第${chapters.length + 1}章' : chapterTitle,
-        text: text,
+        text: content.toCacheText(),
       ),
     );
   }
@@ -964,52 +1035,6 @@ String _normalizeArchivePath(String path) {
   }
   return parts.join('/');
 }
-
-String _htmlNodeText(dom.Node node) {
-  if (node is dom.Text) return node.data;
-  if (node is! dom.Element) return '';
-  final tag = node.localName;
-  if (const {'script', 'style', 'noscript', 'nav'}.contains(tag)) return '';
-  if (tag == 'br') return '\n';
-  final block = const {
-    'address',
-    'article',
-    'aside',
-    'blockquote',
-    'dd',
-    'div',
-    'dl',
-    'dt',
-    'figcaption',
-    'figure',
-    'footer',
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'header',
-    'li',
-    'main',
-    'ol',
-    'p',
-    'section',
-    'table',
-    'tr',
-    'ul',
-  }.contains(tag);
-  final body = node.nodes.map(_htmlNodeText).join();
-  return block ? '\n$body\n' : body;
-}
-
-String _normalizeHtmlText(String value) => value
-    .replaceAll('\r', '')
-    .split('\n')
-    .map((line) => line.replaceAll(RegExp(r'[\t\u00a0 ]+'), ' ').trim())
-    .where((line) => line.isNotEmpty)
-    .join('\n\n')
-    .trim();
 
 String _decodeXmlBytes(List<int> bytes) {
   if (bytes.length >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe) {

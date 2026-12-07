@@ -131,7 +131,7 @@ class TextReplacementResult {
     final body = source.withoutLeadingTitle(title);
     return body.blocks.isNotEmpty &&
         body.blocks.every((block) {
-          if (block is ChapterImage) return false;
+          if (block is! ChapterParagraph) return false;
           final i = source.blocks.indexOf(block);
           return (content.blocks[i] as ChapterParagraph).text.trim().isEmpty;
         });
@@ -211,6 +211,7 @@ class TextReplacementEngine {
           illustrationsChecked: source.illustrationsChecked,
           paragraphIdsChecked: source.paragraphIdsChecked,
           timelineChecked: source.timelineChecked,
+          blockTypesChecked: source.blockTypesChecked,
         ),
       );
     } catch (error) {

@@ -5,10 +5,56 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/imported_book_store.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:image/image.dart' as img;
 
 void main() {
   group('parseImportedBookBytes', () {
+    test('EPUB bare pre keeps leading newlines through the import DOM', () {
+      final fixture = ZipDecoder().decodeBytes(
+        File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
+      );
+      final archive = Archive();
+      for (final entry in fixture) {
+        archive.addFile(
+          entry.name == 'OEBPS/chapter.xhtml'
+              ? ArchiveFile.string(
+                  entry.name,
+                  '<html><body><h1>leading newline</h1>'
+                  '<pre>\n\n  first\n\n</pre><p>after</p></body></html>',
+                )
+              : entry,
+        );
+      }
+      final parsed = parseImportedBookBytes(
+        fileName: 'leading.epub',
+        bytes: Uint8List.fromList(ZipEncoder().encode(archive)),
+      );
+      final content = ChapterContent.fromCacheText(parsed.chapters.single.text);
+      expect(
+        content.blocks.whereType<ChapterCodeBlock>().single.text,
+        '\n\n  first\n\n',
+      );
+      expect((content.blocks.last as ChapterParagraph).text, 'after');
+    });
+
+    test('EPUB fixture keeps preformatted code between prose blocks', () {
+      final parsed = parseImportedBookBytes(
+        fileName: 'structured_blocks.epub',
+        bytes: File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
+      );
+      final content = ChapterContent.fromCacheText(parsed.chapters.single.text);
+      final table = content.blocks.whereType<ChapterTableBlock>().single;
+      expect(table.rows, hasLength(4));
+      expect(table.rows.every((row) => row.length == 3), isTrue);
+      expect(table.headerRows, {0});
+      expect(table.rows[2][1], '编译错误（E110）');
+      expect(
+        content.blocks.whereType<ChapterCodeBlock>().single.text,
+        contains('    const name = "egg"\n\n    if'),
+      );
+      expect((content.blocks.last as ChapterParagraph).text, contains('代码之后'));
+    });
     test('按常见中文章节标题切分 TXT 并保留章节正文', () {
       final parsed = parseImportedBookBytes(
         fileName: '故事.txt',
@@ -187,6 +233,65 @@ void main() {
         contains('保存在本地'),
       );
       expect((await store.books()).map((book) => book.id), [imported.id]);
+    });
+
+    test('old imports remain readable and retained EPUB sources reparse', () async {
+      final fixture = ZipDecoder().decodeBytes(
+        File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
+      );
+      final archive = Archive();
+      for (final entry in fixture) {
+        if (entry.name == 'OEBPS/content.opf') {
+          final opf = utf8
+              .decode(entry.content)
+              .replaceFirst(
+                '</manifest>',
+                '<item id="two" href="second.xhtml" media-type="application/xhtml+xml"/></manifest>',
+              )
+              .replaceFirst('</spine>', '<itemref idref="two"/></spine>');
+          archive.addFile(ArchiveFile.string(entry.name, opf));
+        } else {
+          archive.addFile(entry);
+        }
+      }
+      archive.addFile(
+        ArchiveFile.string(
+          'OEBPS/second.xhtml',
+          '<html><body><h1>第二章</h1><pre>  second\n\n  line</pre></body></html>',
+        ),
+      );
+      final imported = await store.importBytes(
+        fileName: 'structured_blocks.epub',
+        bytes: Uint8List.fromList(ZipEncoder().encode(archive)),
+      );
+      final file = File('${imported.directory}/chapter_00000.txt');
+      final second = File('${imported.directory}/chapter_00001.txt');
+      await file.writeAsString('旧的拍平正文');
+      await second.writeAsString('旧的第二章');
+      final refreshed = await Future.wait([
+        for (final chapter in imported.chapters)
+          store.chapterText(imported.id, chapter.itemId),
+      ]);
+      for (final text in refreshed) {
+        expect(
+          ChapterContent.fromCacheText(
+            text,
+          ).blocks.whereType<ChapterCodeBlock>(),
+          hasLength(1),
+        );
+      }
+      expect(
+        ChapterContent.fromCacheText(
+          await second.readAsString(),
+        ).blockTypesChecked,
+        isTrue,
+      );
+      await File('${imported.directory}/source.epub').delete();
+      await file.writeAsString('旧书仍能打开');
+      expect(
+        await store.chapterText(imported.id, imported.chapters.first.itemId),
+        '旧书仍能打开',
+      );
     });
   });
 

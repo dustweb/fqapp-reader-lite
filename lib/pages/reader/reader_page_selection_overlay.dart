@@ -282,7 +282,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
       _ideas.paragraphs.isEmpty ? null : _ideas.paragraphs.last.paraIndex;
 
   void _hideControlsOnDrag() {
-    _stopAutoTurn();
+    _pauseAutoReadForGesture();
     _takeOverListening();
     if (_controlsVisible) _setControlsVisible(false);
   }

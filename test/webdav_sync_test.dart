@@ -18,7 +18,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/webdav_sync_document.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
@@ -521,10 +520,7 @@ void main() {
           expect(secureKeys, nativeBefore);
           expect(flutterSecureValues, modernBefore);
 
-          final syncBox = EncryptedHive.box<dynamic>(
-            Hive,
-            'multi_device_sync_v1',
-          );
+          final syncBox = Hive.box<dynamic>('multi_device_sync_v1');
           expect(syncBox.isEmpty, isTrue);
           storage.failNextWrite = providersKey;
 
@@ -1626,10 +1622,7 @@ class _TestDavResource {
 }
 
 Future<void> _putShelf(MediaItem value, {required int addedAt}) async {
-  await EncryptedHive.box<dynamic>(
-    Hive,
-    ShelfStore.boxName,
-  ).put(ShelfStore.keyOf(value), {
+  await Hive.box<dynamic>(ShelfStore.boxName).put(ShelfStore.keyOf(value), {
     'id': value.id,
     'kind': value.kind,
     'title': value.title,

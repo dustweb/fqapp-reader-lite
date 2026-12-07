@@ -12,6 +12,7 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/shuqi_detail_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/detail/detail_archive.dart';
@@ -173,6 +174,19 @@ void main() {
       );
       expect(reader.shelfItem!.source, 'shuqi');
       expect(reader.shelfItem!.id, '34078');
+      // The reader also persists its catalogue on entry. Let real file I/O
+      // complete between fake-clock frames before waiting for animations.
+      for (
+        var i = 0;
+        i < 200 &&
+            find.textContaining('书旗正文。', findRichText: true).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
       await tester.pumpAndSettle();
       final saved = await readerStore!.historyEntry('shuqi:34078');
       expect(saved!['source'], 'shuqi');
@@ -181,6 +195,20 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
+      // Hive's deferred flush was scheduled by reader entry on the fake clock.
+      // Drain it while that clock still advances, before tearDown closes Hive.
+      var closed = false;
+      final closing = ChapterCacheStore.instance
+          .books()
+          .then((_) => Hive.close())
+          .then((_) => closed = true);
+      for (var i = 0; i < 200 && !closed; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await closing;
     });
 
     testWidgets('renders on light and dark surfaces', (tester) async {
