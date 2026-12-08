@@ -76,7 +76,7 @@ Android WebView 由用户本人完成官方手机号登录和人机验证。Cook
 
 ### 小说离线缓存
 
-`ChapterCacheStore` 把书籍目录与章节正文拆成两个加密 Hive 箱。书架和离线缓存列表只读较小的目录箱，正文箱只在阅读器实际读取章节时打开，避免冷启动扫描数百 MB 正文导致界面无响应。
+`ChapterCacheStore` 把书籍目录与章节正文拆成两个明文 Hive 箱。书架和离线缓存列表只读较小的目录箱，正文箱只在阅读器实际读取章节时打开，避免冷启动扫描数百 MB 正文导致界面无响应。
 
 - 正文保留在 `chapter_cache_v1_enc`；正常的书架/离线列表查询不打开正文箱。
 - `chapter_cache_catalog_v1_enc` 保存 `book:<bookId>` 目录、缓存章节 ID、章节数、字节数、访问时间和下载标记；列表与容量统计不再扫描正文箱。
@@ -96,7 +96,7 @@ novel-sound/
 │   ├── services/                    # 请求、缓存、历史和平台服务
 │   ├── widgets/                     # 按界面分组的组件与通用组件
 │   └── src/rust/                    # FRB 生成绑定
-├── prebuilt/core/                   # 六平台核心成品、原始清单与版本来源
+├── prebuilt/core/                   # 九份核心成品（含 iOS 真机与模拟器）
 ├── android/                         # Android 工程、原生插件与 JVM 测试
 ├── native/                          # CENC 流式 C 解密库、JNI 与 CMake
 ├── assets/                          # 配置示例、过滤器、图片和动画
@@ -106,7 +106,7 @@ novel-sound/
 └── pubspec.yaml                     # Flutter 版本、依赖与资源声明
 ```
 
-> **仓内核心成品**：六个平台核心库直接随仓分发，见 [prebuilt/core](prebuilt/core/)。Android Gradle 直接复制两个 ABI；桌面打包安装为既有运行时库名。`libshortplay_crypto.so` 仍由公开 `native/` 的 C 源码在 Android 构建时生成。
+> **仓内核心成品**：九份核心库直接随仓分发，见 [prebuilt/core](prebuilt/core/)。Android Gradle 直接复制两个 ABI；桌面打包安装为既有运行时库名；iOS 构建校验三份静态库后按 SDK 分发，合并两种模拟器架构。`libshortplay_crypto.so` 仍由公开 `native/` 的 C 源码在 Android 构建时生成。
 
 ## 注释与公开依据
 
@@ -192,7 +192,7 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 node scripts/prepare_core.cjs
 ```
 
-该入口按 App 版本列出六库路径，不读取清单或拦截哈希。核心来自私仓 Release，但公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。当前批次不含 iOS 核心，见 [IOS.md](IOS.md)。
+该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。iOS 三份原始库来自私仓 run `47621814039`，由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
 
 `lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译留在私仓。
 
@@ -532,7 +532,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385` 已在公共修复包 `a9e68a0d
 
 便携备份中的书旗进度使用原始数字 `id/bookId` 与 `source=shuqi`，恢复时重建运行时作用域。含书旗历史时备份格式为 v3（AI 分段可选），旧客户端会在写入前拒绝此格式，避免把书旗进度误当番茄进度；纯番茄历史继续使用原有 v1/v2。历史去重、删除和现有同步合并均按来源、类型及内容 ID 区分，不新增上游写入能力。
 
-全文搜索在显示文本上逐章串行扫描；已有缓存跳过网络，未缓存请求至少间隔 300ms，可停止或改词取消后续工作。摘要上限仅限制展示，不截断扫描或总匹配统计。经典 AI 入口按有效章节视图显示；档案 AI 策略另行处理。书籍面板保留下滑、遮罩和系统返回关闭，不另设可见关闭按钮。
+全文搜索在显示文本上逐章串行扫描；已有缓存跳过网络，未缓存请求至少间隔 300ms，可停止或改词取消后续工作。摘要上限仅限制展示，不截断扫描或总匹配统计。经典阅读菜单功能宫格固定为四列两行：第一行「搜索 / 自动 / 替换 / AI 校对」，第二行「目录 / 朗读 / 界面 / 设置」。AI 单元格使用 sparkles 图标与「AI 校对 / AI 已校对」标签，首次加载和跨章加载时常驻，点击沿用「本章还在加载，稍后再打开 AI 校对」提示守卫。夜间退出宫格入口，仍可通过「界面」外观面板的预设切换；档案 AI 策略不变。书籍面板保留下滑、遮罩和系统返回关闭，不另设可见关闭按钮。
 
 #### 2026-11-10 书旗书架来源修复（#270）
 
@@ -709,7 +709,7 @@ loopback HTTP 适配器只绑定 `127.0.0.1`，`/health`、`/api/v1/*` 与 `/src
 
 ## 本机密钥库（SecureKeyStorage）
 
-Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由应用自己的
+设备池密钥、旧 Hive 迁移密钥与 AI API 凭据由应用自己的
 `SecureKeyStorage`（`lib/services/secure_key_storage.dart`）按平台落到系统级密钥库。
 这样做的直接原因是 `flutter_secure_storage_windows 3.1.2` 把 `win32` 钉在 5.x，
 挡住了 `wakelock_plus` / `package_info_plus` 的 Built-in Kotlin 版本（#205）。
@@ -721,11 +721,14 @@ Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由�
 | Windows | DPAPI（`CryptProtectData`，当前用户范围）保护的文件 `secure_keys.dpapi` | `lib/services/windows_dpapi_key_store.dart` |
 | Linux | libsecret（Secret Service）单个 JSON 条目，调用在独立 isolate 中执行 | `lib/services/linux_libsecret_key_store.dart` |
 
-失败语义与原来一致，且更严格：**“没有密钥”与“读不到密钥”必须分开**。
+密钥故障按用途处理：**“没有密钥”与“读不到密钥”必须分开**。
 
-- 只有平台回答“条目不存在”时才允许新建密钥；
-- Keystore/DPAPI/libsecret 报错一律抛给 `SecureKeyProvider`，由它失败关闭
-  （`EncryptedHive` 会拒绝明文回落或隔离箱文件，绝不静默覆盖）；
+- 设备池沿用既有密钥读取、创建和交给 Rust 核心的流程；
+- Hive 数据现用原名明文箱；启动先由 `LegacyEncryptedHiveMigration` 回迁根目录下旧 `<name>_enc` 箱，明文已有键优先；
+- 迁移只读旧 Hive 密钥，不新建、替换或删除；无旧箱时不访问该密钥；
+- 密文通过临时副本懒读，目标刷盘、关闭、重开核验后才删除原密文；中断保留原箱，重启补齐缺键；
+- 旧密钥不可得或箱不可读时，原文件原名原内容保留，App 继续明文启动，旧数据不恢复；已有 quarantine 文件不清理；
+- AI API 密钥仍仅存平台安全存储，Hive 设置仅保存 `credentialRef`；
 - Windows 先写 `.tmp`、把旧文件轮换成 `.bak` 再改名，崩溃后仍能读到上一份密钥；
 - Linux 会先 `secret_service_get_sync(OPEN_SESSION | LOAD_COLLECTIONS)` 预热，
   避免冷 keyring 首次查询误报“不存在”而另建密钥。
@@ -735,7 +738,7 @@ Hive 主密钥与设备池密钥不再经过 `flutter_secure_storage`，改由�
 `defaultSecureKeyStorage()` 返回 `MigratingSecureKeyStorage`：读时先查本机密钥库，
 缺失才读旧 `flutter_secure_storage` 并回写；写时两边都写。因此：
 
-- 升级到本方案后，旧密钥在首次读取时自动搬家，书库/历史/WebDAV/AI 凭据保持可用；
+- 设备池和 AI 等仍使用首次读取导入；旧 Hive 密钥使用 `readWithoutImport`，不会回写任一密钥库；
 - 回滚到旧 APK 仍能读到同一把密钥（旧存储里有双写副本）；
 - 迁移成功会写一条 `keys` 标签的运行日志（“已将 … 迁移到本机密钥库”），
   可在“设置 → 服务 → 运行日志”搜索 `keys` 核对。

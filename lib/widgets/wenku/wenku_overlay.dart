@@ -413,6 +413,8 @@ class GlassMenuItem extends StatefulWidget {
     this.order = 0,
     this.icon,
     this.autofocus = false,
+    this.selectedIcon = CupertinoIcons.check_mark,
+    this.selectedIconSize = 17,
   });
   final String label;
   final VoidCallback onPressed;
@@ -420,6 +422,8 @@ class GlassMenuItem extends StatefulWidget {
   final int order;
   final IconData? icon;
   final bool autofocus;
+  final IconData selectedIcon;
+  final double selectedIconSize;
 
   @override
   State<GlassMenuItem> createState() => _GlassMenuItemState();
@@ -536,8 +540,8 @@ class _GlassMenuItemState extends State<GlassMenuItem> {
               ),
               if (selected)
                 Icon(
-                  CupertinoIcons.check_mark,
-                  size: 17,
+                  widget.selectedIcon,
+                  size: widget.selectedIconSize,
                   color: scheme.primary,
                 ),
             ],
@@ -613,8 +617,8 @@ class _GlassMenuItemState extends State<GlassMenuItem> {
                   ),
                   if (selected)
                     ArchiveIcon(
-                      CupertinoIcons.check_mark,
-                      size: 17,
+                      widget.selectedIcon,
+                      size: widget.selectedIconSize,
                       color: scheme.surface,
                     ),
                 ],

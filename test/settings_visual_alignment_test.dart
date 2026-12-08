@@ -10,13 +10,13 @@ import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/settings/settings_archive_page.dart';
+import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'package:fqapp/widgets/shelf/shelf_design.dart';
 
-/// 设置与「我的」的 Wenku8 档案化收敛：首页是 ArchiveMasthead + 分类
-/// FeatureEntry，分类页是 ArchiveFeaturePage + ContentPanel，控制件走
-/// GlassSettingMenu / AppGlassSwitch；墨水屏仍退化为纯黑白。
+/// 设置首页共用可搜索的平铺分类列表，手机分类页使用统一设置外壳；
+/// 原控制件与操作保持可用，墨水屏仍退化为纯黑白。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -45,29 +45,47 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('设置首页使用档案刊头与分类 FeatureEntry', (tester) async {
+  testWidgets('设置首页使用平铺十分类与搜索框', (tester) async {
     await pumpSettings(tester);
 
-    expect(find.byType(ArchiveMasthead), findsOneWidget);
-    expect(find.byType(FeatureEntry), findsWidgets);
-    expect(find.text('设置'), findsOneWidget);
-    for (final title in ['外观', '主题', '阅读', '听书', '短剧', '数据', '服务']) {
+    expect(find.byType(ArchiveMasthead), findsNothing);
+    expect(find.byType(FeatureEntry), findsNothing);
+    expect(find.byType(SettingsGroupCard), findsNothing);
+    expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
+    expect(find.text('应用设置'), findsOneWidget);
+    final categoriesScrollable = find.descendant(
+      of: find.byKey(const ValueKey('categories')),
+      matching: find.byType(Scrollable),
+    );
+    for (final title in [
+      '外观设置',
+      '阅读设置',
+      '听书设置',
+      '短剧设置',
+      '网络设置',
+      '功能设置',
+      '数据管理',
+      '同步设置',
+      '核心库',
+      '关于',
+    ]) {
       await tester.scrollUntilVisible(
-        find.text(title).hitTestable(),
+        find.byKey(ValueKey('settings-entry-$title')).hitTestable(),
         100,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: categoriesScrollable,
       );
-      expect(find.text(title), findsOneWidget);
+      expect(find.widgetWithText(SettingsCategoryRow, title), findsOneWidget);
     }
 
     await tester.scrollUntilVisible(
-      find.text('外观').hitTestable(),
+      find.byKey(const ValueKey('settings-entry-外观设置')).hitTestable(),
       -150,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: categoriesScrollable,
     );
-    await tester.tap(find.text('外观'));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
     await tester.pumpAndSettle();
-    expect(find.byType(SettingsArchivePage), findsOneWidget);
+    expect(find.byType(SettingsScaffold), findsOneWidget);
+    expect(find.byType(SettingsArchivePage), findsNothing);
     expect(find.text('主题模式'), findsOneWidget);
     expect(find.text('浅色'), findsOneWidget);
     expect(find.text('主题切换动画'), findsOneWidget);
@@ -90,7 +108,10 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('关于').hitTestable(),
       120,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('categories')),
+        matching: find.byType(Scrollable),
+      ),
     );
     expect(find.text('关于'), findsOneWidget);
     await tester.tap(find.text('关于'));
@@ -102,24 +123,23 @@ void main() {
     einkModeNotifier.value = true;
     await pumpSettings(tester, eink: true);
 
-    expect(find.byType(ArchiveMasthead), findsOneWidget);
-    // 分类卡片白底；图标没有调色板着色，落到纯黑。
-    final entry = find
-        .ancestor(of: find.text('外观'), matching: find.byType(ContentPanel))
-        .first;
-    final panelMaterial = tester.widget<Material>(
+    expect(find.byType(ArchiveMasthead), findsNothing);
+    expect(find.byType(SettingsGroupCard), findsNothing);
+    final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+    expect(scaffold.backgroundColor, Colors.white);
+    // 平铺行保持透明，画布白底、分类文字与图标均为纯黑。
+    final entry = find.byKey(const ValueKey('settings-entry-外观设置'));
+    final rowMaterial = tester.widget<Material>(
       find.descendant(of: entry, matching: find.byType(Material)).first,
     );
-    expect(panelMaterial.color, Colors.white);
-    final icon = find
-        .descendant(of: entry, matching: find.byType(ArchiveIcon))
-        .first;
-    expect(tester.widget<ArchiveIcon>(icon).color, isNull);
-    final iconColor = IconTheme.of(tester.element(icon)).color!;
+    expect(rowMaterial.color, Colors.transparent);
+    final icon = find.descendant(of: entry, matching: find.byType(Icon)).first;
+    final iconColor = tester.widget<Icon>(icon).color!;
     expect([iconColor.r, iconColor.g, iconColor.b], [0, 0, 0]);
     expect(iconColor.a, greaterThan(.8));
+    expect(tester.widget<Text>(find.text('外观设置')).style?.color, Colors.black);
 
-    await tester.tap(find.text('外观'));
+    await tester.tap(entry);
     await tester.pumpAndSettle();
 
     expect(find.text('主题模式'), findsOneWidget);
@@ -135,7 +155,16 @@ void main() {
 
   testWidgets('清空历史使用破坏性确认框，确认键不再是红色文字按钮', (tester) async {
     await pumpSettings(tester);
-    await tester.tap(find.text('数据'));
+    final data = find.byKey(const ValueKey('settings-entry-数据管理'));
+    await tester.scrollUntilVisible(
+      data.hitTestable(),
+      100,
+      scrollable: find.descendant(
+        of: find.byKey(const ValueKey('categories')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(data);
     await tester.pumpAndSettle();
     await tester.tap(find.text('清空历史'));
     await tester.pumpAndSettle();
@@ -232,26 +261,35 @@ void main() {
       expect(find.text('主题模式'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
 
+      final categoriesScrollable = find.descendant(
+        of: find.byKey(const ValueKey('categories')),
+        matching: find.byType(Scrollable),
+      );
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsRow, '服务').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '网络设置').hitTestable(),
         100,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsRow, '服务'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('接口服务'), findsOneWidget);
+      expect(find.byTooltip('返回'), findsNothing);
+      await tester.tap(find.text('接口服务'));
       await tester.pumpAndSettle();
       expect(find.text('本地接口'), findsOneWidget);
-      expect(find.byTooltip('返回'), findsNothing);
+      expect(find.byTooltip('返回'), findsOneWidget);
 
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsRow, '外观').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '外观设置').hitTestable(),
         -150,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsRow, '外观'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观设置'));
       await tester.pumpAndSettle();
       expect(find.text('主题模式'), findsOneWidget);
+      expect(find.byTooltip('返回'), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       debugDefaultTargetPlatformOverride = null;

@@ -6,9 +6,8 @@
 
 `master` 包含 macOS 工程和构建工作流。
 选择 `macOS x64 and arm64` 工作流，点 Run workflow，`build_ref` 默认填 `master`；
-工作流会从该分支取完整工程。两个任务分别使用
-Intel 和 Apple Silicon runner，产物为 `fqapp-macos-x64.zip` 和
-`fqapp-macos-arm64.zip`，附 SHA-256 校验文件。
+工作流会从该分支取完整工程：先在 Apple Silicon runner 上构建单份通用包并验证 arm64，
+产物为 `fqapp-macos-universal.zip`（附 SHA-256 校验文件），随后在 Intel runner 上下载该通用包复核完整性并完成 x86_64 原生核心与首帧启动烟测。
 
 每次构建都会按架构嵌入 `prebuilt/core/` 中对应架构的核心成品；检查所有 Mach-O 文件
 的架构、动态库路径、图标及媒体解密入口，验证代码签名，并启动打包后的应用检查首帧。不会引用构建机器的

@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/pages/ai_reading/settings/ai_settings_page.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
@@ -134,15 +133,10 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await settle(tester);
     await tester.runAsync(() async {
-      await EncryptedHive.box<dynamic>(
-        Hive,
+      await Hive.box<dynamic>(
         AiSettingsStore.boxName,
       ).close().timeout(const Duration(seconds: 5));
-      final reopened = await EncryptedHive.openBox<dynamic>(
-        Hive,
-        AiSettingsStore.boxName,
-        requireEncryption: true,
-      );
+      final reopened = await Hive.openBox<dynamic>(AiSettingsStore.boxName);
       expect((reopened.get('device') as Map)['cloudConsent'], isFalse);
     });
   });

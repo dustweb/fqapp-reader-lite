@@ -67,6 +67,7 @@ import '../services/reader_history.dart';
 import '../services/audio_preferences.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/reader_preferences.dart';
+import '../services/reader_auto_read.dart';
 import '../services/reader_tap_zones.dart';
 import '../services/reader_underline_store.dart';
 import '../services/shelf_store.dart';
@@ -98,6 +99,8 @@ import '../widgets/reader/reader_illustration.dart';
 import '../widgets/reader/reader_ideas_panel.dart';
 import '../widgets/reader/reader_ideas_sheet.dart';
 import '../widgets/reader/reader_paged_view.dart';
+import '../widgets/reader/reader_auto_read_sheet.dart';
+import '../services/reader_auto_read_speed.dart';
 import '../widgets/reader/reader_paragraph_menu.dart';
 import 'ai_reading/ai_edit_detail_sheet.dart';
 import 'ai_reading/feedback/ai_missed_sheet.dart';
@@ -115,6 +118,7 @@ import 'detail_page.dart';
 
 part 'reader/reader_page_fields.dart';
 part 'reader/reader_page_listening.dart';
+part 'reader/reader_page_auto_read.dart';
 part 'reader/reader_page_listening_launch.dart';
 part 'reader/reader_page_selection.dart';
 part 'reader/reader_page_selection_overlay.dart';
@@ -223,16 +227,33 @@ class ReaderPage extends StatefulWidget {
 // Note: 菜单覆盖层与正文布局分离；见
 // .agents/notes/implemented/feature/2026-09-10-reader-interface.md
 class _ReaderPageState extends State<ReaderPage>
-    with
-        SingleTickerProviderStateMixin,
-        WidgetsBindingObserver,
-        _ReaderPageFields {
+    with TickerProviderStateMixin, WidgetsBindingObserver, _ReaderPageFields {
   /// Calls [setState] on behalf of the logic split into the `reader/` parts.
   ///
   /// Those extensions are methods of this State at runtime, but the analyzer
   /// does not model that and rejects `setState` inside them as a protected
   /// member use, so they call through here instead.
   void _setState(VoidCallback fn) => setState(fn);
+
+  @visibleForTesting
+  ReaderPreferences get debugPreferences => _preferences;
+
+  @visibleForTesting
+  ReaderPreferences get debugDisplayPreferences => _displayPreferences;
+
+  @visibleForTesting
+  Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
+
+  bool _autoReadDisposed = false;
+  late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
+
+  late final ReaderAutoReadEngine _autoRead = ReaderAutoReadEngine(
+    vsync: this,
+    viewportHeight: _autoReadViewportHeight,
+    canAdvance: _canAutoReadAdvance,
+    onAdvance: _advanceAutoRead,
+    onDiscretePage: _autoReadDiscretePage,
+  )..addListener(_autoReadChangedListener);
 
   Future<void> _onReplacementChanged() async {
     if (!mounted || _loading || _error != null) return;
@@ -436,6 +457,9 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void didUpdateWidget(covariant ReaderPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.bookId != widget.bookId) {
+      _stopAutoTurn();
+    }
     if (identical(oldWidget.chapters, widget.chapters) ||
         widget.chapters.isEmpty ||
         oldWidget.chapters.isEmpty) {
@@ -467,6 +491,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (_routeCurrent != current) {
       _routeCurrent = current;
       if (!current) {
+        _pauseAutoTurn();
         _cancelVideoOpen();
         _dismissReaderNotice();
       }
@@ -478,6 +503,7 @@ class _ReaderPageState extends State<ReaderPage>
       if (current) {
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
+        _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
       _syncVolumeKeyEnabled();
@@ -507,6 +533,8 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    _autoReadDisposed = true;
+    _autoRead.removeListener(_autoReadChangedListener);
     DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
     if (isWindowsDesktop) {
       DesktopShellState.clearReaderChrome(_desktopShellOwner);
@@ -541,7 +569,8 @@ class _ReaderPageState extends State<ReaderPage>
     ++_replacementGeneration;
     _unregisterFairMemoryFlush?.call();
     _unregisterFairMemoryFlush = null;
-    _autoTurnTimer?.cancel();
+    _autoRead.dispose();
+    _autoReadProgress.dispose();
     WidgetsBinding.instance.removeObserver(this);
     ++_deviceGeneration;
     unawaited(_deviceSubscription?.cancel());
@@ -566,6 +595,7 @@ class _ReaderPageState extends State<ReaderPage>
   void didChangeMetrics() {
     // Keyboard and orientation changes invalidate a transient notice's margin.
     _dismissReaderNotice();
+    _resetAutoRead();
   }
 
   @override
@@ -625,9 +655,15 @@ class _ReaderPageState extends State<ReaderPage>
         body: _errorView(),
       );
     }
-    return MediaQuery(
+    final reader = MediaQuery(
       data: readerMediaQueryWithCutoutInsets(MediaQuery.of(context)),
       child: Builder(builder: _buildReader),
+    );
+    if (!isMediaDesktop) return reader;
+    return Focus(
+      autofocus: !isWindowsDesktop,
+      onKeyEvent: _handleFindShortcut,
+      child: reader,
     );
   }
 }

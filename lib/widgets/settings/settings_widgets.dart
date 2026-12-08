@@ -6,6 +6,7 @@ import '../home/home_back_button.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../shelf/shelf_design.dart';
+import 'settings_presentation.dart';
 
 /// 设置类页面的共享骨架。
 ///
@@ -38,9 +39,15 @@ AppBar settingsAppBar(
     leadingWidth: 56,
     automaticallyImplyLeading: false,
     leading: showBack
-        ? const Padding(
-            padding: EdgeInsets.only(left: 10),
-            child: Center(child: HomeBackButton()),
+        ? Padding(
+            padding: EdgeInsets.only(
+              left: SettingsPresentation.of(context) ? 8 : 10,
+            ),
+            child: Center(
+              child: HomeBackButton(
+                size: SettingsPresentation.of(context) ? 48 : 36,
+              ),
+            ),
           )
         : null,
     title: Text(title),
@@ -242,16 +249,22 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final trailing = this.trailing ?? _defaultTrailing(palette);
+    final polished = SettingsPresentation.of(context);
+    final trailing = this.trailing ?? _defaultTrailing(palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
-        minHeight: subtitle == null ? minHeight : minHeightWithSubtitle,
+        minHeight: subtitle == null
+            ? (polished ? 56 : minHeight)
+            : minHeightWithSubtitle,
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: Row(
           children: [
-            if (icon != null) ...[_icon(palette), const SizedBox(width: 12)],
+            if (icon != null) ...[
+              _icon(palette, polished),
+              const SizedBox(width: 12),
+            ],
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -286,6 +299,21 @@ class SettingsRow extends StatelessWidget {
       ),
     );
     if (onTap == null || !enabled) return content;
+    if (polished) {
+      return Semantics(
+        button: true,
+        label: subtitle == null ? title : '$title，$subtitle',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            splashColor: palette.accentText.withValues(alpha: .08),
+            child: content,
+          ),
+        ),
+      );
+    }
     return HomePressable(
       onTap: onTap!,
       borderRadius: BorderRadius.circular(SettingsGroupCard.radius),
@@ -294,23 +322,31 @@ class SettingsRow extends StatelessWidget {
     );
   }
 
-  Widget _icon(HomePalette palette) {
-    final icon = this.icon!;
-    if (!iconTile) return Icon(icon, size: 19, color: palette.muted);
+  Widget _icon(HomePalette palette, bool polished) {
+    final icon = polished
+        ? settingsPresentationIcon(title, this.icon!)
+        : this.icon!;
+    if (!iconTile) {
+      return Icon(icon, size: polished ? 20 : 19, color: palette.muted);
+    }
     return Container(
-      width: 38,
-      height: 38,
+      width: polished ? 40 : 38,
+      height: polished ? 40 : 38,
       decoration: BoxDecoration(
         color: palette.soft,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(polished ? 8 : 10),
       ),
       child: Icon(icon, size: 20, color: palette.accentText),
     );
   }
 
-  Widget? _defaultTrailing(HomePalette palette) {
+  Widget? _defaultTrailing(HomePalette palette, bool polished) {
     final chevron = (showChevron ?? onTap != null)
-        ? Icon(LucideIcons.chevron_right, size: 18, color: palette.muted)
+        ? Icon(
+            LucideIcons.chevron_right,
+            size: polished ? 20 : 18,
+            color: palette.muted,
+          )
         : null;
     if (value == null && chevron == null) return null;
     return Row(

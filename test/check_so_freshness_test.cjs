@@ -31,10 +31,10 @@ function fixture(run) {
   }
 }
 
-test('all six library paths are resolved without sidecar files', () =>
+test('all nine library paths are resolved without sidecar files', () =>
   fixture(({ directory, core }) => {
-    assert.equal(core.artifacts.length, 6);
-    assert.equal(fs.readdirSync(directory).length, 6);
+    assert.equal(core.artifacts.length, 9);
+    assert.equal(fs.readdirSync(directory).length, 9);
     assert.ok(!fs.existsSync(path.join(directory, 'manifest.json')));
     assert.ok(!fs.existsSync(path.join(directory, 'SHA256SUMS')));
   }));
@@ -96,7 +96,7 @@ test('obsolete freshness and checksum options are not supported', () => {
   }
 });
 
-test('the fixed platform mapping has six unique files with native extensions', () =>
+test('the fixed platform mapping has nine unique files with native extensions', () =>
   fixture(({ core }) => {
     assert.deepEqual(
       core.artifacts.map(({ platform }) => platform),
@@ -107,13 +107,16 @@ test('the fixed platform mapping has six unique files with native extensions', (
         'linux-x86_64',
         'macos-arm64',
         'macos-x86_64',
+        'ios-arm64',
+        'ios-sim-arm64',
+        'ios-sim-x86_64',
       ],
     );
     assert.deepEqual(
       core.artifacts.map(({ file }) => path.extname(file)),
-      ['.so', '.so', '.dll', '.so', '.dylib', '.dylib'],
+      ['.so', '.so', '.dll', '.so', '.dylib', '.dylib', '.a', '.a', '.a'],
     );
-    assert.equal(new Set(core.artifacts.map(({ file }) => file)).size, 6);
+    assert.equal(new Set(core.artifacts.map(({ file }) => file)).size, 9);
   }));
 
 test('staging and host resolution are explicit mutually exclusive operations', () => {

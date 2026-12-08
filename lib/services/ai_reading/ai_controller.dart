@@ -127,7 +127,9 @@ class AiReadingController extends ChangeNotifier {
 
   Future<void> init() {
     if (_initialized) return Future.value();
-    return _initFuture ??= _init();
+    return _initFuture ??= _init().whenComplete(() {
+      if (!_initialized) _initFuture = null;
+    });
   }
 
   Future<void> _init() async {
@@ -142,8 +144,10 @@ class AiReadingController extends ChangeNotifier {
     } catch (_) {
       // Retention cleanup must never block reading.
     }
-    _initialized = true;
+    _initialized = _settings.isAvailable && _store.isAvailable;
+    _settings.removeListener(_onSettingsChanged);
     _settings.addListener(_onSettingsChanged);
+    AiFeedbackService.instance.removeListener(_onSettingsChanged);
     AiFeedbackService.instance.addListener(_onSettingsChanged);
     notifyListeners();
   }

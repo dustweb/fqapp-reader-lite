@@ -4,28 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'app_log.dart';
+import 'migrating_secure_key_storage.dart';
 import 'native_secure_key_storage.dart';
 import 'secure_key_storage.dart';
 
 export 'secure_key_storage.dart';
 
-/// Owns the random 256-bit keys that encrypt local data at rest.
-///
-/// One key per purpose, all base64-encoded in secure storage:
-/// - [hiveBoxKeyName]: the Hive `HiveAesCipher` key for every encrypted box
-///   (see `EncryptedHive`);
-/// - [devicePoolKeyName]: the Rust device-pool file key, handed to the core
-///   via the `set_device_pool_key` FRB call at startup (P1-2). Sharing the
-///   infrastructure but not the key material: compromising one store must not
-///   open the other.
-///
-/// A missing entry is created once (random 256-bit via
-/// `Hive.generateSecureKey`) and persisted; a present-but-malformed entry is
-/// treated as a lost key and replaced, which makes the boxes encrypted under
-/// the old key unreadable — `EncryptedHive` then treats those boxes as empty
-/// rather than falling back to plaintext. When secure storage itself throws
-/// (no platform channel, Keystore failure), `null` is returned and callers
-/// degrade per their own policy instead of failing startup.
+/// Owns the independent Rust device-pool key and reads the legacy Hive key.
+/// The Hive key is never created, replaced or deleted; it is retained only
+/// for upgrading installations with old encrypted boxes.
 class SecureKeyProvider {
   SecureKeyProvider({
     SecureKeyStorage? storage,
@@ -60,9 +47,13 @@ class SecureKeyProvider {
 
   /// Lets an explicit retry re-read unavailable keys without discarding valid
   /// keys or starting another operation alongside an in-flight load.
-  void retryFailedLoads() => _failedAt.clear();
+  void retryFailedLoads() {
+    _failedAt.clear();
+  }
 
-  Future<Uint8List?> getOrCreateKey({String name = hiveBoxKeyName}) {
+  Future<Uint8List?> readHiveKey() => _getKey(hiveBoxKeyName);
+
+  Future<Uint8List?> _getKey(String name) {
     final cached = _cache[name];
     if (cached != null) return Future.value(cached);
     final failedAt = _failedAt[name];
@@ -78,12 +69,18 @@ class SecureKeyProvider {
 
   Future<Uint8List?> _loadOrCreate(String name) async {
     try {
-      final read = _storage.read(name);
-      // Linux key operations retain ownership until completion; a timed-out
-      // write must never race a retry which creates a different key.
-      final stored = await (defaultTargetPlatform == TargetPlatform.linux
-          ? read
-          : read.timeout(storageTimeout));
+      String? stored;
+      final read =
+          name == hiveBoxKeyName && _storage is MigratingSecureKeyStorage
+          ? _storage.readWithoutImport(name)
+          : _storage.read(name);
+      // The legacy Hive read is bounded on every platform: it never writes
+      // and therefore cannot race a replacement key after timeout.
+      stored =
+          await (name != hiveBoxKeyName &&
+                  defaultTargetPlatform == TargetPlatform.linux
+              ? read
+              : read.timeout(storageTimeout));
       if (stored != null) {
         try {
           final decoded = base64Decode(stored);
@@ -93,9 +90,10 @@ class SecureKeyProvider {
             return bytes;
           }
         } catch (_) {
-          // Malformed entry: fall through and replace it (key lost).
+          // A malformed Hive entry is preserved for possible recovery.
         }
       }
+      if (name == hiveBoxKeyName) return null;
       if (stored != null && defaultTargetPlatform == TargetPlatform.linux) {
         throw StateError('密钥损坏，拒绝替换现有 Linux 密钥');
       }
@@ -124,7 +122,7 @@ class SecureKeyProvider {
 
   /// Device-pool file key for the P1-2 FRB handoff. Same infrastructure as
   /// the Hive key, separate key material.
-  Future<Uint8List?> devicePoolKey() => getOrCreateKey(name: devicePoolKeyName);
+  Future<Uint8List?> devicePoolKey() => _getKey(devicePoolKeyName);
 
   @visibleForTesting
   void resetForTest() {

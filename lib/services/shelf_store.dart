@@ -4,7 +4,6 @@ import 'package:hive_ce/hive.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
-import 'encrypted_hive.dart';
 
 /// One 加入书架 record.
 class ShelfRecord {
@@ -65,7 +64,7 @@ class ShelfStore {
 
   Future<void> init() async {
     if (_openBox != null) return;
-    final box = await EncryptedHive.openBox<dynamic>(Hive, boxName);
+    final box = await Hive.openBox<dynamic>(boxName);
     await _migrateShuqiReaderEntries(box);
     _box = box;
     _revision.value++;

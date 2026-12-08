@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -33,7 +32,7 @@ import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
-import 'package:fqapp/widgets/settings/settings_widgets.dart';
+import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 
 import 'support/app_ui_host.dart';
@@ -382,14 +381,15 @@ void main() {
       expect(find.byType(DesktopSettingsBody), findsOneWidget);
       final settingsBodyState = tester.state(find.byType(DesktopSettingsBody));
 
-      // Select a non-default category; the two-pane body rebuilds its nested
-      // Navigator with that category's page.
-      final themeRow = find.descendant(
+      // Open the theme page from its appearance category in the nested stack.
+      final appearanceRow = find.descendant(
         of: find.byType(DesktopSettingsBody),
-        matching: find.widgetWithText(SettingsRow, '主题'),
+        matching: find.widgetWithText(SettingsCategoryRow, '外观设置'),
       );
-      expect(themeRow, findsOneWidget);
-      await tester.tap(themeRow);
+      expect(appearanceRow, findsOneWidget);
+      await tester.tap(appearanceRow);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('主题风格'));
       await tester.pumpAndSettle();
       expect(find.byType(ThemePage), findsOneWidget);
       final themePageState = tester.state(find.byType(ThemePage));
@@ -411,11 +411,6 @@ void main() {
       expect(find.byType(TextReplacementPage), findsOneWidget);
       final replacementState = tester.state(find.byType(TextReplacementPage));
       expect(nestedNavigator.canPop(), isTrue);
-
-      Finder selectedThemeCheck() => find.descendant(
-        of: find.widgetWithText(SettingsRow, '主题'),
-        matching: find.byIcon(LucideIcons.check),
-      );
 
       void expectDesktopKeepers(AppThemeStyle expected, String label) {
         expect(
@@ -439,7 +434,11 @@ void main() {
           reason: label,
         );
         expect(nestedNavigator.canPop(), isTrue, reason: label);
-        expect(selectedThemeCheck(), findsOneWidget, reason: label);
+        expect(
+          tester.widget<SettingsCategoryRow>(appearanceRow).selected,
+          isTrue,
+          reason: label,
+        );
         expect(
           DesktopPlatform.navigatorKey.currentState,
           same(rootNavigator),
@@ -458,7 +457,7 @@ void main() {
           'TextReplacementPage': tester.element(
             find.byType(TextReplacementPage),
           ),
-          '主题 row': tester.element(find.widgetWithText(SettingsRow, '主题')),
+          '外观设置 row': tester.element(appearanceRow),
         };
         for (final entry in contexts.entries) {
           _expectLiveScope(entry.value, expected, store, '$label ${entry.key}');
@@ -471,14 +470,27 @@ void main() {
       await _switchStyle(tester, store, AppThemeStyle.archive);
       expectDesktopKeepers(AppThemeStyle.archive, 'archive again');
 
-      // Back out of the subpage: the category route and its State remain.
+      // Back out of the subpage: the pushed theme route and its State remain.
       nestedNavigator.pop();
       await tester.pumpAndSettle();
       expect(find.byType(TextReplacementPage), findsNothing);
       expect(find.byType(ThemePage), findsOneWidget);
       expect(tester.state(find.byType(ThemePage)), same(themePageState));
+      expect(nestedNavigator.canPop(), isTrue);
+      expect(
+        tester.widget<SettingsCategoryRow>(appearanceRow).selected,
+        isTrue,
+      );
+
+      nestedNavigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThemePage), findsNothing);
+      expect(find.text('主题风格'), findsOneWidget);
       expect(nestedNavigator.canPop(), isFalse);
-      expect(selectedThemeCheck(), findsOneWidget);
+      expect(
+        tester.widget<SettingsCategoryRow>(appearanceRow).selected,
+        isTrue,
+      );
 
       // Back out of settings: the desktop frame and its navigator stay.
       rootNavigator!.pop();

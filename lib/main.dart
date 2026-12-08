@@ -21,6 +21,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 
 import 'dart:async';
+import 'dart:convert';
+
+import 'services/core_library_manager.dart';
+import 'src/rust/frb_generated.dart';
 
 import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
@@ -50,6 +54,7 @@ import 'services/audio_preferences.dart';
 import 'services/drama_feature_preferences.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
+import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
 import 'services/boss_key_preferences.dart';
@@ -57,6 +62,7 @@ import 'services/boss_key_service.dart';
 import 'services/playback_hotkey_service.dart';
 import 'services/network_proxy_preferences.dart';
 import 'services/digg_store.dart';
+import 'services/legacy_encrypted_hive_migration.dart';
 import 'services/drama_channel_preferences.dart';
 import 'services/drama_download_store.dart';
 import 'services/drama_downloader.dart';
@@ -94,6 +100,18 @@ Future<void> main() async {
   // 噪声里。因此整条启动流程收进同一个受保护的 Zone。
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    // Explicitly clear Android's previous auto-enter parameters before playback.
+    unawaited(PipService.instance.update(auto: false, width: 16, height: 9));
+    unawaited(
+      PlayerPreferences.disableAutomaticWindows().catchError(
+        (Object error, StackTrace stack) => AppLog.w(
+          'startup',
+          '清理自动小窗旧设置失败，功能仍强制关闭',
+          error: error,
+          stack: stack,
+        ),
+      ),
+    );
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
     try {
       await _prepareRuntime();
@@ -197,6 +215,7 @@ Future<void> _initializeLocalData() {
 
 Future<void> _loadLocalData() async {
   await StartupFailure.run(StartupStage.hive, () => Hive.initFlutter());
+  await StartupFailure.run(StartupStage.hive, LegacyEncryptedHiveMigration.run);
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
   // （书架/历史）失败仍使启动失败，可选项各自吞错退化。
@@ -293,8 +312,6 @@ Future<void> _loadLocalData() async {
   // 短剧「边看边往后缓存」的开关与集数：同一条装配链里读，避免播放页
   // 起来时还没加载完、拿默认值把用户关掉的开关又打开。
   unawaited(DramaCachePreferences.instance.load());
-  // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
-  unawaited(PlayerPreferences.loadFloatingWindow());
   // 桌面端老板键偏好与全局热键监听：可选能力，失败只退化为未启用。
   if (isMediaDesktop) {
     unawaited(
@@ -1010,6 +1027,16 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
+      if (Platform.isIOS && const bool.fromEnvironment('FQAPP_IOS_SMOKE')) {
+        // Report only after the real backend is healthy and RootShell has drawn.
+        await WidgetsBinding.instance.endOfFrame;
+        await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+        if (mounted) {
+          stderr.writeln(
+            'FQAPP_IOS_SMOKE ${jsonEncode({'version': CoreLibraryManager.instance.currentState.version, 'hash': RustLib.instance.rustContentHash, 'backendHealthy': BackendService.instance.isRunning, 'rootShellRendered': true})}',
+          );
+        }
+      }
       // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
       if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {

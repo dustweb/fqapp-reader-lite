@@ -167,7 +167,7 @@ void main() {
         );
         await tester.pump();
         // 设置首页只列分类，外观项在分类页里。
-        await tester.tap(find.text('外观'));
+        await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
         await tester.pumpAndSettle();
 
         expect(find.text('主题模式'), findsOneWidget);

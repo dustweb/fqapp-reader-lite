@@ -264,7 +264,7 @@ void main() {
     },
   );
 
-  testWidgets('settings exposes a direct theme route', (tester) async {
+  testWidgets('settings appearance exposes the theme route', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.createTheme(Brightness.light),
@@ -272,7 +272,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('settings-entry-主题')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('主题风格'));
     await tester.pumpAndSettle();
     expect(find.byType(ThemePage), findsOneWidget);
     expect(find.byKey(const ValueKey('theme-choice-classic')), findsOneWidget);

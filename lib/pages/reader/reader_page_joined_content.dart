@@ -66,6 +66,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
       content: content,
       replacement: replacement,
       spec: spec,
+      illustrationScope: _illustrationScopeFor(chapter),
       paragraphBubbles: _preferences.showParagraphBubbles
           ? ideas.bubbleCounts
           : const {},
@@ -134,6 +135,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
     if (!mounted || !_joined || !_progressReady || _changingChapter) return;
     final changed = position.index != _index;
     if (position.index != _index) {
+      _resetAutoRead();
       _settleReadTime();
       _pauseListenFollow();
       _closeSelectionBar(clearSelection: true);

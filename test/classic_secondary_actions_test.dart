@@ -22,6 +22,8 @@ import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/fanqie_library_capture_service.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
+import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
@@ -48,6 +50,8 @@ void main() {
       'fqapp-secondary-actions-',
     );
     Hive.init(directory.path);
+    ReaderBookmarkStore.hiveReady = true;
+    ReaderUnderlineStore.hiveReady = true;
     await LibraryStore.instance.init();
     await ShelfStore.instance.init();
     await ShelfGroupStore.instance.init();

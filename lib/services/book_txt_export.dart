@@ -282,6 +282,7 @@ String? exportChapterBody(String text, {required String chapterTitle}) {
     illustrationsChecked: source.illustrationsChecked,
     paragraphIdsChecked: source.paragraphIdsChecked,
     timelineChecked: source.timelineChecked,
+    blockTypesChecked: source.blockTypesChecked,
   ).withoutLeadingTitle(chapterTitle);
   final body = _cleanExportText(normalized.legacyText);
   return body.isEmpty ? null : body;

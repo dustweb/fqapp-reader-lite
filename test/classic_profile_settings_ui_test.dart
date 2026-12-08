@@ -19,6 +19,7 @@ import 'package:fqapp/widgets/mine/classic_mine_entries.dart';
 import 'package:fqapp/widgets/mine/classic_mine_heatmap.dart';
 import 'package:fqapp/widgets/mine/classic_mine_summary.dart';
 import 'package:fqapp/widgets/mine/classic_mine_top_books.dart';
+import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
@@ -37,7 +38,7 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
   });
 
-  testWidgets('classic settings use the original single card and icon tiles', (
+  testWidgets('classic settings use the flat category list and icon tiles', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
@@ -45,46 +46,52 @@ void main() {
     await tester.pumpWidget(_app(const SettingsPage()));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScaffold), findsOneWidget);
-    expect(find.byType(SettingsGroupCard), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNothing);
     expect(find.byType(FeatureEntry), findsNothing);
     expect(find.byType(ArchiveMasthead), findsNothing);
+    expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
     final rows = tester
-        .widgetList<SettingsRow>(find.byType(SettingsRow))
+        .widgetList<SettingsCategoryRow>(find.byType(SettingsCategoryRow))
         .toList();
-    expect(rows.map((row) => row.title), [
-      '外观',
-      '主题',
-      '阅读',
-      '听书',
-      '短剧',
-      '数据',
+    expect(rows.map((row) => row.category.title), [
+      '外观设置',
+      '阅读设置',
+      '听书设置',
+      '短剧设置',
+      '网络设置',
+      '功能设置',
+      '数据管理',
+      '同步设置',
       '核心库',
-      '服务',
       '关于',
     ]);
-    expect(rows.every((row) => row.iconTile), isTrue);
-    expect(rows.first.icon, LucideIcons.palette);
-    expect(
-      rows.firstWhere((row) => row.title == '阅读').icon,
-      LucideIcons.book_open,
-    );
-    expect(
-      rows.firstWhere((row) => row.title == '数据').icon,
-      LucideIcons.database,
-    );
+    expect(rows.every((row) => row.subtitle == null), isTrue);
+    IconData categoryIcon(String title) => tester
+        .widget<Icon>(
+          find
+              .descendant(
+                of: find.byKey(ValueKey('settings-entry-$title')),
+                matching: find.byType(Icon),
+              )
+              .first,
+        )
+        .icon!;
+    expect(categoryIcon('外观设置'), LucideIcons.palette);
+    expect(categoryIcon('阅读设置'), LucideIcons.book_open);
+    expect(categoryIcon('数据管理'), LucideIcons.folder);
     final material = tester.widget<Material>(
       find
           .descendant(
-            of: find.byType(SettingsGroupCard),
+            of: find.byKey(const ValueKey('settings-entry-外观设置')),
             matching: find.byType(Material),
           )
           .first,
     );
-    expect(
-      (material.shape! as RoundedRectangleBorder).borderRadius,
-      BorderRadius.circular(20),
-    );
-    await tester.tap(find.byKey(const ValueKey('settings-entry-主题')));
+    expect(material.color, Colors.transparent);
+    expect(material.shape, isNull);
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SettingsRow, '主题风格'));
     await tester.pumpAndSettle();
     expect(find.byType(ThemePage), findsOneWidget);
     expect(find.byType(SettingsScaffold), findsOneWidget);
@@ -96,7 +103,7 @@ void main() {
     (tester) async {
       await tester.pumpWidget(_app(const SettingsPage()));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-外观')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
       await tester.pumpAndSettle();
       expect(find.byType(SettingsGroupCard), findsOneWidget);
       final modeRow = find.widgetWithText(SettingsRow, '主题模式');
@@ -114,7 +121,7 @@ void main() {
       );
       Navigator.of(tester.element(find.byType(SettingsGroupCard))).pop();
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-阅读')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-阅读设置')));
       await tester.pumpAndSettle();
       final row = find.widgetWithText(SettingsRow, '书架点书直接进入阅读');
       expect(row, findsOneWidget);
@@ -210,7 +217,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsRow, '主题'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('主题风格'));
       await tester.pumpAndSettle();
       final state = tester.state(find.byType(ThemePage));
       await tester.tap(find.byKey(const ValueKey('theme-choice-classic')));
@@ -333,7 +342,9 @@ void main() {
         await tester.tap(find.byTooltip('应用设置'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
-        expect(find.byType(SettingsGroupCard), findsOneWidget);
+        expect(find.byType(SettingsHomeList), findsOneWidget);
+        expect(find.byType(SettingsGroupCard), findsNothing);
+        expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

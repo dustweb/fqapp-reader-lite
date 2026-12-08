@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/about_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
-import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 /// 关于页改版后的结构与交互：全部信息行齐备、版本行点按复制、开源许可
 /// 打开框架许可页、微信赞赏打开赞赏码弹窗。
@@ -28,7 +27,7 @@ void main() {
     await pumpAbout(tester);
 
     expect(find.text('什锦铺'), findsOneWidget);
-    expect(find.text('小说 / 短剧 / 漫剧 / 漫画 / 听书聚合客户端'), findsOneWidget);
+    expect(find.text('小说 / 短剧 / 漫剧 / 漫画 / 听书聚合客户端'), findsNothing);
     // 介绍是一段正文，不再是「项目介绍」标题行。
     expect(find.textContaining('所有签名与解密都在你的手机本地完成'), findsOneWidget);
     expect(find.text('项目介绍'), findsNothing);
@@ -42,21 +41,20 @@ void main() {
     expect(find.text('Source Code'), findsNothing);
     expect(find.text('源代码'), findsOneWidget);
     expect(find.text('问题反馈'), findsOneWidget);
-    // 信息行统一走档案面板，不再使用设置卡片或 Material ListTile。
-    final panel = find.byType(ContentPanel);
-    expect(panel, findsOneWidget);
-    expect(find.byType(SettingsRow), findsNothing);
+    // 手机关于页在两种外观下共用设置外壳，五个信息行保持独立点按。
+    expect(find.byType(SettingsScaffold), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNothing);
+    final rows = find.byType(SettingsRow);
+    expect(rows, findsNWidgets(5));
     expect(find.byType(ListTile), findsNothing);
-    // Five tappable rows, in the documented order. ContentPanel owns one
-    // InkWell of its own, so the panel subtree has six in total.
     expect(
-      find.descendant(of: panel, matching: find.byType(InkWell)),
-      findsNWidgets(6),
+      find.descendant(of: rows, matching: find.byType(InkWell)),
+      findsNWidgets(5),
     );
     const infoRows = ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈'];
     var previousTop = double.negativeInfinity;
     for (final title in infoRows) {
-      final row = find.descendant(of: panel, matching: find.text(title));
+      final row = find.widgetWithText(SettingsRow, title);
       expect(row, findsOneWidget);
       final top = tester.getTopLeft(row).dy;
       expect(top, greaterThan(previousTop), reason: '$title 的行顺序');
@@ -125,7 +123,7 @@ void main() {
     );
   });
 
-  testWidgets('墨水屏下 logo 不投彩色阴影，浅色仍保留', (tester) async {
+  testWidgets('手机浅色与墨水屏下 logo 均不投彩色阴影', (tester) async {
     final original = einkModeNotifier.value;
     addTearDown(() => einkModeNotifier.value = original);
     tester.view.devicePixelRatio = 1.0;
@@ -153,6 +151,6 @@ void main() {
     expect((await logoDecoration()).boxShadow, isNull);
 
     einkModeNotifier.value = false;
-    expect((await logoDecoration()).boxShadow, isNotEmpty);
+    expect((await logoDecoration()).boxShadow, isNull);
   });
 }

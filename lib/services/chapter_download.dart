@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import '../models/media_item.dart';
 import 'chapter_cache_store.dart';
+import 'chapter_illustration_download.dart';
 import 'chapter_text_formatter.dart';
 
 typedef _ChapterPrefetch = ({ChapterContent? content, Object? error});
@@ -66,6 +68,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
 
   int _job = 0;
   bool _disposed = false;
+  http.Client? _imageClient;
 
   /// Downloads up to [count] chapters starting at [startIndex]. Ignored while a
   /// batch runs, so a double tap cannot interleave two of them.
@@ -77,6 +80,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     required int startIndex,
     required int count,
     bool pin = false,
+    bool includeIllustrations = false,
   }) async {
     if (_disposed || value.running) return;
     final job = ++_job;
@@ -86,8 +90,13 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         .toList(growable: false);
     var completed = 0;
     var incompleteImages = 0;
+    final offline = includeIllustrations && cache is ChapterCacheStore
+        ? cache as ChapterCacheStore
+        : null;
+    http.Client? imageClient;
     value = ChapterDownloadState(running: true, total: chapters.length);
     try {
+      if (offline != null) _imageClient = imageClient = http.Client();
       await cache.saveBook(book);
       if (!_alive(job)) return;
 
@@ -96,7 +105,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       void fillWindow() {
         while (nextPrefetch < chapters.length &&
             prefetched.length < _maxPrefetchedChapters) {
-          prefetched.add(_prefetch(job, chapters[nextPrefetch++]));
+          prefetched.add(_prefetch(job, chapters[nextPrefetch++], offline));
         }
       }
 
@@ -106,8 +115,6 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         final chapter = chapters[index];
         final ahead = await prefetched.removeAt(0);
         if (!_alive(job)) return;
-        final error = ahead.error;
-        if (error != null) throw error;
 
         // Earlier writes may have evicted the cache observed by the prefetch.
         // Re-read at the ordered commit point before publishing anything.
@@ -117,13 +124,20 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         );
         if (!_alive(job)) return;
         var previous = _readCachedChapter(cached, chapter.title);
+        final error = ahead.error;
+        if (error != null && (offline == null || previous == null)) throw error;
+        final refresh =
+            ahead.content == null &&
+            error == null &&
+            await _needsRefresh(previous, chapter, offline);
+        if (!_alive(job)) return;
 
         final ChapterContent content;
         final bool shouldWrite;
         if (ahead.content != null) {
           content = ahead.content!.preferCompleteCache(previous);
           shouldWrite = !identical(content, previous);
-        } else if (previous == null || previous.needsImageRefresh()) {
+        } else if (refresh) {
           // A prefetched cache hit no longer covers this chapter. Fetch again
           // instead of restoring the stale snapshot that was evicted.
           final fetched = await _fetch(chapter);
@@ -138,7 +152,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           content = fetched.preferCompleteCache(previous);
           shouldWrite = !identical(content, previous);
         } else {
-          content = previous;
+          content = previous!;
           shouldWrite = false;
         }
         final cachedText = content.toCacheText();
@@ -146,18 +160,28 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         // no longer queue a stale write behind it.
         onContentAvailable?.call(chapter, cachedText);
         if (!_alive(job)) return;
-        if (shouldWrite || pin) {
+        if (shouldWrite || pin || offline != null) {
           await cache.write(
             bookId: book.id,
             chapterId: chapter.itemId,
             title: chapter.title,
             text: cachedText,
-            pinned: pin,
+            pinned: pin || offline != null,
           );
         }
         if (!_alive(job)) return;
+        final imagesReady = offline == null
+            ? !content.needsImageRefresh()
+            : await _downloadIllustrations(
+                job,
+                chapter,
+                content,
+                offline,
+                imageClient!,
+              );
+        if (!_alive(job)) return;
         completed++;
-        if (content.needsImageRefresh()) incompleteImages++;
+        if (!imagesReady) incompleteImages++;
         value = ChapterDownloadState(
           running: true,
           completed: completed,
@@ -171,9 +195,13 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         completed: completed,
         total: chapters.length,
         incompleteImages: incompleteImages,
-        message: incompleteImages == 0
-            ? '缓存完成，可从书架的离线缓存入口继续阅读'
-            : '已保存 $completed/${chapters.length} 章，其中 $incompleteImages 章插图未更新，联网后可重试',
+        message: offline != null
+            ? (incompleteImages == 0
+                  ? '正文和插图已下载，可离线阅读'
+                  : '已保存 $completed 章正文，其中 $incompleteImages 章的插图未下载完，可联网重试')
+            : (incompleteImages == 0
+                  ? '缓存完成，可从书架的离线缓存入口继续阅读'
+                  : '已保存 $completed/${chapters.length} 章，其中 $incompleteImages 章插图未更新，联网后可重试'),
       );
     } catch (_) {
       if (!_alive(job)) return;
@@ -185,12 +213,17 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         total: chapters.length,
         message: '缓存未完成，已保存 $completed/${chapters.length} 章。检查网络后可重试',
       );
+    } finally {
+      imageClient?.close();
+      if (identical(_imageClient, imageClient)) _imageClient = null;
     }
   }
 
   /// Stops the running batch. Chapters already written stay on disk.
   void cancel() {
     ++_job;
+    _imageClient?.close();
+    _imageClient = null;
     final state = value;
     value = ChapterDownloadState(
       completed: state.completed,
@@ -204,10 +237,16 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   void dispose() {
     _disposed = true;
     ++_job;
+    _imageClient?.close();
+    _imageClient = null;
     super.dispose();
   }
 
-  Future<_ChapterPrefetch> _prefetch(int job, Chapter chapter) async {
+  Future<_ChapterPrefetch> _prefetch(
+    int job,
+    Chapter chapter,
+    ChapterCacheStore? offline,
+  ) async {
     try {
       if (!_alive(job)) return (content: null, error: null);
       final cached = await cache.read(
@@ -216,9 +255,10 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       );
       if (!_alive(job)) return (content: null, error: null);
       final content = _readCachedChapter(cached, chapter.title);
-      if (content != null && !content.needsImageRefresh()) {
+      if (!await _needsRefresh(content, chapter, offline)) {
         return (content: null, error: null);
       }
+      if (!_alive(job)) return (content: null, error: null);
       final fetched = await _fetch(chapter);
       if (!_alive(job)) return (content: null, error: null);
       return (content: fetched, error: null);
@@ -226,6 +266,58 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       if (!_alive(job)) return (content: null, error: null);
       return (content: null, error: error);
     }
+  }
+
+  Future<bool> _needsRefresh(
+    ChapterContent? content,
+    Chapter chapter,
+    ChapterCacheStore? offline,
+  ) async {
+    if (content == null || !content.illustrationsChecked) return true;
+    if (!content.needsImageRefresh()) return false;
+    return offline == null ||
+        !await offline.hasOfflineIllustrations(
+          book.id,
+          chapter.itemId,
+          content.images.map((image) => image.url),
+        );
+  }
+
+  Future<bool> _downloadIllustrations(
+    int job,
+    Chapter chapter,
+    ChapterContent content,
+    ChapterCacheStore offline,
+    http.Client client,
+  ) async {
+    var complete = content.illustrationsChecked;
+    for (final url in content.images.map((image) => image.url).toSet()) {
+      if (!_alive(job)) return false;
+      try {
+        if (await offline.hasOfflineIllustrations(book.id, chapter.itemId, [
+          url,
+        ])) {
+          continue;
+        }
+        if (!_alive(job)) return false;
+        final bytes = await downloadChapterIllustration(client, url);
+        if (!_alive(job)) return false;
+        await verifyChapterIllustration(bytes);
+        if (!_alive(job)) return false;
+        if (!await offline.saveOfflineIllustration(
+          book.id,
+          chapter.itemId,
+          url,
+          bytes,
+        )) {
+          complete = false;
+        }
+      } catch (_) {
+        // One missing illustration should not discard text or stop the batch.
+        complete = false;
+      }
+    }
+    return complete;
   }
 
   Future<ChapterContent> _fetch(Chapter chapter) async {
@@ -264,6 +356,7 @@ class WholeBookDownload {
     required Future<String> Function(Chapter chapter) loader,
     required int startIndex,
     required int count,
+    bool includeIllustrations = false,
   }) {
     // Only one whole-book batch at a time. The previous one is cancelled, not
     // disposed: a page still listening to it (the stack keeps the book the user
@@ -277,7 +370,14 @@ class WholeBookDownload {
     // from the notifier instead of awaiting the future.
     // Pinned: a whole-book download is the user's own copy of the book, so the
     // cache's LRU budget must not truncate it or evict it later.
-    unawaited(download.start(startIndex: startIndex, count: count, pin: true));
+    unawaited(
+      download.start(
+        startIndex: startIndex,
+        count: count,
+        pin: true,
+        includeIllustrations: includeIllustrations,
+      ),
+    );
     return download;
   }
 

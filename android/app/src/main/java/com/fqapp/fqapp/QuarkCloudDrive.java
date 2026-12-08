@@ -15,6 +15,51 @@ final class QuarkCloudDrive extends CloudDrive {
             DEVICE_NAME = "什锦铺 Android",
             WORK_DIR = DEFAULT_SYNC_FOLDER_NAME;
 
+    /**
+     * 夸克把业务错误也塞进 HTTP 400：{@code errno=11001} 表示长效 access token
+     * 过期（"需触发刷新"），{@code 14001} 才是参数错误。只看状态码会把"该刷新
+     * token"当成"参数错误"，同步于是永久失败在一个无法自愈的 400 上。
+     */
+    static final class ApiError extends IOException {
+        final int status;
+        final int errno;
+        final String errorInfo;
+        final String agentMsg;
+
+        ApiError(int status, int errno, String errorInfo, String agentMsg) {
+            super(
+                    "Quark "
+                            + status
+                            + (errno < 0 ? "" : " errno " + errno)
+                            + (agentMsg.isEmpty()
+                                    ? (errorInfo.isEmpty() ? "" : ": " + errorInfo)
+                                    : ": " + agentMsg));
+            this.status = status;
+            this.errno = errno;
+            this.errorInfo = errorInfo;
+            this.agentMsg = agentMsg;
+        }
+
+        /** 长效 access token 过期：刷新后重放一次即可，不需要用户重新授权。 */
+        boolean needsRefresh() {
+            return errno == 11001;
+        }
+    }
+
+    static ApiError apiError(String text, int status, Integer knownErrno) {
+        int errno = knownErrno == null ? -1 : knownErrno;
+        String info = "", agent = "";
+        try {
+            JSONObject error = new JSONObject(text);
+            if (knownErrno == null) errno = error.optInt("errno", -1);
+            info = error.optString("error_info", "");
+            agent = error.optString("agent_msg", "");
+        } catch (JSONException ignored) {
+            // 非 JSON 错误页：只保留状态码
+        }
+        return new ApiError(status, errno, info, agent);
+    }
+
     QuarkCloudDrive(String credential) throws Exception {
         super(credential);
     }
@@ -49,27 +94,41 @@ final class QuarkCloudDrive extends CloudDrive {
                         headers,
                         body == null ? null : bytes(body.toString()),
                         2 * 1024 * 1024);
-        if (response.status != 200) throw new IOException("Quark HTTP " + response.status);
+        if (response.status != 200) throw apiError(response.text(), response.status, null);
         JSONObject result = new JSONObject(response.text());
         if (result.optInt("status", -1) != 0)
-            throw new IOException("Quark service " + result.optInt("errno", -1));
+            throw apiError(response.text(), 200, result.optInt("errno", -1));
         return result.optJSONObject("data") == null
                 ? new JSONObject()
                 : result.getJSONObject("data");
     }
 
+    /**
+     * 所有带 access_token 的调用都走这里：token 过期时先刷新再重放一次，
+     * 其它错误原样抛出。刷新失败会转成「请重新登录」而不是一条裸的 HTTP 400。
+     */
     JSONObject authorized(String path, JSONObject body) throws Exception {
-        return api(
-                "POST",
-                path,
-                obj(
-                        "access_token",
-                        credentials.getString("access_token"),
-                        "device_id",
-                        credentials.optString("device_id"),
-                        "platform",
-                        "android"),
-                body);
+        return authorized(path, body, true);
+    }
+
+    private JSONObject authorized(String path, JSONObject body, boolean retry) throws Exception {
+        try {
+            return api("POST", path, authQuery(), body);
+        } catch (ApiError error) {
+            if (!retry || !error.needsRefresh()) throw error;
+        }
+        refresh();
+        return authorized(path, body, false);
+    }
+
+    JSONObject authQuery() throws JSONException {
+        return obj(
+                "access_token",
+                credentials.getString("access_token"),
+                "device_id",
+                credentials.optString("device_id"),
+                "platform",
+                "android");
     }
 
     JSONObject beginLogin() throws Exception {
@@ -135,23 +194,27 @@ final class QuarkCloudDrive extends CloudDrive {
                         null);
         if (token.optString("access_token").isEmpty())
             throw new IOException("Authorization returned no token");
-        for (Iterator<String> it = token.keys(); it.hasNext(); ) {
-            String key = it.next();
-            credentials.put(key, token.get(key));
-        }
+        adoptToken(token);
         return true;
     }
 
     @Override
     void authenticate(boolean force) throws Exception {
         if (credentials.optString("access_token").isEmpty())
-            throw new IOException("Quark login required");
+            throw new IOException("夸克网盘未登录，请先完成夸克授权");
         long expires = credentials.optLong("access_token_expires_at", 0);
-        if (expires > 0 && expires < 100000000000L) expires *= 1000;
-        if (force || (expires > 0 && expires < System.currentTimeMillis() + 120000)) {
-            String refresh = credentials.optString("refresh_token");
-            if (refresh.isEmpty()) throw new IOException("Quark login required");
-            JSONObject updated =
+        expires = normalize(expires);
+        boolean stale = expires > 0 && expires < System.currentTimeMillis() + 120000;
+        if (force || stale) refresh();
+    }
+
+    /** 用 refresh_token 换新 token；失败只可能是 refresh_token 也失效了。 */
+    void refresh() throws Exception {
+        String refresh = credentials.optString("refresh_token");
+        if (refresh.isEmpty()) throw new IOException("夸克网盘登录已失效，请重新登录夸克后同步");
+        JSONObject updated;
+        try {
+            updated =
                     api(
                             "POST",
                             "/agent/v1/oauth/access_token/rotate",
@@ -160,17 +223,45 @@ final class QuarkCloudDrive extends CloudDrive {
                                     "refresh_token",
                                     refresh,
                                     "device_id",
-                                    credentials.getString("device_id")));
-            if (updated.optString("access_token").isEmpty())
-                throw new IOException("Quark refresh returned no token");
-            for (Iterator<String> it = updated.keys(); it.hasNext(); ) {
-                String key = it.next();
-                credentials.put(key, updated.get(key));
-            }
-            credentials.put(
-                    "access_token_expires_at",
-                    System.currentTimeMillis() + updated.optLong("expires_in", 7200) * 1000);
+                                    credentials.optString("device_id")));
+        } catch (ApiError error) {
+            throw new IOException("夸克网盘登录已失效，请重新登录夸克后同步", error);
         }
+        adoptToken(updated);
+        if (credentials.optString("access_token").isEmpty())
+            throw new IOException("夸克网盘刷新登录未返回新令牌，请重新登录");
+    }
+
+    /**
+     * 保存一次授权/刷新返回的全部字段，并把过期时间归一化成毫秒时间戳。
+     *
+     * <p>此前只有刷新分支写 {@code access_token_expires_at}，初次登录只拷贝原始字段，
+     * 于是旧安装里这个值一直是 0，{@link #authenticate} 永远不会主动刷新 —— token
+     * 一旦被服务端判定过期，每次同步都撞在 11001 上。
+     */
+    void adoptToken(JSONObject token) throws JSONException {
+        for (Iterator<String> it = token.keys(); it.hasNext(); ) {
+            String key = it.next();
+            credentials.put(key, token.get(key));
+        }
+        long expiresAt = 0;
+        for (String key : new String[] {"expires_at", "expire_at", "expire_time"}) {
+            long value = token.optLong(key, 0);
+            if (value > 0) {
+                expiresAt = normalize(value);
+                break;
+            }
+        }
+        if (expiresAt <= 0) {
+            long seconds = token.optLong("expires_in", token.optLong("expire_in", 0));
+            if (seconds > 0) expiresAt = System.currentTimeMillis() + seconds * 1000;
+        }
+        if (expiresAt <= 0) expiresAt = System.currentTimeMillis() + 7200_000L;
+        credentials.put("access_token_expires_at", expiresAt);
+    }
+
+    static long normalize(long value) {
+        return value > 0 && value < 100000000000L ? value * 1000 : value;
     }
 
     @Override

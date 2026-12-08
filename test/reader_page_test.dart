@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +18,7 @@ import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_background_store.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_custom_background.dart';
+import 'package:fqapp/widgets/reader/reader_page_curl.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
@@ -729,6 +731,208 @@ void main() {
     expect(reopened.customImageOverlayOpacity, .4);
     expect(reopened.customImageLightText, isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('custom background remains visible through paged and scroll content', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 560));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('reader-bg-content-'),
+    ))!;
+    addTearDown(() async {
+      ReaderBackgroundStore.debugInstance = null;
+      if (await root.exists()) await root.delete(recursive: true);
+    });
+    final backgrounds = ReaderBackgroundStore(
+      rootDirectoryProvider: () async => root,
+    );
+    ReaderBackgroundStore.debugInstance = backgrounds;
+    final bytes = await tester.runAsync(
+      () => File('test/fixtures/reader_custom_background.png').readAsBytes(),
+    );
+    final imagePath = (await tester.runAsync(
+      () => backgrounds.importBytes(bytes!, 'reader_custom_background.png'),
+    ))!;
+
+    Future<List<int>> centerPixel() async {
+      final center = tester.getCenter(find.byType(ReaderPage));
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const ValueKey('reader-custom-background-capture')),
+      );
+      return (await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final data = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          final x = center.dx.round().clamp(0, image.width - 1);
+          final y = center.dy.round().clamp(0, image.height - 1);
+          final offset = (y * image.width + x) * 4;
+          return [
+            data.getUint8(offset),
+            data.getUint8(offset + 1),
+            data.getUint8(offset + 2),
+            data.getUint8(offset + 3),
+          ];
+        } finally {
+          image.dispose();
+        }
+      }))!;
+    }
+
+    Future<void> pumpMode(
+      ReaderPageMode mode, {
+      ReaderScrollChapterMode scrollMode = ReaderScrollChapterMode.joined,
+      ReaderPageTurnStyle turnStyle = ReaderPageTurnStyle.slide,
+    }) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await const ReaderPreferences(
+            themePreset: ReaderThemePreset.light,
+            pageMode: ReaderPageMode.paged,
+          )
+          .copyWith(
+            pageMode: mode,
+            pageTurnStyle: turnStyle,
+            scrollChapterMode: scrollMode,
+            customImagePath: imagePath,
+            useCustomImage: true,
+            customImageOverlayOpacity: 0,
+          )
+          .save();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: const ValueKey('reader-custom-background-capture'),
+          child: _readerApp(chapterLoader: _longChapterLoader),
+        ),
+      );
+      await tester.runAsync(() async {
+        final clock = Stopwatch()..start();
+        while (find.textContaining('第 1 段').evaluate().isEmpty) {
+          if (clock.elapsed > const Duration(seconds: 10)) {
+            throw TimeoutException(
+              'Reader did not finish loading $mode content',
+            );
+          }
+          await Future<void>.delayed(Duration.zero);
+          await tester.pump();
+        }
+      });
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.runAsync(
+        () => precacheImage(
+          FileImage(File(imagePath)),
+          tester.element(find.byType(ReaderPage)),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final preferences = await ReaderPreferences.load();
+      final dynamic readerState = tester.state(find.byType(ReaderPage));
+      final ReaderPreferences currentPreferences = readerState.debugPreferences;
+      final ReaderPreferences displayPreferences =
+          readerState.debugDisplayPreferences;
+      final Color effectiveBackground =
+          readerState.debugEffectiveBackgroundColor;
+      final pager = find.byType(ReaderPagedView);
+      final receivedBackground = pager.evaluate().isEmpty
+          ? null
+          : tester.widget<ReaderPagedView>(pager).backgroundColor;
+      final runtimeEvidence =
+          'reader background runtime: mode=$mode '
+          'preferences==displayPreferences=${identical(currentPreferences, displayPreferences)} '
+          'preferences.useCustomImage=${currentPreferences.useCustomImage} '
+          'displayPreferences.useCustomImage=${displayPreferences.useCustomImage} '
+          'effectiveBackgroundColor=$effectiveBackground '
+          'preferences.effectiveBackgroundColor=${preferences.effectiveBackgroundColor} '
+          'ReaderPagedView.backgroundColor=$receivedBackground';
+      expect(currentPreferences.useCustomImage, isTrue);
+      expect(displayPreferences.useCustomImage, isTrue);
+      expect(identical(currentPreferences, displayPreferences), isTrue);
+      expect(effectiveBackground, Colors.transparent);
+      if (mode == ReaderPageMode.paged) {
+        expect(receivedBackground, Colors.transparent);
+      }
+      final center = tester.getCenter(find.byType(ReaderPage));
+      final coloredBoxes = <String>[];
+      for (final element in find.byType(ColoredBox).evaluate()) {
+        final box = element.renderObject;
+        if (box is! RenderBox || !box.hasSize) continue;
+        final topLeft = box.localToGlobal(Offset.zero);
+        if (Rect.fromLTWH(
+          topLeft.dx,
+          topLeft.dy,
+          box.size.width,
+          box.size.height,
+        ).contains(center)) {
+          final ancestors = <String>[];
+          element.visitAncestorElements((ancestor) {
+            ancestors.add(ancestor.widget.runtimeType.toString());
+            return ancestors.length < 8;
+          });
+          coloredBoxes.add(
+            '${element.widget}: ${box.size} <- ${ancestors.join(' <- ')}',
+          );
+        }
+      }
+      final pixel = await centerPixel();
+      if (pixel.join(',') != '0,220,255,255') {
+        debugPrint(runtimeEvidence);
+        debugPrint('reader center ColoredBox chain: $coloredBoxes');
+        debugPrint('reader center pixel: $pixel');
+      }
+      expect(pixel, [0, 220, 255, 255]);
+    }
+
+    for (final turnStyle in [
+      ReaderPageTurnStyle.slide,
+      ReaderPageTurnStyle.cover,
+      ReaderPageTurnStyle.curl,
+    ]) {
+      await pumpMode(ReaderPageMode.paged, turnStyle: turnStyle);
+      final pager = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      expect(pager.layout.pages.length, greaterThan(1));
+      final turn = tester
+          .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+          .turnPage(1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final progress = turnStyle == ReaderPageTurnStyle.curl
+          ? tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress
+          : tester
+                .widget<PageView>(
+                  find.descendant(
+                    of: find.byType(ReaderPagedView),
+                    matching: find.byType(PageView),
+                  ),
+                )
+                .controller!
+                .page!;
+      expect(progress, allOf(greaterThan(0), lessThan(1)));
+      final midTurnPixel = await centerPixel();
+      expect(
+        midTurnPixel[1] - midTurnPixel[0],
+        greaterThan(100),
+        reason: 'image background remains visible mid-turn for $turnStyle',
+      );
+      expect(midTurnPixel[2] - midTurnPixel[0], greaterThan(100));
+      await tester.pumpAndSettle();
+      await turn;
+      expect(await centerPixel(), [0, 220, 255, 255]);
+    }
+
+    await pumpMode(ReaderPageMode.scroll);
+    await pumpMode(
+      ReaderPageMode.scroll,
+      scrollMode: ReaderScrollChapterMode.replace,
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 
   testWidgets(

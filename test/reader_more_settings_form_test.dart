@@ -99,7 +99,6 @@ void main() {
       'reader-font-weight-700',
       'reader-title-alignment-start',
       'reader-title-alignment-center',
-      'reader-auto-turn-3',
       'reader-info-detailed',
       'reader-narration-style-auto',
       'reader-narration-color-auto',
@@ -160,7 +159,6 @@ void main() {
         'reader-title-alignment-center',
         (p) => p.titleAlignment == ReaderTitleAlignment.center,
       ),
-      ('reader-auto-turn-20', (p) => p.autoTurnSeconds == 20),
       (
         'reader-info-detailed',
         (p) => p.readingInfoMode == ReaderInfoMode.detailed,

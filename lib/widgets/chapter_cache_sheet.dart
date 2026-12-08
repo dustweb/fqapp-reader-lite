@@ -59,6 +59,15 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
   Set<String> _cached = {};
   String? _cacheError;
   late final ChapterDownload _batch;
+  bool _includeIllustrations = false;
+  bool get _supportsIllustrations =>
+      widget.shell == ChapterCacheShell.reader &&
+      widget.cache is ChapterCacheStore;
+  String get _description => _includeIllustrations
+      ? '从当前章开始，下载好的正文和插图可在断网时查看。'
+      : (widget.includeCurrentChapter
+            ? '从当前章节开始缓存，已有缓存会自动复用。'
+            : '阅读过的章节会自动保存，也可提前缓存后续章节。');
 
   /// Stepped batch sizes offered next to the whole-book action.
   // Note: 面板只留给阅读器，详情页点「下载」直接下整本 — 见
@@ -69,10 +78,27 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
   // already has it and keeps its existing "following chapters" behavior.
   // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
   int get _startIndex =>
-      (widget.currentIndex + (widget.includeCurrentChapter ? 0 : 1)).clamp(
-        0,
-        widget.book.chapters.length,
-      );
+      (widget.currentIndex +
+              (widget.includeCurrentChapter || _includeIllustrations ? 0 : 1))
+          .clamp(0, widget.book.chapters.length);
+
+  Future<void> _start(int count, {bool pin = false}) => _batch.start(
+    startIndex: _startIndex,
+    count: count,
+    pin: pin,
+    includeIllustrations: _includeIllustrations,
+  );
+
+  Widget _illustrationOption(bool running) => SwitchListTile(
+    key: const ValueKey('chapter-cache-include-illustrations'),
+    contentPadding: EdgeInsets.zero,
+    title: const Text('同时下载插图'),
+    subtitle: const Text('从当前章开始，正文和插图都会保留供离线阅读'),
+    value: _includeIllustrations,
+    onChanged: running
+        ? null
+        : (include) => setState(() => _includeIllustrations = include),
+  );
 
   @override
   void initState() {
@@ -180,11 +206,8 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
       const SizedBox(height: 6),
       Text('已缓存 $cachedCount / ${widget.book.chapters.length} 章'),
       const SizedBox(height: 16),
-      Text(
-        widget.includeCurrentChapter
-            ? '从当前章节开始缓存，已有缓存会自动复用。插图首次查看需要联网，显示后会自动缓存。'
-            : '阅读过的章节会自动保存，也可提前缓存后续章节。插图首次查看需要联网，显示后会自动缓存。',
-      ),
+      Text(_description),
+      if (_supportsIllustrations) _illustrationOption(running),
       const SizedBox(height: 16),
       if (remaining == 0)
         const Text('当前已是最后一章')
@@ -195,13 +218,11 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
           children: [
             for (final count in choices)
               OutlinedButton(
-                onPressed: running
-                    ? null
-                    : () => unawaited(
-                        _batch.start(startIndex: _startIndex, count: count),
-                      ),
+                onPressed: running ? null : () => unawaited(_start(count)),
                 child: Text(
-                  widget.includeCurrentChapter ? '缓存 $count 章' : '缓存后 $count 章',
+                  widget.includeCurrentChapter || _includeIllustrations
+                      ? '缓存 $count 章'
+                      : '缓存后 $count 章',
                 ),
               ),
             // The presets already cover a short remainder, so the whole-book
@@ -211,13 +232,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
                 key: const Key('chapter_cache_all'),
                 onPressed: running
                     ? null
-                    : () => unawaited(
-                        _batch.start(
-                          startIndex: _startIndex,
-                          count: remaining,
-                          pin: true,
-                        ),
-                      ),
+                    : () => unawaited(_start(remaining, pin: true)),
                 child: Text('全部下载 $remaining 章'),
               ),
           ],
@@ -271,13 +286,11 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
       for (final count in choices)
         OutlinedButton(
           style: buttonStyle,
-          onPressed: state.running
-              ? null
-              : () => unawaited(
-                  _batch.start(startIndex: _startIndex, count: count),
-                ),
+          onPressed: state.running ? null : () => unawaited(_start(count)),
           child: Text(
-            widget.includeCurrentChapter ? '缓存 $count 章' : '缓存后 $count 章',
+            widget.includeCurrentChapter || _includeIllustrations
+                ? '缓存 $count 章'
+                : '缓存后 $count 章',
             textAlign: TextAlign.center,
           ),
         ),
@@ -297,13 +310,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
           ),
           onPressed: state.running
               ? null
-              : () => unawaited(
-                  _batch.start(
-                    startIndex: _startIndex,
-                    count: remaining,
-                    pin: true,
-                  ),
-                ),
+              : () => unawaited(_start(remaining, pin: true)),
           child: Text('全部下载 $remaining 章', textAlign: TextAlign.center),
         ),
     ];
@@ -337,6 +344,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
                 semanticsLabel: '已缓存 $cachedCount / $total 章',
               ),
               const SizedBox(height: 20),
+              if (_supportsIllustrations) _illustrationOption(state.running),
               if (remaining == 0)
                 const Text('当前已是最后一章')
               else
@@ -405,12 +413,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
                 Semantics(liveRegion: true, child: Text(message)),
               ],
               const SizedBox(height: 16),
-              Text(
-                widget.includeCurrentChapter
-                    ? '从当前章节开始缓存，已有缓存自动复用。插图首次查看需联网，显示后自动缓存。'
-                    : '阅读过的章节自动保存，可提前缓存后续章节。插图首次查看需联网，显示后自动缓存。',
-                style: secondary,
-              ),
+              Text(_description, style: secondary),
               const SizedBox(height: 8),
               Text(
                 '关闭面板会停止下载。「全部下载」一直保留；自动缓存最多保留 '

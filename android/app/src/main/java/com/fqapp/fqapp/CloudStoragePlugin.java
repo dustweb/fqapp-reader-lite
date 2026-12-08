@@ -101,6 +101,11 @@ public final class CloudStoragePlugin implements FlutterPlugin, MethodChannel.Me
                                             value = names;
                                             break;
                                         }
+                                    case "credentials":
+                                        // 服务端可能在任何一次调用里轮换 token；Dart 侧
+                                        // 调完操作就把这份凭据写回安全存储。
+                                        value = drive.credentials.toString();
+                                        break;
                                     case "read":
                                         {
                                             String name = call.argument("name");

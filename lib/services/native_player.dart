@@ -7,7 +7,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart';
 
 import 'app_log.dart';
-import 'desktop_platform.dart' show isIOSPlatform, isMediaDesktop;
+import 'desktop_platform.dart'
+    show isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
@@ -56,6 +57,8 @@ Map<String, Object> _safeDecoderDiagnostics(Object? value) {
       'codecErrorCode',
       'nativeTimestampMs',
       'elapsedRealtimeMs',
+      'generation',
+      'requestedGeneration',
     ])
       if (value[key] case final int number) key: number,
     if (value['fallbackDecoders'] case final List fallbacks)
@@ -764,6 +767,7 @@ class NativePlayer {
     if (_playWhenReady == value) return;
     _playWhenReady = value;
     _playWhenReadyCtrl.add(value);
+    _syncWindowsAwake();
   }
 
   /// 复用同一个 native 播放器打开新的音源（iOS 后台切章专用）。
@@ -814,6 +818,7 @@ class NativePlayer {
     _position = position;
     _completed = false;
     _positionCtrl.add(position);
+    _syncWindowsAwake();
   }
 
   Future<void> setVolume(double volume) =>
@@ -833,7 +838,76 @@ class NativePlayer {
         .timeout(_methodTimeout);
   }
 
-  static Future<void> setKeepScreenOn(bool on) async {
+  static bool _windowsAwakeWanted = false;
+  static bool? _windowsAwakeApplied = false;
+  static Future<void>? _windowsAwakeFlight;
+  static Timer? _windowsAwakeRetry;
+
+  static void _syncWindowsAwake() {
+    if (!isWindowsDesktop) return;
+    final active = _instances.values.where(
+      (player) =>
+          !player.audioOnly &&
+          !player._disposed &&
+          player._playWhenReady &&
+          !player._completed &&
+          player._lastError == null,
+    );
+    final on = active.isNotEmpty;
+    if (on != _windowsAwakeWanted) {
+      AppLog.d(
+        'player-awake',
+        'playback vote on=$on players=${active.map((p) => p.playerId).join(',')}',
+      );
+    }
+    unawaited(setKeepScreenOn(on));
+  }
+
+  /// Windows owns one player vote across full-page, inline and pooled players.
+  /// A failed acknowledgement leaves OS state unknown, including on release.
+  static Future<void> setKeepScreenOn(bool on) {
+    if (!isWindowsDesktop) return _sendKeepScreenOn(on);
+    _windowsAwakeWanted = on;
+    final flight = _windowsAwakeFlight;
+    if (flight != null) return flight;
+    if (_windowsAwakeApplied == on) return Future<void>.value();
+    _windowsAwakeRetry?.cancel();
+    _windowsAwakeRetry = null;
+    return _windowsAwakeFlight = _applyWindowsAwake(on);
+  }
+
+  static Future<void> _applyWindowsAwake(bool on) async {
+    try {
+      await _sendKeepScreenOn(on);
+      _windowsAwakeApplied = on;
+    } catch (error, stack) {
+      _windowsAwakeApplied = null;
+      AppLog.w(
+        'player-awake',
+        'Windows keep screen on failed on=$on; retry in 2s',
+        error: error,
+        stack: stack,
+      );
+    } finally {
+      _windowsAwakeFlight = null;
+      if (_windowsAwakeWanted != _windowsAwakeApplied) {
+        if (_windowsAwakeWanted != on) {
+          unawaited(setKeepScreenOn(_windowsAwakeWanted));
+        } else {
+          _windowsAwakeRetry = Timer(const Duration(seconds: 2), () {
+            _windowsAwakeRetry = null;
+            unawaited(setKeepScreenOn(_windowsAwakeWanted));
+          });
+        }
+      }
+    }
+  }
+
+  static Future<void> _sendKeepScreenOn(bool on) async {
+    AppLog.d(
+      'player-awake',
+      'native_player send on=$on adapter=${PlatformChannels.invoke != null}',
+    );
     await _channel
         .invokeMethod<void>('setKeepScreenOn', {'on': on})
         .timeout(_methodTimeout);
@@ -1112,6 +1186,7 @@ class NativePlayer {
       unawaited(IosAudioSession.stop(owner: iosMediaOwner));
     }
     _disposed = true;
+    _syncWindowsAwake();
     _desktopPlaybackOwner = null;
     _desktopPlaybackAction = null;
     if (identical(_desktopPlaybackTarget, this)) _desktopPlaybackTarget = null;
@@ -1153,6 +1228,7 @@ class NativePlayer {
 
   Future<void> _disposeNative(int playerId) async {
     _instances.remove(playerId);
+    _syncWindowsAwake();
     _retire(playerId);
     try {
       await _channel
@@ -1173,6 +1249,7 @@ class NativePlayer {
   void _handleChannelError(Object error, StackTrace stackTrace) {
     if (_disposed) return;
     _lastError = error;
+    _syncWindowsAwake();
     if (!_createdCompleter.isCompleted) {
       _createdCompleter.completeError(error, stackTrace);
     }
@@ -1255,6 +1332,7 @@ class NativePlayer {
           }),
         );
         _lastError = error;
+        _syncWindowsAwake();
         if (!_createdCompleter.isCompleted) {
           _createdCompleter.completeError(error);
         }
@@ -1301,6 +1379,7 @@ class NativePlayer {
         if (value is! bool) return;
         _completed = value;
         _completedCtrl.add(_completed);
+        _syncWindowsAwake();
       case 'buffering':
         final value = event['value'];
         if (value is! bool) return;

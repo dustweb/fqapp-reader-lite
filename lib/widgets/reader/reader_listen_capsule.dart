@@ -1,6 +1,106 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../pages/audio_page.dart' show ReaderAudioBridge;
+import '../../services/system_tts.dart';
+
+/// A view of the borrowed player, with only the operations its engine supports.
+class ReaderMenuPlayback {
+  const ReaderMenuPlayback({
+    required this.playing,
+    required this.progress,
+    required this.rate,
+    required this.onToggle,
+    required this.onStop,
+    required this.onMore,
+    this.onPreviousSentence,
+    this.onNextSentence,
+    this.onPreviousChapter,
+    this.onNextChapter,
+    this.onSeek,
+    this.onRate,
+    this.sleepMinutes = 0,
+    this.sleepAtChapterEnd = false,
+    this.onSleepMinutes,
+  });
+
+  final bool playing;
+  final double progress;
+  final double rate;
+  final VoidCallback? onToggle;
+  final VoidCallback onStop;
+  final VoidCallback onMore;
+  final VoidCallback? onPreviousSentence;
+  final VoidCallback? onNextSentence;
+  final VoidCallback? onPreviousChapter;
+  final VoidCallback? onNextChapter;
+  final ValueChanged<double>? onSeek;
+  final ValueChanged<double>? onRate;
+  final int sleepMinutes;
+  final bool sleepAtChapterEnd;
+  final ValueChanged<int>? onSleepMinutes;
+}
+
+/// Keeps TTS preference I/O outside the menu's frequently rebuilt playback view.
+class ReaderClassicPlaybackHost extends StatefulWidget {
+  const ReaderClassicPlaybackHost({
+    super.key,
+    required this.bookId,
+    required this.builder,
+  });
+
+  final String bookId;
+  final Widget Function(BuildContext, ReaderMenuPlayback?) builder;
+
+  @override
+  State<ReaderClassicPlaybackHost> createState() =>
+      _ReaderClassicPlaybackHostState();
+}
+
+class _ReaderClassicPlaybackHostState extends State<ReaderClassicPlaybackHost> {
+  double? _rate;
+  Future<void> _rateWrites = Future<void>.value();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadRate());
+  }
+
+  Future<void> _loadRate() async {
+    final preferences = await SystemTtsPreferences.load();
+    if (mounted) setState(() => _rate = preferences.rate);
+  }
+
+  void _setRate(double rate) {
+    setState(() => _rate = rate);
+    // Preserve slider event order: a slow native reply must not save an older
+    // value after the user's final drag or step.
+    _rateWrites = _rateWrites
+        .then((_) async {
+          if (!mounted) return;
+          await ReaderAudioBridge.setClassicSystemRate(context, rate);
+        })
+        .catchError((Object error) async {
+          if (!mounted) return;
+          await _loadRate();
+          if (!mounted) return;
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('语速设置失败，请重试')));
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) => ReaderAudioBridge.buildClassicMenu(
+    context,
+    bookId: widget.bookId,
+    systemRate: _rate,
+    onSystemRate: _setRate,
+    builder: widget.builder,
+  );
+}
 
 /// Borrows the global player without binding it to the book being read.
 class ReaderListenCapsuleHost extends StatelessWidget {

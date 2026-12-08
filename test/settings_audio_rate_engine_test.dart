@@ -62,7 +62,7 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
         await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('听书'));
+        await tester.tap(find.text('听书设置'));
         await tester.pumpAndSettle();
         expect(find.text('默认音色'), findsOneWidget);
         expect(find.text('默认倍速'), findsOneWidget);
@@ -93,9 +93,9 @@ void main() {
     try {
       await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('听书'));
+      await tester.ensureVisible(find.text('听书设置'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('听书'));
+      await tester.tap(find.text('听书设置'));
       await tester.pumpAndSettle();
 
       expect(find.text('听书变速引擎'), findsOneWidget);

@@ -1242,17 +1242,15 @@ class _DetailPageState extends State<DetailPage> {
         label: const Text('听书'),
       );
 
-  Widget _desktopWorkspaceDownloadButton(HomePalette palette) =>
-      OutlinedButton.icon(
-        key: const Key('detail_download_button_desktop'),
-        onPressed: _loading || _allChapters.isEmpty ? null : _toggleDownload,
-        style: detailOutlineButtonStyle(
-          palette,
-          minimumSize: const Size(108, 44),
-        ),
-        icon: const Icon(LucideIcons.download, size: 16),
-        label: Text(_downloadProgress == null ? '下载' : '下载中'),
-      );
+  Widget _desktopWorkspaceDownloadButton(
+    HomePalette palette,
+  ) => OutlinedButton.icon(
+    key: const Key('detail_download_button_desktop'),
+    onPressed: _loading || _allChapters.isEmpty ? null : _startDesktopDownload,
+    style: detailOutlineButtonStyle(palette, minimumSize: const Size(108, 44)),
+    icon: const Icon(LucideIcons.download, size: 16),
+    label: Text(_downloadProgress == null ? '下载' : '下载中'),
+  );
 
   Widget _desktopWorkspaceActions(
     HomePalette palette, {
@@ -1586,7 +1584,7 @@ class _DetailPageState extends State<DetailPage> {
                       key: const Key('detail_download_button_desktop'),
                       onPressed: _loading || _allChapters.isEmpty
                           ? null
-                          : _toggleDownload,
+                          : _startDesktopDownload,
                       style: detailOutlineButtonStyle(
                         palette,
                         minimumSize: const Size.fromHeight(44),
@@ -2086,7 +2084,19 @@ class _DetailPageState extends State<DetailPage> {
   ///
   /// Note: 详情页「下载」直接下全本、下载的章节不受缓存预算清理 — 见
   /// .agents/notes/implemented/feature/2026-09-20-offline-whole-book-download.md
-  void _toggleDownload() {
+  bool get _offersIllustrationDownload =>
+      _isBook &&
+      (widget.chapterCache ?? ChapterCacheStore.instance) is ChapterCacheStore;
+
+  void _startDesktopDownload() {
+    if (_offersIllustrationDownload && _downloadProgress == null) {
+      unawaited(_showDownloadSheet());
+    } else {
+      _toggleDownload();
+    }
+  }
+
+  void _toggleDownload({bool includeIllustrations = false}) {
     if (_allChapters.isEmpty) return;
     final running = _download;
     if (running != null && running.value.running) {
@@ -2095,7 +2105,10 @@ class _DetailPageState extends State<DetailPage> {
     }
     final cache = widget.chapterCache ?? ChapterCacheStore.instance;
     unawaited(
-      _startWholeBookDownload(cache).catchError((Object _) {
+      _startWholeBookDownload(
+        cache,
+        includeIllustrations: includeIllustrations,
+      ).catchError((Object _) {
         if (mounted) _snack('缓存未能开始，请重试');
       }),
     );
@@ -2106,19 +2119,21 @@ class _DetailPageState extends State<DetailPage> {
   /// Check the entire directory, including unread or evicted chapters before
   /// the reading position. [ChapterDownload] reuses cached bodies in the rest
   /// of the batch, so resuming a download does not re-fetch them.
-  Future<void> _startWholeBookDownload(ChapterCache cache) async {
-    final cached = await cache.cachedChapterIds(_contentId);
-    if (!mounted) return;
-    var startIndex = -1;
-    for (var i = 0; i < _allChapters.length; i++) {
-      if (!cached.contains(_allChapters[i].itemId)) {
-        startIndex = i;
-        break;
+  Future<void> _startWholeBookDownload(
+    ChapterCache cache, {
+    required bool includeIllustrations,
+  }) async {
+    var startIndex = 0;
+    if (!includeIllustrations) {
+      final cached = await cache.cachedChapterIds(_contentId);
+      if (!mounted) return;
+      startIndex = _allChapters.indexWhere(
+        (chapter) => !cached.contains(chapter.itemId),
+      );
+      if (startIndex < 0) {
+        _snack('已全部缓存');
+        return;
       }
-    }
-    if (startIndex < 0) {
-      _snack('已全部缓存');
-      return;
     }
     final count = _allChapters.length - startIndex;
     _attachDownload(
@@ -2135,6 +2150,7 @@ class _DetailPageState extends State<DetailPage> {
             (chapter) => ApiClient.instance.contentText(chapter.itemId),
         startIndex: startIndex,
         count: count,
+        includeIllustrations: includeIllustrations,
       ),
     );
   }
@@ -2171,6 +2187,18 @@ class _DetailPageState extends State<DetailPage> {
                   _toggleDownload();
                 },
               ),
+              if (_offersIllustrationDownload && progress == null)
+                DetailSheetOption(
+                  key: const Key('detail_download_with_illustrations'),
+                  icon: LucideIcons.image,
+                  title: '整本下载（含插图）',
+                  subtitle: '保存正文和图片，可断网阅读',
+                  enabled: _allChapters.isNotEmpty,
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _toggleDownload(includeIllustrations: true);
+                  },
+                ),
               DetailSheetOption(
                 key: const Key('detail_download_cached'),
                 icon: LucideIcons.book_open,

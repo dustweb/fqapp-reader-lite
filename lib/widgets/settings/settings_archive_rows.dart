@@ -27,6 +27,7 @@ import '../home/home_design.dart';
 import '../wenku/wenku_ui.dart';
 import 'classic_settings_icons.dart';
 import 'settings_widgets.dart';
+import 'settings_presentation.dart';
 
 /// Upstream `ContentPanel` with the settings-section dividers between rows.
 class SettingsPanel extends StatelessWidget {
@@ -95,6 +96,24 @@ class SettingsToggleRow extends StatelessWidget {
           value: value,
           semanticLabel: title,
           onChanged: change == null ? null : toggle,
+        ),
+      );
+    }
+    if (SettingsPresentation.of(context)) {
+      return JellyTapSurface(
+        onTap: change == null ? null : () => change(!value),
+        child: SettingsRow(
+          icon: settingsPresentationIcon(title, icon),
+          title: title,
+          subtitle: description,
+          showChevron: false,
+          trailing: GlassControls.toggle(
+            context,
+            value: value,
+            optimistic: optimistic,
+            semanticLabel: title,
+            onChanged: onChanged,
+          ),
         ),
       );
     }

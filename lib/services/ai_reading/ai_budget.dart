@@ -399,6 +399,12 @@ class AiBudgetService {
   /// probe can start before the reading controller's init; without this gate it
   /// could be mistaken for a leftover reservation by that later init.
   Future<void> ensureRecovered() {
+    if (!_store.isAvailable) {
+      // A failed key read during startup must not cache a successful no-op;
+      // a confirmed data reset retries against the fresh empty boxes.
+      _recoveryFuture = null;
+      return Future.value();
+    }
     final pending = _recoveryFuture;
     if (pending != null) return pending;
     final future = _recoverOnce().catchError((Object error, StackTrace stack) {

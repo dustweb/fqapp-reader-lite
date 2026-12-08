@@ -16,7 +16,6 @@ import 'package:fqapp/services/playback_hotkey_preferences.dart';
 import 'package:fqapp/services/playback_hotkey_service.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
-import 'package:fqapp/widgets/desktop_settings_body.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
 class _FakeBossKeyBridge implements BossKeyNativeBridge {
@@ -522,6 +521,21 @@ void main() {
   });
 
   group('BossKeySettingsPage & SettingsPage integration', () {
+    Future<void> openFunctionsCategory(WidgetTester tester) async {
+      final entry = find.byKey(const ValueKey('settings-entry-功能设置'));
+      await tester.scrollUntilVisible(
+        entry,
+        200,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('categories')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+    }
+
     Widget wrapApp(Widget home, {AppThemeStyle style = AppThemeStyle.archive}) {
       final store = AppThemeStyleStore()..value = style;
       addTearDown(store.dispose);
@@ -559,8 +573,9 @@ void main() {
           await BossKeyService.instance.initialize();
           await tester.pumpWidget(wrapApp(const SettingsPage()));
           await tester.pumpAndSettle();
+          await openFunctionsCategory(tester);
 
-          final entry = find.widgetWithText(SettingsRow, '老板键');
+          final entry = find.text('老板键');
           expect(entry, findsOneWidget);
           await tester.tap(entry);
           await tester.pumpAndSettle();
@@ -587,8 +602,9 @@ void main() {
           wrapApp(const SettingsPage(), style: AppThemeStyle.classic),
         );
         await tester.pumpAndSettle();
+        await openFunctionsCategory(tester);
 
-        final entry = find.byKey(const ValueKey('settings-entry-老板键'));
+        final entry = find.text('老板键');
         expect(entry, findsOneWidget);
         await tester.tap(entry);
         await tester.pumpAndSettle();
@@ -627,21 +643,9 @@ void main() {
         );
         await tester.pumpAndSettle();
         if (viewport.embedded) {
+          await openFunctionsCategory(tester);
           final entry = find.widgetWithText(SettingsRow, '老板键');
-          final categoryList = find
-              .descendant(
-                of: find.byType(DesktopSettingsBody),
-                matching: find.byType(ListView),
-              )
-              .first;
-          await tester.scrollUntilVisible(
-            entry,
-            200,
-            scrollable: find.descendant(
-              of: categoryList,
-              matching: find.byType(Scrollable),
-            ),
-          );
+          await tester.ensureVisible(entry);
           await tester.pumpAndSettle();
           await tester.tap(entry);
           await tester.pumpAndSettle();

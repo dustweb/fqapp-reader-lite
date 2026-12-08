@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import 'media_item.dart';
+import 'reader_marks_backup.dart';
 import 'shelf_identity.dart';
 import 'shuqi_book.dart';
 
@@ -35,6 +36,7 @@ class LibraryBackup {
   /// Empty means this backup carries no groups; the version stays 1 so older
   /// builds simply ignore the field.
   final Map<String, dynamic> groups;
+  final ReaderMarksBackup? readingMarks;
 
   LibraryBackup._({
     required this.createdAt,
@@ -44,6 +46,7 @@ class LibraryBackup {
     required this.excludedLocalRecords,
     this.aiData,
     this.groups = const {},
+    this.readingMarks,
   });
 
   int get episodeCount =>
@@ -71,6 +74,7 @@ class LibraryBackup {
     DateTime? createdAt,
     String? aiData,
     Map<String, dynamic> groups = const {},
+    ReaderMarksBackup? readingMarks,
   }) {
     var excluded = 0;
     bool include(String id) {
@@ -128,6 +132,8 @@ class LibraryBackup {
       ],
       'excludedLocalRecords': excluded,
       if (portableGroups.isNotEmpty) 'groups': portableGroups,
+      if (readingMarks != null && !readingMarks.isEmpty)
+        'readingMarks': readingMarks.toJson(),
       'ai': ?aiData,
     });
   }
@@ -309,6 +315,9 @@ class LibraryBackup {
       ),
       aiData: aiData,
       groups: _groups(raw['groups']),
+      readingMarks: raw['readingMarks'] == null
+          ? null
+          : ReaderMarksBackup.fromJson(raw['readingMarks']),
     );
   }
 
@@ -329,6 +338,10 @@ class LibraryBackup {
     // An empty organization is omitted entirely (D-B1); older builds ignore
     // the unknown top-level key, so the version number does not change.
     if (groups.isNotEmpty) payload['groups'] = groups;
+    final marks = readingMarks;
+    if (marks != null && !marks.isEmpty) {
+      payload['readingMarks'] = marks.toJson();
+    }
     if (aiData != null) payload['ai'] = aiData;
     return payload;
   }

@@ -5,10 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/widgets/reader/reader_bookmarks_panel.dart';
 import 'package:fqapp/widgets/reader/reader_find_panel.dart';
 import 'package:fqapp/widgets/wenku/src/performance_preferences.dart';
@@ -294,9 +292,8 @@ void main() {
     );
   });
 
-  group('local encrypted bookmark storage', () {
+  group('local plaintext bookmark storage', () {
     late Directory dir;
-    late SecureKeyProvider keys;
     late Box<dynamic> box;
     late ReaderBookmarkStore store;
     late bool wasReady;
@@ -304,12 +301,7 @@ void main() {
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('fqapp-reader-bookmarks-');
       Hive.init(dir.path);
-      keys = SecureKeyProvider(storage: InMemorySecureKeyStorage());
-      box = await EncryptedHive.openBox<dynamic>(
-        Hive,
-        'reader_bookmarks_v1',
-        keys: keys,
-      );
+      box = await Hive.openBox<dynamic>('reader_bookmarks_v1');
       wasReady = ReaderBookmarkStore.hiveReady;
       ReaderBookmarkStore.hiveReady = true;
       store = ReaderBookmarkStore(hive: Hive);
@@ -323,7 +315,7 @@ void main() {
     });
 
     test(
-      'serialized add/remove, book isolation, encrypted reopen and notification',
+      'serialized add/remove, book isolation, plaintext reopen and notification',
       () async {
         await Future.wait([
           store.add(_at(2)),
@@ -338,18 +330,14 @@ void main() {
         await store.remove(_at(1).key);
         expect(store.changes.value, 4);
         await box.close();
-        // Reopen through the same shared encryption setup without a platform key channel.
-        box = await EncryptedHive.openBox<dynamic>(
-          Hive,
-          'reader_bookmarks_v1',
-          keys: keys,
-        );
+        // Reopen through the original plaintext box without a platform key channel.
+        box = await Hive.openBox<dynamic>('reader_bookmarks_v1');
         expect((await store.loadBook('book')).single.sourceOffset, 2);
         final reopened = ReaderBookmarkStore(hive: Hive);
         addTearDown(reopened.changes.dispose);
         expect((await reopened.loadBook('other')).single.sourceOffset, 3);
-        expect(await Hive.boxExists('reader_bookmarks_v1_enc'), isTrue);
-        expect(await Hive.boxExists('reader_bookmarks_v1'), isFalse);
+        expect(await Hive.boxExists('reader_bookmarks_v1'), isTrue);
+        expect(await Hive.boxExists('reader_bookmarks_v1_enc'), isFalse);
       },
     );
 
@@ -563,7 +551,7 @@ void main() {
   });
 }
 
-/// Fault injection around a real encrypted Hive box, without a platform channel.
+/// Fault injection around a real plaintext Hive box, without a platform channel.
 class _FaultyHive implements HiveInterface {
   _FaultyHive(this.wrapped);
   final _FaultyBox wrapped;
@@ -572,6 +560,9 @@ class _FaultyHive implements HiveInterface {
   @override
   dynamic noSuchMethod(Invocation invocation) {
     if (failOpen) throw StateError('open failed');
+    if (invocation.memberName == #openBox) {
+      return Future<Box<dynamic>>.value(wrapped);
+    }
     if (invocation.memberName == #isBoxOpen) return true;
     if (invocation.memberName == #box) return wrapped;
     return super.noSuchMethod(invocation);

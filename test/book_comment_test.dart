@@ -340,4 +340,65 @@ void main() {
       expect(page.comments.single.text, '保留');
     });
   });
+
+  group('作者赞过', () {
+    test('书评读扁平字段 has_author_digg', () {
+      final page = BookCommentPage.fromPayload({
+        'data': {
+          'comment_cnt': 2,
+          'comment': [
+            {
+              'comment_id': '1',
+              'text': 'a',
+              'has_author_digg': true,
+              'user_info': {'user_name': 'x'},
+            },
+            {
+              'comment_id': '2',
+              'text': 'b',
+              'user_info': {'user_name': 'y'},
+            },
+          ],
+        },
+      });
+      expect(page.comments[0].authorLiked, isTrue);
+      expect(page.comments[1].authorLiked, isFalse);
+    });
+
+    test('段评读 user_action.author_digg_time', () {
+      final page = parseParagraphComments({
+        'code': 0,
+        'data': {
+          'data_list': [
+            {
+              'comment': {
+                'comment_id': '1',
+                'common': {
+                  'content': {'text': 'a'},
+                  'user_info': {
+                    'base_info': {'user_name': 'x'},
+                  },
+                },
+                'user_action': {'author_digg_time': 1775652040},
+              },
+            },
+            {
+              'comment': {
+                'comment_id': '2',
+                'common': {
+                  'content': {'text': 'b'},
+                  'user_info': {
+                    'base_info': {'user_name': 'y'},
+                  },
+                },
+                'user_action': {'author_digg_time': 0},
+              },
+            },
+          ],
+        },
+      });
+      expect(page.comments[0].authorLiked, isTrue);
+      expect(page.comments[1].authorLiked, isFalse);
+    });
+  });
 }

@@ -750,14 +750,6 @@ void main() {
 
       expect(resolved, ['c1:0']);
       expect(find.text('第一段的段评'), findsOneWidget);
-      // The panel quotes the paragraph it was opened from, not the first one.
-      expect(
-        find.descendant(
-          of: find.byKey(const Key('reader-ideas-quote')),
-          matching: find.textContaining('对不起'),
-        ),
-        findsOneWidget,
-      );
     });
 
     testWidgets('a paragraph without ideas gets no 段评 action', (tester) async {

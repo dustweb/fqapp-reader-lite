@@ -24,6 +24,7 @@ class BookComment {
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
+    this.authorLiked = false,
     this.userId = '',
     this.groupId = '',
     this.dateSuffixText = '',
@@ -46,6 +47,10 @@ class BookComment {
   final String userName;
   final String userAvatar;
   final bool isAuthor;
+
+  /// 书籍作者给这条评论点过赞：段评看 `user_action.author_digg_time`，
+  /// 书评看 `has_author_digg`。官方在昵称后挂一个「作者赞过」小标。
+  final bool authorLiked;
   final String userId;
   final String groupId;
 
@@ -125,6 +130,7 @@ class BookComment {
       userName: _string(userMap['user_name']),
       userAvatar: _string(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
+      authorLiked: _authorLikedOf(raw),
     );
   }
 }
@@ -273,6 +279,7 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     userName: _string(baseMap['user_name']),
     userAvatar: _string(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
+    authorLiked: _authorLikedOf(comment),
     userId: _string(
       baseMap['user_id_str'] ?? baseMap['user_id'] ?? userMap['user_id'],
     ),
@@ -292,6 +299,17 @@ bool _flag(dynamic value) {
   if (value is num) return value != 0;
   final text = value.toString().trim();
   return text.isNotEmpty && text != '0' && text.toLowerCase() != 'false';
+}
+
+/// 作者是否赞过这条评论。
+///
+/// 段评只给 `user_action.author_digg_time`（点赞时间戳，0/缺省表示没点过），
+/// 书评列表给扁平字段 `has_author_digg`；两种都接受。
+bool _authorLikedOf(dynamic raw) {
+  if (raw is! Map) return false;
+  if (_flag(raw['has_author_digg'])) return true;
+  final action = raw['user_action'];
+  return action is Map && _flag(action['author_digg_time']);
 }
 
 /// 回复数在几个地方出现过：段评放在 `comment.stat.reply_count`，书评列表放在

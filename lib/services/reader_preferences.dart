@@ -3,6 +3,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'reader_auto_read_speed.dart';
 import 'reader_tap_zones.dart';
 
 part 'reader_preferences_codec.dart';
@@ -14,6 +15,8 @@ enum ReaderImageOverlayMode { followText, black, white }
 enum ReaderTitleAlignment { start, center }
 
 enum ReaderPageMode { paged, scroll }
+
+enum ReaderAutoReadPageMode { cover, scroll }
 
 enum ReaderScrollChapterMode { replace, joined }
 
@@ -143,6 +146,7 @@ class ReaderPreferences {
   static const _volumeKeyTurnKey = 'reader_volume_key_turn';
   static const _keepScreenOnKey = 'reader_keep_screen_on';
   static const _autoTurnSecondsKey = 'reader_auto_turn_seconds';
+  static const _autoReadPageModeKey = 'reader_auto_read_page_mode';
   static const _listeningFollowKey = 'reader_listening_follow';
   static const _narrationHighlightKey = 'reader_narration_highlight';
   static const _narrationHighlightColorKey = 'reader_narration_highlight_color';
@@ -194,6 +198,7 @@ class ReaderPreferences {
   final bool volumeKeyTurn;
   final bool keepScreenOn;
   final int autoTurnSeconds;
+  final ReaderAutoReadPageMode autoReadPageMode;
 
   /// While the audio page narrates this chapter, the reader follows the
   /// playback (听书跟随翻页).
@@ -316,6 +321,7 @@ class ReaderPreferences {
     this.volumeKeyTurn = false,
     this.keepScreenOn = false,
     this.autoTurnSeconds = 10,
+    this.autoReadPageMode = ReaderAutoReadPageMode.cover,
     this.listeningFollow = true,
     this.narrationHighlight = true,
     this.narrationHighlightColor,
@@ -373,6 +379,7 @@ class ReaderPreferences {
     bool? volumeKeyTurn,
     bool? keepScreenOn,
     int? autoTurnSeconds,
+    ReaderAutoReadPageMode? autoReadPageMode,
     bool? listeningFollow,
     bool? narrationHighlight,
     int? narrationHighlightColor,
@@ -445,6 +452,7 @@ class ReaderPreferences {
       volumeKeyTurn: volumeKeyTurn ?? this.volumeKeyTurn,
       keepScreenOn: keepScreenOn ?? this.keepScreenOn,
       autoTurnSeconds: autoTurnSeconds ?? this.autoTurnSeconds,
+      autoReadPageMode: autoReadPageMode ?? this.autoReadPageMode,
       listeningFollow: listeningFollow ?? this.listeningFollow,
       narrationHighlight: narrationHighlight ?? this.narrationHighlight,
       narrationHighlightColor: autoNarrationHighlightColor
@@ -522,9 +530,8 @@ class ReaderPreferences {
       columnMode: columnMode,
       volumeKeyTurn: volumeKeyTurn,
       keepScreenOn: keepScreenOn,
-      autoTurnSeconds: autoTurnSeconds.isFinite
-          ? autoTurnSeconds.round().clamp(3, 60)
-          : 10,
+      autoTurnSeconds: readerAutoReadSnapSeconds(autoTurnSeconds),
+      autoReadPageMode: autoReadPageMode,
       listeningFollow: listeningFollow,
       narrationHighlight: narrationHighlight,
       narrationHighlightColor: narrationHighlightColor,
@@ -619,8 +626,11 @@ class ReaderPreferences {
       volumeKeyTurn: _boolean(preferences, _volumeKeyTurnKey) ?? false,
       keepScreenOn: _boolean(preferences, _keepScreenOnKey) ?? false,
       autoTurnSeconds: (_number(preferences, _autoTurnSecondsKey) ?? 10)
-          .round()
-          .clamp(3, 60),
+          .round(),
+      autoReadPageMode: ReaderAutoReadPageMode.values.firstWhere(
+        (mode) => mode.name == preferences.get(_autoReadPageModeKey),
+        orElse: () => ReaderAutoReadPageMode.cover,
+      ),
       listeningFollow: _boolean(preferences, _listeningFollowKey) ?? true,
       narrationHighlight: _boolean(preferences, _narrationHighlightKey) ?? true,
       narrationHighlightColor: _number(
@@ -721,6 +731,7 @@ class ReaderPreferences {
       preferences.setBool(_volumeKeyTurnKey, value.volumeKeyTurn),
       preferences.setBool(_keepScreenOnKey, value.keepScreenOn),
       preferences.setInt(_autoTurnSecondsKey, value.autoTurnSeconds),
+      preferences.setString(_autoReadPageModeKey, value.autoReadPageMode.name),
       preferences.setBool(_listeningFollowKey, value.listeningFollow),
       preferences.setBool(_narrationHighlightKey, value.narrationHighlight),
       if (value.narrationHighlightColor == null)

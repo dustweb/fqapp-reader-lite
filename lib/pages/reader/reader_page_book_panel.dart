@@ -144,7 +144,7 @@ extension _ReaderBookPanel on _ReaderPageState {
 
   Future<void> _showClassicBookPanel() async {
     _readerPanelOpen = true;
-    _stopAutoTurn();
+    _pauseAutoTurn();
     _setControlsVisible(false);
     final generation = ++_readerNavigationGeneration;
     Set<String> cachedIds = {};

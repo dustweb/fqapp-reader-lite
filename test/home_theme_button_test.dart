@@ -71,7 +71,7 @@ void main() {
     ('classic', HomeHero(onSearch: () {}, onCategory: () {})),
     ('archive', HomeMasthead(onSearch: () {}, onCategory: () {})),
   ]) {
-    testWidgets('$name has a circular 44dp theme button between the actions', (
+    testWidgets('$name orders search, category, then the 44dp theme button', (
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
@@ -87,18 +87,14 @@ void main() {
         isA<CircleBorder>(),
       );
       final rect = tester.getRect(button);
-      expect(
-        rect.left,
-        greaterThanOrEqualTo(
-          tester.getRect(find.byKey(const Key('home_search_button'))).right,
-        ),
+      final searchRect = tester.getRect(
+        find.byKey(const Key('home_search_button')),
       );
-      expect(
-        rect.right,
-        lessThanOrEqualTo(
-          tester.getRect(find.byKey(const Key('home_category_button'))).left,
-        ),
+      final categoryRect = tester.getRect(
+        find.byKey(const Key('home_category_button')),
       );
+      expect(categoryRect.left - searchRect.right, 8);
+      expect(rect.left - categoryRect.right, 8);
       expect(find.byIcon(LucideIcons.moon), findsOneWidget);
       expect(find.bySemanticsLabel('切换深色模式'), findsOneWidget);
 
@@ -210,7 +206,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('打开设置'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
     await tester.pumpAndSettle();
     expect(find.text('深色'), findsOneWidget);
     await tester.tap(find.text('深色'));

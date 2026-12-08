@@ -8,7 +8,6 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_categories.dart';
 import 'package:fqapp/models/shelf_identity.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/widgets/shelf/shelf_groups_sheet.dart';
 import 'package:fqapp/widgets/wenku/wenku_theme.dart';
@@ -45,7 +44,7 @@ void main() {
     // zone and its write queue belongs to that zone (a queue created in the
     // real zone never completes under FakeAsync).
     await Hive.close();
-    await EncryptedHive.openBox<dynamic>(Hive, ShelfGroupStore.boxName);
+    await Hive.openBox<dynamic>(ShelfGroupStore.boxName);
   });
 
   tearDownAll(() async {

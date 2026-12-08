@@ -19,7 +19,6 @@ ChapterIdeas _ideas({int count = 12}) => ChapterIdeas(
 
 Future<void> _pumpSheet(
   WidgetTester tester, {
-  String? Function(int paraIndex)? quoteOf,
   Future<BookCommentPage> Function(ParagraphIdeas, String?)? load,
 }) async {
   await tester.pumpWidget(
@@ -28,7 +27,6 @@ Future<void> _pumpSheet(
         body: ReaderIdeasSheet(
           ideas: _ideas(),
           preset: ReaderThemePreset.light,
-          quoteOf: quoteOf,
           loadComments:
               load ??
               (_, _) async => const BookCommentPage(
@@ -49,23 +47,14 @@ double _panelHeight(WidgetTester tester) =>
     tester.getSize(find.byKey(const Key('panel-body'))).height;
 
 void main() {
-  group('段评面板的原文引用', () {
-    testWidgets('prints the paragraph the comments belong to', (tester) async {
-      await _pumpSheet(tester, quoteOf: (paraIndex) => '第 $paraIndex 段的原文');
-
-      expect(find.byKey(const Key('reader-ideas-quote')), findsOneWidget);
-      expect(find.text('第 0 段的原文'), findsOneWidget);
-    });
-
-    testWidgets('hides the block when the caller cannot resolve the text', (
+  testWidgets('作者赞过的评论显示小标', (tester) async {
+    await _pumpSheet(
       tester,
-    ) async {
-      // Plain-text sources carry no paragraph ids, so the reader cannot line
-      // the block up with the comment's para_index and must not guess.
-      await _pumpSheet(tester, quoteOf: (_) => null);
-
-      expect(find.byKey(const Key('reader-ideas-quote')), findsNothing);
-    });
+      load: (_, _) async => const BookCommentPage(
+        comments: [BookComment(id: 'a1', text: '第一段的段评', authorLiked: true)],
+      ),
+    );
+    expect(find.text('作者赞过'), findsOneWidget);
   });
 
   group('段评面板高度', () {

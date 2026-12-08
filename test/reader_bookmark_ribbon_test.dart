@@ -10,10 +10,8 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
-import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
@@ -58,11 +56,7 @@ void main() {
     );
     directory = await Directory.systemTemp.createTemp('fqapp-ribbon-reader-');
     Hive.init(directory.path);
-    await EncryptedHive.openBox<dynamic>(
-      Hive,
-      'reader_bookmarks_v1',
-      keys: SecureKeyProvider(storage: InMemorySecureKeyStorage()),
-    );
+    await Hive.openBox<dynamic>('reader_bookmarks_v1');
     previousHiveReady = ReaderBookmarkStore.hiveReady;
     ReaderBookmarkStore.hiveReady = true;
     persisted = ReaderBookmarkStore(hive: Hive);
@@ -81,7 +75,7 @@ void main() {
   });
 
   test(
-    'encrypted store persists anchors and notifies additions and deletions',
+    'plaintext store persists anchors and notifies additions and deletions',
     () async {
       final mark = _mark(25);
       await persisted.add(mark);
@@ -476,7 +470,7 @@ Future<void> _mount(
   await tester.pumpAndSettle();
 }
 
-/// Deterministic widget-time storage; the real encrypted store is exercised
+/// Deterministic widget-time storage; the real plaintext store is exercised
 /// separately because its write queue must not cross fake/real async zones.
 class _Bookmarks extends ReaderBookmarkStore {
   final _records = <String, ReaderBookmark>{};

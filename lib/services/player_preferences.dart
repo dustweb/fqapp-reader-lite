@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class PlayerPreferences {
@@ -9,68 +8,21 @@ class PlayerPreferences {
       'player_picture_in_picture_auto_enter';
   static Future<void>? _autoAdvanceWrites;
 
-  /// 切后台悬浮窗播放（#24，默认关）：开启且已授予悬浮窗权限时，切到
-  /// 后台或锁屏用悬浮小窗继续播；关闭则切后台暂停（现有行为）。
-  static final ValueNotifier<bool> floatingWindow = ValueNotifier<bool>(false);
-  static bool _floatingLoaded = false;
+  // These automatic entry points stay disabled even before startup cleanup,
+  // or if persistence fails. Manual PiP and both playback implementations remain.
+  static bool get floatingWindow => false;
+  static bool get pictureInPictureAutoEnter => false;
 
-  /// Automatically enter Android system PiP when leaving the full-page player.
-  static final ValueNotifier<bool> pictureInPictureAutoEnter =
-      ValueNotifier<bool>(false);
-  static bool _pictureInPictureAutoEnterLoaded = false;
-
-  static Future<void> loadPictureInPictureAutoEnter() async {
-    if (_pictureInPictureAutoEnterLoaded) return;
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      pictureInPictureAutoEnter.value =
-          preferences.getBool(_pictureInPictureAutoEnterKey) ?? false;
-      _pictureInPictureAutoEnterLoaded = true;
-    } catch (_) {
-      // Keep PiP disabled when the saved preference cannot be read.
-    }
-  }
-
-  @visibleForTesting
-  static void resetPictureInPictureAutoEnterForTest() {
-    _pictureInPictureAutoEnterLoaded = false;
-    pictureInPictureAutoEnter.value = false;
-  }
-
-  static Future<void> setPictureInPictureAutoEnter(bool enabled) async {
+  /// Overwrite legacy opt-ins on every startup; no migration marker can leave
+  /// an old true value active after a failed write or restored preferences.
+  static Future<void> disableAutomaticWindows() async {
     final preferences = await SharedPreferences.getInstance();
-    if (!await preferences.setBool(_pictureInPictureAutoEnterKey, enabled)) {
-      throw StateError('Could not save automatic picture-in-picture');
-    }
-    _pictureInPictureAutoEnterLoaded = true;
-    pictureInPictureAutoEnter.value = enabled;
-  }
-
-  static Future<void> loadFloatingWindow() async {
-    if (_floatingLoaded) return;
-    _floatingLoaded = true;
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      floatingWindow.value = preferences.getBool(_floatingWindowKey) ?? false;
-    } catch (_) {
-      // 异常时退回默认关闭
-    }
-  }
-
-  /// 重置测试状态，让下一次 [loadFloatingWindow] 重新读取。
-  @visibleForTesting
-  static void resetFloatingWindowForTest() {
-    _floatingLoaded = false;
-    floatingWindow.value = false;
-  }
-
-  static Future<void> setFloatingWindow(bool enabled) async {
-    floatingWindow.value = enabled;
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setBool(_floatingWindowKey, enabled);
-    } catch (_) {
-      // 忽略持久化失败
+    final saved = await Future.wait([
+      preferences.setBool(_floatingWindowKey, false),
+      preferences.setBool(_pictureInPictureAutoEnterKey, false),
+    ]);
+    if (saved.any((value) => !value)) {
+      throw StateError('Could not clear automatic video window preferences');
     }
   }
 

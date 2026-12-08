@@ -15,7 +15,6 @@ import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
 import 'package:fqapp/services/ai_reading/ai_prompt_service.dart';
-import 'package:fqapp/services/encrypted_hive.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 
 import '../support/secure_key_storage_mock.dart';
@@ -45,7 +44,7 @@ void main() {
       await settings.clearBookOverrides(id);
     }
     for (final boxName in [AiStore.pendingBoxName, AiStore.feedbackBoxName]) {
-      await EncryptedHive.box<dynamic>(Hive, boxName).clear();
+      await Hive.box<dynamic>(boxName).clear();
     }
   });
 

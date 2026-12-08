@@ -111,6 +111,9 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   List<int> get _indices => _chapters.keys.toList()..sort();
   JoinedReaderChapter? chapterAt(int index) => _chapters[index];
 
+  bool get nextChapterLoadFailed =>
+      _chapters.isNotEmpty && _errors.contains(_indices.last + 1);
+
   double _height(JoinedReaderChapter chapter) =>
       chapter.layout.contentHeight +
       chapter.layout.spec.verticalPadding * 2 +

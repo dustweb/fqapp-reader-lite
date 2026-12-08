@@ -5,8 +5,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/core_library_manager.dart';
+import '../services/desktop_platform.dart' show isIOSPlatform, isWindowsDesktop;
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_widgets.dart';
+import '../widgets/settings/settings_presentation.dart';
 
 class CoreLibraryPage extends StatefulWidget {
   const CoreLibraryPage({super.key});
@@ -92,60 +94,66 @@ class _CoreLibraryPageState extends State<CoreLibraryPage> {
   Widget build(BuildContext context) {
     return ValueListenableBuilder<CoreLibraryState>(
       valueListenable: _manager.state,
-      builder: (context, state, _) => SettingsScaffold(
-        title: '核心库',
-        showBack: Navigator.of(context).canPop(),
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            SettingsGroupCard(
-              children: [
-                SettingsRow(
-                  icon: CupertinoIcons.square_stack_3d_up,
-                  iconTile: true,
-                  title: '当前核心',
-                  subtitle: state.version == null
-                      ? state.activeSourceLabel
-                      : '${state.activeSourceLabel} · ${state.version}',
-                  trailing: state.pendingRestart ? const Text('待重启') : null,
-                ),
-                if (state.pendingRestart)
+      builder: (context, state, _) {
+        final page = SettingsScaffold(
+          title: '核心库',
+          showBack: Navigator.of(context).canPop(),
+          body: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            children: [
+              SettingsGroupCard(
+                children: [
                   SettingsRow(
-                    icon: LucideIcons.info,
+                    icon: CupertinoIcons.square_stack_3d_up,
                     iconTile: true,
-                    title: '已验证导入核心',
-                    subtitle: '选择“立即重启生效”或下次打开时生效后才会启用',
-                    showChevron: false,
+                    title: '当前核心',
+                    subtitle: state.version == null
+                        ? state.activeSourceLabel
+                        : '${state.activeSourceLabel} · ${state.version}',
+                    trailing: state.pendingRestart ? const Text('待重启') : null,
                   ),
-                SettingsRow(
-                  icon: CupertinoIcons.folder_badge_plus,
-                  iconTile: true,
-                  title: _busy ? '正在校验…' : '导入核心库',
-                  subtitle: '按本机平台、架构、接口和加载能力校验',
-                  onTap: _busy ? null : _import,
-                ),
-                if (state.source == CoreLibrarySource.imported)
-                  SettingsRow(
-                    icon: CupertinoIcons.arrow_counterclockwise,
-                    iconTile: true,
-                    title: '恢复内置核心',
-                    subtitle: '停用并删除已导入核心文件',
-                    onTap: _busy ? null : _restore,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text(
-              '导入核心只保存在 App 私有目录。macOS 若被系统签名策略拒绝，系统会保留内置核心。',
-              style: TextStyle(
-                color: HomePalette.of(context).muted,
-                fontSize: 12,
-                height: 1.5,
+                  if (state.pendingRestart)
+                    SettingsRow(
+                      icon: LucideIcons.info,
+                      iconTile: true,
+                      title: '已验证导入核心',
+                      subtitle: '选择“立即重启生效”或下次打开时生效后才会启用',
+                      showChevron: false,
+                    ),
+                  if (!isIOSPlatform)
+                    SettingsRow(
+                      icon: CupertinoIcons.folder_badge_plus,
+                      iconTile: true,
+                      title: _busy ? '正在校验…' : '导入核心库',
+                      subtitle: '按本机平台、架构、接口和加载能力校验',
+                      onTap: _busy ? null : _import,
+                    ),
+                  if (state.source == CoreLibrarySource.imported)
+                    SettingsRow(
+                      icon: CupertinoIcons.arrow_counterclockwise,
+                      iconTile: true,
+                      title: '恢复内置核心',
+                      subtitle: '停用并删除已导入核心文件',
+                      onTap: _busy ? null : _restore,
+                    ),
+                ],
               ),
-            ),
-          ],
-        ),
-      ),
+              SizedBox(height: isWindowsDesktop ? 14 : 16),
+              Text(
+                isIOSPlatform
+                    ? 'iOS 核心随 App 静态链接，不支持导入或运行时更换。更新核心需安装新版 App。'
+                    : '导入核心只保存在 App 私有目录。macOS 若被系统签名策略拒绝，系统会保留内置核心。',
+                style: TextStyle(
+                  color: HomePalette.of(context).muted,
+                  fontSize: 12,
+                  height: 1.5,
+                ),
+              ),
+            ],
+          ),
+        );
+        return isWindowsDesktop ? page : SettingsPresentation(child: page);
+      },
     );
   }
 }

@@ -68,6 +68,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   Future<void>? _bookmarkNavigationTask;
   bool _progressPreviewActive = false;
   bool _readerPanelOpen = false;
+  bool _findSheetOpen = false;
   final Object _desktopShellOwner = Object();
   bool _desktopCanToggleSidebar = false;
   bool _desktopCanToggleFullscreen = false;
@@ -86,10 +87,18 @@ mixin _ReaderPageFields on State<ReaderPage> {
   BackendRequest? _readerTonesRequest;
   DateTime? _readerTonesAttempt;
 
-  /// 自动翻页: a repeating timer flips forward every [ReaderPreferences.autoTurnSeconds]
-  /// seconds; any tap or drag stops it. See
-  /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-  Timer? _autoTurnTimer;
+  final _autoReadProgress = ValueNotifier<double>(0);
+  final _autoReadPanelRoutes = <TransitionRoute<dynamic>>{};
+  ModalRoute<dynamic>? _autoReadSheetRoute;
+  bool _autoReadCommitting = false;
+  bool _autoReadResumeAfterGesture = false;
+  bool _autoReadGestureCheckScheduled = false;
+  int _autoReadManualTurns = 0;
+  final _autoReadPointers = <int>{};
+  int _autoReadRevision = 0;
+  int? _autoReadNextIndex;
+  ReaderChapterLayout? _autoReadNextLayout;
+  Future<void>? _autoReadNextRequest;
 
   /// 听书跟随翻页: the audio page is narrating this chapter, so land on the
   /// page holding the estimated playback position. Instant jumps — the
@@ -189,6 +198,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _brightnessGeneration = 0;
   int _fontGeneration = 0;
   String? _fontFamily;
+  final _readingBackgroundKey = GlobalKey();
+  Size _readingBackgroundSize = Size.zero;
   final _viewportKey = GlobalKey();
   final _bottomControlsKey = GlobalKey();
   final _classicControlsKey = GlobalKey();
