@@ -107,6 +107,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         'endpoint': legacy.directory,
         'username': legacy.username,
         'password': legacy.password,
+        if (legacy.allowInsecureTls) 'allowInsecureTls': 'true',
       };
     }
     return const {};
@@ -119,7 +120,9 @@ class MultiDeviceSyncService extends ChangeNotifier
     if (provider == 'webdav-compat') {
       final saved = _providerConfigs[provider];
       if (saved != null) return Map.unmodifiable(saved);
-      final legacy = Map.of(_savedWebDav())..remove('profile');
+      final legacy = Map.of(_savedWebDav())
+        ..remove('profile')
+        ..remove('allowInsecureTls');
       return Map.unmodifiable({...legacy, 'provider': provider});
     }
     if (provider == 'webdav') {
@@ -438,8 +441,17 @@ class MultiDeviceSyncService extends ChangeNotifier
         'folderId',
         'folderParent',
       ].any((key) => effective[key] != prior[key]);
+      // Toggling certificate verification on the same server re-verifies via
+      // preview without recreating the sync profile/baseline.
+      final tlsChanged =
+          isWebDavProvider(key) &&
+          (effective['allowInsecureTls'] == 'true') !=
+              (prior['allowInsecureTls'] == 'true');
       final changingWebDav =
-          changed || key != _config['provider'] || needsWebDavReview;
+          changed ||
+          tlsChanged ||
+          key != _config['provider'] ||
+          needsWebDavReview;
       if (key == 'webdav' &&
           effective['enabled'] == 'true' &&
           (previewRevision != null || changingWebDav)) {
@@ -565,6 +577,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         config['endpoint'] ?? '',
         config['username'] ?? '',
         config['password'] ?? '',
+        allowInsecureTls: config['allowInsecureTls'] == 'true',
       );
     }
     if ({'ftp', 'ftps', 'smb'}.contains(provider)) {
@@ -656,6 +669,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         username: config['username'] ?? '',
         password: config['password'] ?? '',
         enabled: true,
+        allowInsecureTls: config['allowInsecureTls'] == 'true',
       );
 
   @override
@@ -720,6 +734,7 @@ class MultiDeviceSyncService extends ChangeNotifier
               syncJson([
                 config['endpoint'],
                 config['username'],
+                config['allowInsecureTls'] == 'true',
                 preview.revision,
                 current.values,
               ]),

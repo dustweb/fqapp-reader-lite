@@ -140,4 +140,55 @@ void main() {
       expect((reopened.get('device') as Map)['cloudConsent'], isFalse);
     });
   });
+
+  test(
+    'saving after Hive.close keeps memory and persisted settings in sync',
+    () async {
+      await Hive.close();
+      await settings.saveGlobal(const AiGlobalSettings(enabled: true));
+      expect(settings.global.enabled, isTrue);
+      expect(
+        (Hive.box<dynamic>(AiSettingsStore.boxName).get('global')
+            as Map)['enabled'],
+        isTrue,
+      );
+
+      await Hive.close();
+      await settings.saveDevice(const AiDeviceSettings(cloudConsent: true));
+      expect(settings.device.cloudConsent, isTrue);
+      expect(
+        (Hive.box<dynamic>(AiSettingsStore.boxName).get('device')
+            as Map)['cloudConsent'],
+        isTrue,
+      );
+
+      await Hive.close();
+      await settings.setBookOverride('reopened-book', 'enabled', false);
+      expect(settings.bookOverrides('reopened-book')['enabled'], isFalse);
+      expect(settings.resolve('reopened-book').enabled, isFalse);
+      expect(
+        (Hive.box<dynamic>(AiSettingsStore.boxName).get('book:reopened-book')
+            as Map)['enabled'],
+        isFalse,
+      );
+
+      await Hive.close();
+      await settings.init();
+      expect(settings.global.enabled, isTrue);
+      expect(settings.device.cloudConsent, isTrue);
+      expect(settings.bookOverrides('reopened-book')['enabled'], isFalse);
+      expect(settings.resolve('reopened-book').enabled, isFalse);
+
+      // Deleting after another close must also act on the reopened box rather
+      // than the previous, closed handle or a cleared in-memory override map.
+      await Hive.close();
+      await settings.clearBookOverrides('reopened-book');
+      expect(settings.bookOverrides('reopened-book'), isEmpty);
+      expect(settings.resolve('reopened-book').enabled, isTrue);
+      await Hive.close();
+      await settings.init();
+      expect(settings.bookOverrides('reopened-book'), isEmpty);
+      expect(settings.resolve('reopened-book').enabled, isTrue);
+    },
+  );
 }

@@ -115,7 +115,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
 
   Future<void> _loadReaderTones() async {
     if (widget.localOnly ||
-        widget.chapters.isEmpty ||
+        _chapters.isEmpty ||
         _readerTones != null ||
         _readerTonesRequest != null) {
       return;

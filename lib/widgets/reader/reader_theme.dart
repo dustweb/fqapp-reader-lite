@@ -300,15 +300,41 @@ extension ReaderThemeColors on ReaderThemePreset {
 }
 
 extension ReaderPreferencesThemeColors on ReaderPreferences {
-  Color get effectiveBackgroundColor => useCustomImage
-      ? Colors.transparent
-      : customBackgroundColor == null ||
-            themePreset.isEink ||
-            themePreset.isOled
-      ? themePreset.backgroundColor
-      : Color(customBackgroundColor!);
+  String get styleModeSuffix => themePreset.isEink
+      ? 'EInk'
+      : themePreset.isDark
+      ? 'Night'
+      : '';
+
+  int get activeBackgroundType => style.integer('bgType$styleModeSuffix', -1);
+  String get activeBackgroundPath => activeBackgroundType > 0
+      ? style.text('bgStr$styleModeSuffix')
+      : useCustomImage
+      ? customImagePath
+      : '';
+  double get backgroundImageAlpha =>
+      style.number('bgAlpha', 100).clamp(0, 100) / 100;
+
+  Color get effectiveBackgroundColor {
+    if (activeBackgroundType == 0) {
+      return readerStyleColor(style.values['bgStr$styleModeSuffix']) ??
+          themePreset.backgroundColor;
+    }
+    if (activeBackgroundPath.isNotEmpty) return Colors.transparent;
+    return useCustomImage
+        ? Colors.transparent
+        : customBackgroundColor == null ||
+              themePreset.isEink ||
+              themePreset.isOled
+        ? themePreset.backgroundColor
+        : Color(customBackgroundColor!);
+  }
 
   Color get effectiveTextColor {
+    final configured = readerStyleColor(
+      style.values['textColor$styleModeSuffix'],
+    );
+    if (configured != null) return configured;
     if (useCustomImage) {
       return customImageLightText ? Colors.white : Colors.black;
     }
@@ -317,8 +343,33 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
         themePreset.isOled) {
       return themePreset.textColor;
     }
-    return effectiveBackgroundColor.computeLuminance() > 0.179
+    final textContrastBackground = activeBackgroundPath.isNotEmpty
+        ? Color(customBackgroundColor!)
+        : effectiveBackgroundColor;
+    return textContrastBackground.computeLuminance() > 0.179
         ? Colors.black
         : Colors.white;
   }
+
+  Color get effectiveAccentColor =>
+      readerStyleColor(style.values['textAccentColor$styleModeSuffix']) ??
+      themePreset.accentColor;
+
+  Color get effectiveTitleColor {
+    final night = themePreset.isDark
+        ? readerStyleColor(style.values['titleColorNight'], zeroIsUnset: true)
+        : null;
+    return night ??
+        readerStyleColor(style.values['titleColor'], zeroIsUnset: true) ??
+        effectiveTextColor;
+  }
+}
+
+Color? readerStyleColor(Object? raw, {bool zeroIsUnset = false}) {
+  if (raw is int) return zeroIsUnset && raw == 0 ? null : Color(raw);
+  if (raw is! String) return null;
+  final hex = raw.trim().replaceFirst('#', '').replaceFirst('0x', '');
+  final value = int.tryParse(hex, radix: 16);
+  if (value == null || (hex.length != 6 && hex.length != 8)) return null;
+  return Color(hex.length == 6 ? 0xff000000 | value : value);
 }

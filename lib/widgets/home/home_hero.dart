@@ -107,6 +107,12 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final minimal = palette.isMinimal;
+    final barHeight = minimal ? 44.0 : HomeHero.searchBarHeight;
+    final barRadius = minimal ? 16.0 : HomeHero.searchBarRadius;
+    final barBorder = minimal
+        ? Border.all(color: palette.line, width: 0.6)
+        : null;
     final animate = !MediaQuery.disableAnimationsOf(context);
     return Padding(
       // 官方 fua：paddingTop 6dp / paddingBottom 9dp，左右 16dp。
@@ -127,22 +133,21 @@ class _HomeHeroState extends State<HomeHero> {
                 child: HomePressable(
                   key: const Key('home_search_button'),
                   onTap: widget.onSearch,
-                  borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
+                  borderRadius: BorderRadius.circular(barRadius),
                   semanticLabel: HomeHero.searchHint,
                   child: Container(
-                    height: HomeHero.searchBarHeight,
+                    height: barHeight,
                     padding: const EdgeInsets.only(left: 16, right: 14),
                     decoration: BoxDecoration(
                       color: palette.searchBar,
-                      borderRadius: BorderRadius.circular(
-                        HomeHero.searchBarRadius,
-                      ),
+                      borderRadius: BorderRadius.circular(barRadius),
+                      border: barBorder,
                     ),
                     child: Row(
                       children: [
                         Icon(
                           LucideIcons.search,
-                          size: 15,
+                          size: minimal ? 18 : 15,
                           color: palette.muted,
                         ),
                         const SizedBox(width: 10),
@@ -154,7 +159,7 @@ class _HomeHeroState extends State<HomeHero> {
               ),
               const SizedBox(width: 8),
               if (widget.onCategory != null) ...[
-                _categoryPill(palette),
+                _categoryPill(palette, barHeight, barRadius, barBorder),
                 const SizedBox(width: 8),
               ],
               const HomeThemeButton(),
@@ -188,26 +193,41 @@ class _HomeHeroState extends State<HomeHero> {
     );
   }
 
-  /// 搜索行右端的「分类」入口：与搜索框同高同圆角的 40dp 胶囊。
-  Widget _categoryPill(HomePalette palette) {
+  /// 搜索行右端的「分类」入口：与搜索框同高同圆角。
+  Widget _categoryPill(
+    HomePalette palette,
+    double height,
+    double radius,
+    BoxBorder? border,
+  ) {
+    final minimal = palette.isMinimal;
     return GestureDetector(
       key: const Key('home_category_button'),
       behavior: HitTestBehavior.opaque,
       onTap: widget.onCategory,
       child: Container(
-        height: HomeHero.searchBarHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        height: height,
+        padding: EdgeInsets.symmetric(horizontal: minimal ? 12 : 10),
         decoration: BoxDecoration(
           color: palette.searchBar,
-          borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
+          borderRadius: BorderRadius.circular(radius),
+          border: border,
         ),
         child: Row(
           children: [
-            Icon(LucideIcons.layout_grid, size: 15, color: palette.ink),
+            Icon(
+              LucideIcons.layout_grid,
+              size: minimal ? 16 : 15,
+              color: minimal ? palette.muted : palette.ink,
+            ),
             const SizedBox(width: 5),
             Text(
               HomeHero.categoryLabel,
-              style: TextStyle(fontSize: 13, color: palette.ink),
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: minimal ? FontWeight.w500 : null,
+                color: palette.ink,
+              ),
             ),
           ],
         ),

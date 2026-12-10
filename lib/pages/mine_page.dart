@@ -21,6 +21,7 @@ import '../widgets/mine/classic_mine_heatmap.dart';
 import '../widgets/mine/classic_mine_summary.dart';
 import '../widgets/mine/classic_mine_top_books.dart';
 import '../widgets/mine/mine_entries.dart';
+import '../widgets/mine/minimal_mine_page.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'detail_page.dart';
 import 'reading_statistics_page.dart';
@@ -132,6 +133,23 @@ class _MinePageState extends State<MinePage> {
     final style = AppStyleTokens.of(context);
     final inDesktopFrame =
         isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
+    if (style.isMinimal) {
+      final today = DateUtils.dateOnly(DateTime.now());
+      final rank = _stats.rank
+          .where(
+            (item) => DramaFeaturePreferences.allowsKind(
+              item.entry['kind']?.toString(),
+            ),
+          )
+          .toList();
+      return MinimalMinePage(
+        stats: _stats,
+        today: today,
+        rank: rank,
+        onOpenEntry: _openEntry,
+        inDesktopFrame: inDesktopFrame,
+      );
+    }
     if (style.isClassic) {
       final palette = HomePalette.of(context);
       final today = DateUtils.dateOnly(DateTime.now());

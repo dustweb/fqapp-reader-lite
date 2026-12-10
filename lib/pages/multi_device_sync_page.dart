@@ -37,6 +37,9 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
   };
   bool get showWebDavReview => provider == 'webdav' && needsReview;
   String get currentEndpoint => store.configFor(provider)['endpoint'] ?? '';
+  bool get currentAllowsInsecureTls =>
+      isWebDavProvider(provider) &&
+      store.configFor(provider)['allowInsecureTls'] == 'true';
   bool get configured =>
       store.config['provider'] == provider && currentEndpoint.isNotEmpty;
 
@@ -221,7 +224,9 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
                     icon: LucideIcons.folder,
                     iconTile: true,
                     subtitle: currentEndpoint.isNotEmpty
-                        ? currentEndpoint
+                        ? (currentAllowsInsecureTls
+                              ? '$currentEndpoint\n已跳过 HTTPS 证书验证（仅限可信内网）'
+                              : currentEndpoint)
                         : '登录、选择目录并保存',
                     onTap: SyncProvider.byId(provider).available
                         ? setup

@@ -1123,7 +1123,7 @@ class _SearchPageState extends State<SearchPage> {
     _presentedStyle = style;
     // 经典/档案只决定展示树；输入、来源、已加载结果与请求代次都留在同一
     // State 里，换样式不会重发请求，也不会清掉输入框。
-    if (style == AppThemeStyle.classic) {
+    if (style != AppThemeStyle.archive) {
       return _classicPage(context, feed);
     }
     return Builder(

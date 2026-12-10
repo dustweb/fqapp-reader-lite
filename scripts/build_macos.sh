@@ -13,7 +13,10 @@ fi
 xcodebuild -version
 echo "macOS SDK: $sdk_version"
 flutter pub get --enforce-lockfile
-flutter build macos --release --no-pub
+revision=$(git rev-parse HEAD 2>/dev/null || true)
+flutter build macos --release --no-pub \
+  --dart-define="FQAPP_BUILD_CHANNEL=${FQAPP_BUILD_CHANNEL:-local}" \
+  --dart-define="FQAPP_BUILD_SHA=$revision"
 source_app="$ROOT/build/macos/Build/Products/Release/fqapp.app"
 [[ -d "$source_app" ]] || { echo 'Flutter app bundle missing' >&2; exit 1; }
 mkdir -p dist

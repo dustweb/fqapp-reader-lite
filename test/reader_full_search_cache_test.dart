@@ -3,14 +3,18 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_full_search.dart';
+import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/reader/reader_full_search_panel.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
@@ -30,16 +34,26 @@ Future<ReaderFullSearchPanel> _mountSearch(
   required MemoryChapterCache cache,
   ChapterTextLoader? loader,
   bool localOnly = true,
+  Map<String, Object> preferences = const {},
+  Map<String, dynamic> bookConfig = const {},
+  TextReplacementStore? replacementStore,
 }) async {
-  setSingleChapterPrefs({'reader_page_mode': 'scroll'});
+  setSingleChapterPrefs({'reader_page_mode': 'scroll', ...preferences});
+  if (bookConfig.isNotEmpty) {
+    await prepareReaderPortTestConfiguration(tester);
+    await tester.runAsync(
+      () => ReaderStyleStore.instance.updateBook(bookId, bookConfig),
+    );
+  }
   final style = AppThemeStyleStore();
   await style.select(AppThemeStyle.classic);
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     style.dispose();
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: style,
       home: ReaderPage(
@@ -52,19 +66,19 @@ Future<ReaderFullSearchPanel> _mountSearch(
         chapterCache: cache,
         readerStore: MemoryReaderStore(),
         readerDevice: _Device(),
-        replacementStore: TextReplacementStore(),
+        replacementStore: replacementStore ?? TextReplacementStore(),
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tapAt(
     tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   return tester.widget<ReaderFullSearchPanel>(
     find.byType(ReaderFullSearchPanel),
   );
@@ -97,13 +111,123 @@ Future<void> _search(
   var finished = false;
   final task = controller.search(query).then((_) => finished = true);
   for (var i = 0; i < 12 && !finished; i++) {
+    await _flushSearchIo(tester);
     await tester.pump(const Duration(milliseconds: 300));
   }
   expect(finished, isTrue, reason: 'Eight serial chapter loads must finish');
   await task;
 }
 
+// A chapter passes through several Futures created in different zones. Flush
+// both zones without advancing the fake network-pacing clock between them.
+Future<void> _flushSearchIo(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+}
+
 void main() {
+  testWidgets(
+    'full search uses converted resegmented display text and keeps source anchors',
+    (tester) async {
+      const id = 'shuqi:converted-search';
+      const sourceText = '前文。   汉字 needle';
+      const displayText = '前文。\n漢字 needle';
+      final cache = MemoryChapterCache();
+      cache.content[id] = {
+        for (final chapter in _chapters) chapter.itemId: _cacheText(sourceText),
+      };
+      final panel = await _mountSearch(
+        tester,
+        bookId: id,
+        cache: cache,
+        preferences: {
+          'reader_page_mode': 'paged',
+          ReaderContentConfig.preferenceKey: '{"chineseConverterType":2}',
+        },
+        bookConfig: {'reSegment': true},
+      );
+      final initial = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      expect(initial.layout.blocks.last.text, displayText);
+      final controller = _controller(panel);
+      await _search(tester, controller, '漢字');
+      expect(controller.state.failedChapters, isEmpty);
+      expect(controller.state.matchCount, 8);
+      final hit = controller.state.groups[2].hits.single;
+      expect(hit.localStart, displayText.indexOf('漢字'));
+      expect(
+        hit.sourceStart,
+        _chapters[2].title.length + 1 + sourceText.indexOf('汉字'),
+      );
+      Navigator.of(tester.element(find.byType(ReaderFullSearchPanel))).pop(hit);
+      await pumpReaderAndSettle(tester);
+      final landed = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      final block = landed.layout.blocks.last;
+      expect(landed.layout.blocks.first.text, _chapters[2].title);
+      expect(block.text, displayText);
+      expect(landed.selection?.start, block.start + hit.localStart);
+      expect(landed.selection?.end, block.start + hit.localEnd);
+      expect(find.text('正文已更新，请重新搜索'), findsNothing);
+      expect(
+        ChapterContent.fromCacheText(cache.content[id]!['2']!).legacyText,
+        sourceText,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('full search respects the book replacement switch', (
+    tester,
+  ) async {
+    const id = 'shuqi:replacement-disabled-search';
+    final cache = MemoryChapterCache();
+    cache.content[id] = {
+      for (final chapter in _chapters) chapter.itemId: _cacheText('needle 原文'),
+    };
+    final replacements = TextReplacementStore();
+    await replacements.save(
+      enabled: true,
+      rules: [
+        TextReplacementRule(
+          id: 'hidden-replacement',
+          pattern: 'needle',
+          replacement: 'hidden',
+        ),
+      ],
+    );
+    final panel = await _mountSearch(
+      tester,
+      bookId: id,
+      cache: cache,
+      preferences: {'reader_page_mode': 'paged'},
+      bookConfig: {'useReplaceRule': false},
+      replacementStore: replacements,
+    );
+    expect(
+      tester
+          .widget<ReaderPagedView>(find.byType(ReaderPagedView))
+          .layout
+          .blocks
+          .last
+          .text,
+      'needle 原文',
+    );
+    final controller = _controller(panel);
+    await _search(tester, controller, 'needle');
+    expect(controller.state.matchCount, 8);
+    await _search(tester, controller, 'hidden');
+    expect(controller.state.matchCount, 0);
+    expect(controller.state.failedChapters, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'Shuqi persists more than five chapters and reuses only its source cache',
     (tester) async {
@@ -174,6 +298,7 @@ void main() {
       final task = controller.search('needle').then((_) => finished = true);
       // Only zero-delay scan yields are needed, with no 300ms network waits.
       for (var i = 0; i < 30 && !finished; i++) {
+        await _flushSearchIo(tester);
         await tester.pump(const Duration(microseconds: 1));
       }
       expect(finished, isTrue);
@@ -275,10 +400,12 @@ void main() {
     var finished = false;
     final task = controller.search('needle').then((_) => finished = true);
     for (var i = 0; i < 20 && calls.length < 3; i++) {
+      await _flushSearchIo(tester);
       await tester.pump(const Duration(microseconds: 1));
     }
     expect(calls, ['0', '1', '2']);
     controller.cancel();
+    await _flushSearchIo(tester);
     await tester.pump();
     expect(finished, isTrue);
     await task;

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/models/chapter_ideas.dart';
+import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_panel.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
@@ -55,6 +56,70 @@ void main() {
       ),
     );
     expect(find.text('作者赞过'), findsOneWidget);
+  });
+
+  testWidgets('大字号下时间行不裁切、更多按钮保留点按高度、回复正文跟随缩放', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(360, 800),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: Scaffold(
+            body: ReaderIdeasSheet(
+              ideas: _ideas(),
+              preset: ReaderThemePreset.light,
+              loadComments: (_, _) async => BookCommentPage(
+                comments: [
+                  BookComment(
+                    id: 'a1',
+                    userName: '书友甲',
+                    text: '第一段的段评',
+                    createdAt: DateTime(2026, 12, 8),
+                    replyCount: 1,
+                    authorLiked: true,
+                  ),
+                ],
+              ),
+              replyLoader: (_) async => CommentReplyPage(
+                replies: [
+                  CommentReply(
+                    id: 'r1',
+                    userName: '书友乙',
+                    text: '这是一条楼中楼回复',
+                    createdAt: DateTime(2026, 12, 8, 0, 5),
+                  ),
+                ],
+                totalCount: 1,
+                hasMore: false,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final moreSize = tester.getSize(
+      find.byKey(const ValueKey('reader_ideas_more_a1')),
+    );
+    expect(moreSize.height, greaterThanOrEqualTo(32));
+
+    await tester.tap(find.textContaining('展开 1 条回复'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final replyRich = tester.widget<RichText>(
+      find.descendant(
+        of: find.byKey(const ValueKey('reader_reply_list_a1')),
+        matching: find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText().contains('这是一条楼中楼回复'),
+        ),
+      ),
+    );
+    expect(replyRich.textScaler, const TextScaler.linear(2.0));
   });
 
   group('段评面板高度', () {

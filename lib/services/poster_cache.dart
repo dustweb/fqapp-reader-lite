@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:io' as io;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -26,16 +27,49 @@ class PosterCache extends CacheManager with ImageCacheManager {
   /// Byte budget for the whole store.
   static const maxBytes = 256 << 20;
 
-  static final PosterCache instance = PosterCache._();
+  static final PosterCache instance = PosterCache.withConfig(
+    Config(cacheKey, stalePeriod: stalePeriod, maxNrOfCacheObjects: maxEntries),
+  );
 
-  PosterCache._()
-    : super(
-        Config(
-          cacheKey,
-          stalePeriod: stalePeriod,
-          maxNrOfCacheObjects: maxEntries,
-        ),
-      );
+  @visibleForTesting
+  PosterCache.withConfig(super.config);
+
+  @override
+  Stream<FileResponse> getImageFile(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+    int? maxHeight,
+    int? maxWidth,
+  }) {
+    final stream = super.getImageFile(
+      url,
+      key: key,
+      headers: headers,
+      withProgress: withProgress,
+      maxHeight: maxHeight,
+      maxWidth: maxWidth,
+    );
+    if (maxHeight == null && maxWidth == null) return stream;
+
+    // Finish a failed resize before reporting it so an immediate retry cannot
+    // subscribe to the failed stream still tracked by ImageCacheManager.
+    // Keep the upstream subscription alive if the image decoder cancels early.
+    ({Object error, StackTrace stack})? failure;
+    return stream.asBroadcastStream().transform(
+      StreamTransformer<FileResponse, FileResponse>.fromHandlers(
+        handleError: (error, stack, _) {
+          failure = (error: error, stack: stack);
+        },
+        handleDone: (sink) {
+          final result = failure;
+          if (result != null) sink.addError(result.error, result.stack);
+          sink.close();
+        },
+      ),
+    );
+  }
 
   /// Deletes the oldest files under the cache directory until it fits
   /// [limit]. Returns the number of files removed. Best-effort: an

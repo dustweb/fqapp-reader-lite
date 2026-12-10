@@ -110,9 +110,9 @@ class AiCoordinator {
         ? _settings.resolvedPrompt(bookId)
         : AiResolvedPrompt(
             text: behaviorPromptOverride,
-            hash: _sha(behaviorPromptOverride),
+            hash: aiIntegrityHash(behaviorPromptOverride),
             source: 'trial',
-            promptId: 'trial_${_sha(behaviorPromptOverride)}',
+            promptId: 'trial_${aiIntegrityHash(behaviorPromptOverride)}',
             restoreCensoredWords: restore,
           );
     final key = _generationKey(bookId, snapshot.canonicalHash);
@@ -861,7 +861,7 @@ class AiCoordinator {
     AiProviderProfile provider,
     String model,
     bool restoreCensoredWords,
-  ) => _sha(
+  ) => aiIntegrityHash(
     jsonEncode({
       'provider': provider.id,
       'endpoint': provider.baseUrl,
@@ -873,18 +873,6 @@ class AiCoordinator {
       'restoreCensoredWords': restoreCensoredWords,
     }),
   );
-
-  static String _sha(String value) {
-    // Avoid importing crypto in this orchestration file; the snapshot already
-    // provides SHA-256 for content. A stable non-crypto config digest is enough
-    // for metadata, while integrity comes from the formal record's content.
-    var hash = 2166136261;
-    for (final code in value.codeUnits) {
-      hash ^= code;
-      hash = (hash * 16777619) & 0x7fffffff;
-    }
-    return hash.toRadixString(16);
-  }
 
   static String _newId(String prefix) {
     final random = Random.secure();

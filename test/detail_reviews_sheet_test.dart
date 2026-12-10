@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/widgets/comment_images.dart';
 import 'package:fqapp/widgets/detail/detail_reviews.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 import 'package:fqapp/widgets/home/home_stream_footer.dart';
@@ -8,6 +9,42 @@ import 'package:fqapp/widgets/reader/reader_illustration.dart';
 import 'package:fqapp/widgets/detail/detail_reviews_sheet.dart';
 
 void main() {
+  for (final card in [false, true]) {
+    testWidgets('详情书评预览需要主动展开折叠条目（card: $card）', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DetailReviews(
+              card: card,
+              page: const BookCommentPage(
+                comments: [
+                  BookComment(
+                    id: 'folded-preview',
+                    userName: '书友',
+                    text: '折叠预览正文',
+                    imageUrls: ['https://example.test/folded-preview.jpg'],
+                    collapsedByServer: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('折叠预览正文'), findsNothing);
+      expect(find.byType(CommentImages), findsNothing);
+      await tester.tap(find.text('展开折叠评论'));
+      await tester.pumpAndSettle();
+      expect(find.text('折叠预览正文'), findsOneWidget);
+      expect(find.byType(CommentImages), findsOneWidget);
+      await tester.tap(find.text('收起评论'));
+      await tester.pumpAndSettle();
+      expect(find.text('折叠预览正文'), findsNothing);
+      expect(find.byType(CommentImages), findsNothing);
+    });
+  }
+
   testWidgets(
     'image-only book reviews display an image without an empty body',
     (tester) async {
@@ -299,5 +336,63 @@ void main() {
     expect(find.text('第二条书评'), findsOneWidget);
     expect(find.byType(HomeStreamFooter), findsOneWidget);
     expect(find.text('已经到底了'), findsOneWidget);
+  });
+
+  testWidgets('书评预览与详情行在 authorLiked 为 true 时展示作者赞过胶囊', (tester) async {
+    const liked = BookComment(
+      id: 'liked_review',
+      userName: '铁粉读者',
+      text: '写得太棒了',
+      score: 10,
+      authorLiked: true,
+    );
+    const plain = BookComment(
+      id: 'plain_review',
+      userName: '普通读者',
+      text: '路过看看',
+      score: 8,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                DetailReviews(
+                  page: const BookCommentPage(
+                    comments: [liked, plain],
+                    totalCount: 2,
+                    hasMore: false,
+                  ),
+                  bookId: 'book_liked',
+                  onOpenAll: () {},
+                ),
+                const DetailCommentTile(comment: liked),
+                const DetailCommentTile(comment: plain),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(
+      find.byKey(const ValueKey('detail_preview_author_liked_liked_review')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('detail_preview_author_liked_plain_review')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('detail_author_liked_badge_liked_review')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('detail_author_liked_badge_plain_review')),
+      findsNothing,
+    );
+    expect(find.text('作者赞过'), findsNWidgets(2));
   });
 }

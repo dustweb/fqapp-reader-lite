@@ -23,10 +23,13 @@ import 'package:window_manager/window_manager.dart';
 
 import '../widgets/desktop_login.dart';
 import 'desktop_media.dart';
+import 'desktop_window_geometry.dart';
 import 'app_log.dart';
 import 'platform_channel.dart';
 import 'platform_capabilities.dart';
 import 'linux_platform.dart';
+
+export 'desktop_window_geometry.dart' show DesktopMiniWindowMode;
 
 bool get isMediaDesktop =>
     !kIsWeb &&
@@ -136,6 +139,13 @@ class DesktopPlatform with WindowListener {
   static final readerBrightness = ValueNotifier<double>(1);
   static final fullscreen = ValueNotifier<bool>(false);
   static final maximized = ValueNotifier<bool>(false);
+  static final miniWindowMode = ValueNotifier<DesktopMiniWindowMode>(
+    DesktopMiniWindowMode.none,
+  );
+  static final alwaysOnTop = ValueNotifier<bool>(false);
+  static bool get isMiniWindow =>
+      miniWindowMode.value != DesktopMiniWindowMode.none;
+  static const _boundsSaveDebounce = Duration(milliseconds: 350);
   final _events = <String, StreamController<dynamic>>{};
   final _players = <int, _DesktopPlayer>{};
   late final _tts = FlutterTts();
@@ -143,6 +153,15 @@ class DesktopPlatform with WindowListener {
   String? _utterance;
   int _nextId = 1000000;
   bool _closing = false;
+  bool _windowInitialized = false;
+  bool _windowBoundsReady = false;
+  bool _applyingWindowTransition = false;
+  Timer? _boundsSaveTimer;
+  SavedWindowBounds? _lastNormalBounds;
+  bool _restoreMaximizedAfterMini = false;
+  Rect? _miniInitialBounds;
+  bool _miniBoundsTouched = false;
+  Future<void>? _windowTransitionQueue;
   Future<void> Function()? beforeClose;
   Future<void> _awakeQueue = Future.value();
   bool _readerAwake = false;
@@ -174,33 +193,113 @@ class DesktopPlatform with WindowListener {
     await _initializeWindowsMediaControls();
   }
 
+  Future<({Rect primary, List<Rect> all})> _queryDisplayWorkAreas() async {
+    const fallback = Rect.fromLTWH(0, 0, 1280, 800);
+    Rect primary = fallback;
+    try {
+      primary = desktopDisplayWorkArea(
+        await screenRetriever.getPrimaryDisplay(),
+      );
+    } catch (_) {}
+    final all = <Rect>[];
+    try {
+      final displays = await screenRetriever.getAllDisplays();
+      for (final display in displays) {
+        all.add(desktopDisplayWorkArea(display));
+      }
+    } catch (_) {}
+    if (all.isEmpty) all.add(primary);
+    return (primary: primary, all: all);
+  }
+
   Future<void> _initializeWindow() async {
     await windowManager.ensureInitialized();
     windowManager.addListener(this);
     await windowManager.setPreventClose(true);
-    final display = await screenRetriever.getPrimaryDisplay();
-    final available = display.visibleSize ?? display.size;
-    await windowManager.waitUntilReadyToShow(
-      WindowOptions(
-        size: Size(min(1280, available.width), min(800, available.height)),
-        minimumSize: Size(
-          min(800, available.width),
-          min(440, available.height),
-        ),
-        center: true,
-        title: '什锦铺',
-        titleBarStyle: isMacOSDesktop
-            ? TitleBarStyle.normal
-            : TitleBarStyle.hidden,
-      ),
-      () async {
-        await windowManager.show();
-        await windowManager.focus();
-        try {
-          maximized.value = await windowManager.isMaximized();
-        } catch (_) {}
-      },
+    final displays = await _queryDisplayWorkAreas();
+    final minSize = normalDesktopMinSize(displays.primary);
+    final defaultSize = normalDesktopDefaultSize(displays.primary);
+    final saved = await DesktopWindowBoundsStore.instance.loadNormal().timeout(
+      const Duration(milliseconds: 300),
+      onTimeout: () => null,
     );
+    final resolved = resolveRestoredWindowBounds(
+      saved: saved,
+      workAreas: displays.all,
+      primaryWorkArea: displays.primary,
+      defaultSize: defaultSize,
+      minSize: minSize,
+    );
+    _applyingWindowTransition = true;
+    final shown = Completer<void>();
+    try {
+      await windowManager.waitUntilReadyToShow(
+        WindowOptions(
+          size: resolved.size,
+          minimumSize: minSize,
+          center: resolved.position == null,
+          title: '什锦铺',
+          titleBarStyle: isMacOSDesktop
+              ? TitleBarStyle.normal
+              : TitleBarStyle.hidden,
+        ),
+        () {
+          unawaited(() async {
+            try {
+              if (resolved.rect != null) {
+                try {
+                  await windowManager.setBounds(resolved.rect);
+                } catch (_) {}
+              }
+              await windowManager.show();
+              await windowManager.focus();
+              if (resolved.maximized) {
+                try {
+                  await windowManager.maximize();
+                } catch (_) {}
+                // Re-affirm maximized state after the first Flutter frame in
+                // case the native runner's first-frame show raced with zoom.
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  unawaited(() async {
+                    if (isMiniWindow || fullscreen.value) return;
+                    try {
+                      if (!await windowManager.isMaximized()) {
+                        await windowManager.maximize();
+                      }
+                      maximized.value = await windowManager.isMaximized();
+                    } catch (_) {}
+                  }());
+                });
+              }
+              try {
+                maximized.value = await windowManager.isMaximized();
+              } catch (_) {}
+              if (resolved.rect != null) {
+                _lastNormalBounds = SavedWindowBounds.fromRect(
+                  resolved.rect!,
+                  maximized: maximized.value,
+                );
+              } else if (!maximized.value) {
+                final captured = await _safeGetBounds();
+                if (captured != null) {
+                  final candidate = SavedWindowBounds.fromRect(captured);
+                  if (candidate.isValid) _lastNormalBounds = candidate;
+                }
+              }
+              _windowInitialized = true;
+              _windowBoundsReady = true;
+            } finally {
+              _applyingWindowTransition = false;
+              if (!shown.isCompleted) shown.complete();
+            }
+          }());
+        },
+      );
+      await shown.future;
+    } catch (_) {
+      _applyingWindowTransition = false;
+      rethrow;
+    }
   }
 
   Future<void> _initializeWindowsMediaControls() async {
@@ -278,7 +377,131 @@ class DesktopPlatform with WindowListener {
           );
   }
 
-  Future<void> setFullscreen(bool value) async {
+  Future<T> _runWindowTransition<T>(Future<T> Function() action) {
+    final previous = _windowTransitionQueue;
+    final completer = Completer<T>();
+    Future<void> run() async {
+      _applyingWindowTransition = true;
+      try {
+        completer.complete(await action());
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      } finally {
+        _applyingWindowTransition = false;
+      }
+    }
+
+    late final Future<void> tail;
+    final next = previous == null ? run() : previous.then((_) => run());
+    tail = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_windowTransitionQueue, tail)) {
+        _windowTransitionQueue = null;
+      }
+    });
+    _windowTransitionQueue = tail;
+    return completer.future;
+  }
+
+  Future<Rect?> _safeGetBounds() async {
+    try {
+      return await windowManager.getBounds();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _safeIsMaximized() async {
+    try {
+      return await windowManager.isMaximized();
+    } catch (_) {
+      return maximized.value;
+    }
+  }
+
+  Future<bool> _safeIsMinimized() async {
+    try {
+      return await windowManager.isMinimized();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _safeIsVisible() async {
+    try {
+      return await windowManager.isVisible();
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> _safeIsFullScreen() async {
+    try {
+      return await windowManager.isFullScreen();
+    } catch (_) {
+      return fullscreen.value;
+    }
+  }
+
+  bool _miniRectChanged(Rect current) {
+    final initial = _miniInitialBounds;
+    if (initial == null) return true;
+    return (current.left - initial.left).abs() > 2 ||
+        (current.top - initial.top).abs() > 2 ||
+        (current.width - initial.width).abs() > 2 ||
+        (current.height - initial.height).abs() > 2;
+  }
+
+  void _scheduleSaveWindowBounds() {
+    if (!_windowBoundsReady || _applyingWindowTransition) return;
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = Timer(_boundsSaveDebounce, () {
+      unawaited(_captureAndSaveWindowBounds());
+    });
+  }
+
+  Future<void> _captureAndSaveWindowBounds() async {
+    if (!_windowBoundsReady || _applyingWindowTransition) return;
+    if (!await _safeIsVisible()) return;
+    if (await _safeIsMinimized()) return;
+    if (fullscreen.value || await _safeIsFullScreen()) return;
+
+    final currentMaximized = await _safeIsMaximized();
+    final activeMini = miniWindowMode.value;
+    if (activeMini != DesktopMiniWindowMode.none) {
+      if (currentMaximized) return;
+      final bounds = await _safeGetBounds();
+      if (bounds == null) return;
+      final candidate = SavedWindowBounds.fromRect(bounds);
+      if (!candidate.isValid) return;
+      if (_miniBoundsTouched || _miniRectChanged(bounds)) {
+        _miniBoundsTouched = true;
+        await DesktopWindowBoundsStore.instance.saveMini(activeMini, candidate);
+      }
+      return;
+    }
+
+    if (currentMaximized) {
+      final base = _lastNormalBounds;
+      if (base != null && base.isValid) {
+        final updated = base.copyWith(maximized: true);
+        _lastNormalBounds = updated;
+        await DesktopWindowBoundsStore.instance.saveNormal(updated);
+      }
+      return;
+    }
+
+    final bounds = await _safeGetBounds();
+    if (bounds == null) return;
+    final candidate = SavedWindowBounds.fromRect(bounds, maximized: false);
+    if (!candidate.isValid) return;
+    _lastNormalBounds = candidate;
+    await DesktopWindowBoundsStore.instance.saveNormal(candidate);
+  }
+
+  Future<void> setFullscreen(bool value) => _runWindowTransition(() async {
+    if (value && isMiniWindow) {
+      await _exitMiniWindowInternal(restoreBounds: false);
+    }
     try {
       await windowManager.setFullScreen(value);
     } catch (_) {}
@@ -288,7 +511,179 @@ class DesktopPlatform with WindowListener {
         maximized.value = await windowManager.isMaximized();
       } catch (_) {}
     }
+  });
+
+  /// Shrinks the single desktop window into an always-on-top compact mini
+  /// window without tearing down playback or reading state.
+  Future<void> enterMiniWindow(
+    DesktopMiniWindowMode mode, {
+    double? aspectRatio,
+  }) => _runWindowTransition(() async {
+    if (mode == DesktopMiniWindowMode.none) {
+      await _exitMiniWindowInternal(restoreBounds: true);
+      return;
+    }
+    if (!isMediaDesktop) return;
+    if (miniWindowMode.value == mode) return;
+
+    _boundsSaveTimer?.cancel();
+
+    if (fullscreen.value) {
+      try {
+        await windowManager.setFullScreen(false);
+      } catch (_) {}
+      fullscreen.value = false;
+    }
+
+    final previousMini = miniWindowMode.value;
+    if (previousMini == DesktopMiniWindowMode.none) {
+      final wasMaximized = await _safeIsMaximized();
+      _restoreMaximizedAfterMini = wasMaximized;
+      if (!wasMaximized) {
+        final currentBounds = await _safeGetBounds();
+        if (currentBounds != null) {
+          final normal = SavedWindowBounds.fromRect(
+            currentBounds,
+            maximized: false,
+          );
+          if (normal.isValid) {
+            _lastNormalBounds = normal;
+            await DesktopWindowBoundsStore.instance.saveNormal(normal);
+          }
+        }
+      } else {
+        try {
+          await windowManager.unmaximize();
+        } catch (_) {}
+        maximized.value = false;
+      }
+    } else {
+      await _saveCurrentMiniBoundsIfNeeded(previousMini);
+    }
+
+    final displays = await _queryDisplayWorkAreas();
+    final savedMini = await DesktopWindowBoundsStore.instance.loadMini(mode);
+    final targetRect = resolveMiniWindowBounds(
+      mode: mode,
+      saved: savedMini,
+      workAreas: displays.all,
+      primaryWorkArea: displays.primary,
+      anchorWindowBounds: _lastNormalBounds?.rect,
+      aspectRatio: aspectRatio,
+    );
+    final minSize = miniDesktopMinSize(mode, displays.primary);
+
+    // Lower minimumSize before shrinking, and apply always-on-top AFTER
+    // setBounds because Windows SetBounds uses SetWindowPos(HWND_TOP).
+    try {
+      await windowManager.setMinimumSize(minSize);
+    } catch (_) {}
+    try {
+      await windowManager.setBounds(targetRect);
+    } catch (_) {}
+    try {
+      await windowManager.setAlwaysOnTop(true);
+    } catch (_) {}
+
+    _miniInitialBounds = targetRect;
+    _miniBoundsTouched = savedMini != null;
+    alwaysOnTop.value = true;
+    miniWindowMode.value = mode;
+  });
+
+  /// Restores the normal desktop window size, position, and always-on-top state.
+  Future<void> exitMiniWindow() =>
+      _runWindowTransition(() => _exitMiniWindowInternal(restoreBounds: true));
+
+  Future<void> toggleMiniWindow(
+    DesktopMiniWindowMode mode, {
+    double? aspectRatio,
+  }) => miniWindowMode.value == mode
+      ? exitMiniWindow()
+      : enterMiniWindow(mode, aspectRatio: aspectRatio);
+
+  Future<void> _saveCurrentMiniBoundsIfNeeded(
+    DesktopMiniWindowMode mode,
+  ) async {
+    if (mode == DesktopMiniWindowMode.none) return;
+    final currentBounds = await _safeGetBounds();
+    if (currentBounds == null) return;
+    final candidate = SavedWindowBounds.fromRect(currentBounds);
+    if (!candidate.isValid) return;
+    if (_miniBoundsTouched || _miniRectChanged(currentBounds)) {
+      _miniBoundsTouched = true;
+      await DesktopWindowBoundsStore.instance.saveMini(mode, candidate);
+    }
   }
+
+  Future<void> _exitMiniWindowInternal({required bool restoreBounds}) async {
+    final activeMode = miniWindowMode.value;
+    if (activeMode == DesktopMiniWindowMode.none) return;
+
+    _boundsSaveTimer?.cancel();
+    await _saveCurrentMiniBoundsIfNeeded(activeMode);
+
+    try {
+      await windowManager.setAlwaysOnTop(false);
+    } catch (_) {}
+    alwaysOnTop.value = false;
+
+    final displays = await _queryDisplayWorkAreas();
+    final minSize = normalDesktopMinSize(displays.primary);
+    try {
+      await windowManager.setMinimumSize(minSize);
+    } catch (_) {}
+
+    if (restoreBounds) {
+      final savedNormal =
+          _lastNormalBounds ??
+          await DesktopWindowBoundsStore.instance.loadNormal();
+      final resolved = resolveRestoredWindowBounds(
+        saved: savedNormal?.copyWith(maximized: false),
+        workAreas: displays.all,
+        primaryWorkArea: displays.primary,
+        defaultSize: normalDesktopDefaultSize(displays.primary),
+        minSize: minSize,
+      );
+      try {
+        if (resolved.rect != null) {
+          await windowManager.setBounds(resolved.rect);
+        } else {
+          await windowManager.setSize(resolved.size);
+          await windowManager.center();
+        }
+      } catch (_) {}
+
+      final shouldMaximize = _restoreMaximizedAfterMini;
+      _restoreMaximizedAfterMini = false;
+      if (shouldMaximize) {
+        try {
+          await windowManager.maximize();
+          maximized.value = true;
+        } catch (_) {}
+      } else {
+        try {
+          maximized.value = await windowManager.isMaximized();
+        } catch (_) {}
+      }
+    } else {
+      _restoreMaximizedAfterMini = false;
+    }
+
+    _miniInitialBounds = null;
+    _miniBoundsTouched = false;
+    miniWindowMode.value = DesktopMiniWindowMode.none;
+  }
+
+  Future<void> setAlwaysOnTop(bool value) async {
+    if (!isMediaDesktop) return;
+    try {
+      await windowManager.setAlwaysOnTop(value);
+    } catch (_) {}
+    alwaysOnTop.value = value;
+  }
+
+  Future<void> toggleAlwaysOnTop() => setAlwaysOnTop(!alwaysOnTop.value);
 
   Future<void> minimizeWindow() async {
     if (!isWindowsDesktop) return;
@@ -299,6 +694,10 @@ class DesktopPlatform with WindowListener {
 
   Future<void> toggleMaximizeWindow() async {
     if (!isWindowsDesktop) return;
+    if (isMiniWindow) {
+      await exitMiniWindow();
+      return;
+    }
     try {
       if (await windowManager.isMaximized()) {
         await windowManager.unmaximize();
@@ -316,20 +715,42 @@ class DesktopPlatform with WindowListener {
   }
 
   Future<void> startWindowDragging() async {
-    if (!isWindowsDesktop) return;
+    if (!isMediaDesktop) return;
     try {
       await windowManager.startDragging();
     } catch (_) {}
   }
 
   @override
+  void onWindowResize() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowResized() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowMove() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
+  void onWindowMoved() {
+    _scheduleSaveWindowBounds();
+  }
+
+  @override
   void onWindowMaximize() {
     maximized.value = true;
+    _scheduleSaveWindowBounds();
   }
 
   @override
   void onWindowUnmaximize() {
     maximized.value = false;
+    _scheduleSaveWindowBounds();
   }
 
   @override
@@ -346,7 +767,13 @@ class DesktopPlatform with WindowListener {
   void onWindowClose() async {
     if (_closing) return;
     _closing = true;
+    _boundsSaveTimer?.cancel();
     try {
+      if (_windowInitialized) {
+        try {
+          await _captureAndSaveWindowBounds();
+        } catch (_) {}
+      }
       try {
         await beforeClose?.call();
       } catch (_) {}
@@ -362,6 +789,31 @@ class DesktopPlatform with WindowListener {
     } finally {
       await windowManager.destroy();
     }
+  }
+
+  @visibleForTesting
+  Future<void> initializeWindowForTest() => _initializeWindow();
+
+  @visibleForTesting
+  Future<void> flushWindowBoundsForTest() => _captureAndSaveWindowBounds();
+
+  @visibleForTesting
+  void resetWindowStateForTest() {
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = null;
+    _closing = false;
+    _windowInitialized = false;
+    _windowBoundsReady = false;
+    _applyingWindowTransition = false;
+    _lastNormalBounds = null;
+    _restoreMaximizedAfterMini = false;
+    _miniInitialBounds = null;
+    _miniBoundsTouched = false;
+    _windowTransitionQueue = null;
+    fullscreen.value = false;
+    maximized.value = false;
+    miniWindowMode.value = DesktopMiniWindowMode.none;
+    alwaysOnTop.value = false;
   }
 
   Future<dynamic> invoke(
@@ -491,12 +943,45 @@ class DesktopPlatform with WindowListener {
           final path = await _save(
             args['fileName'] as String,
             Uint8List.fromList(utf8.encode(args['text'] as String)),
-            ['txt'],
+            [
+              switch ((args['fileName'] as String)
+                  .split('.')
+                  .last
+                  .toLowerCase()) {
+                'json' => 'json',
+                'md' => 'md',
+                _ => 'txt',
+              },
+            ],
           );
           if (path == null) {
             throw PlatformException(code: 'cancelled', message: '已取消保存');
           }
           // iOS 的分享面板写的是应用私有临时目录,不能报成「下载目录」。
+          return {'path': path, 'public': !isIOSPlatform};
+        }
+        if (method == 'saveImage') {
+          final fileName = args['fileName'] as String;
+          final rawBytes = args['bytes'];
+          if (rawBytes is! Uint8List || rawBytes.isEmpty) {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '图片内容为空',
+            );
+          }
+          final ext = switch (fileName.split('.').last.toLowerCase()) {
+            'png' => 'png',
+            'gif' => 'gif',
+            'webp' => 'webp',
+            'heic' || 'heif' => 'heic',
+            'avif' => 'avif',
+            'bmp' => 'bmp',
+            _ => 'jpg',
+          };
+          final path = await _save(fileName, rawBytes, [ext]);
+          if (path == null) {
+            throw PlatformException(code: 'cancelled', message: '已取消保存');
+          }
           return {'path': path, 'public': !isIOSPlatform};
         }
       case 'fqapp/reader':

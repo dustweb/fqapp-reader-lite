@@ -37,6 +37,8 @@ class _AudioPlaybackController extends ChangeNotifier
   late String _title;
   late String _cover;
   late List<Chapter> _chapters;
+  late List<Chapter> _sourceChapters;
+  VoidCallback? _unsubscribeOrder;
   late int _index;
   late final AudioHistory _history;
   int _settingsGeneration = 0;
@@ -342,7 +344,8 @@ class _AudioPlaybackController extends ChangeNotifier
     _bookId = request.bookId;
     _title = request.title;
     _cover = request.cover;
-    _chapters = request.chapters;
+    _sourceChapters = List.unmodifiable(request.chapters);
+    _chapters = _sourceChapters;
     _index = _chapters.isEmpty
         ? 0
         : request.startIndex.clamp(0, _chapters.length - 1);
@@ -353,17 +356,86 @@ class _AudioPlaybackController extends ChangeNotifier
     if (_chapters.isEmpty) {
       _loading = false;
     } else {
-      unawaited(
-        _openChapter(
-          _index,
-          restoreHistory: true,
-          autoplay: request.autoplay,
-          position: request.startPosition,
-          paragraph: request.startParagraph,
-          fraction: request.startFraction,
-        ),
-      );
+      unawaited(_startOrdered());
     }
+  }
+
+  int get _canonicalIndex => _chapters.isEmpty || _sourceChapters.isEmpty
+      ? 0
+      : ReaderChapterOrder.instance.indexOfChapter(
+          _sourceChapters,
+          _chapters[_index].itemId,
+        );
+
+  int? _nullableChapterIndex(String chapterId) {
+    final matched = _chapters.indexWhere(
+      (chapter) => chapter.itemId == chapterId,
+    );
+    return matched < 0 ? null : matched;
+  }
+
+  Future<void> _startOrdered() async {
+    try {
+      await ReaderChapterOrder.instance.load();
+      if (_closed) return;
+      final chapterId = _chapters[_index].itemId;
+      _chapters = ReaderChapterOrder.instance.chapters(
+        _bookId,
+        _sourceChapters,
+      );
+      _index = ReaderChapterOrder.instance.indexOfChapter(
+        _chapters,
+        chapterId,
+        fallback: _index,
+      );
+      _bindChapterOrder();
+      await _openChapter(
+        _index,
+        restoreHistory: true,
+        autoplay: request.autoplay,
+        position: request.startPosition,
+        paragraph: request.startParagraph,
+        fraction: request.startFraction,
+      );
+    } catch (error) {
+      if (!_closed) _fail(error, _generation);
+    }
+  }
+
+  void _bindChapterOrder() {
+    _unsubscribeOrder?.call();
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      _bookId,
+      _orderChanged,
+    );
+  }
+
+  Future<void> _orderChanged() async {
+    if (_closed || _chapters.isEmpty) return;
+    final chapterId = _chapters[_index].itemId;
+    final activeId = _activeIndex == null
+        ? null
+        : _chapters[_activeIndex!].itemId;
+    _discardNextAudio();
+    _update(() {
+      _chapters = ReaderChapterOrder.instance.chapters(
+        _bookId,
+        _sourceChapters,
+      );
+      _index = ReaderChapterOrder.instance.indexOfChapter(
+        _chapters,
+        chapterId,
+        fallback: _index,
+      );
+      _activeIndex = activeId == null ? null : _nullableChapterIndex(activeId);
+    });
+    // The current player's source is identity based; keeping it alive preserves
+    // its exact time and playing state. Only the pending neighbour is discarded.
+    _publishReadAlong();
+    _publishListeningSession(playing: _player?.playing ?? false);
+    _syncForeground();
+    await _persistProgress();
+    _syncListenClock();
   }
 
   Future<void> _prepareSettings({String? forceToneId}) async {
@@ -604,7 +676,7 @@ class _AudioPlaybackController extends ChangeNotifier
       }
       _validateAudioSource(source, itemId);
       await _openChapter(
-        index,
+        _chapters.indexWhere((chapter) => chapter.itemId == itemId),
         position: player.position,
         resolvedSource: source,
       );
@@ -763,10 +835,14 @@ class _AudioPlaybackController extends ChangeNotifier
     bool automatic = false,
     bool refreshSource = false,
   }) {
+    if (_closed || target < 0 || target >= _chapters.length) {
+      return Future<void>.value();
+    }
+    final chapterId = _chapters[target].itemId;
     final operation = _chapterSwitches.then((_) async {
       if (expectedGeneration != null && !_current(expectedGeneration)) return;
       await _switchChapterNow(
-        target,
+        _chapters.indexWhere((chapter) => chapter.itemId == chapterId),
         automatic: automatic,
         refreshSource: refreshSource,
       );
@@ -782,6 +858,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }) async {
     if (_closed || target < 0 || target >= _chapters.length) return;
     if (target == _index && !refreshSource) return;
+    final chapterId = _chapters[target].itemId;
     final player = _player;
     if (!isIOSPlatform || _appActive || player == null || !player.isCreated) {
       await _openChapter(
@@ -810,7 +887,7 @@ class _AudioPlaybackController extends ChangeNotifier
         return;
       }
       await _advanceInBackground(
-        target,
+        _chapters.indexWhere((chapter) => chapter.itemId == chapterId),
         automaticAdvance: automatic,
         refreshSource: refreshSource,
       );
@@ -825,6 +902,8 @@ class _AudioPlaybackController extends ChangeNotifier
     bool automaticAdvance = false,
     bool refreshSource = false,
   }) async {
+    if (_closed || target < 0 || target >= _chapters.length) return;
+    final chapterId = _chapters[target].itemId;
     final player = _player;
     if (player == null || !player.isCreated) {
       await _openChapter(
@@ -852,7 +931,11 @@ class _AudioPlaybackController extends ChangeNotifier
     await Future.wait([for (final sub in subscriptions) sub.cancel()]);
     if (!_current(generation, player)) return;
     _update(() {
-      _index = target;
+      _index = ReaderChapterOrder.instance.indexOfChapter(
+        _chapters,
+        chapterId,
+        fallback: _index,
+      );
       _loading = true;
       _error = null;
       _completed = false;
@@ -869,7 +952,7 @@ class _AudioPlaybackController extends ChangeNotifier
     _publishReadAlong();
     _publishMoreState();
     try {
-      final itemId = _chapters[target].itemId;
+      final itemId = chapterId;
       final lookupTone = _automaticTone ? '0' : _requestedToneId;
       final source = await _loadSourceWithRetry(
         itemId,
@@ -899,7 +982,7 @@ class _AudioPlaybackController extends ChangeNotifier
         if (!_current(generation, player)) return;
       }
       _update(() {
-        _activeIndex = target;
+        _activeIndex = _nullableChapterIndex(chapterId);
         _toneId = source.toneId;
         _duration = duration;
         _position.value = _boundedPosition(player.position, duration);
@@ -944,6 +1027,7 @@ class _AudioPlaybackController extends ChangeNotifier
   }) async {
     IosAudioSession.cancelInterruption(_mediaOwner);
     if (_closed || index < 0 || index >= _chapters.length) return;
+    final chapterId = _chapters[index].itemId;
     _resetTrackRecovery(this);
     final generation = ++_generation;
     _automaticAdvanceGeneration = automaticAdvance ? generation : null;
@@ -974,7 +1058,7 @@ class _AudioPlaybackController extends ChangeNotifier
     });
     _publishReadAlong();
     _publishMoreState();
-    unawaited(_loadExcerpt(_chapters[index].itemId));
+    unawaited(_loadExcerpt(chapterId));
     NativePlayer? candidate;
     _NextAudioChapter? claimed;
     try {
@@ -995,7 +1079,9 @@ class _AudioPlaybackController extends ChangeNotifier
         }
       }
       if (!_current(generation)) return;
-      final sameChapter = resumeAudioChapterIndex(saved, _chapters) == index;
+      final savedIndex = resumeAudioChapterIndex(saved, _chapters);
+      final sameChapter =
+          savedIndex != null && _chapters[savedIndex].itemId == chapterId;
       final resume =
           position ??
           (sameChapter ? _savedDuration(saved?['position']) : Duration.zero);
@@ -1011,7 +1097,7 @@ class _AudioPlaybackController extends ChangeNotifier
       final wasCompleted =
           completed ??
           (position == null && sameChapter && saved?['completed'] == true);
-      final itemId = _chapters[index].itemId;
+      final itemId = chapterId;
       final lookupTone = _automaticTone ? '0' : _requestedToneId;
       if (lookupTone == '0' && !_hasFixedTone && _preferredToneIds.isEmpty) {
         _lateToneLookupGeneration = generation;
@@ -1139,7 +1225,7 @@ class _AudioPlaybackController extends ChangeNotifier
         if (!_current(generation, player)) return;
       }
       _update(() {
-        _activeIndex = index;
+        _activeIndex = _nullableChapterIndex(chapterId);
         _toneId = source.toneId;
         _duration = duration;
         _position.value = _boundedPosition(player.position, duration);
@@ -1990,7 +2076,7 @@ class _AudioPlaybackController extends ChangeNotifier
     await _persistProgress();
     if (!_current(generation)) return null;
     final snapshot = (
-      index: _index,
+      chapterId: _chapters[_index].itemId,
       position: _player?.position ?? _position.value,
       completed: _completed,
       autoplay: _wantPlay,
@@ -2011,7 +2097,7 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _restoreAfterRoute(_RoutePlayback? snapshot) async {
     if (_closed || snapshot == null) return;
     await _openChapter(
-      snapshot.index,
+      _chapters.indexWhere((chapter) => chapter.itemId == snapshot.chapterId),
       position: snapshot.position,
       autoplay: false,
       completed: snapshot.completed,
@@ -2057,8 +2143,15 @@ class _AudioPlaybackController extends ChangeNotifier
         _bookId = targetId;
         _title = title;
         _cover = cover;
-        _chapters = List<Chapter>.unmodifiable(chapters);
-        _index = start;
+        _sourceChapters = List<Chapter>.unmodifiable(chapters);
+        _chapters = ReaderChapterOrder.instance.chapters(
+          targetId,
+          _sourceChapters,
+        );
+        _index = ReaderChapterOrder.instance.indexOfChapter(
+          _chapters,
+          chapters[start].itemId,
+        );
         _toneId = _requestedToneId = toneId;
         _restoredLocalVoice = null;
         _versionHasFixedTone = targetHasFixedTone;
@@ -2071,9 +2164,10 @@ class _AudioPlaybackController extends ChangeNotifier
         _subtitlesEstimated = false;
         _timeTrack = AudioTimeTrack.empty;
       });
+      _bindChapterOrder();
       _settingsReady = _prepareSettings(forceToneId: toneId);
       await _openChapter(
-        start,
+        _index,
         restoreHistory: true,
         toneId: toneId,
         autoplay: _wantPlay,
@@ -2116,7 +2210,10 @@ class _AudioPlaybackController extends ChangeNotifier
         if (_chapterOrdinal(chapters[i].title) == ordinal) return i;
       }
     }
-    return _index < chapters.length ? _index : 0;
+    final sourceIndex = _sourceChapters.indexWhere(
+      (chapter) => chapter.itemId == _chapters[_index].itemId,
+    );
+    return sourceIndex >= 0 && sourceIndex < chapters.length ? sourceIndex : 0;
   }
 
   /// First number a chapter title carries: `第1章 …`, `001 …` and
@@ -2144,6 +2241,8 @@ class _AudioPlaybackController extends ChangeNotifier
   Future<void> _close() async {
     if (_closed) return;
     _closed = true;
+    _unsubscribeOrder?.call();
+    _unsubscribeOrder = null;
     AudioPreferences.instance.defaultVoice.removeListener(_defaultVoiceChanged);
     _discardNextAudio();
     _resetTrackRecovery(this);

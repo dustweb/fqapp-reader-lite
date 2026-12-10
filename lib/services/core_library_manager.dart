@@ -70,11 +70,6 @@ class CoreLibraryState {
   final bool pendingRestart;
   final bool recoveryNotice;
 
-  bool get hasImportedCore => importedFileName != null;
-  String get sourceLabel => switch (source) {
-    CoreLibrarySource.bundled => '内置核心',
-    CoreLibrarySource.imported => '导入核心',
-  };
   String get activeSourceLabel => switch (activeSource) {
     CoreLibrarySource.bundled => '内置核心',
     CoreLibrarySource.imported => '导入核心',
@@ -126,15 +121,6 @@ class CoreLibraryManager {
   /// still using the bundled core.
   String resolveDesktopLibraryPath(String bundledPath) =>
       _activeImportedPath ?? bundledPath;
-
-  static bool get supportedPlatform {
-    try {
-      instance._currentTarget();
-      return true;
-    } on CoreLibraryImportException {
-      return false;
-    }
-  }
 
   Future<void> refreshState() async {
     if (_initialized) return;

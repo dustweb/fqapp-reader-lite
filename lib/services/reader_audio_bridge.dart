@@ -47,7 +47,7 @@ abstract final class ReaderAudioBridge {
               onPreviousChapter: tts.index > 0
                   ? () => unawaited(tts.openChapter(tts.index - 1))
                   : null,
-              onNextChapter: tts.index + 1 < tts.book.chapters.length
+              onNextChapter: tts.index + 1 < tts.chapters.length
                   ? () => unawaited(tts.openChapter(tts.index + 1))
                   : null,
               onRate: systemRate == null ? null : onSystemRate,

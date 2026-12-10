@@ -83,7 +83,10 @@ extension _ReaderPageListening on _ReaderPageState {
   /// onto the wrong paragraph.
   (int, int)? _narrationLayoutRange(ReaderChapterLayout layout) {
     final session = ListeningSession.instance;
-    if (!session.matches(widget.bookId, _chapter.itemId)) return null;
+    if (!session.matchesBook(widget.bookId) ||
+        !session.matchesChapter(_chapter.itemId)) {
+      return null;
+    }
     // Keep highlighting on the same sentence as _addressToPlayback. Upstream
     // paragraph coordinates are a fallback when no current cue can be mapped.
     _ensureCueIndex(layout);
@@ -224,7 +227,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // return，于是跟着跟着停在旧章不动了（用户报的「读完一章不翻章」）。
     if (!session.matchesChapter(_chapter.itemId)) {
       // 别名书（真人讲书 ↔ 原著）的章节 id 不同，按阅读页 id 找目标章。
-      final next = widget.chapters.indexWhere(
+      final next = _chapters.indexWhere(
         (c) => c.itemId == session.readerChapterId,
       );
       if (next >= 0) unawaited(_jumpToChapter(next, followListening: true));
@@ -254,7 +257,7 @@ extension _ReaderPageListening on _ReaderPageState {
     // 正在听别的章：先把本页切到那一章再说，切章后轮询会接手。
     if (!session.matchesChapter(_chapter.itemId)) {
       if (quiet) return false;
-      final next = widget.chapters.indexWhere(
+      final next = _chapters.indexWhere(
         (c) => c.itemId == session.readerChapterId,
       );
       if (next >= 0) {
@@ -283,7 +286,9 @@ extension _ReaderPageListening on _ReaderPageState {
       if (!quiet) _showMessage('找不到当前朗读句');
       return false;
     }
-    if (_paged) {
+    if (_nativeEpub) {
+      unawaited(_epubGoDisplayOffset(offset, onlyIfOutside: quiet));
+    } else if (_paged) {
       _pagedKey.currentState?.followOffset(offset);
     } else if (_scrollController.hasClients) {
       if (quiet) {
@@ -370,7 +375,10 @@ extension _ReaderPageListening on _ReaderPageState {
     return null;
   }
 
-  Future<void> _seekToTappedSentence(Offset globalPosition) async {
+  Future<void> _seekToTappedSentence(
+    Offset globalPosition, {
+    int? displayOffset,
+  }) async {
     _pauseAutoTurn();
     final layout = _chapterLayout;
     if (layout == null) return;
@@ -383,7 +391,8 @@ extension _ReaderPageListening on _ReaderPageState {
       _showMessage('正在听别的书');
       return;
     }
-    final offset = _marksScope?.geometry.chapterOffsetAt(globalPosition);
+    final offset =
+        displayOffset ?? _marksScope?.geometry.chapterOffsetAt(globalPosition);
     if (offset == null) return;
     // 双击 = 跳到点中段落的段首（官方行为）。段首毫秒按可靠性取：
     // ① 段落 `<span start_time>`；② 字幕轨里本段的第一个子片（升级版

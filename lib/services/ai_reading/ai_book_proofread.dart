@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../../models/media_item.dart';
 import '../chapter_cache_store.dart';
 import '../chapter_text_formatter.dart';
+import '../reader_chapter_order.dart';
 import 'ai_controller.dart';
 import 'ai_coordinator.dart';
 
@@ -44,10 +45,16 @@ class AiProofreadEntry {
 class AiBookProofread extends ChangeNotifier {
   AiBookProofread({
     required this.bookId,
-    required this.chapters,
+    required List<Chapter> chapters,
     required this.loader,
     this.cache,
-  });
+  }) : _sourceChapters = List.unmodifiable(chapters),
+       _chapters = List.unmodifiable(chapters) {
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      bookId,
+      _applyOrder,
+    );
+  }
 
   static final _byBook = <String, AiBookProofread>{};
 
@@ -57,25 +64,39 @@ class AiBookProofread extends ChangeNotifier {
     required List<Chapter> chapters,
     required Future<String> Function(Chapter chapter) loader,
     ChapterCache? cache,
-  }) => _byBook.putIfAbsent(
-    bookId,
-    () => AiBookProofread(
+  }) {
+    final existing = _byBook[bookId];
+    if (existing != null) {
+      existing._sourceChapters = List.unmodifiable(chapters);
+      existing.loader = loader;
+      existing.cache = cache;
+      existing._setOrder();
+      return existing;
+    }
+    return _byBook[bookId] = AiBookProofread(
       bookId: bookId,
       chapters: chapters,
       loader: loader,
       cache: cache,
-    ),
-  );
+    );
+  }
 
   final String bookId;
-  final List<Chapter> chapters;
+  List<Chapter> _sourceChapters;
+  List<Chapter> _chapters;
+  List<Chapter> get chapters => _chapters;
+  late final VoidCallback _unsubscribeOrder;
+  Future<void>? _preparation;
 
   /// 缓存未命中时取正文。
-  final Future<String> Function(Chapter chapter) loader;
-  final ChapterCache? cache;
+  Future<String> Function(Chapter chapter) loader;
+  ChapterCache? cache;
 
   final _entries = <AiProofreadEntry>[];
-  int _startIndex = 0;
+  final _pendingIds = <String>{};
+  final _batchChapters = <String, Chapter>{};
+  int _chapterCursor = 0;
+  int? _batchTotal;
   int _done = 0;
   bool _running = false;
   bool _stopped = false;
@@ -87,8 +108,8 @@ class AiBookProofread extends ChangeNotifier {
   List<AiProofreadEntry> get entries => List.unmodifiable(_entries);
   int get done => _done;
 
-  /// 本次从 [_startIndex] 起要校对的章数。
-  int get total => chapters.length - _startIndex;
+  /// 本批目标按身份固定；反转只改变尚未处理章节的执行顺序。
+  int get total => _batchTotal ?? chapters.length;
   bool get running => _running;
 
   /// 已经点了停止、正在收尾。
@@ -106,44 +127,104 @@ class AiBookProofread extends ChangeNotifier {
   int _count(AiProofreadOutcome outcome) =>
       _entries.where((entry) => entry.outcome == outcome).length;
 
+  Future<void> prepare() => _preparation ??= _prepare();
+
+  Future<void> _prepare() async {
+    try {
+      await ReaderChapterOrder.instance.load();
+      _setOrder();
+    } catch (_) {
+      _preparation = null;
+      rethrow;
+    }
+  }
+
+  void _setOrder() {
+    _chapters = ReaderChapterOrder.instance.chapters(bookId, _sourceChapters);
+    _chapterCursor = 0;
+    for (final chapter in _chapters) {
+      if (_batchChapters.containsKey(chapter.itemId)) {
+        _batchChapters[chapter.itemId] = chapter;
+      }
+    }
+  }
+
+  Future<void> _applyOrder() async {
+    _setOrder();
+    notifyListeners();
+  }
+
+  Chapter? _nextPending() {
+    while (_chapterCursor < _chapters.length) {
+      final chapter = _chapters[_chapterCursor++];
+      if (_pendingIds.remove(chapter.itemId)) return chapter;
+    }
+    // A refreshed catalogue may remove a target while a batch is running.
+    // Retain its identity instead of silently dropping already accepted work.
+    if (_pendingIds.isEmpty) return null;
+    final id = _pendingIds.first;
+    _pendingIds.remove(id);
+    return _batchChapters[id];
+  }
+
   /// 顺序校对整本；[confirmedOverBudget] 表示用户已在开始前确认可能超额。
   /// [startIndex] 用于「从当前章节开始」。
   Future<void> start({
     bool confirmedOverBudget = false,
     int startIndex = 0,
+    String? startChapterId,
   }) async {
     if (_running) return;
-    _startIndex = startIndex.clamp(0, chapters.length);
     _running = true;
     _stopped = false;
     _halted = false;
-    _budgetConfirmed = confirmedOverBudget;
-    _done = 0;
-    _currentChapterId = null;
-    _stopSignal = null;
-    _entries.clear();
-    notifyListeners();
-    final blocked = _gateBlocked();
-    if (blocked != null) {
-      // AI 没开就整本标跳过：不拉正文，也不发任何请求。
-      for (final chapter in chapters.skip(_startIndex)) {
-        _entries.add(
-          AiProofreadEntry(
-            chapterId: chapter.itemId,
-            title: chapter.title,
-            outcome: AiProofreadOutcome.skipped,
-            message: blocked,
-          ),
-        );
-      }
-      _done = _entries.length;
-      _running = false;
-      notifyListeners();
-      return;
-    }
     try {
-      for (final chapter in chapters.skip(_startIndex)) {
-        if (_stopped) break;
+      await prepare();
+      if (_stopped) return;
+      final identityIndex = startChapterId == null
+          ? -1
+          : chapters.indexWhere((chapter) => chapter.itemId == startChapterId);
+      if (startChapterId != null && identityIndex < 0) {
+        throw StateError('起始章节已不在目录，请重新选择');
+      }
+      final first = identityIndex >= 0
+          ? identityIndex
+          : startIndex.clamp(0, chapters.length);
+      _pendingIds.clear();
+      _batchChapters.clear();
+      _chapterCursor = first;
+      for (final chapter in chapters.skip(first)) {
+        _pendingIds.add(chapter.itemId);
+        _batchChapters[chapter.itemId] = chapter;
+      }
+      _batchTotal = _pendingIds.length;
+      _budgetConfirmed = confirmedOverBudget;
+      _done = 0;
+      _currentChapterId = null;
+      _stopSignal = null;
+      _entries.clear();
+      notifyListeners();
+      final blocked = _gateBlocked();
+      if (blocked != null) {
+        // AI 没开就整本标跳过：不拉正文，也不发任何请求，批量更新后统一通知。
+        while (!_stopped) {
+          final chapter = _nextPending();
+          if (chapter == null) break;
+          _entries.add(
+            AiProofreadEntry(
+              chapterId: chapter.itemId,
+              title: chapter.title,
+              outcome: AiProofreadOutcome.skipped,
+              message: blocked,
+            ),
+          );
+          _done++;
+        }
+        return;
+      }
+      while (!_stopped) {
+        final chapter = _nextPending();
+        if (chapter == null) break;
         _entries.add(await _proofread(chapter));
         _done++;
         notifyListeners();
@@ -154,6 +235,12 @@ class AiBookProofread extends ChangeNotifier {
       _currentChapterId = null;
       notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder();
+    super.dispose();
   }
 
   /// 停止：立刻取消当前章的请求，页面马上回到空闲，不等模型返回。

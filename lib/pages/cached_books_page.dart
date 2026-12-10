@@ -14,7 +14,7 @@
 //   colour still follows `HomePalette.eink`.
 // - The classic style keeps the original SettingsScaffold shell, summary card
 //   and SettingsGroupCard rows; both presentations share this page's State.
-//   Export, open-cached-reader, clear, delete and byte stats are unchanged.
+//   Both presentations show separate chapter text and illustration sizes.
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -24,6 +24,7 @@ import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/library_store.dart';
+import '../services/reader_chapter_order.dart';
 import '../services/shuqi_reader_source.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
@@ -70,6 +71,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   late final ChapterCacheStore _store =
       widget.cacheStore ?? ChapterCacheStore.instance;
   List<CachedBookSummary> _books = [];
+  Map<String, int>? _illustrationBytes;
   bool _loading = true;
   bool _openingBook = false;
   String? _error;
@@ -89,6 +91,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   void initState() {
     super.initState();
     _store.changes.addListener(_reload);
+    _store.offlineImageChanges.addListener(_reload);
     _reload();
   }
 
@@ -128,6 +131,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   @override
   void dispose() {
     _store.changes.removeListener(_reload);
+    _store.offlineImageChanges.removeListener(_reload);
     _anchor.dispose();
     // 取文阶段离开页面会中止导出；写入阶段由 PopScope 留在页面等待结果。
     _export?.removeListener(_onExportChanged);
@@ -141,8 +145,18 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     try {
       final books = await _store.books();
       if (!mounted || generation != _generation) return;
+      Map<String, int>? illustrationBytes;
+      try {
+        illustrationBytes = await _store.offlineIllustrationBytes(
+          books.map((item) => item.book.id),
+        );
+      } catch (_) {
+        // An unreadable illustration store must not hide cached chapters.
+      }
+      if (!mounted || generation != _generation) return;
       setState(() {
         _books = books;
+        _illustrationBytes = illustrationBytes;
         _loading = false;
         _error = null;
       });
@@ -160,7 +174,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     final confirmed = await showSettingsConfirmDialog(
       context: context,
       title: book == null ? '清空全部章节缓存' : '删除这本书的缓存',
-      message: '只清理缓存正文与目录，阅读历史和排版设置会保留。',
+      message: '清理缓存正文、插图和目录。阅读历史和排版设置会保留。',
       confirmLabel: '删除',
       destructive: true,
     );
@@ -250,12 +264,13 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     }
     late final BookTxtExport export;
     export = BookTxtExport(
-      directoryLoader: shuqiId == null
-          ? widget.exportDirectoryLoader ?? _loadExportDirectory
-          : (_) => loadShuqiDirectory(
-              shuqiId,
-              loader: widget.exportShuqiTocLoader,
-            ),
+      directoryLoader: (bookId) async {
+        final source = await (shuqiId == null
+            ? (widget.exportDirectoryLoader ?? _loadExportDirectory)(bookId)
+            : loadShuqiDirectory(shuqiId, loader: widget.exportShuqiTocLoader));
+        await ReaderChapterOrder.instance.load();
+        return ReaderChapterOrder.instance.chapters(bookId, source);
+      },
       // Both sources reuse only their own readable cache; a fresh TOC includes
       // new chapters, whose requests still pass through ApiClient's funnel.
       chapterLoader: (chapter) => _loadExportChapter(
@@ -300,6 +315,21 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
 
   String _sourceLabel(CachedBook book) =>
       book.id.startsWith('shuqi:') ? '书旗' : '番茄';
+
+  String _cacheSizes(int textBytes, int? imageBytes) {
+    final images = imageBytes == null
+        ? '插图大小暂不可用'
+        : '插图 ${formatCacheBytes(imageBytes)}';
+    return '正文 ${formatCacheBytes(textBytes)} · $images';
+  }
+
+  String _bookCacheSummary(CachedBookSummary item) {
+    final images = _illustrationBytes;
+    final imageBytes = images == null ? null : images[item.book.id] ?? 0;
+    return '${_sourceLabel(item.book)} · '
+        '${item.stats.chapterCount}/${item.book.chapters.length} 章\n'
+        '${_cacheSizes(item.stats.byteCount, imageBytes)}';
+  }
 
   Color _deleteColor(BuildContext context) =>
       HomePalette.of(context).eink ? Colors.black : ShelfTokens.deleteRed;
@@ -422,10 +452,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
                       ),
                       const SizedBox(height: 7),
                       AppText(
-                        '${_sourceLabel(item.book)} · '
-                        '${item.stats.chapterCount}/'
-                        '${item.book.chapters.length} 章'
-                        ' · ${formatCacheBytes(item.stats.byteCount)}',
+                        _bookCacheSummary(item),
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.5,
@@ -475,11 +502,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
             icon: LucideIcons.book_open,
             iconTile: true,
             title: item.book.title,
-            subtitle:
-                '${_sourceLabel(item.book)} · '
-                '${item.stats.chapterCount}/'
-                '${item.book.chapters.length} 章'
-                ' · ${formatCacheBytes(item.stats.byteCount)}',
+            subtitle: _bookCacheSummary(item),
             onTap: () => _open(item.book),
             trailing: _bookActions(
               item,
@@ -511,6 +534,16 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
 
   Widget _body(ColorScheme scheme, {required bool classic}) {
     if (_loading) return const Center(child: CircularProgressIndicator());
+    final count = _books.fold(0, (sum, item) => sum + item.stats.chapterCount);
+    final textBytes = _books.fold(0, (sum, item) => sum + item.stats.byteCount);
+    final imageBytes = _illustrationBytes?.values.fold(
+      0,
+      (sum, bytes) => sum + bytes,
+    );
+    final cacheSizes = _cacheSizes(textBytes, imageBytes);
+    final usage = imageBytes == null
+        ? cacheSizes
+        : '占用空间：${formatCacheBytes(textBytes + imageBytes)}\n$cacheSizes';
     if (classic) {
       if (_error case final error?) {
         return CacheErrorState(message: error, onRetry: _reload);
@@ -523,11 +556,6 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         );
       }
       final palette = HomePalette.of(context);
-      final count = _books.fold(
-        0,
-        (sum, item) => sum + item.stats.chapterCount,
-      );
-      final bytes = _books.fold(0, (sum, item) => sum + item.stats.byteCount);
       return ListView(
         key: const ValueKey('cached-books-scroll'),
         controller: _anchor.scroll,
@@ -536,7 +564,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
           CacheSummaryCard(
             icon: LucideIcons.book_open,
             title: '已缓存 ${_books.length} 本 · 共 $count 章',
-            subtitle: '占用空间：${formatCacheBytes(bytes)} · 点击可离线续读',
+            subtitle: usage,
           ),
           const SizedBox(height: 12),
           for (final item in _books)
@@ -559,8 +587,6 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         ],
       );
     }
-    final count = _books.fold(0, (sum, item) => sum + item.stats.chapterCount);
-    final bytes = _books.fold(0, (sum, item) => sum + item.stats.byteCount);
     final deleteColor = _deleteColor(context);
     return ListView(
       key: const ValueKey('cached-books-scroll'),
@@ -572,8 +598,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
           code: 'ARCHIVE / LOCAL STORAGE',
           subtitle: _books.isEmpty
               ? ''
-              : '已缓存 ${_books.length} 本 · 共 $count 章 · '
-                    '${formatCacheBytes(bytes)}',
+              : '已缓存 ${_books.length} 本 · 共 $count 章\n$usage',
         ),
         const SizedBox(height: 14),
         AppText(

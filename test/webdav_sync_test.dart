@@ -23,13 +23,16 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/sync/sync_document.dart';
+import 'package:fqapp/services/sync/sync_setup_session.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
 import 'package:fqapp/services/sync/sync_transport.dart';
 import 'package:fqapp/services/sync/multi_device_sync_service.dart';
 import 'package:fqapp/services/sync/upstream_webdav_exchange.dart';
 import 'package:fqapp/services/webdav_client.dart';
+import 'package:fqapp/services/webdav_http_client.dart';
 
 import 'support/secure_key_storage_mock.dart';
+import 'support/self_signed_tls_server.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 
 class _RealDavHttp extends HttpOverrides {}
@@ -1333,6 +1336,224 @@ void main() {
         expect(ShelfStore.instance.contains('book', 'two'), isTrue);
       },
     );
+  });
+
+  group('WebDAV self-signed HTTPS certificate handling', () {
+    test('endpoint TLS matcher scopes bypass to exact host and port', () {
+      expect(normalizeWebDavTlsHost('[::1]'), '::1');
+      expect(normalizeWebDavTlsHost('Pan.Server.LAN.'), 'pan.server.lan');
+
+      final lan = Uri.parse('https://pan.server.lan/fqapp/');
+      expect(matchesWebDavTlsEndpoint(lan, 'pan.server.lan', 443), isTrue);
+      expect(matchesWebDavTlsEndpoint(lan, 'PAN.SERVER.LAN.', 443), isTrue);
+      expect(matchesWebDavTlsEndpoint(lan, 'pan.server.lan', 8443), isFalse);
+      expect(matchesWebDavTlsEndpoint(lan, 'other.lan', 443), isFalse);
+
+      final customPort = Uri.parse('https://192.168.1.10:5006/fqapp/');
+      expect(
+        matchesWebDavTlsEndpoint(customPort, '192.168.1.10', 5006),
+        isTrue,
+      );
+      expect(
+        matchesWebDavTlsEndpoint(customPort, '192.168.1.10', 443),
+        isFalse,
+      );
+      expect(
+        matchesWebDavTlsEndpoint(customPort, '192.168.1.11', 5006),
+        isFalse,
+      );
+
+      final ipv6 = Uri.parse('https://[::1]:8443/fqapp/');
+      expect(matchesWebDavTlsEndpoint(ipv6, '::1', 8443), isTrue);
+      expect(matchesWebDavTlsEndpoint(ipv6, '[::1]', 8443), isTrue);
+      expect(matchesWebDavTlsEndpoint(ipv6, '::2', 8443), isFalse);
+
+      final plaintext = Uri.parse('http://127.0.0.1:8080/fqapp/');
+      expect(matchesWebDavTlsEndpoint(plaintext, '127.0.0.1', 8080), isFalse);
+    });
+
+    test('WebDavConfig defaults allowInsecureTls to false and round-trips', () {
+      final legacy = WebDavConfig.fromJson(const {
+        'directory': 'https://pan.server.lan/fqapp/',
+        'username': 'u',
+        'password': 'p',
+        'enabled': true,
+      });
+      expect(legacy.allowInsecureTls, isFalse);
+      expect(legacy.toJson().containsKey('allowInsecureTls'), isFalse);
+
+      final enabled = WebDavConfig.fromJson(const {
+        'directory': 'https://pan.server.lan/fqapp/',
+        'username': 'u',
+        'password': 'p',
+        'enabled': true,
+        'allowInsecureTls': true,
+      });
+      expect(enabled.allowInsecureTls, isTrue);
+      expect(enabled.toJson()['allowInsecureTls'], isTrue);
+    });
+
+    test('rejects self-signed HTTPS by default, allows when opted in, and '
+        'isolates other clients and origins', () async {
+      final serverA = await SelfSignedWebDavServer.start();
+      final serverB = await SelfSignedWebDavServer.start();
+      addTearDown(serverA.close);
+      addTearDown(serverB.close);
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        // 1. Default strict WebDavClient rejects self-signed server.
+        final strictClient = WebDavClient(
+          WebDavConfig(
+            directory: serverA.rootUrl,
+            username: serverA.username,
+            password: serverA.password,
+            enabled: true,
+          ),
+        );
+        addTearDown(strictClient.close);
+        await expectLater(
+          strictClient.read(),
+          throwsA(
+            isA<WebDavException>().having(
+              (error) => error.message,
+              'message',
+              contains('证书'),
+            ),
+          ),
+        );
+
+        // 2. Default strict WebDavSyncTransport & openSyncSetup reject it.
+        final strictTransport = WebDavSyncTransport(
+          serverA.rootUrl,
+          serverA.username,
+          serverA.password,
+        );
+        addTearDown(strictTransport.close);
+        await expectLater(
+          strictTransport.list(),
+          throwsA(
+            isA<SyncFailure>().having(
+              (error) => error.message,
+              'message',
+              contains('证书'),
+            ),
+          ),
+        );
+        await expectLater(
+          openSyncSetup({
+            'provider': 'webdav',
+            'endpoint': serverA.rootUrl,
+            'username': serverA.username,
+            'password': serverA.password,
+          }).then((session) async {
+            try {
+              await session.folders(session.root);
+            } finally {
+              session.close();
+            }
+          }),
+          throwsA(
+            isA<SyncFailure>().having(
+              (error) => error.message,
+              'message',
+              contains('证书'),
+            ),
+          ),
+        );
+
+        // 3. Opt-in WebDavClient completes GET/PUT/MKCOL over self-signed TLS.
+        final insecureClient = WebDavClient(
+          WebDavConfig(
+            directory: '${serverA.rootUrl}nested/',
+            username: serverA.username,
+            password: serverA.password,
+            enabled: true,
+            allowInsecureTls: true,
+          ),
+        );
+        addTearDown(insecureClient.close);
+        expect((await insecureClient.read()).bytes, isNull);
+        final payload = Uint8List.fromList(utf8.encode('{"ok":true}'));
+        expect(await insecureClient.write(payload, null), isTrue);
+        final remote = await insecureClient.read();
+        expect(remote.bytes, payload);
+        expect(remote.etag, isNotNull);
+        expect(
+          await insecureClient.write(
+            Uint8List.fromList(utf8.encode('{"ok":2}')),
+            remote.etag,
+          ),
+          isTrue,
+        );
+
+        // 4. Opt-in openSyncSetup works for both webdav and webdav-compat.
+        for (final provider in ['webdav', 'webdav-compat']) {
+          final session = await openSyncSetup({
+            'provider': provider,
+            'endpoint': serverA.rootUrl,
+            'username': serverA.username,
+            'password': serverA.password,
+            'allowInsecureTls': 'true',
+          });
+          try {
+            final before = await session.folders(session.root);
+            final created = await session.createFolder(
+              session.root,
+              'dir-$provider',
+            );
+            final after = await session.folders(session.root);
+            expect(
+              after.map((folder) => folder.name),
+              contains('dir-$provider'),
+            );
+            expect(after.length, before.length + 1);
+            expect(session.select(created)['allowInsecureTls'], 'true');
+          } finally {
+            session.close();
+          }
+        }
+
+        // 5. Opt-in WebDavSyncTransport (webdav-compat sync path) works.
+        final compatTransport = WebDavSyncTransport(
+          serverA.rootUrl,
+          serverA.username,
+          serverA.password,
+          allowInsecureTls: true,
+        );
+        addTearDown(compatTransport.close);
+        const actor = '11111111111111111111111111111111';
+        final exchange = SyncExchange(compatTransport);
+        final doc = SyncDocument()
+          ..change(
+            'h|book|lan',
+            {'id': 'lan', 'kind': 'book'},
+            actor: actor,
+            wall: 1,
+          );
+        await exchange.publish(SyncSlot(actor, 1, doc));
+        final slots = await exchange.readAll(prepare: false);
+        expect(slots.keys, [actor]);
+
+        // 6. Isolation: unrelated default HttpClient STILL rejects serverA,
+        //    and the client scoped to serverA STILL rejects serverB.
+        final unrelatedClient = HttpClient();
+        addTearDown(() => unrelatedClient.close(force: true));
+        await expectLater(
+          unrelatedClient.getUrl(Uri.parse(serverA.rootUrl)),
+          throwsA(isA<TlsException>()),
+        );
+
+        final scopedToA = createWebDavHttpClient(
+          Uri.parse(serverA.rootUrl),
+          allowInsecureTls: true,
+        );
+        addTearDown(() => scopedToA.close(force: true));
+        await expectLater(
+          scopedToA.getUrl(Uri.parse(serverB.rootUrl)),
+          throwsA(isA<TlsException>()),
+        );
+      }, _RealDavHttp());
+    });
   });
 }
 

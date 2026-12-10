@@ -9,11 +9,14 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/widgets/chapter_cache_sheet.dart';
 import 'package:fqapp/widgets/lazy_indexed_stack.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
 
 void main() {
   group('U03 detail download', () {
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
     for (final scenario in <({int chapters, int? resume})>[
       (chapters: 1, resume: null),
       (chapters: 3, resume: null),

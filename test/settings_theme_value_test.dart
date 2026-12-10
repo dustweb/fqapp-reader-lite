@@ -90,7 +90,10 @@ void main() {
         (w) => w is SettingsLinkRow && w.title == '主题风格',
       );
       expect(rowFinder, findsOneWidget);
-      expect(tester.widget<SettingsLinkRow>(rowFinder).subtitle, '经典主题、档案主题');
+      expect(
+        tester.widget<SettingsLinkRow>(rowFinder).subtitle,
+        '经典主题、档案主题、极简主题、书斋主题',
+      );
       expect(
         find.descendant(of: rowFinder, matching: find.text('档案主题')),
         findsOneWidget,

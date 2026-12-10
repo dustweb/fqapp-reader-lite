@@ -224,6 +224,21 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   ///
   /// 书旗离线缓存使用独立命名空间；未命中时仍进书旗详情，不进入番茄续读。
   Future<void> _open(MediaItem item, {bool importedResume = false}) async {
+    // Acquire before the first preference/cache await. Keep it through the
+    // pushed route's lifetime so taps during loading cannot stack readers.
+    if (_openingBook) return;
+    _openingBook = true;
+    try {
+      await _openEntry(item, importedResume: importedResume);
+    } finally {
+      _openingBook = false;
+    }
+  }
+
+  Future<void> _openEntry(
+    MediaItem item, {
+    required bool importedResume,
+  }) async {
     if (isShuqiItem(item)) {
       if (await _openCached(item) || !mounted) return;
       if (await openRecentBook(
@@ -294,10 +309,24 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       (chapter) => chapter.itemId == saved?['chapterId']?.toString(),
     );
     if (startIndex < 0) {
+      await ReaderChapterOrder.instance.load();
+      if (!mounted) return;
       final episode = num.tryParse(saved?['episode']?.toString() ?? '');
-      startIndex = episode != null && episode.isFinite
-          ? episode.toInt().clamp(0, book.chapters.length - 1).toInt()
-          : 0;
+      if (episode != null && episode.isFinite) {
+        final clamped = episode.toInt().clamp(0, book.chapters.length - 1);
+        startIndex =
+            ReaderChapterOrder.instance.sourceIndexForOrderedIndex(
+              book.id,
+              book.chapters,
+              clamped,
+            ) ??
+            clamped;
+      } else {
+        startIndex = ReaderChapterOrder.instance.defaultStartIndex(
+          book.id,
+          book.chapters,
+        );
+      }
     }
     await Navigator.push<void>(
       context,
@@ -662,7 +691,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     } catch (_) {
       if (mounted) {
         _showSnack('删除失败，请重试');
-        _load();
+        // Restore the optimistic rows even if the failed operation did not
+        // emit a history notification.
+        _historyChanged();
       }
     }
   }

@@ -1,12 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/chapter_text_formatter.dart';
+import '../services/comment_image_saver.dart';
 import 'reader/reader_illustration.dart';
 
 class CommentImages extends StatelessWidget {
-  const CommentImages({super.key, required this.imageUrls});
+  const CommentImages({super.key, required this.imageUrls, this.imageSaver});
 
   final List<String> imageUrls;
+
+  /// Optional test seam for saving images without network or platform channels.
+  final CommentImageSaver? imageSaver;
 
   /// 评论配图在列表里最大只有 144×180 逻辑像素；按 3× 屏算 432×540 就够。
   /// 之前和章节插图共用 2048×4096 的解码上限，单张位图最多约 33 MiB，
@@ -29,6 +33,9 @@ class CommentImages extends StatelessWidget {
               image: ChapterImage(url: url, alt: '评论配图'),
               maxDecodeWidth: maxDecodeWidth,
               maxDecodeHeight: maxDecodeHeight,
+              allowSave: true,
+              viewerTitle: '评论配图',
+              imageSaver: imageSaver,
             ),
           ),
         ),

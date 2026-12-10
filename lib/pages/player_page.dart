@@ -3,6 +3,7 @@ import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -54,9 +55,11 @@ import '../widgets/player/player_split_panel.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
 
+part 'player_page_overlays.dart';
 part 'player_page_preload.dart';
 part 'player_page_progress.dart';
 part 'player_page_recovery.dart';
+part 'player_page_windowing.dart';
 
 class PlayerPage extends StatefulWidget {
   final String bookId;
@@ -167,18 +170,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final GlobalKey _pipVideoRectKey = GlobalKey();
   bool _pipEntryPending = false;
   bool? _pipSupported;
+  bool _pipUpdateScheduled = false;
   ({int width, int height, bool auto, Rect? sourceRect})? _lastPipUpdate;
 
-  /// 悬浮窗播放中（#24）：应用切后台后画面搬进系统悬浮窗继续播。
-  /// 服务在 inactive（仍属前台过渡态）时启动，hidden 确认切后台后显示；
-  /// 回前台 / 页面销毁 / 打开听视频时停掉并恢复 Flutter 纹理。
-  int? _floatingOwner;
-  _FloatingAttempt? _pendingFloating;
-  bool get _floating => _floatingOwner != null;
-
-  /// 最近一次生命周期状态：悬浮窗启动是异步的，启动完成时要按当前
-  /// 状态收尾（已回前台就立刻停，已切后台就立即显示）。
-  AppLifecycleState _lastLifecycleState = AppLifecycleState.resumed;
   Completer<void>? _pagingSettled;
   int? _pendingCompletion;
   NativePlayer? _pendingAutoplay;
@@ -259,9 +253,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 官方「画面撑满」（SP `is_fill_screen`）。
   bool _fillScreen = false;
+  int _panelPrefsGeneration = 0;
+  bool? _panelPrefsOrientation;
 
   /// 官方「默认静音」：**不落盘**，只在进程内（`tm3/b.java:17-20`）。
   bool _defaultMute = PlayerPanelPreferences.defaultMute;
+
+  void _setState(VoidCallback fn) => setState(fn);
 
   PlayerHistory get _history =>
       PlayerHistory(widget.historyStore ?? LibraryStore.instance);
@@ -398,483 +396,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 进度心跳（1 秒节流）。
   Timer? _danmakuProgressTimer;
 
-  /// 底部 band 装饰，一个 `seriesDetail` 请求全出：完结状态
-  /// （`series_status`：官方 `SeriesStatus` 1=已完结/0=更新中/3=今日更新/
-  /// 4=断更）、原著书卡（`video_relate_book`）与评论计数
-  /// （`comment_cnt`，官方入口「评论/抢首评」的判据）。
-  /// 自吞异常——band 是装饰，接口再差也不能影响播放。
-  Future<void> _loadBandExtras() async {
-    final initial = widget.initialSeriesDetail;
-    final series = initial != null && !initial.isEmpty
-        ? initial
-        : await (widget.seriesLoader?.call(widget.bookId) ??
-                  ApiClient.instance.seriesDetail(widget.bookId))
-              .catchError((Object _) => SeriesDetail.empty);
-    if (!mounted) return;
-    // 评论计数与评论入口同源：有计数才显示入口（官方该项默认 gone，
-    // 由数据驱动显隐，见 res/layout/cjs.xml:11 与 SeriesCommentView.java:479-491）。
-    if (series.commentCount > 0) _commentCount = series.commentCount;
-    final status = switch (series.status) {
-      1 => '已完结',
-      0 => '连载中',
-      3 => '今日更新',
-      4 => '断更',
-      _ => null,
-    };
-    final book = series.originalBook;
-    final episodes = series.episodeCount > 0
-        ? series.episodeCount
-        : widget.eps.length;
-    setState(() {
-      _seriesDetail = series;
-      _seriesStatus = status;
-      _seriesTitle = series.title;
-      _seriesCover = series.cover;
-      _episodeLabel = !hasCompleteEpisodeCatalogue(widget.eps)
-          ? '完整目录暂不可用'
-          : seriesEpisodeLabel(
-              status: series.status,
-              count: episodes,
-              currentIndex: _index,
-            );
-      _commentCount = series.commentCount;
-      _originalBook = book == null
-          ? null
-          : RelatedWork(
-              kind: 'book',
-              id: book.id,
-              title: book.title,
-              cover: book.cover,
-              label: '原著小说',
-            );
-    });
-  }
-
-  /// 官方右栏评论入口：竖屏走底部评论面板（`CommentDialogHelper`）。
-  /// 面板数据走短剧剧评链路（`gx1/m.java:168-181`），与播放页共用剧集 id。
-  Future<void> _withPlayerOverlay(Future<void> Function() open) async {
-    if (_externalPanelOpen || _switchingSeries || !mounted) return;
-    setState(() => _externalPanelOpen = true);
-    try {
-      await open();
-    } finally {
-      if (mounted) setState(() => _externalPanelOpen = false);
-    }
-  }
-
-  /// Pause the player while a route pushed from this page is on top, and
-  /// resume on return if the page still shows the same episode with the
-  /// same player.
-  ///
-  /// In-app pushes do not change AppLifecycleState, so without this the
-  /// video keeps playing behind DetailPage / ReaderPage / AudioPage
-  /// (#39). Callers that drive their own load from the pushed route
-  /// (detail's onPlayEpisode / onOpenRelatedSeries) update [_index] /
-  /// [_switchingSeries] / [_player] synchronously on pop, so the guards
-  /// below see their effect before resuming and the resume never fights
-  /// their load. A pause failure must not block the navigation.
-  Future<void> _pauseWhileRouteOnTop(Future<void> Function() push) async {
-    final player = _player;
-    final wasPlaying = _playing;
-    final indexBefore = _index;
-    if (player != null && wasPlaying) {
-      try {
-        await player.pause();
-      } catch (_) {
-        // Best-effort: the route still opens; a failed pause only means
-        // the video may keep playing behind it.
-      }
-    }
-    if (!mounted) return;
-    await push();
-    if (!mounted || !wasPlaying) return;
-    if (!identical(_player, player)) return;
-    if (_index != indexBefore || _switchingSeries) return;
-    await player?.play();
-  }
-
-  /// 标题行「剧名 >」→ 剧集详情页（官方 `ql3/v0.a1()` 默认分支：
-  /// `openShortSeriesDetailActivity`，页面名 `series_detail`）。
-  ///
-  /// 详情页在上时暂停播放，返回后按原状态续看；从详情再往深走（关联
-  /// 原著 → 阅读/听书）时视频也不会在下面一直播（#39）。
-  /// 详情页点「继续播放/选集」只是关掉详情并切集，不叠第二个播放器。
-  void _openSeriesDetail() {
-    if (!widget.shortSeries || widget.bookId.isEmpty) return;
-    unawaited(
-      _withPlayerOverlay(
-        () => _pauseWhileRouteOnTop(
-          () => Navigator.push(
-            context,
-            MaterialPageRoute<void>(
-              builder: (_) => SeriesDetailPage(
-                seriesId: widget.bookId,
-                kind: widget.kind,
-                title: _seriesTitle,
-                cover: _seriesCover,
-                episodes: widget.eps,
-                startIndex: _index,
-                watchedIds: _watchedIds,
-                initialDetail: _seriesDetail,
-                historyStore: widget.historyStore,
-                hasPlaybackProgress:
-                    (_player?.position.inMilliseconds ?? 0) > 0,
-                seriesLoader: widget.seriesLoader,
-                onOpenRelatedSeries: (entry) {
-                  Navigator.of(context).pop();
-                  unawaited(_switchRelatedSeries(entry));
-                },
-                onPlayEpisode: (index) {
-                  // 详情页就在本播放器之上，pop 一次即回到播放页。
-                  Navigator.of(context).pop();
-                  if (index != _index) _selectEpisode(index);
-                },
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _openRelatedSeries() => _withPlayerOverlay(() async {
-    // 横屏与选集抽屉/视频设置同一形态：右侧面板（宽屏上的底部弹层会被拉
-    // 成一条通栏）。竖屏仍是官方底部 sheet。
-    final size = MediaQuery.sizeOf(context);
-    final landscape = size.width > size.height;
-    final entry = landscape
-        ? await RelatedSeriesSheet.showSidePanel(context, widget.bookId)
-        : await RelatedSeriesSheet.show(context, widget.bookId);
-    if (entry != null && mounted) await _switchRelatedSeries(entry);
-  });
-
-  Future<void> _switchRelatedSeries(RelatedSeries entry) async {
-    if (!mounted ||
-        _switchingSeries ||
-        entry.unavailable ||
-        entry.id == widget.bookId) {
-      return;
-    }
-    setState(() => _switchingSeries = true);
-    final wasPlaying = _playing || _initVideo;
-    // Persist before detaching; no old decoder or late autoplay may survive
-    // into the next series. Keep the route alive: replacing it would complete
-    // the feed's awaited push early and restart its inline player underneath.
-    ++_loadGeneration;
-    _pendingAutoplay = null;
-    _prefetchTimer?.cancel();
-    _progressTimer?.cancel();
-    _dropWarm();
-    _watchTime.stop();
-    _loadTrace?.finish('relatedSeries');
-    try {
-      // Capture progress synchronously, then release even if storage is slow.
-      final saved = _persistProgress();
-      await _teardownPlayer();
-      await saved;
-      if (!mounted) return;
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute<void>(
-          builder: (_) => SeriesDetailPage(
-            seriesId: entry.id,
-            kind: entry.kind,
-            title: entry.title,
-            cover: entry.cover,
-            historyStore: widget.historyStore,
-            seriesLoader: widget.seriesLoader,
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _switchingSeries = false);
-        await _loadVideo(autoplay: wasPlaying);
-      }
-    }
-  }
-
-  void _openComments() {
-    if (!widget.shortSeries) return;
-    unawaited(
-      _withPlayerOverlay(
-        () => PlayletCommentPanel.show(
-          context,
-          seriesId: widget.bookId,
-          total: _commentCount,
-        ),
-      ),
-    );
-  }
-
-  /// 热评数据：官方与评论计数同源（`comment/list` 的
-  /// `comment_source=4/count=20` 那次请求，`a13/w.java:563-599`），
-  /// 本地筛出 `dataType in {4,9}` 的条目。best-effort：失败就不显示胶囊。
-  ///
-  /// 请求按**当前集**的 vid 取（官方 `groupID = jVar.y()` 是单集 vid），
-  /// 切集重拉；晚到的旧集响应按 vid 丢弃。
-  Future<void> _loadHotComments() async {
-    if (!widget.shortSeries || widget.bookId.isEmpty) return;
-    final vid = widget.eps.isEmpty ? '' : widget.eps[_index].itemId;
-    try {
-      final loader = widget.hotCommentsLoader;
-      final page = loader != null
-          ? await loader(widget.bookId, vid)
-          : await ApiClient.instance.playletHotComments(
-              widget.bookId,
-              vid: vid,
-            );
-      final current = widget.eps.isEmpty ? '' : widget.eps[_index].itemId;
-      if (!mounted || current != vid) return;
-      setState(() {
-        if (page.totalCount > 0) _commentCount = page.totalCount;
-        _hotComments = page.hotComments;
-      });
-    } catch (_) {
-      // 热评是装饰，接口失败不能影响播放。
-    }
-  }
-
-  /// 热评点击：官方的联动是发 `show_hot_comment_dialog` 并带
-  /// `hot_comment_id`/`hot_reply_id`（Reply 型用父评论 id 当
-  /// `hot_comment_id`）。本地等价是打开评论面板并滚到该条；
-  /// Reply 型再带回复 id，面板自动进楼并用 source=1002 定位楼层。
-  void _openHotComment(PlayletComment comment) {
-    final isReply = comment.dataType == UgcRelativeType.reply;
-    final target = isReply ? comment.parentCommentId : comment.id;
-    unawaited(
-      _withPlayerOverlay(
-        () => PlayletCommentPanel.show(
-          context,
-          seriesId: widget.bookId,
-          total: _commentCount,
-          focusCommentId: target,
-          focusReplyId: isReply ? comment.id : '',
-        ),
-      ),
-    );
-  }
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
     // 画面撑满的缺省值取决于竖/横屏（`FillScreenDataManager.a()` 的
     // `e.q()` 分支），因此要等 MediaQuery 可用之后才能读。
-    unawaited(_loadPanelPreferences());
-  }
-
-  /// 读取持久化的已看集，并把旧历史记录迁移一次。
-  ///
-  /// 迁移只标记**旧记录里那一集**，绝不补造中间的集（工单 F07 的硬要求）。
-  Future<void> _loadWatched() async {
-    if (!widget.shortSeries || widget.bookId.isEmpty) return;
-    try {
-      final saved = await _history.load(widget.bookId);
-      final migrated = await _watched.migrateFromHistory(
-        seriesId: widget.bookId,
-        saved: saved,
-        episodes: widget.eps,
-      );
-      final ids = await _watched.ids(widget.bookId);
-      if (!mounted) return;
-      setState(
-        () => _watchedIds = migrated.isEmpty ? ids : {...ids, ...migrated},
-      );
-    } catch (_) {
-      // 已看标记是装饰，读不到就当没有。
-    }
-  }
-
-  /// 标记一集已看（按剧集 id）。同一集只写一次存储：进度保存点里
-  /// 含 5 秒定时器，不去重会反复落盘。
-  Future<void> _markWatched(int index) async {
-    if (!widget.shortSeries ||
-        widget.bookId.isEmpty ||
-        index < 0 ||
-        index >= widget.eps.length) {
-      return;
-    }
-    final id = widget.eps[index].itemId;
-    if (id.isEmpty || _watchedIds.contains(id)) return;
-    // 进度保存点会在页面销毁（dispose）时触发，元素已 defunct，
-    // 不能 setState；直接改字段，可见态由下一次既有 rebuild 带出。
-    _watchedIds = {..._watchedIds, id};
-    await _watched.mark(widget.bookId, [id]);
-  }
-
-  /// 更多面板的两个开关：画面撑满读 SP，默认静音取进程内静态值。
-  ///
-  /// 两者都只改播放器的表现，不动进度：官方切换后不 pause 也不 seek
-  /// （画面撑满 `FillScreenDataManager`；默认静音 `tm3/b`）。
-  Future<void> _loadPanelPreferences() async {
     final portrait = MediaQuery.orientationOf(context) == Orientation.portrait;
-    final fillScreen = await PlayerPanelPreferences.loadFillScreen(
-      portrait: portrait,
-    );
-    if (!mounted) return;
-    setState(() {
-      _fillScreen = fillScreen;
-      _defaultMute = PlayerPanelPreferences.defaultMute;
-    });
-  }
-
-  void _setFillScreen(bool enabled) {
-    setState(() => _fillScreen = enabled);
-    unawaited(PlayerPanelPreferences.saveFillScreen(enabled));
-  }
-
-  void _setDefaultMute(bool enabled) {
-    setState(() => _defaultMute = enabled);
-    PlayerPanelPreferences.setDefaultMute(enabled);
-    // 官方默认静音是「起播时的音量」，切换时立刻作用到当前播放器，
-    // 与官方「开启时默认静音/关闭默认静音」的即时反馈一致。
-    final level = enabled ? 0.0 : PlayerPanelPreferences.takeUnmuteLevel();
-    final player = _player;
-    if (player != null) {
-      unawaited(
-        player.setVolume(level).catchError((Object _) {
-          // 音量设置失败不影响播放，也不该冒泡到 onError。
-        }),
-      );
-    }
-  }
-
-  /// 桌面音量条/快捷键：档位记进 [PlayerPanelPreferences]，换集后的新播放器
-  /// 沿用这一档；拖到 0 等同开启静音，拖离 0 等同解除静音。
-  Future<void> _setPlaybackVolume(double value) async {
-    PlayerPanelPreferences.selectVolume(value);
-    final mute = PlayerPanelPreferences.defaultMute;
-    if (mute != _defaultMute && mounted) setState(() => _defaultMute = mute);
-    await _player?.setVolume(value.clamp(0.0, 1.0).toDouble());
-  }
-
-  /// 官方开关落盘（`video_danmaku_switch_sp`）。开关状态就绪后才允许
-  /// 发首批请求：关闭弹幕的用户一条请求都不该有（官方禁用时根本不建
-  /// 弹幕视图）。
-  Future<void> _loadDanmakuPreference() async {
-    final enabled = await DanmakuPreference.load();
-    if (!mounted) return;
-    setState(() => _danmakuEnabled = enabled);
-    _danmakuLoader.setEnabled(enabled);
-    if (enabled) _loadDanmaku();
-  }
-
-  /// 弹幕设置（官方 `danmaku_config`）：字号/透明度/速度/行数横竖屏密度。
-  Future<void> _loadDanmakuSettings() async {
-    final settings = await DanmakuSettings.load();
-    if (!mounted) return;
-    setState(() => _danmakuSettings = settings);
-  }
-
-  /// 弹幕取数的默认实现：每次请求挂一个取消柄，切集/销毁时作废在飞
-  /// 请求（`ApiClient.withCancellation` 的既有机制，不另建链路）。
-  Future<PlayletCommentPage> _fetchDanmaku(DanmakuFetchRequest request) {
-    final flight = BackendRequest();
-    _danmakuFlight = flight;
-    return ApiClient.instance.withCancellation(flight, () {
-      return ApiClient.instance.playletDanmaku(
-        request.vid,
-        seriesId: widget.bookId,
-        startOffsetMs: request.startOffsetMs,
-        duration: _duration,
-        cursor: request.cursor,
-      );
-    });
-  }
-
-  /// 官方取数（`DanmakuRequestHelper.java:314-329`）：`:group_id` 是当前
-  /// vid，剧集 id 进 `business_param.book_id`，时间毫秒。best-effort：
-  /// 失败不显示弹幕，不影响播放。调度（预取/补数/竞态）都在
-  /// [DanmakuLoader] 里。
-  void _loadDanmaku() {
-    if (!widget.shortSeries || widget.eps.isEmpty) return;
-    final vid = widget.eps[_index].itemId;
-    if (vid.isEmpty) return;
-    _danmakuFlight?.cancel();
-    _danmakuFlight = null;
-    // 首批按官方 ON_VIDEO_PLAY 在起始位置取数：初始与切集都是 0，
-    // 开关重新打开时按当前集的播放位置续取。历史进度如果已经知道、
-    // 但播放器还没把这一集标成活跃，用记下的恢复位置，避免先向 0ms
-    // 要一页然后被 hasMore=false 卡住。
-    final resumed = _activeIndex == _index;
-    final resumeMs = _danmakuResumeIndex == _index ? _danmakuResumeMs : null;
-    _danmakuResumeIndex = null;
-    _danmakuResumeMs = null;
-    final startMs = resumed
-        ? (_player?.position.inMilliseconds ?? 0)
-        : (resumeMs ?? 0);
-    _danmakuLoader.reset(vid: vid, startMs: startMs < 0 ? 0 : startMs);
-  }
-
-  void _rememberDanmakuResume(int index, int positionMs) {
-    if (!widget.shortSeries || positionMs <= 0) return;
-    if (index < 0 || index >= widget.eps.length) return;
-    if (_danmakuLoader.videoId == widget.eps[index].itemId) return;
-    _danmakuResumeIndex = index;
-    _danmakuResumeMs = positionMs;
-  }
-
-  /// chrome 上报的最终 seek 目标（官方 `ON_SEEK_FINISH`）：调度器自行
-  /// 判断目标是否已被覆盖、是否需要清游标重拉。
-  void _onDanmakuSeek(Duration target) {
-    if (!widget.shortSeries) return;
-    _danmakuLoader.onSeek(target.inMilliseconds);
-  }
-
-  /// 官方开关切换：落盘 + Toast 文案（`i95/i.java:339-346`）。重新打开时
-  /// 调度器整池重灌，按当前播放位置续取（官方重新 start 的语义）。
-  Future<void> _toggleDanmaku() async {
-    final enabled = !_danmakuEnabled;
-    setState(() => _danmakuEnabled = enabled);
-    _danmakuLoader.setEnabled(enabled);
-    if (enabled) _loadDanmaku();
-    await DanmakuPreference.save(enabled);
-    if (!mounted) return;
-    PlayerToast.show(
-      context,
-      enabled ? danmakuEnabledToast : danmakuDisabledToast,
-    );
-  }
-
-  /// 选集面板头部下方的关联原著（官方 `a1.java:1819-1828`）。
-  ///
-  /// 官方三个条件都要满足：配置 `relate_book_in_episodes_dialog`（默认关）、
-  /// `videoRelateBook.bookInfo` 非空、且不在 `SeriesDeliverUserRelateBookRevert`
-  /// 的回滚实验里。本地只有前两条可判，第三条的开关未接入。
-  EpisodeRelateBook? get _episodeRelateBook {
-    if (!PlayerStyleConfig.instance.relateBookInEpisodesDialog) return null;
-    return _relateBook;
-  }
-
-  EpisodeRelateBook? get _relateBook {
-    final book = _originalBook;
-    if (book == null) return null;
-    return EpisodeRelateBook(id: book.id, title: book.title, cover: book.cover);
-  }
-
-  /// 原著书卡点击 → 原著详情页（audio 页同一条 MediaItem 跳转链路）。
-  ///
-  /// 进详情前暂停，返回后按原状态续看；否则视频会在书详情乃至从详情
-  /// 再进的阅读/听书下面一直播（#39）。
-  void _openOriginalBook() {
-    final book = _originalBook;
-    if (book == null) return;
-    unawaited(
-      _pauseWhileRouteOnTop(
-        () => openBookDetail(
-          context,
-          MediaItem(
-            id: book.id,
-            title: book.title,
-            cover: book.cover,
-            author: '',
-            badge: book.label,
-            ep: '',
-            kind: 'book',
-          ),
-        ),
-      ),
-    );
+    unawaited(_loadPanelPreferences(portrait: portrait));
   }
 
   @override
@@ -900,7 +429,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }),
       );
     }
-    unawaited(_stopFloating());
     _serviceRetryTimer?.cancel();
     _progressTimer?.cancel();
     _prefetchTimer?.cancel();
@@ -935,226 +463,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         'nativeTimestampMs': DateTime.now().millisecondsSinceEpoch,
       }),
     );
-    _lastLifecycleState = state;
     _loadTrace?.setAppActive(playbackAppIsActive(state));
     _syncWatchClock();
     if (playbackAppIsActive(state)) {
-      unawaited(_stopFloating());
       _resumePendingAutoplay();
     } else {
       unawaited(_persistProgress());
-      // 真正退到后台（不是悬浮窗）就不再占着第二个解码器。
-      if (!_floating) _dropWarm();
-      if (state == AppLifecycleState.inactive) {
-        // 悬浮窗在仍属前台的过渡态启动服务（后台启动前台服务会被系统拒绝），
-        // 等 hidden 确认切后台后再显示悬浮窗；只是下拉通知栏时 resumed 会
-        // 跟着来，服务随即停掉，悬浮窗全程不出现。
-        if (_canFloat()) unawaited(_startFloating());
-      } else if (state == AppLifecycleState.hidden ||
-          state == AppLifecycleState.paused) {
-        if (_floatingOwner case final int owner) {
-          unawaited(NativePlayer.showFloating(owner));
-        }
-      }
+      _dropWarm();
     }
-    if (state == AppLifecycleState.detached) unawaited(_stopFloating());
     _updatePrefetch();
-  }
-
-  void _onPictureInPictureChanged() {
-    if (PipService.instance.inPictureInPicture.value) {
-      _pipEntryPending = false;
-      if (_externalPanelOpen) unawaited(Navigator.maybePop(context));
-    }
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _loadPictureInPictureSupport() async {
-    final supported = await PipService.instance.supported();
-    if (!mounted || _pipSupported == supported) return;
-    setState(() => _pipSupported = supported);
-  }
-
-  /// 是否满足进悬浮窗的条件：开关开 + 正在播 + 播放器就绪。
-  bool _canFloat() =>
-      !isWindowsDesktop &&
-      !_floating &&
-      !_externalPanelOpen &&
-      !_switchingSeries &&
-      !_pipEntryPending &&
-      !PipService.instance.inPictureInPicture.value &&
-      !PlayerPreferences.pictureInPictureAutoEnter &&
-      PlayerPreferences.floatingWindow &&
-      _player != null &&
-      _playing &&
-      _error == null;
-
-  String _episodeTitle() => widget.eps.isEmpty ? '' : widget.eps[_index].title;
-
-  // Install attempt identity synchronously, before allocation or permissions.
-  Future<void> _startFloating() {
-    final pending = _pendingFloating;
-    if (pending != null) return pending.settled.future;
-    final player = _player;
-    final playerId = player?.playerId;
-    if (!_canFloat() ||
-        _lastLifecycleState != AppLifecycleState.inactive ||
-        player == null ||
-        playerId == null) {
-      return Future<void>.value();
-    }
-    final attempt = _FloatingAttempt(player, playerId);
-    _pendingFloating = attempt;
-    unawaited(_runFloatingStart(attempt));
-    return attempt.settled.future;
-  }
-
-  bool _currentFloatingStart(_FloatingAttempt attempt) =>
-      mounted &&
-      identical(_pendingFloating, attempt) &&
-      !attempt.retired &&
-      identical(_player, attempt.player) &&
-      attempt.player.playerId == attempt.playerId &&
-      _canFloat() &&
-      _lastLifecycleState != AppLifecycleState.resumed &&
-      _lastLifecycleState != AppLifecycleState.detached;
-
-  Future<void> _runFloatingStart(_FloatingAttempt attempt) async {
-    var accepted = false;
-    try {
-      final owner = await NativePlayer.allocateFloatingOwner();
-      attempt.owner = owner;
-      if (!_currentFloatingStart(attempt)) return;
-      final allowed = await NativePlayer.canDrawOverlays();
-      // A permission result is not authority to start an FGS from hidden/paused.
-      if (!allowed ||
-          !_currentFloatingStart(attempt) ||
-          _lastLifecycleState != AppLifecycleState.inactive) {
-        return;
-      }
-      await NativePlayer.startFloating(
-        owner: owner,
-        playerId: attempt.playerId,
-        title: _seriesTitle.isNotEmpty ? _seriesTitle : widget.title,
-        episode: _episodeTitle(),
-        playing: _playing,
-        hasPrev: _index > 0,
-        hasNext: _index + 1 < widget.eps.length,
-        positionMs: attempt.player.position.inMilliseconds,
-        durationMs: attempt.player.duration.inMilliseconds,
-        videoWidth: attempt.player.videoWidth,
-        videoHeight: attempt.player.videoHeight,
-      );
-      if (!_currentFloatingStart(attempt)) return;
-      _floatingOwner = owner;
-      _pendingFloating = null;
-      accepted = true;
-      NativePlayer.setFloatingCommandHandler(
-        owner: owner,
-        onAction: (action) => _handleFloatingRemoteAction(owner, action),
-      );
-      if (_lastLifecycleState == AppLifecycleState.hidden ||
-          _lastLifecycleState == AppLifecycleState.paused) {
-        await NativePlayer.showFloating(owner);
-        if (!mounted ||
-            _floatingOwner != owner ||
-            _lastLifecycleState == AppLifecycleState.resumed ||
-            _lastLifecycleState == AppLifecycleState.detached) {
-          NativePlayer.clearFloatingCommandHandler(owner);
-          await NativePlayer.stopFloating(owner);
-        }
-      }
-    } catch (_) {
-      // Unsuccessful/late starts compensate their own allocation in finally.
-    } finally {
-      final pauseOnFailure =
-          !accepted &&
-          _currentFloatingStart(attempt) &&
-          (_lastLifecycleState == AppLifecycleState.hidden ||
-              _lastLifecycleState == AppLifecycleState.paused);
-      if (pauseOnFailure) {
-        try {
-          await attempt.player.pause();
-        } catch (_) {}
-      }
-      if (identical(_pendingFloating, attempt)) _pendingFloating = null;
-      if (attempt.owner case final int owner when !accepted) {
-        await NativePlayer.stopFloating(owner);
-      }
-      attempt.settled.complete();
-    }
-  }
-
-  Future<void> _retirePendingFloating() {
-    final attempt = _pendingFloating;
-    _pendingFloating = null;
-    if (attempt == null) return Future<void>.value();
-    attempt.retired = true;
-    final owner = attempt.owner;
-    return owner == null
-        ? Future<void>.value()
-        : NativePlayer.stopFloating(owner);
-  }
-
-  Future<void> _stopFloating() {
-    final pending = _retirePendingFloating();
-    final owner = _floatingOwner;
-    _floatingOwner = null;
-    if (owner != null) NativePlayer.clearFloatingCommandHandler(owner);
-    return Future.wait<void>([
-      pending,
-      if (owner != null) NativePlayer.stopFloating(owner),
-    ]).then<void>((_) {});
-  }
-
-  // Established episode swaps retain the same service/focus owner.
-  Future<void> _swapFloatingPlayer(NativePlayer player) async {
-    final owner = _floatingOwner;
-    final playerId = player.playerId;
-    if (owner == null || playerId == null) return;
-    try {
-      await NativePlayer.swapFloatingPlayer(owner: owner, playerId: playerId);
-    } catch (_) {
-      if (_floatingOwner == owner) await _stopFloating();
-      return;
-    }
-    if (!mounted || _floatingOwner != owner || !identical(_player, player)) {
-      return;
-    }
-    await NativePlayer.updateFloating(
-      owner: owner,
-      episode: _episodeTitle(),
-      playing: _playing,
-      hasPrev: _index > 0,
-      hasNext: _index + 1 < widget.eps.length,
-      positionMs: player.position.inMilliseconds,
-      durationMs: player.duration.inMilliseconds,
-    );
-  }
-
-  void _handleFloatingRemoteAction(int owner, String action) {
-    if (!mounted || _floatingOwner != owner) return;
-    final player = _player;
-    switch (action) {
-      case 'playPause':
-        if (player == null) return;
-        if (_playing) {
-          unawaited(player.pause());
-        } else {
-          unawaited(player.play());
-        }
-      case 'prev':
-        if (_index > 0) unawaited(_selectEpisode(_index - 1));
-      case 'next':
-        if (_index + 1 < widget.eps.length) {
-          unawaited(_selectEpisode(_index + 1));
-        }
-      case 'stop':
-        if (player != null) unawaited(player.pause());
-        unawaited(_stopFloating());
-      case 'fullscreen':
-        unawaited(_stopFloating());
-    }
   }
 
   void _onPagingChanged(bool paging) {
@@ -1221,14 +538,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     if (player == null ||
         !_current(generation, player) ||
-        (!_appActive && !_floating) ||
+        !_appActive ||
         _paging) {
       return;
     }
     _pendingAutoplay = null;
     _loadTrace?.playRequested();
     await player.play();
-    if (_current(generation, player) && !_appActive && !_floating) {
+    if (_current(generation, player) && !_appActive) {
       // The lifecycle can change while the platform acknowledges play.
       _pendingAutoplay = player;
       await player.pause();
@@ -1318,7 +635,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _decoderRecoveryTimer?.cancel();
       _decoderRecovery = null;
     }
-    unawaited(_retirePendingFloating());
     // 这一集的调度还没到点就作废：换集/换流后的 2 秒不该再去排它。
     _autoCacheTimer?.cancel();
     _autoCacheTimer = null;
@@ -1534,90 +850,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   (savedDuration <= 0 || requestedMs < savedDuration * 1000)
               ? requestedMs.round()
               : null);
-      trace.stage('create');
-      final player = candidate =
-          adopted ?? widget.playerFactory?.call() ?? NativePlayer();
-      if (recovery != null) player.decoderOverride = 'software';
-      _player = player;
-      if (adopted == null) {
-        await player.create(source.url, source.keyHex, startMs: startMs);
-      } else if (startMs != null) {
-        // 预热时还不知道续播点，按 0 建的；有续播点就在起播前跳过去。
-        await player.seek(Duration(milliseconds: startMs));
-      }
-      if (!_current(generation, player)) {
-        await player.dispose();
-        return;
-      }
-      if (player.lastError case final Object error) throw error;
-      if (_listenResume == pendingResume) _listenResume = null;
-      trace.stage('initialize');
-      _subscribe(player, generation, startMs: startMs);
-      _onFirstFrame(player, generation);
-      setState(() {});
-      var rate = recovery?.rate ?? 1.0;
-      if (recovery == null) {
-        try {
-          rate = await PlayerPreferences.loadPlaybackRate();
-        } catch (_) {}
-      }
-      if (!_current(generation, player)) return;
-      await player.setRate(rate);
-      if (!_current(generation, player)) return;
-      // 官方「默认静音」是**起播音量**（`tm3/b.java:17-20` 的静态标志），每次新建
-      // 播放器都要重新套一遍。音量失败不能拖垮播放：官方音量只是表现层。
-      try {
-        await player.setVolume(
-          recovery?.volume ??
-              (_defaultMute ? 0 : PlayerPanelPreferences.volumeLevel),
-        );
-      } catch (_) {
-        if (recovery != null) rethrow;
-        // 忽略：默认音量不成立时保持播放器的默认音量。
-      }
-      if (!_current(generation, player)) return;
-
-      final knownMs = player.duration.inMilliseconds;
-      if (startMs != null && knownMs > 0 && startMs >= knownMs) {
-        await player.seek(Duration.zero);
-        if (!_current(generation, player)) return;
-      }
-      if (startMs != null && (knownMs == 0 || startMs < knownMs)) {
-        // chrome 的 onSeeked 只覆盖手势；恢复进度不通知的话，首批 hasMore=false 后
-        // 调度器仍停在 0ms，目标位置补不到。越界（已 seek 到 0）时不设锚点。
-        _rememberDanmakuResume(index, startMs);
-        if (widget.shortSeries &&
-            _danmakuLoader.videoId == widget.eps[index].itemId) {
-          _danmakuResumeIndex = _danmakuResumeMs = null;
-          _onDanmakuSeek(Duration(milliseconds: startMs));
-        }
-      }
-
-      trace.stage('pagingBeforePlay');
-      if (!await _waitForPaging(generation, player)) return;
-      setState(() {
-        _activeIndex = index;
-        _duration = player.duration;
-        _playing = player.playing;
-        _initVideo = false;
-      });
-      trace.stage('autoplayWait');
-      if (recovery != null) _watchDecoderRecovery(player, generation);
-      _onFirstFrame(player, generation);
-      _pendingAutoplay = autoplay ? player : null;
-      if (_floating) await _swapFloatingPlayer(player);
-      if (!_current(generation, player)) return;
-      await _tryAutoplay(generation);
-      if (!_current(generation, player)) return;
-      _onFirstFrame(player, generation);
-      _updatePrefetch();
-      _syncWatchClock();
-      _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-        // A paused episode must not keep re-stamping its history record.
-        // 5s 心跳与听书页一致：暂停/切集/退出都另有即时保存，只在这里兜底。
-        if (_playing) unawaited(_persistProgress());
-        _updateWarmNext();
-      });
+      await _mountPlayer(
+        generation: generation,
+        index: index,
+        source: source,
+        autoplay: autoplay,
+        startMs: startMs,
+        adopted: adopted,
+        recovery: recovery,
+        trace: trace,
+        waitForPaging: true,
+        onCandidate: (player) => candidate = player,
+        onCreated: () {
+          if (_listenResume == pendingResume) _listenResume = null;
+        },
+      );
     } catch (error) {
       if (_current(generation)) {
         _fail(error, generation);
@@ -1625,6 +872,133 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         await candidate?.dispose();
       }
     }
+  }
+
+  void _startProgressTimer() {
+    _progressTimer?.cancel();
+    _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      // A paused episode must not keep re-stamping its history record.
+      // 5s 心跳与听书页一致：暂停/切集/退出都另有即时保存，只在这里兜底。
+      if (_playing) unawaited(_persistProgress());
+      _updateWarmNext();
+    });
+  }
+
+  /// 供 [_loadVideo] 与 [_switchVariant] 共用的播放器创建、首帧接线、
+  /// 偏好还原、弹幕定位、悬浮窗交接与起播收口链路。
+  Future<void> _mountPlayer({
+    required int generation,
+    required int index,
+    required EpisodeSource source,
+    required bool autoplay,
+    required int? startMs,
+    NativePlayer? adopted,
+    _DecoderRecovery? recovery,
+    PlayerLoadTrace? trace,
+    bool waitForPaging = false,
+    bool keepActiveIndex = false,
+    void Function(NativePlayer candidate)? onCandidate,
+    VoidCallback? onCreated,
+  }) async {
+    trace?.stage('create');
+    final player = adopted ?? widget.playerFactory?.call() ?? NativePlayer();
+    onCandidate?.call(player);
+    if (recovery != null) player.decoderOverride = 'software';
+    _player = player;
+    if (keepActiveIndex) {
+      // `_teardownPlayer` 把 `_activeIndex` 一并清空了，换档换的是同一集的
+      // 另一路流，所以必须补回来：它为 null 时 `enabled`（下传给 chrome）
+      // 恒假，chrome 的 `_ready` 随之恒假，于是①单击画面不再切播放/暂停
+      // （`_togglePlayback` 的 `!_ready` 早退）②`fitVideo` 落到 viewport
+      // 而不是按源尺寸算出的 `layout.video`，画面被拉满整屏——换档后画面
+      // 拉伸与点击失效是同一个真因，直到换集才会恢复。
+      // Note: 换档清空 `_activeIndex` 引发的四个后果与本位置的取值依据 —
+      // 见 .agents/notes/implemented/bug-fix/2026-10-14-quality-switch-clears-active-index.md
+      _activeIndex = index;
+    }
+    if (adopted == null) {
+      await player.create(source.url, source.keyHex, startMs: startMs);
+    } else if (startMs != null) {
+      // 预热时还不知道续播点，按 0 建的；有续播点就在起播前跳过去。
+      await player.seek(Duration(milliseconds: startMs));
+    }
+    if (!_current(generation, player)) {
+      await player.dispose();
+      return;
+    }
+    if (player.lastError case final Object error) throw error;
+    onCreated?.call();
+    trace?.stage('initialize');
+    final effectiveStartMs = startMs != null && startMs > 0 ? startMs : null;
+    _subscribe(player, generation, startMs: effectiveStartMs);
+    _onFirstFrame(player, generation);
+    setState(() {});
+    var rate = recovery?.rate ?? 1.0;
+    if (recovery == null) {
+      try {
+        rate = await PlayerPreferences.loadPlaybackRate();
+      } catch (_) {}
+    }
+    if (!_current(generation, player)) return;
+    await player.setRate(rate);
+    if (!_current(generation, player)) return;
+    // 官方「默认静音」是**起播音量**（`tm3/b.java:17-20` 的静态标志），每次新建
+    // 播放器都要重新套一遍。音量失败不能拖垮播放：官方音量只是表现层。
+    try {
+      await player.setVolume(
+        recovery?.volume ??
+            (_defaultMute ? 0 : PlayerPanelPreferences.volumeLevel),
+      );
+    } catch (_) {
+      if (recovery != null) rethrow;
+      // 忽略：默认音量不成立时保持播放器的默认音量。
+    }
+    if (!_current(generation, player)) return;
+
+    final knownMs = player.duration.inMilliseconds;
+    if (!keepActiveIndex &&
+        effectiveStartMs != null &&
+        knownMs > 0 &&
+        effectiveStartMs >= knownMs) {
+      await player.seek(Duration.zero);
+      if (!_current(generation, player)) return;
+    }
+    if (effectiveStartMs != null &&
+        (keepActiveIndex || knownMs == 0 || effectiveStartMs < knownMs)) {
+      // chrome 的 onSeeked 只覆盖手势；恢复进度不通知的话，首批 hasMore=false 后
+      // 调度器仍停在 0ms，目标位置补不到。越界（已 seek 到 0）时不设锚点。
+      _rememberDanmakuResume(index, effectiveStartMs);
+      if (widget.shortSeries &&
+          _danmakuLoader.videoId == widget.eps[index].itemId) {
+        _danmakuResumeIndex = _danmakuResumeMs = null;
+        _onDanmakuSeek(Duration(milliseconds: effectiveStartMs));
+      }
+    }
+
+    if (waitForPaging) {
+      trace?.stage('pagingBeforePlay');
+      if (!await _waitForPaging(generation, player)) return;
+      setState(() {
+        _activeIndex = index;
+        _duration = player.duration;
+        _playing = player.playing;
+        _initVideo = false;
+      });
+    }
+    trace?.stage('autoplayWait');
+    if (recovery != null) _watchDecoderRecovery(player, generation);
+    _onFirstFrame(player, generation);
+    _pendingAutoplay = autoplay ? player : null;
+    if (!_current(generation, player)) return;
+    await _tryAutoplay(generation);
+    if (!_current(generation, player)) return;
+    if (keepActiveIndex) {
+      setState(() => _playing = player.playWhenReady);
+    }
+    _onFirstFrame(player, generation);
+    _updatePrefetch();
+    _syncWatchClock();
+    _startProgressTimer();
   }
 
   void _fail(Object error, int generation) {
@@ -1688,10 +1062,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _watchTime.stop();
     unawaited(_persistProgress());
     unawaited(_teardownPlayer());
-    // 悬浮窗里播失败：通知状态改成暂停，用户可用悬浮窗 / 通知的关闭收起。
-    if (_floatingOwner case final int owner) {
-      unawaited(NativePlayer.updateFloating(owner: owner, playing: false));
-    }
     setState(() {
       _error = issue;
       _failureReport = failureReport;
@@ -1737,64 +1107,33 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     QualityMemory.remember(widget.bookId, variant.name);
     // 预热的下一集还是旧档位：作废，快播完时按新档位重新预热。
     _dropWarm();
-    _currentSource = source.withVariant(variant);
+    final switchedSource = source.withVariant(variant);
+    _currentSource = switchedSource;
     _renditionQualityHeight = variant.qualityHeight > 0
         ? variant.qualityHeight
         : null;
+    _progressTimer?.cancel();
     late final Future<void> release;
     setState(() {
       release = _teardownPlayer();
     });
     NativePlayer? candidate;
     try {
+      final playable = await Bytevc2TranscodeService.playable(
+        episode,
+        switchedSource,
+      );
       await release;
       if (!_current(generation)) return;
-      final fresh = candidate = widget.playerFactory?.call() ?? NativePlayer();
-      _player = fresh;
-      // `_teardownPlayer` 把 `_activeIndex` 一并清空了，换档换的是同一集的
-      // 另一路流，所以必须补回来：它为 null 时 `enabled`（下传给 chrome）
-      // 恒假，chrome 的 `_ready` 随之恒假，于是①单击画面不再切播放/暂停
-      // （`_togglePlayback` 的 `!_ready` 早退）②`fitVideo` 落到 viewport
-      // 而不是按源尺寸算出的 `layout.video`，画面被拉满整屏——换档后画面
-      // 拉伸与点击失效是同一个真因，直到换集才会恢复。
-      // Note: 换档清空 `_activeIndex` 引发的四个后果与本位置的取值依据 —
-      // 见 .agents/notes/implemented/bug-fix/2026-10-14-quality-switch-clears-active-index.md
-      _activeIndex = _index;
-      await fresh.create(variant.url, variant.keyHex, startMs: resumeMs);
-      if (!_current(generation, fresh)) {
-        await fresh.dispose();
-        return;
-      }
-      if (fresh.lastError case final Object error) throw error;
-      _subscribe(fresh, generation, startMs: resumeMs > 0 ? resumeMs : null);
-      _onFirstFrame(fresh, generation);
-      setState(() {});
-      var rate = 1.0;
-      try {
-        rate = await PlayerPreferences.loadPlaybackRate();
-      } catch (_) {}
-      if (!_current(generation, fresh)) return;
-      await fresh.setRate(rate);
-      if (!_current(generation, fresh)) return;
-      try {
-        await fresh.setVolume(
-          _defaultMute ? 0 : PlayerPanelPreferences.volumeLevel,
-        );
-      } catch (_) {}
-      if (!_current(generation, fresh)) return;
-      if (resumeMs > 0) {
-        _rememberDanmakuResume(_index, resumeMs);
-        if (widget.shortSeries && _danmakuLoader.videoId == episode.itemId) {
-          _danmakuResumeIndex = _danmakuResumeMs = null;
-          _onDanmakuSeek(resume);
-        }
-      }
-      if (_floating) await _swapFloatingPlayer(fresh);
-      if (!_current(generation, fresh)) return;
-      if (wasPlaying) _pendingAutoplay = fresh;
-      await _tryAutoplay(generation);
-      if (!_current(generation, fresh)) return;
-      setState(() => _playing = fresh.playWhenReady);
+      await _mountPlayer(
+        generation: generation,
+        index: _index,
+        source: playable,
+        autoplay: wasPlaying,
+        startMs: resumeMs,
+        keepActiveIndex: true,
+        onCandidate: (fresh) => candidate = fresh,
+      );
     } catch (error) {
       if (_current(generation)) {
         _fail(error, generation);
@@ -1847,17 +1186,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (_playing != playing) setState(() => _playing = playing);
         _syncWatchClock();
         _updatePrefetch();
-        // 悬浮窗通知里的播放状态跟着变（系统按最后同步的位置 + 倍速外推）。
-        if (_floatingOwner case final int owner) {
-          unawaited(
-            NativePlayer.updateFloating(
-              owner: owner,
-              playing: playing,
-              positionMs: player.position.inMilliseconds,
-              durationMs: player.duration.inMilliseconds,
-            ),
-          );
-        }
       }),
       player.completedStream.listen((completed) {
         if (!_current(generation, player) || _activeIndex != _index) {
@@ -1958,7 +1286,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // 官方播放页开关来自 config.json（`PlayerBottomStyleConfig` 等），
     // 每次 build 重读，配置变化无需重启页面。
     final style = PlayerStyleConfig.instance;
-    return VideoPlayerChrome(
+    return VideoPlayerChrome.grouped(
       layoutMode:
           layoutMode == PlayerLayoutMode.immersive &&
               !PlayerLayoutPreferences.hasSavedMode.value &&
@@ -1984,17 +1312,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       openFullScreen: widget.openFullScreen,
       watchedEpisodes: watchedIndexes(_watchedIds, widget.eps),
       interactionBlocked: _externalPanelOpen || _switchingSeries,
-      aiGenerated: widget.aiGenerated,
       showSeekHint: _seekHintVisible,
       onSeekHintConsumed: _consumeSeekHint,
-      seriesStatus: _seriesStatus,
-      originalBook: _originalBook,
-      onOpenOriginalBook: _openOriginalBook,
-      // 选集面板的关联原著条：官方由
-      // `series_relate_book_config_v659.relate_book_in_episodes_dialog`
-      // 控制且**默认 false**，本地照官方默认（配置里可打开）。
-      relateBook: _episodeRelateBook,
-      onOpenRelateBook: _episodeRelateBook == null ? null : _openOriginalBook,
       coverUrl: ApiClient.instance.absoluteUrl(widget.cover),
       enabled:
           _player != null &&
@@ -2004,238 +1323,100 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       onPagingChanged: _onPagingChanged,
       onSelectEpisode: _selectEpisode,
       onError: (error) => _fail(error, _loadGeneration),
-      commentCount: _commentCount,
-      onComments: widget.shortSeries ? _openComments : null,
-      hotComments: _hotComments,
-      onHotCommentTap: widget.shortSeries ? _openHotComment : null,
-      seriesId: isWindowsDesktop && widget.shortSeries ? widget.bookId : '',
-      seriesTitle: _seriesTitle,
-      synopsis: _seriesDetail?.intro ?? '',
-      // 官方播放页标题行「剧名 >」（ql3/v0 `a1()`）与选集面板头部箭头
-      // 都进剧集详情页（`series_detail`）。
-      onOpenSeriesDetail: widget.shortSeries ? _openSeriesDetail : null,
-      onOpenRelatedSeries:
-          widget.shortSeries && (_seriesDetail?.hasRelatedSeries ?? false)
-          ? () => unawaited(_openRelatedSeries())
-          : null,
-      loadSample: () {
-        final sample = _diagnostics.latestSample;
-        if (sample == null ||
-            widget.eps.isEmpty ||
-            sample.attempt != _loadGeneration ||
-            sample.episode != _index + 1) {
-          return null;
-        }
-        return sample;
-      },
-      seriesCover: _seriesCover,
-      episodeLabel: _episodeLabel,
-      fillScreen: _fillScreen,
-      onFillScreenChanged: widget.shortSeries ? _setFillScreen : null,
-      defaultMute: _defaultMute,
-      onDefaultMuteChanged: widget.shortSeries ? _setDefaultMute : null,
-      onPlaybackVolumeChanged: _setPlaybackVolume,
-      danmaku: _danmaku.entries,
-      danmakuEnabled: _danmakuEnabled,
-      onToggleDanmaku: widget.shortSeries ? _toggleDanmaku : null,
-      danmakuSettings: _danmakuSettings,
-      onDanmakuSettingsChanged: widget.shortSeries
-          ? (settings) => setState(() => _danmakuSettings = settings)
-          : null,
-      // 听视频（官方 `jm3.d0.y()`）：暂停视频页播放，打开听书页；关闭时
-      // 回传进度写回视频页续看。
-      onOpenListenMode: widget.shortSeries && widget.eps.isNotEmpty
-          ? () => unawaited(_openListenMode())
-          : null,
-      // 离线缓存（官方 `jm3.u`）：面板行 → 选集下载弹窗（弹窗头部可进
-      // 管理页）。feed 面板未接（保持占位）。
-      onOpenOfflineCache: widget.shortSeries && widget.eps.isNotEmpty
-          ? () => unawaited(_openDownloadSheet())
-          : null,
-      // 官方 `oi3/k.P()` 门：上游只有单流时不显示清晰度行。
-      qualityVariants: _currentSource?.variants ?? const [],
-      currentQualityUrl: _currentSource?.url,
-      onQualitySelected: widget.shortSeries
-          ? (variant) {
-              // 官方 `bgw`：切换的 Toast 立即出，不等换流完成。
-              PlayerToast.show(context, '清晰度已成功切换至${variant.name}');
-              unawaited(_switchVariant(variant));
-            }
-          : null,
       onSeeked: widget.shortSeries ? _onDanmakuSeek : null,
-      newPlayerBottomStyle: style.useNewPlayerBottomStyle,
-      hasBanner: style.hasBanner,
-      padNewBottomStyle: style.padNewBottomStyle,
-      reverseClearScreen: style.reverseClearScreen,
-      landscapeLockEnabled: style.landscapeLockEnabled,
-      pictureInPictureMode: isAndroidPlatform
-          ? PipService.instance.inPictureInPicture
-          : null,
-      showPictureInPictureButton: isAndroidPlatform,
-      onEnterPictureInPicture: isAndroidPlatform
-          ? () => unawaited(_enterPictureInPicture())
-          : null,
-      onPictureInPictureLayoutChanged: isAndroidPlatform
-          ? _schedulePictureInPictureUpdate
-          : null,
+      series: PlayerSeriesChromeMeta(
+        seriesId: isWindowsDesktop && widget.shortSeries ? widget.bookId : '',
+        seriesTitle: _seriesTitle,
+        seriesCover: _seriesCover,
+        episodeLabel: _episodeLabel,
+        synopsis: _seriesDetail?.intro ?? '',
+        seriesStatus: _seriesStatus,
+        originalBook: _originalBook,
+        onOpenOriginalBook: _openOriginalBook,
+        // 选集面板的关联原著条：官方由
+        // `series_relate_book_config_v659.relate_book_in_episodes_dialog`
+        // 控制且**默认 false**，本地照官方默认（配置里可打开）。
+        relateBook: _episodeRelateBook,
+        onOpenRelateBook: _episodeRelateBook == null ? null : _openOriginalBook,
+        // 官方播放页标题行「剧名 >」（ql3/v0 `a1()`）与选集面板头部箭头
+        // 都进剧集详情页（`series_detail`）。
+        onOpenSeriesDetail: widget.shortSeries ? _openSeriesDetail : null,
+        onOpenRelatedSeries:
+            widget.shortSeries && (_seriesDetail?.hasRelatedSeries ?? false)
+            ? () => unawaited(_openRelatedSeries())
+            : null,
+        aiGenerated: widget.aiGenerated,
+      ),
+      community: PlayerCommunityChromeBinding(
+        commentCount: _commentCount,
+        onOpenComments: widget.shortSeries ? _openComments : null,
+        hotComments: _hotComments,
+        onHotCommentTap: widget.shortSeries ? _openHotComment : null,
+      ),
+      danmaku: PlayerDanmakuChromeBinding(
+        entries: _danmaku.entries,
+        enabled: _danmakuEnabled,
+        onToggle: widget.shortSeries ? _toggleDanmaku : null,
+        settings: _danmakuSettings,
+        onSettingsChanged: widget.shortSeries
+            ? (settings) => setState(() => _danmakuSettings = settings)
+            : null,
+      ),
+      panel: PlayerPanelChromeBinding(
+        fillScreen: _fillScreen,
+        onFillScreenChanged: widget.shortSeries ? _setFillScreen : null,
+        defaultMute: _defaultMute,
+        onDefaultMuteChanged: widget.shortSeries ? _setDefaultMute : null,
+        onPlaybackVolumeChanged: _setPlaybackVolume,
+        // 听视频（官方 `jm3.d0.y()`）：暂停视频页播放，打开听书页；关闭时
+        // 回传进度写回视频页续看。
+        onOpenListenMode: widget.shortSeries && widget.eps.isNotEmpty
+            ? () => unawaited(_openListenMode())
+            : null,
+        // 离线缓存（官方 `jm3.u`）：面板行 → 选集下载弹窗（弹窗头部可进
+        // 管理页）。feed 面板未接（保持占位）。
+        onOpenOfflineCache: widget.shortSeries && widget.eps.isNotEmpty
+            ? () => unawaited(_openDownloadSheet())
+            : null,
+        // 官方 `oi3/k.P()` 门：上游只有单流时不显示清晰度行。
+        qualityVariants: _currentSource?.variants ?? const [],
+        currentQualityUrl: _currentSource?.url,
+        onQualitySelected: widget.shortSeries
+            ? (variant) {
+                // 官方 `bgw`：切换的 Toast 立即出，不等换流完成。
+                PlayerToast.show(context, '清晰度已成功切换至${variant.name}');
+                unawaited(_switchVariant(variant));
+              }
+            : null,
+        loadSample: () {
+          final sample = _diagnostics.latestSample;
+          if (sample == null ||
+              widget.eps.isEmpty ||
+              sample.attempt != _loadGeneration ||
+              sample.episode != _index + 1) {
+            return null;
+          }
+          return sample;
+        },
+      ),
+      style: PlayerStyleChromeFlags(
+        newPlayerBottomStyle: style.useNewPlayerBottomStyle,
+        hasBanner: style.hasBanner,
+        padNewBottomStyle: style.padNewBottomStyle,
+        reverseClearScreen: style.reverseClearScreen,
+        landscapeLockEnabled: style.landscapeLockEnabled,
+      ),
+      pip: PlayerPipChromeBinding(
+        mode: isAndroidPlatform ? PipService.instance.inPictureInPicture : null,
+        showButton: isAndroidPlatform,
+        onEnter: isAndroidPlatform
+            ? () => unawaited(_enterPictureInPicture())
+            : null,
+        onLayoutChanged: isAndroidPlatform
+            ? _schedulePictureInPictureUpdate
+            : null,
+      ),
       child: _videoArea(),
-    );
-  }
-
-  Future<void> _enterPictureInPicture() async {
-    if (_pipEntryPending || PipService.instance.inPictureInPicture.value) {
-      return;
-    }
-    _pipEntryPending = true;
-    final pip = PipService.instance;
-    try {
-      if (!await pip.supported()) {
-        if (mounted) PlayerToast.show(context, '此设备不支持画中画');
-        return;
-      }
-      var player = _player;
-      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
-        if (mounted) PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
-        return;
-      }
-
-      await _stopFloating();
-      if (!mounted) return;
-      player = _player;
-      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
-        PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
-        return;
-      }
-      final dimensions = pipDisplayDimensions(
-        player.videoWidth,
-        player.videoHeight,
-        player.videoRotationCorrection,
-      );
-      final entered = await pip.enter(
-        auto: PlayerPreferences.pictureInPictureAutoEnter,
-        width: dimensions.width,
-        height: dimensions.height,
-        sourceRect: _pictureInPictureSourceRect(),
-      );
-      if (!entered && mounted) {
-        PlayerToast.show(context, '无法进入画中画，请稍后重试');
-      }
-    } catch (_) {
-      if (mounted) PlayerToast.show(context, '无法进入画中画，请稍后重试');
-    } finally {
-      if (!PipService.instance.inPictureInPicture.value) {
-        _pipEntryPending = false;
-      }
-    }
-  }
-
-  void _schedulePictureInPictureUpdate() {
-    if (!isAndroidPlatform || _pipSupported != true) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final player = _player;
-      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
-        return;
-      }
-      final dimensions = pipDisplayDimensions(
-        player.videoWidth,
-        player.videoHeight,
-        player.videoRotationCorrection,
-      );
-      final auto = PlayerPreferences.pictureInPictureAutoEnter;
-      final sourceRect = _pictureInPictureSourceRect();
-      final update = (
-        width: dimensions.width,
-        height: dimensions.height,
-        auto: auto,
-        sourceRect: sourceRect,
-      );
-      if (_lastPipUpdate == update) return;
-      _lastPipUpdate = update;
-      unawaited(
-        PipService.instance
-            .update(
-              auto: update.auto,
-              width: update.width,
-              height: update.height,
-              sourceRect: update.sourceRect,
-            )
-            .then((ok) {
-              if (!ok && _lastPipUpdate == update) _lastPipUpdate = null;
-            }),
-      );
-    });
-  }
-
-  Rect? _pictureInPictureSourceRect() {
-    final context = _pipVideoRectKey.currentContext;
-    if (context == null) return null;
-    final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
-    final logicalRect =
-        renderObject.localToGlobal(Offset.zero) & renderObject.size;
-    final scale = MediaQuery.devicePixelRatioOf(context);
-    return Rect.fromLTRB(
-      logicalRect.left * scale,
-      logicalRect.top * scale,
-      logicalRect.right * scale,
-      logicalRect.bottom * scale,
-    );
-  }
-
-  /// 分屏下半区（竖屏）/ 右侧栏（横屏）。非短剧返回 null，chrome 自动
-  /// 退回沉浸式整屏；桌面走 [DesktopVideoChrome]，不会走到这里。
-  Widget? _buildSplitPanel() {
-    if (!widget.shortSeries) return null;
-    final relatedSeries = (_seriesDetail?.hasRelatedSeries ?? false)
-        ? () => unawaited(_openRelatedSeries())
-        : null;
-    final hasEpisodes = widget.eps.isNotEmpty;
-    return PlayerSplitPanel(
-      seriesId: widget.bookId,
-      title: _seriesTitle.isNotEmpty ? _seriesTitle : widget.title,
-      cover: ApiClient.instance.absoluteUrl(_seriesCover),
-      episodeLabel: _episodeLabel,
-      status: _seriesStatus,
-      synopsis: _seriesDetail?.intro ?? '',
-      episodes: widget.eps,
-      currentIndex: _index,
-      playingIndex: _activeIndex,
-      playing: _playing,
-      watched: watchedIndexes(_watchedIds, widget.eps),
-      commentCount: _commentCount,
-      onSelectEpisode: (index) => unawaited(_selectEpisode(index)),
-      onOpenSeriesDetail: widget.bookId.isEmpty ? null : _openSeriesDetail,
-      onOpenRelatedSeries: relatedSeries,
-      // 简介不是选集弹窗，不受 relate_book_in_episodes_dialog 的实验门控制。
-      relateBook: _relateBook,
-      onOpenRelateBook: _relateBook == null ? null : _openOriginalBook,
-      onOpenListenMode: hasEpisodes ? () => unawaited(_openListenMode()) : null,
-      onOpenDownload: hasEpisodes
-          ? () => unawaited(_openDownloadSheet())
-          : null,
-      // 分屏里发评论/加载分页后，页面的评论入口计数（整屏右栏与热评弹窗）
-      // 也要跟上，不能只更新下半区 Tab。
-      onCommentTotalChanged: (total) {
-        if (!mounted || total <= 0 || total == _commentCount) return;
-        setState(() => _commentCount = total);
-      },
-    );
-  }
-
-  /// 选集下载弹窗（官方 `jm3.u` 的面板行语义）：先把剧集目录交给下载
-  /// 引擎，弹窗内选集并入队；管理页从弹窗头部进入。
-  Future<void> _openDownloadSheet() async {
-    await DramaDownloadSheet.show(
-      context,
-      seriesId: widget.bookId,
-      kind: widget.kind,
-      title: _seriesTitle,
-      cover: widget.cover,
-      episodes: widget.eps,
-      currentIndex: _index,
-      // 画质只列这部剧真实给到的档位，避免"选了 720 实际只有 360"。
-      qualities: _currentSource?.variants ?? const [],
     );
   }
 
@@ -2267,48 +1448,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       episode,
       await _sources.request(episode).future,
     );
-  }
-
-  /// 听视频（官方 `jm3.d0.y()` 的听书模式页语义）：视频页暂停，推入独立
-  /// 听书页；关闭时把「听到哪一集 + 进度」写回视频页续看（官方的
-  /// `sync_progress_strategy_listen_mode` 进度同步的本地等价）。
-  Future<void> _openListenMode() => _withPlayerOverlay(_pushListenMode);
-
-  Future<void> _pushListenMode() async {
-    final stopped = _stopFloating();
-    final player = _player;
-    final wasPlaying = _playing;
-    if (player != null) await player.pause();
-    // 听视频接手播放：先收起悬浮窗，避免两个播放面同时占着播放器。
-    await stopped;
-    if (!mounted) return;
-    final result = await Navigator.of(context).push<(int, Duration)>(
-      MaterialPageRoute<(int, Duration)>(
-        builder: (_) => ListenModePage(
-          seriesTitle: _seriesTitle,
-          coverUrl: widget.cover,
-          episodes: widget.eps,
-          initialIndex: _index,
-          resolveSource: _resolveSource,
-        ),
-      ),
-    );
-    if (!mounted || player == null) return;
-    final (listenIndex, position) = result ?? (_index, Duration.zero);
-    final targetIndex = listenIndex >= 0 && listenIndex < widget.eps.length
-        ? listenIndex
-        : _index;
-    if (targetIndex != _index) {
-      // 听书页自动连播跨了集：切到那一集，进度由 _loadVideo 消费
-      // [_listenResume] 恢复；起播交给切集链路自己的自动播放。
-      if (position > Duration.zero) _listenResume = (targetIndex, position);
-      await _selectEpisode(targetIndex);
-      return;
-    }
-    if (position > Duration.zero) {
-      await player.seek(position);
-    }
-    if (wasPlaying) await player.play();
   }
 
   Widget _videoArea() {
@@ -2379,13 +1518,4 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ],
     );
   }
-}
-
-class _FloatingAttempt {
-  _FloatingAttempt(this.player, this.playerId);
-  final NativePlayer player;
-  final int playerId;
-  final Completer<void> settled = Completer<void>();
-  int? owner;
-  bool retired = false;
 }

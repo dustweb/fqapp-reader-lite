@@ -46,7 +46,7 @@ void main() {
     await tester.pumpWidget(_app(const SettingsPage()));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScaffold), findsOneWidget);
-    expect(find.byType(SettingsGroupCard), findsNothing);
+    expect(find.byType(SettingsGroupCard), findsNWidgets(3));
     expect(find.byType(FeatureEntry), findsNothing);
     expect(find.byType(ArchiveMasthead), findsNothing);
     expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
@@ -58,14 +58,14 @@ void main() {
       '阅读设置',
       '听书设置',
       '短剧设置',
-      '网络设置',
       '功能设置',
       '数据管理',
       '同步设置',
+      '网络设置',
       '核心库',
       '关于',
     ]);
-    expect(rows.every((row) => row.subtitle == null), isTrue);
+    expect(rows.every((row) => row.subtitle == row.category.subtitle), isTrue);
     IconData categoryIcon(String title) => tester
         .widget<Icon>(
           find
@@ -343,7 +343,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
         expect(find.byType(SettingsHomeList), findsOneWidget);
-        expect(find.byType(SettingsGroupCard), findsNothing);
+        expect(find.byType(SettingsGroupCard), findsNWidgets(3));
         expect(find.byKey(const ValueKey('settings-search')), findsOneWidget);
         expect(tester.takeException(), isNull);
       },

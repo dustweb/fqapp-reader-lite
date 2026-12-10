@@ -15,7 +15,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     try {
       final ideas = await (loader ?? _defaultIdeas)(chapter.itemId);
       if (!mounted || generation != _loadGeneration) return;
-      if (chapter.itemId != widget.chapters[_index].itemId) return;
+      if (chapter.itemId != _chapters[_index].itemId) return;
       final cacheKey = '${widget.bookId}\u0000${chapter.itemId}';
       final previous = _ideasCache[cacheKey];
       _ideasCache[cacheKey] = (version: chapter.version, ideas: ideas);
@@ -61,6 +61,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       variant: variant,
     ),
     preset: _effectivePreset,
+    textColor: _displayPreferences.effectiveTextColor,
     onTap: () => unawaited(
       _showIdeas(
         focusParaIndex: paraIndex,
@@ -113,7 +114,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // entry keeps the screenshot-matched resting height.
     final initialFactor = _ideasPanelFactor(anchor);
     _setControlsVisible(false);
-    final chapter = sourceChapter ?? widget.chapters[_index];
+    final chapter = sourceChapter ?? _chapters[_index];
     final replyLoader = _ideasReplyLoader(
       chapter,
       paraIndex: focusParaIndex,
@@ -175,7 +176,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
               },
               // 回复按需展开（issue #95）。与段评正文同一套「注入即离线」
               // 约定：调用方自己提供数据时不接网络，也就不给可点的回复入口。
-              replyLoader: replyLoader,
+              pagedReplyLoader: replyLoader,
               authorId: widget.bookDetail?.author.id ?? '',
               loadAuthorId: replyLoader == null
                   ? null
@@ -224,6 +225,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
       chapter.itemId,
       itemVersion: version,
       paraIndex: paragraph.paraIndex,
+      count: _preferences.paragraphCommentCount,
       cursor: cursor,
     );
   }
@@ -233,7 +235,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
   /// Null when the caller injected its own comment data or when a chapter
   /// cache was injected (both mark an offline caller), which keeps the reply
   /// counter a plain read-only number for them.
-  Future<CommentReplyPage> Function(BookComment)? _ideasReplyLoader(
+  Future<CommentReplyPage> Function(BookComment, String?)? _ideasReplyLoader(
     Chapter chapter, {
     required int? paraIndex,
     required String itemVersion,
@@ -244,10 +246,12 @@ extension _ReaderPageIdeas on _ReaderPageState {
       return null;
     }
     if (widget.bookId.isEmpty) return null;
-    return (comment) => ApiClient.instance.paragraphCommentReplies(
+    return (comment, cursor) => ApiClient.instance.paragraphCommentReplies(
       widget.bookId,
       chapter.itemId,
       comment,
+      count: _preferences.commentReplyBatchCount,
+      cursor: cursor,
       paraIndex: paraIndex,
       itemVersion: itemVersion,
     );

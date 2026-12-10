@@ -1,12 +1,14 @@
 import 'dart:async';
-import 'dart:ui' show AppExitResponse, AppExitType;
+import 'dart:ui' show AppExitResponse, AppExitType, Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app_log.dart';
 import 'desktop_platform.dart';
+import 'desktop_window_geometry.dart';
 import 'platform_channel.dart';
 
 bool get isLinuxDesktop =>
@@ -26,13 +28,20 @@ class LinuxPlatform with WindowListener {
 
   bool _closing = false;
   bool _cleanedUp = false;
+  bool _boundsTrackingReady = false;
+  bool _applyingBounds = false;
+  Timer? _boundsSaveTimer;
+  SavedWindowBounds? _lastNormalBounds;
   DateTime? _exitRequestedAt;
   StreamSubscription<dynamic>? _sessionEvents;
+
+  static const _boundsSaveDebounce = Duration(milliseconds: 350);
 
   static Future<void> install() async {
     await windowManager.ensureInitialized();
     windowManager.addListener(_instance);
     await windowManager.setPreventClose(true);
+    unawaited(_instance._restoreWindowBounds());
     PlatformChannels.events = (name) {
       if (name == 'fqapp/native_player/events' ||
           name == 'fqapp/reader/events') {
@@ -90,7 +99,8 @@ class LinuxPlatform with WindowListener {
           (method == 'saveBackup' || method == 'openBackup')) {
         return DesktopPlatform.instance.invoke(channel, method, arguments);
       }
-      if (channel == 'fqapp/downloads' && method == 'saveText') {
+      if (channel == 'fqapp/downloads' &&
+          (method == 'saveText' || method == 'saveImage')) {
         return DesktopPlatform.instance.invoke(channel, method, arguments);
       }
       if (channel == 'fqapp/local_books' && method == 'pickBookFile') {
@@ -103,13 +113,140 @@ class LinuxPlatform with WindowListener {
     };
   }
 
+  Future<void> _restoreWindowBounds() async {
+    _applyingBounds = true;
+    try {
+      final initialBounds = await _safeGetBounds();
+      if (initialBounds == null) return;
+      final saved = await DesktopWindowBoundsStore.instance
+          .loadNormal()
+          .timeout(const Duration(milliseconds: 300), onTimeout: () => null);
+      if (saved != null && saved.isValid) {
+        final displays = await _queryDisplayWorkAreas();
+        final resolved = resolveRestoredWindowBounds(
+          saved: saved,
+          workAreas: displays.all,
+          primaryWorkArea: displays.primary,
+          defaultSize: normalDesktopDefaultSize(displays.primary),
+          minSize: normalDesktopMinSize(displays.primary),
+        );
+        try {
+          if (resolved.rect != null) {
+            await windowManager.setBounds(resolved.rect);
+          } else {
+            await windowManager.setSize(resolved.size);
+          }
+          if (resolved.maximized) {
+            await windowManager.maximize();
+          }
+        } catch (_) {}
+        _lastNormalBounds = resolved.rect != null
+            ? SavedWindowBounds.fromRect(
+                resolved.rect!,
+                maximized: resolved.maximized,
+              )
+            : SavedWindowBounds.fromRect(
+                initialBounds,
+                maximized: resolved.maximized,
+              );
+      } else {
+        final captured = SavedWindowBounds.fromRect(initialBounds);
+        if (captured.isValid) _lastNormalBounds = captured;
+      }
+      _boundsTrackingReady = true;
+    } catch (_) {
+      // Optional desktop window memory: never disrupt Linux startup.
+    } finally {
+      _applyingBounds = false;
+    }
+  }
+
+  Future<({Rect primary, List<Rect> all})> _queryDisplayWorkAreas() async {
+    const fallback = Rect.fromLTWH(0, 0, 1280, 800);
+    Rect primary = fallback;
+    try {
+      primary = desktopDisplayWorkArea(
+        await screenRetriever.getPrimaryDisplay(),
+      );
+    } catch (_) {}
+    final all = <Rect>[];
+    try {
+      for (final display in await screenRetriever.getAllDisplays()) {
+        all.add(desktopDisplayWorkArea(display));
+      }
+    } catch (_) {}
+    if (all.isEmpty) all.add(primary);
+    return (primary: primary, all: all);
+  }
+
+  Future<Rect?> _safeGetBounds() async {
+    try {
+      return await windowManager.getBounds();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _scheduleSaveBounds() {
+    if (!_boundsTrackingReady || _applyingBounds) return;
+    _boundsSaveTimer?.cancel();
+    _boundsSaveTimer = Timer(_boundsSaveDebounce, () {
+      unawaited(_captureAndSaveBounds());
+    });
+  }
+
+  Future<void> _captureAndSaveBounds() async {
+    if (!_boundsTrackingReady || _applyingBounds) return;
+    try {
+      if (!await windowManager.isVisible()) return;
+      if (await windowManager.isMinimized()) return;
+      if (await windowManager.isFullScreen()) return;
+      final isMaximized = await windowManager.isMaximized();
+      if (isMaximized) {
+        final base = _lastNormalBounds;
+        if (base != null && base.isValid) {
+          final updated = base.copyWith(maximized: true);
+          _lastNormalBounds = updated;
+          await DesktopWindowBoundsStore.instance.saveNormal(updated);
+        }
+        return;
+      }
+      final bounds = await _safeGetBounds();
+      if (bounds == null) return;
+      final candidate = SavedWindowBounds.fromRect(bounds, maximized: false);
+      if (!candidate.isValid) return;
+      _lastNormalBounds = candidate;
+      await DesktopWindowBoundsStore.instance.saveNormal(candidate);
+    } catch (_) {
+      // Best-effort persistence on Linux/GTK.
+    }
+  }
+
+  @override
+  void onWindowResize() => _scheduleSaveBounds();
+
+  @override
+  void onWindowMove() => _scheduleSaveBounds();
+
+  @override
+  void onWindowMaximize() => _scheduleSaveBounds();
+
+  @override
+  void onWindowUnmaximize() => _scheduleSaveBounds();
+
   @override
   Future<void> onWindowClose() async {
     _retryStaleExitRequest();
     if (_closing) return;
     _closing = true;
+    _boundsSaveTimer?.cancel();
 
     try {
+      if (_boundsTrackingReady) {
+        try {
+          await _captureAndSaveBounds();
+        } catch (_) {}
+      }
       try {
         // A stuck bootstrap (for example an unanswered keyring prompt) must not
         // leave the window unclosable.

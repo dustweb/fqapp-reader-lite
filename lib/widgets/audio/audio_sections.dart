@@ -701,60 +701,6 @@ class AudioRelatedRow extends StatelessWidget {
   }
 }
 
-/// 边听边读: the line being spoken plus the next one.
-class AudioSubtitleView extends StatelessWidget {
-  final SubtitleTrack track;
-  final Duration position;
-
-  const AudioSubtitleView({
-    super.key,
-    required this.track,
-    required this.position,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    if (track.isEmpty) return const SizedBox.shrink();
-    final (current, next) = track.windowAt(position);
-    if (current == null && next == null) return const SizedBox.shrink();
-    return Padding(
-      key: const Key('audio_subtitles'),
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (current != null)
-            Text(
-              current.text,
-              key: const Key('audio_subtitle_current'),
-              style: TextStyle(
-                color: palette.ink,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                height: 1.6,
-              ),
-            ),
-          if (next != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              next.text,
-              key: const Key('audio_subtitle_next'),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.muted.withValues(alpha: 0.75),
-                fontSize: 14,
-                height: 1.6,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
 /// 桌面端「同步字幕」列表：跟着朗读进度自动滚动，并把当前句高亮出来。
 ///
 /// 以前这里是 `ListView.builder` + `selected:`：高亮确实会跟着进度走，但列表

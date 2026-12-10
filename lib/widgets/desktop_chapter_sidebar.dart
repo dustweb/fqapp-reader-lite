@@ -23,8 +23,10 @@ class DesktopChapterSidebar extends StatefulWidget {
     this.collapseTooltip = '收起目录',
     this.onCollapse,
     this.showBorder = true,
+    this.content,
   });
 
+  final Widget? content;
   final double width;
   final String chapterUnit;
   final List<Chapter> chapters;
@@ -68,7 +70,7 @@ class _DesktopChapterSidebarState extends State<DesktopChapterSidebar> {
   }
 
   void _scrollToCurrent() {
-    if (widget.currentIndex <= 0) return;
+    if (widget.content != null || widget.currentIndex <= 0) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       final position = _scroll.position;
@@ -98,6 +100,21 @@ class _DesktopChapterSidebarState extends State<DesktopChapterSidebar> {
     final muted = widget.mutedColor ?? palette.muted;
     final accent =
         widget.accentColor ?? (effectiveEink ? ink : HomePalette.accent);
+    final customContent = widget.content;
+    if (customContent != null) {
+      return SizedBox(
+        width: widget.width,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: bg,
+            border: widget.showBorder
+                ? Border(right: BorderSide(color: border))
+                : null,
+          ),
+          child: Material(color: Colors.transparent, child: customContent),
+        ),
+      );
+    }
     final isDarkBg = !effectiveEink && bg.computeLuminance() <= 0.179;
     final effectiveHover =
         widget.hoverColor ?? ink.withValues(alpha: isDarkBg ? 0.08 : 0.05);

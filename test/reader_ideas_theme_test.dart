@@ -52,7 +52,8 @@ Future<void> _openPanel(WidgetTester tester, ReaderThemePreset preset) async {
   );
   await tester.binding.setSurfaceSize(const Size(400, 800));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       home: ReaderPage(
         bookId: 'book',
@@ -71,12 +72,14 @@ Future<void> _openPanel(WidgetTester tester, ReaderThemePreset preset) async {
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.text('12'));
   await tester.pumpAndSettle();
 }
 
 void main() {
+  tearDownAll(disposeReaderPortTestConfiguration);
+
   testWidgets('the panel takes the reading theme surface, not a fixed white', (
     tester,
   ) async {

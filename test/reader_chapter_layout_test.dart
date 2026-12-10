@@ -428,7 +428,7 @@ void main() {
             'kind': 'book',
             'chapterId': 'chapter',
             'positionVersion': 1,
-            'textOffset': anchor,
+            'textOffset': original.legacyOffsetForText(anchor),
             'position': 0,
           },
           chapterId: 'chapter',

@@ -5,6 +5,7 @@ import '../../services/desktop_platform.dart';
 import '../../models/book_detail.dart' show formatCounter;
 import '../../models/playlet_comment.dart';
 import '../../services/api_client.dart';
+import '../app_ui/app_ui_scope.dart';
 import '../comment_emoji.dart';
 import '../copyable_text.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
@@ -54,13 +55,13 @@ class SeriesDetailReviews extends StatelessWidget {
                     label: '全部',
                   ),
           ),
-          _body(palette),
+          _body(context, palette),
         ],
       ),
     );
   }
 
-  Widget _body(HomePalette palette) {
+  Widget _body(BuildContext context, HomePalette palette) {
     if (loading) return const SeriesDetailSkeleton();
     if (failed) {
       return SeriesRetryInline(message: '剧评加载失败', onRetry: onRetry);
@@ -75,16 +76,22 @@ class SeriesDetailReviews extends StatelessWidget {
         ),
       );
     }
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: isWindowsDesktop ? double.infinity : maxListWidth,
+        maxWidth: isWindowsDesktop || cardMode ? double.infinity : maxListWidth,
       ),
       child: Column(
         key: const ValueKey('series-detail-comment-list'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < comments.length; i++)
-            _row(palette, comments[i], last: i == comments.length - 1),
+            _row(
+              palette,
+              comments[i],
+              last: i == comments.length - 1,
+              cardMode: cardMode,
+            ),
         ],
       ),
     );
@@ -94,12 +101,17 @@ class SeriesDetailReviews extends StatelessWidget {
     HomePalette palette,
     PlayletComment comment, {
     required bool last,
+    required bool cardMode,
   }) {
     final ink = isWindowsDesktop ? Colors.white : palette.ink;
     final muted = isWindowsDesktop ? Colors.white54 : palette.muted;
     return Container(
       padding: EdgeInsets.symmetric(
-        vertical: isWindowsDesktop ? 16 : 10,
+        vertical: isWindowsDesktop
+            ? 16
+            : cardMode
+            ? 12
+            : 10,
         horizontal: isWindowsDesktop ? 16 : 0,
       ),
       margin: isWindowsDesktop ? const EdgeInsets.only(bottom: 10) : null,
@@ -110,7 +122,12 @@ class SeriesDetailReviews extends StatelessWidget {
             ? Border.all(color: const Color(0xff2a2b33))
             : last
             ? null
-            : Border(bottom: BorderSide(color: palette.line)),
+            : Border(
+                bottom: BorderSide(
+                  color: palette.line,
+                  width: cardMode ? 0.6 : 1,
+                ),
+              ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -118,8 +135,8 @@ class SeriesDetailReviews extends StatelessWidget {
           Row(
             children: [
               Container(
-                width: 22,
-                height: 22,
+                width: cardMode ? 24 : 22,
+                height: cardMode ? 24 : 22,
                 decoration: BoxDecoration(
                   color: isWindowsDesktop
                       ? const Color(0xff292a31)
@@ -140,22 +157,36 @@ class SeriesDetailReviews extends StatelessWidget {
                       ),
               ),
               const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  comment.userName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: ink),
+              if (cardMode)
+                Expanded(
+                  child: Text(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: ink,
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: ink),
+                  ),
                 ),
-              ),
               const SizedBox(width: 8),
               Text(
                 relativeTime(comment.createdAt),
-                style: TextStyle(fontSize: 12, color: muted),
+                style: TextStyle(fontSize: cardMode ? 11.5 : 12, color: muted),
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          SizedBox(height: cardMode ? 6 : 4),
           // #477：剧评正文也可长按选中复制。
           CopyableText(
             comment.text,
@@ -163,7 +194,11 @@ class SeriesDetailReviews extends StatelessWidget {
               text: comment.text,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, height: 1.5, color: ink),
+              style: TextStyle(
+                fontSize: cardMode ? 13.5 : 13,
+                height: cardMode ? 1.55 : 1.5,
+                color: ink,
+              ),
             ),
           ),
         ],

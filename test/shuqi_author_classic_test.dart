@@ -41,6 +41,7 @@ void main() {
 
   tearDown(() async {
     await Hive.close();
+    await disposeReaderPortTestConfiguration();
     if (hiveDirectory.existsSync()) {
       await hiveDirectory.delete(recursive: true);
     }
@@ -67,10 +68,10 @@ void main() {
         '凡人修仙传',
       );
       expect(find.text('忘语'), findsOneWidget);
-      expect(find.textContaining('书旗小说'), findsOneWidget);
+      expect(find.text('来源'), findsOneWidget);
       expect(find.byKey(const Key('shuqi-intro')), findsOneWidget);
       expect(find.text('共 2 章'), findsOneWidget);
-      expect(find.text('书旗'), findsOneWidget);
+      expect(find.text('书旗'), findsNWidgets(2));
       expect(find.text('第1章 山边小村'), findsOneWidget);
       expect(find.byKey(const ValueKey('shuqi-chapter-0')), findsOneWidget);
       expect(find.byKey(const ValueKey('shuqi-chapter-1')), findsOneWidget);
@@ -155,6 +156,14 @@ void main() {
     });
 
     testWidgets('开始阅读 opens the source-scoped shuqi reader', (tester) async {
+      await prepareReaderPortTestConfiguration(tester);
+      // Create Hive's file handles and stream controllers on the real clock.
+      await tester.runAsync(
+        () => ChapterCacheStore.instance.read(
+          bookId: 'shuqi:34078',
+          chapterId: '2180322',
+        ),
+      );
       final observer = _RouteObserver();
       final store = await _pumpShuqi(tester, observer: observer);
       addTearDown(store.dispose);
@@ -195,20 +204,19 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
-      // Hive's deferred flush was scheduled by reader entry on the fake clock.
-      // Drain it while that clock still advances, before tearDown closes Hive.
-      var closed = false;
-      final closing = ChapterCacheStore.instance
-          .books()
-          .then((_) => Hive.close())
-          .then((_) => closed = true);
-      for (var i = 0; i < 200 && !closed; i++) {
+      // Finish fake-clock reader writes before closing the real file handles.
+      var drained = false;
+      final draining = ChapterCacheStore.instance.books().then(
+        (_) => drained = true,
+      );
+      for (var i = 0; i < 200 && !drained; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump(const Duration(milliseconds: 100));
       }
-      await closing;
+      await draining;
+      await completeReaderIo(tester, Hive.close);
     });
 
     testWidgets('renders on light and dark surfaces', (tester) async {

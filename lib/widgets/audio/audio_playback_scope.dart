@@ -31,6 +31,22 @@ class AudioPlaybackScope extends StatefulWidget {
     return owner?.stopSystemTtsForBook(bookId) ?? Future<void>.value();
   }
 
+  /// Reuses the current system-TTS session when its book and chapter match.
+  static Future<bool> jumpActiveTtsToOffset(
+    BuildContext context, {
+    required String bookId,
+    required String chapterId,
+    required int offset,
+  }) {
+    final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
+    return owner?.jumpActiveTtsToOffset(
+          bookId: bookId,
+          chapterId: chapterId,
+          offset: offset,
+        ) ??
+        Future<bool>.value(false);
+  }
+
   /// 在后台起播，不打开听书页；实现见 [ReaderAudioBridge]（同库 part）。
   @visibleForTesting
   static BackgroundStartHandler? startListeningOverride;
@@ -72,18 +88,6 @@ class AudioPlaybackScope extends StatefulWidget {
   static bool togglePlayback(BuildContext context, String bookId) {
     final owner = context.findAncestorStateOfType<_AudioPlaybackScopeState>();
     return owner?.togglePlayback(bookId) ?? false;
-  }
-
-  /// 阅读页手动翻页：把这本书的播放暂停。
-  ///
-  /// 官方 `handlePlayWhenPageChange`（`AudioSyncReaderController.java:1242-1295`）
-  /// 在同章翻页时 `pausePlayer()` 并亮出「原进度 / 从本页听」。和
-  /// [togglePlayback] 不同，这里只在正在播时暂停；已经是暂停态时调用不会反着
-  /// 播起来。
-  static void pauseIfPlaying(BuildContext context, String bookId) {
-    context.findAncestorStateOfType<_AudioPlaybackScopeState>()?.pauseIfPlaying(
-      bookId,
-    );
   }
 
   /// 把朗读切到 [chapterId]，并从 [position] 起播（双击跳读，可跨章）。
@@ -208,6 +212,22 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return true;
   }
 
+  Future<bool> jumpActiveTtsToOffset({
+    required String bookId,
+    required String chapterId,
+    required int offset,
+  }) async {
+    final tts = _tts;
+    if (tts == null ||
+        tts.closed ||
+        tts.book.bookId != bookId ||
+        tts.chapter.itemId != chapterId) {
+      return false;
+    }
+    await tts.openChapter(tts.index, offset: offset);
+    return true;
+  }
+
   /// 阅读页的书 id 是否属于这个会话：音频书自己的 id，或时间轴别名到的
   /// 原著（真人讲书的「边听边读」打开原著后仍要能控制播放）。
   bool _sessionBookMatches(String bookId) {
@@ -249,19 +269,6 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (!_sessionBookMatches(bookId) || !session._ready) return false;
     unawaited(session._togglePlayback());
     return true;
-  }
-
-  /// 见 [AudioPlaybackScope.pauseIfPlaying]。
-  void pauseIfPlaying(String bookId) {
-    final tts = _tts;
-    if (tts != null && !tts.closed && tts.book.bookId == bookId) {
-      if (tts.wantPlay || tts.loading) unawaited(tts.pause());
-      return;
-    }
-    final session = _session;
-    if (session == null || session._closed) return;
-    if (!_sessionBookMatches(bookId) || !session._ready) return;
-    if (session._wantPlay) unawaited(session._pauseForOtherMedia());
   }
 
   /// 见 [AudioPlaybackScope.jumpToChapter]。换章要重新加载音频源，所以不像
@@ -482,7 +489,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         title: book.title,
         cover: book.coverUrl,
         chapters: book.chapters,
-        startIndex: tts.index,
+        startIndex: tts.canonicalIndex,
       );
       try {
         final override = AudioPlaybackScope.startListeningOverride;
@@ -552,7 +559,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
                 title: book.title,
                 cover: book.coverUrl,
                 chapters: book.chapters,
-                startIndex: session.index,
+                startIndex: session.canonicalIndex,
                 localOnly: book.localOnly,
                 chapterLoader: book.textLoader,
               ),

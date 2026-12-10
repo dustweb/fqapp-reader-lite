@@ -13,6 +13,8 @@ part of '../shuqi_detail_page.dart';
 /// `shuqi:<id>` namespace and local progress store from `_openChapter`.
 extension _ShuqiDetailClassic on _ShuqiDetailPageState {
   Widget _buildClassicPage(BuildContext context, HomePalette palette) {
+    final chapters = _toc?.chapters ?? const <ShuqiChapter>[];
+    final showReadBar = !_loading && _error == null && _book != null;
     return Scaffold(
       key: const Key('shuqi-detail-classic-page'),
       backgroundColor: palette.canvas,
@@ -21,6 +23,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
         elevation: 0,
+        centerTitle: true,
         toolbarHeight: 52,
         leadingWidth: 56,
         leading: Padding(
@@ -36,7 +39,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                 minimumSize: const Size(36, 36),
                 padding: EdgeInsets.zero,
               ),
-              icon: const Icon(Icons.chevron_left, size: 22),
+              icon: const Icon(LucideIcons.chevron_left, size: 20),
             ),
           ),
         ),
@@ -54,6 +57,55 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
         ),
       ),
       body: _classicBody(context, palette),
+      bottomNavigationBar: showReadBar
+          ? _classicReadBar(palette, chapters.isNotEmpty)
+          : null,
+    );
+  }
+
+  Widget _classicReadBar(HomePalette palette, bool enabled) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(
+          top: BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 840),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: FilledButton(
+                  key: const Key('shuqi-read-button'),
+                  onPressed: enabled ? () => unawaited(_openReading()) : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: detailAccentFill(palette),
+                    foregroundColor: detailOnAccent(palette),
+                    disabledBackgroundColor: palette.soft,
+                    disabledForegroundColor: palette.muted,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  child: Text(_readLabel),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -66,18 +118,21 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                error,
-                key: const Key('shuqi-detail-error'),
-                textAlign: TextAlign.center,
-                style: TextStyle(color: palette.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 14),
-              FilledButton(onPressed: _load, child: const Text('重试')),
-            ],
+          child: SurfacePanel(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  error,
+                  key: const Key('shuqi-detail-error'),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: palette.muted, fontSize: 13),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(onPressed: _load, child: const Text('重试')),
+              ],
+            ),
           ),
         ),
       );
@@ -93,7 +148,8 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
     }
     final toc = _toc;
     final chapters = toc?.chapters ?? const <ShuqiChapter>[];
-    final showingChapters = _tocError == null && !_tocLoading && toc != null;
+    final showingChapters =
+        _tocError == null && !_tocLoading && toc != null && chapters.isNotEmpty;
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -108,10 +164,17 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
             SliverToBoxAdapter(
               child: KeyedSubtree(
                 key: contentAnchorKey('header'),
-                child: _classicHeader(context, palette, book, toc),
+                child: _classicHeader(
+                  context,
+                  palette,
+                  book,
+                  toc,
+                  hasChapters: showingChapters,
+                ),
               ),
             ),
-            SliverToBoxAdapter(child: _classicTocStatus(palette)),
+            if (!showingChapters)
+              SliverToBoxAdapter(child: _classicTocStatus(palette)),
             if (showingChapters)
               SliverList.builder(
                 itemCount: chapters.length,
@@ -120,6 +183,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                   palette,
                   chapters[index],
                   index,
+                  isLast: index == chapters.length - 1,
                 ),
               ),
             SliverToBoxAdapter(
@@ -133,128 +197,231 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
     );
   }
 
-  /// Old header: cover, title, author, meta, 开始阅读, the clamped intro, then
-  /// the 目录 row with the chapter count and the 书旗 source note.
+  /// 分组卡片头：主卡（封面/标题/作者/指标）+ 简介卡 + 目录卡片头。
   Widget _classicHeader(
     BuildContext context,
     HomePalette palette,
     ShuqiBook book,
-    ShuqiToc? toc,
-  ) {
+    ShuqiToc? toc, {
+    required bool hasChapters,
+  }) {
     final chapters = toc?.chapters ?? const <ShuqiChapter>[];
-    final meta = [
-      book.status,
-      book.wordCount,
-      book.kind,
-      '书旗小说',
-    ].where((part) => part.isNotEmpty).join(' · ');
+    final metrics = <({String value, String label})>[
+      if (book.wordCount.isNotEmpty)
+        (value: book.wordCount, label: book.status.isEmpty ? '字数' : book.status)
+      else if (book.status.isNotEmpty)
+        (value: book.status, label: '状态'),
+      if (book.kind.isNotEmpty) (value: book.kind, label: '分类'),
+      (value: '书旗', label: '来源'),
+    ];
+    final borderWidth = palette.eink ? 1.0 : 0.6;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _classicCover(context, palette, book),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
+          SurfacePanel(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // #477：书名与作者可长按复制（交互取舍见 CopyableText）。
-                    CopyableText(
-                      book.name.isEmpty ? _title : book.name,
-                      textKey: const Key('shuqi-book-title'),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: palette.ink,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        height: 1.3,
+                    _classicCover(context, palette, book),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CopyableText(
+                            book.name.isEmpty ? _title : book.name,
+                            textKey: const Key('shuqi-book-title'),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: palette.ink,
+                              fontSize: 18.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.3,
+                            ),
+                          ),
+                          if (book.author.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            CopyableText(
+                              book.author,
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 13,
+                                height: 1.4,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ),
-                    if (book.author.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      CopyableText(
-                        book.author,
-                        style: TextStyle(color: palette.muted, fontSize: 12.5),
-                      ),
-                    ],
-                    if (meta.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        meta,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.muted,
-                          fontSize: 12.5,
-                          height: 1.5,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    FilledButton(
-                      key: const Key('shuqi-read-button'),
-                      onPressed: chapters.isEmpty
-                          ? null
-                          : () => unawaited(_openReading()),
-                      style: detailPrimaryButtonStyle(
-                        palette,
-                        minimumSize: const Size(110, 40),
-                      ),
-                      child: Text(_readLabel),
                     ),
                   ],
                 ),
-              ),
-            ],
+                if (metrics.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Divider(height: 1, thickness: 0.6, color: palette.line),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      for (var i = 0; i < metrics.length; i++) ...[
+                        if (i > 0)
+                          Container(
+                            width: 0.6,
+                            height: 26,
+                            color: palette.line,
+                          ),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                metrics[i].value,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.25,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                metrics[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 11.5,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
+            ),
           ),
           if (book.intro.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            // #477：简介长按复制全文（折叠的 6 行只是显示上限）。
-            CopyableText(
-              book.intro,
-              textKey: const Key('shuqi-intro'),
-              maxLines: 6,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.ink, fontSize: 13, height: 1.6),
+            const SizedBox(height: 12),
+            SurfacePanel(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '简介',
+                    style: TextStyle(
+                      color: palette.ink,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CopyableText(
+                    book.intro,
+                    textKey: const Key('shuqi-intro'),
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.ink,
+                      fontSize: 13.5,
+                      height: 1.65,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
-          const SizedBox(height: 16),
-          Row(
+          const SizedBox(height: 12),
+          DecoratedBox(
             key: contentAnchorKey('directory'),
-            children: [
-              Flexible(
-                child: Text(
-                  toc == null ? '目录未加载' : '共 ${chapters.length} 章',
-                  key: const Key('shuqi-toc-count'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.ink,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: hasChapters
+                  ? const BorderRadius.vertical(
+                      top: Radius.circular(SettingsGroupCard.radius),
+                    )
+                  : BorderRadius.circular(SettingsGroupCard.radius),
+              border: hasChapters
+                  ? Border(
+                      top: BorderSide(color: palette.line, width: borderWidth),
+                      left: BorderSide(color: palette.line, width: borderWidth),
+                      right: BorderSide(
+                        color: palette.line,
+                        width: borderWidth,
+                      ),
+                    )
+                  : Border.all(color: palette.line, width: borderWidth),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                  child: Row(
+                    children: [
+                      Text(
+                        '目录',
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          height: 1.3,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          toc == null ? '目录未加载' : '共 ${chapters.length} 章',
+                          key: const Key('shuqi-toc-count'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 12,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                      if (toc != null && !toc.hasRealTitles) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '（章名为占位）',
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                      const Spacer(),
+                      Text(
+                        '书旗',
+                        style: TextStyle(color: palette.muted, fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              if (toc != null && !toc.hasRealTitles) ...[
-                const SizedBox(width: 8),
-                Text(
-                  '（章名为占位）',
-                  style: TextStyle(color: palette.muted, fontSize: 12),
-                ),
+                if (hasChapters)
+                  Divider(
+                    height: 1,
+                    indent: 16,
+                    endIndent: 16,
+                    color: palette.line,
+                  ),
               ],
-              const Spacer(),
-              Text(
-                '书旗',
-                style: TextStyle(color: palette.muted, fontSize: 12.5),
-              ),
-            ],
+            ),
           ),
-          Divider(height: 20, color: palette.line),
         ],
       ),
     );
@@ -264,25 +431,28 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
   Widget _classicTocStatus(HomePalette palette) {
     if (_tocError != null) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        child: Column(
-          children: [
-            Text(
-              _tocError!,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: palette.muted, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton(
-              key: const Key('shuqi-toc-retry'),
-              onPressed: () => unawaited(_loadToc()),
-              style: detailOutlineButtonStyle(
-                palette,
-                minimumSize: const Size(110, 40),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        child: SurfacePanel(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              Text(
+                _tocError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: palette.muted, fontSize: 13),
               ),
-              child: const Text('重试'),
-            ),
-          ],
+              const SizedBox(height: 12),
+              OutlinedButton(
+                key: const Key('shuqi-toc-retry'),
+                onPressed: () => unawaited(_loadToc()),
+                style: detailOutlineButtonStyle(
+                  palette,
+                  minimumSize: const Size(110, 40),
+                ),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -299,46 +469,104 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
     BuildContext context,
     HomePalette palette,
     ShuqiChapter chapter,
-    int index,
-  ) {
-    return KeyedSubtree(
-      key: contentAnchorKey('directory/chapter:${chapter.chapterId}'),
-      child: HomePressable(
-        key: ValueKey('shuqi-chapter-$index'),
-        semanticLabel: chapter.title,
-        onTap: () => unawaited(_openChapter(index)),
-        borderRadius: BorderRadius.zero,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: palette.line)),
+    int index, {
+    required bool isLast,
+  }) {
+    final borderWidth = palette.eink ? 1.0 : 0.6;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: KeyedSubtree(
+        key: contentAnchorKey('directory/chapter:${chapter.chapterId}'),
+        child: Material(
+          color: palette.surface,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: isLast
+                ? const BorderRadius.vertical(
+                    bottom: Radius.circular(SettingsGroupCard.radius),
+                  )
+                : BorderRadius.zero,
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  chapter.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: palette.ink,
-                    fontSize: 13.5,
-                    height: 1.5,
-                  ),
-                ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: palette.line, width: borderWidth),
+                right: BorderSide(color: palette.line, width: borderWidth),
+                bottom: isLast
+                    ? BorderSide(color: palette.line, width: borderWidth)
+                    : BorderSide.none,
               ),
-              if (chapter.isVip) ...[
-                const SizedBox(width: 10),
-                Text(
-                  'VIP',
-                  style: TextStyle(
-                    color: palette.accentText,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
+              borderRadius: isLast
+                  ? const BorderRadius.vertical(
+                      bottom: Radius.circular(SettingsGroupCard.radius),
+                    )
+                  : null,
+            ),
+            child: InkWell(
+              key: ValueKey('shuqi-chapter-$index'),
+              onTap: () => unawaited(_openChapter(index)),
+              splashColor: palette.accentText.withValues(alpha: 0.08),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 48),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              chapter.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.ink,
+                                fontSize: 14,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                          if (chapter.isVip) ...[
+                            const SizedBox(width: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.accentText.withValues(
+                                  alpha: palette.dark ? 0.16 : 0.08,
+                                ),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                'VIP',
+                                style: TextStyle(
+                                  color: palette.accentText,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ],
+                  if (!isLast)
+                    Divider(
+                      height: 1,
+                      indent: 16,
+                      endIndent: 16,
+                      color: palette.line,
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -350,17 +578,20 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
     HomePalette palette,
     ShuqiBook book,
   ) {
-    const width = 68.0;
-    const height = 94.0;
+    const width = 82.0;
+    const height = 114.0;
     final fallback = Container(
       width: width,
       height: height,
-      color: palette.soft,
-      child: Icon(Icons.menu_book_outlined, size: 28, color: palette.muted),
+      decoration: BoxDecoration(
+        color: palette.soft,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(LucideIcons.book_open, size: 26, color: palette.muted),
     );
     if (book.coverUrl.isEmpty) return fallback;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(10),
       child: Image.network(
         book.coverUrl,
         width: width,

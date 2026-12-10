@@ -20,7 +20,9 @@ class DesktopReaderChrome {
     this.canToggleSidebar = false,
     this.sidebarOpen = false,
     this.canToggleFullscreen = false,
+    this.canToggleMiniWindow = false,
     this.onToggleSidebar,
+    this.onToggleMiniWindow,
   });
 
   final Object owner;
@@ -37,7 +39,9 @@ class DesktopReaderChrome {
   final bool canToggleSidebar;
   final bool sidebarOpen;
   final bool canToggleFullscreen;
+  final bool canToggleMiniWindow;
   final VoidCallback? onToggleSidebar;
+  final VoidCallback? onToggleMiniWindow;
 
   @override
   bool operator ==(Object other) =>
@@ -57,7 +61,9 @@ class DesktopReaderChrome {
           canToggleSidebar == other.canToggleSidebar &&
           sidebarOpen == other.sidebarOpen &&
           canToggleFullscreen == other.canToggleFullscreen &&
-          (onToggleSidebar != null) == (other.onToggleSidebar != null);
+          canToggleMiniWindow == other.canToggleMiniWindow &&
+          (onToggleSidebar != null) == (other.onToggleSidebar != null) &&
+          (onToggleMiniWindow != null) == (other.onToggleMiniWindow != null);
 
   @override
   int get hashCode => Object.hash(
@@ -75,8 +81,31 @@ class DesktopReaderChrome {
     canToggleSidebar,
     sidebarOpen,
     canToggleFullscreen,
+    canToggleMiniWindow,
     onToggleSidebar != null,
+    onToggleMiniWindow != null,
   );
+}
+
+/// Published by the desktop drama player while clean-screen mode is active so
+/// [DesktopAppFrame] hides the navigation pane and uses a dark minimal window
+/// bar without search or sidebar clutter.
+@immutable
+class DesktopPlayerCleanScreen {
+  const DesktopPlayerCleanScreen({required this.owner, required this.title});
+
+  final Object owner;
+  final String title;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesktopPlayerCleanScreen &&
+          identical(owner, other.owner) &&
+          title == other.title;
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(owner), title);
 }
 
 /// Shared navigation and chrome state for the Windows Fluent desktop shell.
@@ -89,11 +118,15 @@ class DesktopShellState {
   static final windowsAuxiliaryRoute = ValueNotifier<bool>(false);
   static final sidebarExpanded = ValueNotifier<bool>(true);
   static final readerChrome = ValueNotifier<DesktopReaderChrome?>(null);
+  static final playerCleanScreen = ValueNotifier<DesktopPlayerCleanScreen?>(
+    null,
+  );
 
   static int _searchRoutes = 0;
   static int _settingsRoutes = 0;
   static int _windowsAuxiliaryRoutes = 0;
   static DesktopReaderChrome? _pendingReaderChrome;
+  static DesktopPlayerCleanScreen? _pendingPlayerCleanScreen;
 
   static void _publish(VoidCallback fn) {
     final phase = WidgetsBinding.instance.schedulerPhase;
@@ -186,18 +219,48 @@ class DesktopShellState {
     });
   }
 
+  static void setPlayerCleanScreen(DesktopPlayerCleanScreen chrome) {
+    if (_pendingPlayerCleanScreen == chrome &&
+        playerCleanScreen.value == chrome) {
+      return;
+    }
+    _pendingPlayerCleanScreen = chrome;
+    _publish(() {
+      if (identical(_pendingPlayerCleanScreen, chrome) &&
+          playerCleanScreen.value != chrome) {
+        playerCleanScreen.value = chrome;
+      }
+    });
+  }
+
+  static void clearPlayerCleanScreen(Object owner) {
+    if (_pendingPlayerCleanScreen == null ||
+        !identical(_pendingPlayerCleanScreen!.owner, owner)) {
+      return;
+    }
+    _pendingPlayerCleanScreen = null;
+    _publish(() {
+      if (_pendingPlayerCleanScreen == null &&
+          playerCleanScreen.value != null) {
+        playerCleanScreen.value = null;
+      }
+    });
+  }
+
   @visibleForTesting
   static void reset() {
     _searchRoutes = 0;
     _settingsRoutes = 0;
     _windowsAuxiliaryRoutes = 0;
     _pendingReaderChrome = null;
+    _pendingPlayerCleanScreen = null;
     canPop.value = false;
     onSearchPage.value = false;
     onSettingsPage.value = false;
     windowsAuxiliaryRoute.value = false;
     sidebarExpanded.value = true;
     readerChrome.value = null;
+    playerCleanScreen.value = null;
   }
 }
 

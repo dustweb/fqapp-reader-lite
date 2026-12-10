@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/shuqi_book.dart';
@@ -8,7 +9,7 @@ import '../services/api_client.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
 import '../services/library_store.dart';
-import '../services/player_history.dart';
+import '../services/reader_chapter_order.dart';
 import '../services/reader_history.dart';
 import '../services/shuqi_reader_source.dart';
 import '../services/user_facing_error.dart';
@@ -19,6 +20,7 @@ import '../widgets/detail/detail_archive.dart';
 import '../widgets/detail/detail_states.dart';
 import '../widgets/detail/detail_style.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'reader_page.dart';
 
@@ -77,8 +79,11 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
 
   ReaderStore get _readerStore => widget.readerStore ?? LibraryStore.instance;
 
-  int? get _resumeIndex =>
-      resumeEpisodeIndex(_savedHistory, _toc?.toReaderChapters() ?? const []);
+  int? get _resumeIndex => ReaderChapterOrder.instance.resolveResumeSourceIndex(
+    shuqiReaderId(widget.bookId),
+    _toc?.toReaderChapters() ?? const [],
+    _savedHistory,
+  );
 
   String get _readLabel => _resumeIndex == null ? '开始阅读' : '继续阅读';
 
@@ -98,7 +103,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
   /// 档案 的滚动区延伸到浮动玻璃头栏下方，经典是 AppBar 之后的正文；
   /// 锚点的“可见顶部”必须按当前布局算，否则内容会落在页头后面。
   double _anchorTopInset(BuildContext context, AppThemeStyle style) =>
-      style == AppThemeStyle.classic ? 0 : archiveChromeInset(context);
+      style != AppThemeStyle.archive ? 0 : archiveChromeInset(context);
 
   /// 目录行的数据下标；分区锚点（header/directory）没有下标。
   int? _anchorIndexOf(String anchorId) {
@@ -147,6 +152,9 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
         _readerStore,
       ).load(shuqiReaderId(widget.bookId));
       if (saved?['kind'] != null && saved?['kind'] != 'book') saved = null;
+      if (ReaderChapterOrder.instance.needsOrderForResume(saved)) {
+        await ReaderChapterOrder.instance.load();
+      }
     } catch (_) {
       // An unavailable history store must not prevent online reading.
     }
@@ -157,7 +165,20 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     // Wait for the previous reader's saves, including an exit immediately
     // followed by reopening. Explicit catalogue choices bypass this index.
     await _loadHistory();
-    if (mounted) await _openChapter(_resumeIndex ?? 0);
+    if (!mounted) return;
+    final resumed = _resumeIndex;
+    if (resumed != null) {
+      await _openChapter(resumed);
+      return;
+    }
+    await ReaderChapterOrder.instance.load();
+    if (!mounted) return;
+    final chapters = _toc?.toReaderChapters() ?? const [];
+    final fallback = ReaderChapterOrder.instance.defaultStartIndex(
+      shuqiReaderId(widget.bookId),
+      chapters,
+    );
+    await _openChapter(fallback);
   }
 
   Future<void> _loadBook() async {
@@ -242,7 +263,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     final palette = HomePalette.of(context);
     final style = AppUiScope.of(context);
     _anchors.noteLayoutStyle(style);
-    if (style == AppThemeStyle.classic) {
+    if (style != AppThemeStyle.archive) {
       return _buildClassicPage(context, palette);
     }
     return WenkuPage(

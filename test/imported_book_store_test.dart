@@ -144,7 +144,7 @@ void main() {
       expect(parsed.chapters.first.text, contains('正文二'));
     });
 
-    test('跳过 EPUB spine 里只有标题的 nav 目录文档', () {
+    test('保留 EPUB spine 里的 nav 文档并过滤规范正文中的导航链接', () {
       final archive = Archive()
         ..addFile(ArchiveFile.string('mimetype', 'application/epub+zip'))
         ..addFile(
@@ -177,8 +177,22 @@ void main() {
       final bytes = Uint8List.fromList(ZipEncoder().encode(archive));
       final parsed = parseImportedBookBytes(fileName: 'nav.epub', bytes: bytes);
 
-      expect(parsed.chapters.map((chapter) => chapter.title), ['第一章']);
-      expect(parsed.chapters.single.text, contains('正文一'));
+      expect(parsed.chapters.map((chapter) => chapter.title), ['目录', '第一章']);
+      expect(
+        ChapterContent.fromCacheText(
+          parsed.chapters.first.text,
+        ).blocks.map((block) => block.readerText),
+        ['目录'],
+      );
+      expect(parsed.chapters.last.text, contains('正文一'));
+      expect(parsed.epub!.sections.map((section) => section.idref), [
+        'nav',
+        'one',
+      ]);
+      expect(parsed.epub!.sections.map((section) => section.spineIndex), [
+        0,
+        1,
+      ]);
     });
 
     test('拒绝不支持的格式与空正文', () {
@@ -235,7 +249,7 @@ void main() {
       expect((await store.books()).map((book) => book.id), [imported.id]);
     });
 
-    test('old imports remain readable and retained EPUB sources reparse', () async {
+    test('old imports remain unchanged with retained EPUB sources', () async {
       final fixture = ZipDecoder().decodeBytes(
         File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
       );
@@ -266,16 +280,10 @@ void main() {
       );
       final file = File('${imported.directory}/chapter_00000.txt');
       final second = File('${imported.directory}/chapter_00001.txt');
-      await file.writeAsString('旧的拍平正文');
-      await second.writeAsString('旧的第二章');
-      final refreshed = await Future.wait([
-        for (final chapter in imported.chapters)
-          store.chapterText(imported.id, chapter.itemId),
-      ]);
-      for (final text in refreshed) {
+      for (final chapter in imported.chapters) {
         expect(
           ChapterContent.fromCacheText(
-            text,
+            await store.chapterText(imported.id, chapter.itemId),
           ).blocks.whereType<ChapterCodeBlock>(),
           hasLength(1),
         );
@@ -286,6 +294,15 @@ void main() {
         ).blockTypesChecked,
         isTrue,
       );
+      await file.writeAsString('旧的拍平正文');
+      await second.writeAsString('旧的第二章');
+      final refreshed = await Future.wait([
+        for (final chapter in imported.chapters)
+          store.chapterText(imported.id, chapter.itemId),
+      ]);
+      expect(refreshed, ['旧的拍平正文', '旧的第二章']);
+      expect(await file.readAsString(), '旧的拍平正文');
+      expect(await second.readAsString(), '旧的第二章');
       await File('${imported.directory}/source.epub').delete();
       await file.writeAsString('旧书仍能打开');
       expect(

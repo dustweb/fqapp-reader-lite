@@ -1,0 +1,80 @@
+{
+  "after-custom-idle": {
+    "viewport": {
+      "width": 360.0,
+      "height": 640.0
+    },
+    "pageHeight": 640.0,
+    "pages": 20,
+    "pageIndex": 0,
+    "pageStart": 0,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  },
+  "after-custom-playing": {
+    "viewport": {
+      "width": 360.0,
+      "height": 600.0
+    },
+    "pageHeight": 600.0,
+    "pages": 20,
+    "pageIndex": 1,
+    "pageStart": 136,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  },
+  "after-legacy-idle": {
+    "viewport": {
+      "width": 360.0,
+      "height": 640.0
+    },
+    "pageHeight": 640.0,
+    "pages": 18,
+    "pageIndex": 0,
+    "pageStart": 0,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  },
+  "after-legacy-playing": {
+    "viewport": {
+      "width": 360.0,
+      "height": 608.0
+    },
+    "pageHeight": 608.0,
+    "pages": 19,
+    "pageIndex": 2,
+    "pageStart": 160,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  },
+  "before-custom-idle": {
+    "viewport": {
+      "width": 360.0,
+      "height": 640.0
+    },
+    "pageHeight": 640.0,
+    "pages": 20,
+    "pageIndex": 0,
+    "pageStart": 0,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  },
+  "before-legacy-idle": {
+    "viewport": {
+      "width": 360.0,
+      "height": 608.0
+    },
+    "pageHeight": 608.0,
+    "pages": 18,
+    "pageIndex": 0,
+    "pageStart": 0,
+    "paddingBottom": 0.0,
+    "font": "Microsoft YaHei (injected test font)",
+    "capture": "Flutter widget-engine render on Windows; not an eink device"
+  }
+}

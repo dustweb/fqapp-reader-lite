@@ -8,6 +8,7 @@ import '../services/sync/sync_folder_name.dart';
 import '../services/sync/sync_settings_store.dart';
 import '../services/sync/sync_setup_session.dart';
 import '../services/sync/sync_transport.dart';
+import '../services/webdav_http_client.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'sync_folder_picker.dart';
 
@@ -45,7 +46,9 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
   Map<String, String>? selection;
   WebDavSyncPreview? preview;
   bool busy = false, implicit = false, manual = false;
+  bool allowInsecureTls = false;
   bool weiyunTokenEntry = false;
+  String _tlsOrigin = '';
   int step = 0;
   String? error;
   String get provider => widget.provider;
@@ -62,6 +65,15 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
     super.initState();
     final saved = widget.store.configFor(provider);
     _loadFields(saved);
+    address.addListener(_onAddressChanged);
+  }
+
+  static String _serverAuthority(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return '';
+    final host = normalizeWebDavTlsHost(uri.host);
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'http' ? 80 : 443);
+    return '$host:$port';
   }
 
   void _loadFields(Map<String, String> saved) {
@@ -70,10 +82,59 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
     password.text = saved['password'] ?? '';
     domain.text = saved['domain'] ?? '';
     implicit = saved['implicit'] == 'true';
+    allowInsecureTls =
+        isWebDavProvider(provider) && saved['allowInsecureTls'] == 'true';
+    _tlsOrigin = _serverAuthority(address.text);
+  }
+
+  void _onAddressChanged() {
+    if (!isWebDavProvider(provider)) return;
+    final current = _serverAuthority(address.text);
+    // Reset TLS bypass whenever the target host/port changes so an intranet
+    // self-signed exception cannot carry over to another server.
+    if (allowInsecureTls && _tlsOrigin.isNotEmpty && current != _tlsOrigin) {
+      setState(() {
+        allowInsecureTls = false;
+        _tlsOrigin = current;
+      });
+    } else if (!allowInsecureTls) {
+      _tlsOrigin = current;
+    }
+  }
+
+  Future<void> _toggleAllowInsecureTls(bool value) async {
+    if (!value) {
+      setState(() {
+        allowInsecureTls = false;
+        _tlsOrigin = _serverAuthority(address.text);
+      });
+      return;
+    }
+    final target = address.text.trim();
+    final targetLine = target.isEmpty ? '' : '当前服务器：$target\n\n';
+    final confirmed = await showSettingsConfirmDialog(
+      context: context,
+      title: '跳过 HTTPS 证书验证？',
+      message:
+          '$targetLine'
+          '仅建议在可信内网使用自签名证书时开启。\n\n'
+          '开启后将不再验证该 WebDAV 服务器的身份；在公共或不可信网络上，'
+          'WebDAV 账号密码与同步数据可能被中间人截获或篡改。\n\n'
+          '此选项仅对当前 WebDAV 服务器生效，默认关闭，不影响应用内其他网络请求。',
+      confirmLabel: '了解风险并开启',
+      destructive: true,
+    );
+    if (!mounted || !confirmed) return;
+    setState(() {
+      allowInsecureTls = true;
+      _tlsOrigin = _serverAuthority(address.text);
+      error = null;
+    });
   }
 
   @override
   void dispose() {
+    address.removeListener(_onAddressChanged);
     for (final controller in [
       address,
       username,
@@ -95,6 +156,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
     'password': token ?? password.text,
     'domain': domain.text.trim(),
     'implicit': '$implicit',
+    if (isWebDavProvider(provider)) 'allowInsecureTls': '$allowInsecureTls',
     'enabled': 'false',
     if ((token ?? password.text) == _savedForFormat['password'] &&
         _savedForFormat['profile'] != null)
@@ -168,6 +230,9 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
   });
 
   Future<void> connect({String? token}) async {
+    if (isWebDavProvider(provider)) {
+      _tlsOrigin = _serverAuthority(address.text);
+    }
     final opened = await widget.openSession(form(token: token));
     if (!mounted) {
       opened.close();
@@ -316,6 +381,25 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                     ),
                     field(username, '账号'),
                     field(password, '密码', secret: true),
+                    if (isWebDavProvider(provider))
+                      SettingsGroupCard(
+                        children: [
+                          SettingsRow(
+                            title: '跳过 HTTPS 证书验证',
+                            subtitle:
+                                '仅用于内网自签证书（本地域名 / 内网 IP），仅影响当前 WebDAV 同步。'
+                                '开启后不再验证服务器身份，在不可信网络上账号密码与同步数据可能被中间人截获。',
+                            trailing: SettingsSwitch(
+                              key: const ValueKey(
+                                'sync-webdav-allow-insecure-tls',
+                              ),
+                              value: allowInsecureTls,
+                              semanticLabel: '跳过 HTTPS 证书验证',
+                              onChanged: busy ? null : _toggleAllowInsecureTls,
+                            ),
+                          ),
+                        ],
+                      ),
                     if (provider == 'smb') field(domain, '域（可留空）'),
                     if (provider == 'ftps')
                       SettingsGroupCard(
@@ -472,6 +556,13 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                         onTap: busy ? null : () => run(chooseFolder),
                       ),
                       const SettingsRow(title: '登录状态', value: '已登录'),
+                      if (isWebDavProvider(provider) &&
+                          selection!['allowInsecureTls'] == 'true')
+                        const SettingsRow(
+                          title: 'HTTPS 证书验证',
+                          subtitle: '当前服务器已跳过证书验证，请仅在可信内网使用',
+                          value: '已跳过',
+                        ),
                     ],
                   ),
                   const SizedBox(height: 20),

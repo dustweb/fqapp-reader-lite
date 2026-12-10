@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/reader_marks_backup.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
@@ -26,6 +27,8 @@ void main() {
   final library = LibraryStore.instance;
   final shelf = ShelfStore.instance;
   final groups = ShelfGroupStore.instance;
+  final bookmarks = ReaderBookmarkStore.instance;
+  final underlines = ReaderUnderlineStore.instance;
   const channel = MethodChannel('fqapp/library_backup');
 
   setUp(() async {
@@ -108,6 +111,91 @@ void main() {
     expect(find.text('2'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
     expect(find.textContaining('只补充缺失的收藏、进度与分组'), findsOneWidget);
+    expect(find.textContaining('预计新增'), findsNothing);
+  });
+
+  testWidgets('preview counts only new reading marks without writing them', (
+    tester,
+  ) async {
+    const savedBookmark = ReaderBookmark(
+      bookId: 'book',
+      chapterId: 'chapter',
+      title: '本机书签',
+      text: '本机片段',
+      sourceOffset: 4,
+      createdAt: 1,
+    );
+    const savedSelection = ReaderRangeUnderline(
+      bookId: 'book',
+      chapterId: 'chapter',
+      start: 2,
+      end: 5,
+      text: '原有选区',
+      createdAt: 1,
+    );
+    await tester.runAsync(() async {
+      await bookmarks.add(savedBookmark);
+      await underlines.addRange(savedSelection);
+    });
+    final backup = LibraryBackup.capture(
+      shelf: [],
+      history: [],
+      watched: {},
+      readingMarks: ReaderMarksBackup(
+        bookmarks: const [
+          savedBookmark,
+          ReaderBookmark(
+            bookId: 'book',
+            chapterId: 'chapter',
+            title: '备份中的另一处书签',
+            text: '新书签',
+            sourceOffset: 13,
+            createdAt: 2,
+          ),
+        ],
+        paragraphs: const [
+          ReaderUnderline(
+            bookId: 'book',
+            chapterId: 'chapter',
+            blockIndex: 1,
+            text: '新段落',
+            createdAt: 2,
+          ),
+        ],
+        selections: const [
+          savedSelection,
+          ReaderRangeUnderline(
+            bookId: 'book',
+            chapterId: 'chapter',
+            start: 9,
+            end: 13,
+            text: '新选区',
+            createdAt: 2,
+          ),
+        ],
+      ),
+    );
+    mockChannel(tester, open: backup.encode());
+    await pumpPage(tester);
+    final openBackup = find.text('从备份文件恢复');
+    final estimate = find.textContaining('预计新增 1 个书签、2 条划线');
+    await tapAndWait(tester, openBackup, estimate);
+    expect(estimate, findsOneWidget);
+    await tester.runAsync(() async {
+      expect(await bookmarks.backupSnapshot(), hasLength(1));
+      final snapshot = await underlines.backupSnapshot();
+      expect(snapshot.paragraphs, isEmpty);
+      expect(snapshot.selections, hasLength(1));
+    });
+
+    final completed = find.textContaining('恢复完成：');
+    await tapAndWait(tester, find.text('确认恢复到本机'), completed);
+    expect(find.textContaining('新增 1 个书签、2 条划线。'), findsOneWidget);
+
+    await tester.ensureVisible(openBackup);
+    final noNewMarks = find.textContaining('预计新增 0 个书签、0 条划线');
+    await tapAndWait(tester, openBackup, noNewMarks);
+    expect(noNewMarks, findsOneWidget);
   });
 
   testWidgets('restore completion message includes group counts', (

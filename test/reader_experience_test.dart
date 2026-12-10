@@ -350,7 +350,8 @@ void main() {
         });
         await tester.binding.setSurfaceSize(const Size(400, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             home: ReaderPage(
               bookId: 'reader-test',
@@ -369,7 +370,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         String pageNumber() =>
             tester
                 .widget<Text>(find.byKey(const ValueKey('reader-page-number')))
@@ -393,7 +394,7 @@ void main() {
 
         for (final (direction, page) in [(1, 2), (1, 3), (-1, 2), (-1, 1)]) {
           await sendVolumeKey(direction);
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           expect(pageNumber(), contains('本章 $page /'));
         }
       });
@@ -409,7 +410,8 @@ void main() {
         });
         await tester.binding.setSurfaceSize(const Size(400, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             home: ReaderPage(
               bookId: 'reader-test',
@@ -428,7 +430,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         String pageNumber() =>
             tester
                 .widget<Text>(find.byKey(const ValueKey('reader-page-number')))

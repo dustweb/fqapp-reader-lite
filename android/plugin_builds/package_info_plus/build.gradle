@@ -1,0 +1,35 @@
+// AGP 9 adapter for the locked package_info_plus 9.0.1 runtime sources.
+// Derived from its BSD-3-Clause Android build script; see LICENSE.package_info_plus.
+group = 'dev.fluttercommunity.plus.packageinfo'
+version = '1.0-SNAPSHOT'
+
+apply plugin: 'com.android.library'
+
+android {
+    namespace = 'dev.fluttercommunity.plus.packageinfo'
+    compileSdk = flutter.compileSdkVersion
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        minSdk = 19
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    lint {
+        disable 'InvalidPackage'
+    }
+
+    sourceSets.configureEach {
+        setRoot(new File(project.property('fqappPluginSource') as File, "src/$name").path)
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}

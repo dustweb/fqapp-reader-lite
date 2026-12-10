@@ -76,7 +76,9 @@ extension _ReaderPageAutoRead on _ReaderPageState {
       }
       if (_autoReadPointers.isNotEmpty) return;
       final moving = _paged
-          ? (_pagedKey.currentState?.isTurning ?? true)
+          ? (_nativeEpub
+                ? _epubGesture || (_epubPosition?.moving ?? true)
+                : (_pagedKey.currentState?.isTurning ?? true))
           : _scrollController.hasClients &&
                 _scrollController.position.isScrollingNotifier.value;
       if (_loading ||
@@ -215,13 +217,14 @@ extension _ReaderPageAutoRead on _ReaderPageState {
         _error != null) {
       return false;
     }
+    if (_nativeEpub) return !_epubGesture && !(_epubPosition?.moving ?? true);
     if (!_paged || _autoRead.eink) return true;
     final layout = _chapterLayout;
     if (layout == null || (_pagedKey.currentState?.isTurning ?? true)) {
       return false;
     }
     if (_pageIndex < layout.pages.length - 1 ||
-        _index >= widget.chapters.length - 1) {
+        _index >= _chapters.length - 1) {
       return true;
     }
     if (_autoReadNextIndex == _index + 1 && _autoReadNextLayout != null) {
@@ -232,6 +235,9 @@ extension _ReaderPageAutoRead on _ReaderPageState {
   }
 
   double _autoReadViewportHeight() {
+    if (_nativeEpub) {
+      return _epubPosition?.viewportHeight ?? _epubViewport.height;
+    }
     if (_paged) return _chapterLayout?.spec.viewport.height ?? 0;
     if (_scrollController.hasClients) {
       return _scrollController.position.viewportDimension;
@@ -264,11 +270,24 @@ extension _ReaderPageAutoRead on _ReaderPageState {
 
   Future<bool> _advanceAutoRead(double pixels) async {
     if (!_canAutoReadAdvance()) return true;
+    if (_nativeEpub && !_paged) {
+      final position = _epubPosition;
+      if (position == null) return true;
+      if (position.scroll >= position.maxScroll - 1) {
+        if (_index >= _chapters.length - 1) {
+          _stopAutoReadAtBookEnd();
+          return false;
+        }
+        return _autoReadDiscretePage();
+      }
+      await _epubController.command('scrollAdvance', {'delta': pixels});
+      return true;
+    }
     if (!_paged) {
       if (!_scrollController.hasClients) return true;
       final position = _scrollController.position;
       if (position.pixels >= position.maxScrollExtent - .01) {
-        if (_index >= widget.chapters.length - 1) {
+        if (_index >= _chapters.length - 1) {
           _stopAutoReadAtBookEnd();
           return false;
         }
@@ -313,15 +332,24 @@ extension _ReaderPageAutoRead on _ReaderPageState {
     final revision = _autoReadRevision;
     final previousIndex = _index;
     final previousPage = _pageIndex;
+    final previousEpubScroll = _lastPosition;
     final previousOffset = _scrollController.hasClients
         ? _scrollController.offset
         : null;
-    if (_paged && _pagedKey.currentState?.isAtEndPage == true) {
+    if (_nativeEpub &&
+        _index >= _chapters.length - 1 &&
+        (_paged
+            ? _pageIndex >= (_readerPageCount ?? 1) - 1
+            : _lastPosition >= _lastMaxScroll - 1)) {
+      _stopAutoReadAtBookEnd();
+      return false;
+    }
+    if (!_nativeEpub && _paged && _pagedKey.currentState?.isAtEndPage == true) {
       _stopAutoReadAtBookEnd();
       return false;
     }
     if (!_paged &&
-        _index >= widget.chapters.length - 1 &&
+        _index >= _chapters.length - 1 &&
         _scrollController.hasClients &&
         _scrollController.offset >=
             _scrollController.position.maxScrollExtent - .01) {
@@ -339,6 +367,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
         _error == null &&
         (_index != previousIndex ||
             _pageIndex != previousPage ||
+            (_nativeEpub && _lastPosition != previousEpubScroll) ||
             (_scrollController.hasClients &&
                 _scrollController.offset != previousOffset));
     if (!advanced &&

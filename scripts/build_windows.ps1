@@ -38,7 +38,19 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Prebuilt core FFI tests failed' }
     }
     & (Join-Path $PSScriptRoot 'prepare_windows_media.ps1')
-    Invoke-Checked $flutter @('build', 'windows', '--release', '--no-pub')
+    $buildChannel = if ($env:FQAPP_BUILD_CHANNEL) { $env:FQAPP_BUILD_CHANNEL } else { 'local' }
+    $buildSha = $env:FQAPP_BUILD_SHA
+    if (-not $buildSha -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        try {
+            $resolvedSha = (& git -C $repoRoot rev-parse HEAD 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $resolvedSha) { $buildSha = $resolvedSha }
+        } catch {
+            $buildSha = ''
+        }
+    }
+    $buildArgs = @('build', 'windows', '--release', '--no-pub', "--dart-define=FQAPP_BUILD_CHANNEL=$buildChannel")
+    if ($buildSha) { $buildArgs += "--dart-define=FQAPP_BUILD_SHA=$buildSha" }
+    Invoke-Checked $flutter $buildArgs
     Invoke-Checked 'python' @('scripts/verify_windows_media.py')
     Invoke-Checked (Join-Path $FlutterRoot 'bin\dart.bat') @('compile', 'exe', 'scripts/verify_windows_player.dart', '-o', 'build/verify_windows_player.exe')
     Invoke-Checked (Join-Path $buildRoot 'build/verify_windows_player.exe') @()

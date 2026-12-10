@@ -42,8 +42,8 @@ void main() {
     expect(find.byType(ArchiveSection), findsNothing);
     final classicTitle = tester.widget<Text>(find.text('选集'));
     expect(classicTitle.style?.fontSize, 15);
-    expect(classicTitle.style?.height, 1.6);
-    expect(classicTitle.style?.fontWeight, FontWeight.w700);
+    expect(classicTitle.style?.height, 1.35);
+    expect(classicTitle.style?.fontWeight, FontWeight.w600);
     expect(
       classicTitle.style?.color,
       HomePalette.of(tester.element(find.text('选集'))).ink,

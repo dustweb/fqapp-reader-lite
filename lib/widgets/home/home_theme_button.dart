@@ -56,11 +56,16 @@ class HomeThemeButton extends StatelessWidget {
             style: IconButton.styleFrom(
               fixedSize: const Size.square(44),
               padding: EdgeInsets.zero,
-              shape: const CircleBorder(),
+              shape: palette.isMinimal
+                  ? RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: BorderSide(color: palette.line, width: 0.6),
+                    )
+                  : const CircleBorder(),
               backgroundColor: palette.searchBar,
-              foregroundColor: palette.ink,
+              foregroundColor: palette.isMinimal ? palette.muted : palette.ink,
             ),
-            icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon, size: 19),
+            icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon, size: 18),
           ),
         ),
       ),

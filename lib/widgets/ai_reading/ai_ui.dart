@@ -333,58 +333,6 @@ Future<String?> showAiTextInputDialog(
   return result;
 }
 
-/// A compact row used by the AI pages when the existing SettingsRow is too
-/// tall or needs a custom trailing widget.
-class AiMiniRow extends StatelessWidget {
-  const AiMiniRow({
-    super.key,
-    required this.label,
-    required this.value,
-    this.onTap,
-    this.trailing,
-  });
-
-  final String label;
-  final String value;
-  final VoidCallback? onTap;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 13, color: palette.ink, height: 1.3),
-            ),
-          ),
-          if (trailing != null)
-            trailing!
-          else
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: palette.muted,
-                height: 1.3,
-              ),
-            ),
-          if (onTap != null) ...[
-            const SizedBox(width: 4),
-            Icon(Icons.chevron_right, size: 16, color: palette.muted),
-          ],
-        ],
-      ),
-    );
-    if (onTap == null) return content;
-    return InkWell(onTap: onTap, child: content);
-  }
-}
-
 class AiInfoCard extends StatelessWidget {
   const AiInfoCard({
     super.key,

@@ -777,4 +777,98 @@ void main() {
     expect(container.read(homeProvider).tabIndex, 0);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'failed pagination keeps its retry footer after returning to a tab',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final offsets = <int>[];
+      var failNextPage = true;
+      MediaItem item(String id, String kind) => MediaItem(
+        id: id,
+        title: id,
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: kind,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(
+              () => HomeNotifier(
+                initialTabIndex: 1,
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async {
+                      if (tabType != 2) {
+                        return HomepagePage(
+                          items: [item('other-tab', 'video')],
+                          nextOffset: null,
+                          sessionId: null,
+                        );
+                      }
+                      offsets.add(offset);
+                      if (offset == 10 && failNextPage) {
+                        failNextPage = false;
+                        throw ApiException(
+                          'pagination temporarily unavailable',
+                        );
+                      }
+                      return HomepagePage(
+                        items: [item('novel-$offset', 'book')],
+                        nextOffset: offset == 0 ? 10 : null,
+                        sessionId: null,
+                      );
+                    },
+                searchLoader: (query, {int page = 1}) async => [],
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+        listen: false,
+      );
+      if (container.read(homeProvider).error == null) {
+        await container.read(homeProvider.notifier).loadMore();
+        await tester.pumpAndSettle();
+      }
+      expect(offsets, [0, 10]);
+      expect(find.text('加载失败，点击重试').hitTestable(), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('home_category_2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_category_1')));
+      await tester.pumpAndSettle();
+
+      final retry = find.text('加载失败，点击重试').hitTestable();
+      expect(retry, findsOneWidget);
+      expect(offsets, [
+        0,
+        10,
+      ], reason: 'returning must keep the explicit retry');
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+
+      expect(offsets, [
+        0,
+        10,
+        10,
+      ], reason: 'the footer retries the failed cursor');
+      expect(find.text('novel-0'), findsWidgets);
+      expect(find.text('novel-10'), findsWidgets);
+      expect(find.text('加载失败，点击重试'), findsNothing);
+      expect(find.text('已经到底了').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

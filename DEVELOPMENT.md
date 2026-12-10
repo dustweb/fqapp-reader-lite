@@ -165,7 +165,7 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 |---|---|---|
 | Flutter | 3.50.0 (stable) | 构建 App |
 | Dart SDK | 3.14.0 | 随 Flutter |
-| Android 构建工具链 | Gradle 9.5.0 / AGP 9.3.3 / Kotlin 2.4.20 | 构建 APK |
+| Android 构建工具链 | Gradle 9.5.0 / AGP 9.3.3 / AGP 内置 Kotlin | 构建 APK |
 | flutter_rust_bridge | 2.13.0 | 壳使用已生成的 Dart 绑定，与成品 manifest 对应 |
 | Android SDK | 36 (platform) + Build-Tools | 编译 APK |
 | JDK | 17 | Android Gradle 构建 |
@@ -178,6 +178,11 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 > `package:flutter/cupertino.dart` 已弃用，会让静态分析失败。
 
 > Windows 下构建注意：Kotlin 增量编译在部分环境会报 `Could not close incremental caches`，已在 `android/gradle.properties` 中关闭（`kotlin.incremental=false`）。
+
+Android 使用 AGP 9 的公共 DSL 和内置 Kotlin，不再应用独立的 Kotlin Android 插件。
+`gradle.properties` 中两个开关显式为 `true`，避免 Flutter 3.50 的迁移器自动补回
+`false`。两个固定版本插件的构建适配见 [android/plugin_builds](android/plugin_builds/README.md)；
+插件运行时代码和共享 Pub 缓存保持原样，升级相应依赖时须复核适配器。
 
 > **桌面插件与「开发人员模式」**：仓库已包含 Windows 桌面端插件，`flutter pub get` / `flutter test` /
 > `flutter run` 需要系统开启「开发人员模式」（插件通过符号链接注册），否则报
@@ -192,7 +197,7 @@ Linux/macOS 对应 `bash scripts/format_all.sh --since origin/master`，加 `--c
 node scripts/prepare_core.cjs
 ```
 
-该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。iOS 三份原始库来自私仓 run `47621814039`，由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
+该入口按 App 版本列出九库路径。公开构建不会下载私仓内容；fork 同样直接使用仓内文件。Android Gradle 和桌面打包步骤会直接把对应成品放到平台运行位置。核心九库来自私仓 run `48646171343`（核心提交 `8a8449e`，版本 `1.0.207+213`）；整批由原有发布脚本在本地完成组装校验，远端组装 job 受计费限制未启动。iOS 由 `prepare_ios_core.sh` 按该 run 组装记录校验后分发，见 [IOS.md](IOS.md)。
 
 `lib/src/rust/` 的生成绑定由核心维护者随接口契约更新，壳贡献者不手改、不重新生成。核心源码、Rust 测试与核心编译留在私仓。
 

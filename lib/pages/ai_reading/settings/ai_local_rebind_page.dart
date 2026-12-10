@@ -9,6 +9,7 @@ import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/ai_reading/ai_store.dart';
 import '../../../services/chapter_text_formatter.dart';
 import '../../../services/imported_book_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/settings/settings_widgets.dart';
@@ -30,6 +31,8 @@ class AiLocalRebindPage extends StatefulWidget {
 class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   List<AiPendingBinding> _bindings = const [];
   List<Chapter> _chapters = const [];
+  List<Chapter> _sourceChapters = const [];
+  VoidCallback? _unsubscribeOrder;
   Chapter? _chapter;
   AiChapterSnapshot? _snapshot;
   bool _loading = true;
@@ -41,7 +44,28 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   @override
   void initState() {
     super.initState();
+    final bookId = widget.bookId;
+    if (bookId != null) {
+      _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+        bookId,
+        () async {
+          if (!mounted) return;
+          setState(() {
+            _chapters = ReaderChapterOrder.instance.chapters(
+              bookId,
+              _sourceChapters,
+            );
+          });
+        },
+      );
+    }
     _load();
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -56,8 +80,13 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
       var chapters = const <Chapter>[];
       final bookId = widget.bookId;
       if (bookId != null && bookId.startsWith('local_')) {
+        await ReaderChapterOrder.instance.load();
         final book = await ImportedBookStore.instance.book(bookId);
-        chapters = book?.chapters ?? const [];
+        _sourceChapters = book?.chapters ?? const [];
+        chapters = ReaderChapterOrder.instance.chapters(
+          bookId,
+          _sourceChapters,
+        );
       }
       if (!mounted) return;
       final previous = _chapter?.itemId;

@@ -27,14 +27,15 @@ void main() {
     addTearDown(() async {
       if (!pending.isCompleted) pending.complete('第二章正文。');
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.pump(const Duration(seconds: 4));
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
       style.dispose();
     });
     const query = '缓存中的命中';
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       AppUiHost(
         store: style,
         home: ReaderPage(
@@ -54,27 +55,33 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tapAt(
       tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('reader-classic-next-chapter')));
+    await pumpReaderAndSettle(tester);
+    // Paged classic controls show local page progress. Reach the ordinary next
+    // chapter path through the pager boundary instead of its former button.
+    unawaited(
+      tester
+          .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+          .turnPage(1),
+    );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.enterText(
       find.byKey(const ValueKey('reader-full-search-field')),
       query,
     );
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(
       find.byKey(const ValueKey('reader-full-search-result-0-0')),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderFullSearchPanel), findsNothing);
     expect(
       find.textContaining(query),
@@ -83,7 +90,7 @@ void main() {
     );
     expect(find.byType(ReaderPagedView), findsNothing);
     pending.complete('第二章正文。');
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final pager = tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
     expect(pager.layout.blocks.first.text, '第一章');
     expect(pager.selection, isNotNull);
@@ -105,11 +112,12 @@ void main() {
     var targetLoads = 0;
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.pump(const Duration(seconds: 4));
       style.dispose();
     });
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       AppUiHost(
         store: style,
         home: ReaderPage(
@@ -135,22 +143,22 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tapAt(
       tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.enterText(
       find.byKey(const ValueKey('reader-full-search-field')),
       'needle',
     );
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 350));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     }
     final result = find.byKey(const ValueKey('reader-full-search-result-2-0'));
     expect(result, findsOneWidget);
@@ -160,7 +168,7 @@ void main() {
     cache.content['search-target-load-error']!.remove('2');
     failTarget = true;
     await tester.tap(result);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderFullSearchPanel), findsNothing);
     expect(targetLoads, 2, reason: '定位必须真正走到失败的目标章节加载');
     expect(

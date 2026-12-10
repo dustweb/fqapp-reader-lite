@@ -9,6 +9,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/linux_platform.dart';
 import '../../services/reader_device.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/reader_config_values.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
@@ -20,6 +21,7 @@ import 'settings/reader_settings_state.dart';
 import 'settings/reader_settings_widgets.dart';
 import 'settings/reader_turn_settings.dart';
 import 'settings/reader_typography_settings.dart';
+import 'settings/reader_style_colors.dart';
 
 enum ReaderSettingsSection { all, appearance, operations, listening }
 
@@ -45,6 +47,8 @@ Future<void> showReaderSettingsSheet({
   ReaderSettingsSection initialSection = ReaderSettingsSection.all,
   ValueChanged<bool>? onPreviewChanged,
   VoidCallback? onMarks,
+  VoidCallback? onPresets,
+  VoidCallback? onAdvanced,
 }) {
   final noMotion =
       einkOverride ||
@@ -86,6 +90,8 @@ Future<void> showReaderSettingsSheet({
         initialSection: initialSection,
         onPreviewChanged: onPreviewChanged,
         onMarks: onMarks,
+        onPresets: onPresets,
+        onAdvanced: onAdvanced,
       );
     },
   );
@@ -113,6 +119,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
     this.initialSection = ReaderSettingsSection.all,
     this.onPreviewChanged,
     this.onMarks,
+    this.onPresets,
+    this.onAdvanced,
   });
 
   final ReaderPreferences initialValue;
@@ -134,6 +142,8 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final ReaderSettingsSection initialSection;
   final ValueChanged<bool>? onPreviewChanged;
   final VoidCallback? onMarks;
+  final VoidCallback? onPresets;
+  final VoidCallback? onAdvanced;
 
   @override
   State<ReaderAppearanceSheet> createState() => _ReaderAppearanceSheetState();
@@ -278,22 +288,42 @@ class _ReaderAppearanceSheetState
     );
   }
 
+  ReaderConfigValues _themeStyle(ReaderThemePreset theme) {
+    final suffix = theme.isEink
+        ? 'EInk'
+        : theme.isDark
+        ? 'Night'
+        : '';
+    return value.style.update({
+      'bgType$suffix': 0,
+      'bgStr$suffix':
+          '#${theme.backgroundColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
+      'textColor$suffix':
+          '#${theme.textColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
+      'textAccentColor$suffix':
+          '#${theme.accentColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
+    });
+  }
+
   Future<void> _openBackgroundImagePicker() async {
     _flushAll();
     try {
       final image = await widget.onPickBackgroundImage?.call();
       if (!_alive || image == null) return;
-      final oldPath = value.customImagePath;
+      final previousPath = value.customImagePath;
       _apply(
         value.copyWith(
           customImagePath: image.path,
           useCustomImage: true,
           clearCustomBackground: true,
+          style: value.style.update({
+            'bgType${value.styleModeSuffix}': 2,
+            'bgStr${value.styleModeSuffix}': image.path,
+          }),
         ),
       );
-      if (oldPath.isNotEmpty && oldPath != image.path) {
-        await widget.onDeleteBackgroundImage?.call(oldPath);
-      }
+      flushPreferences();
+      await _deleteUnusedBackgroundImage(previousPath);
     } catch (_) {
       if (mounted && !_closing) {
         ScaffoldMessenger.maybeOf(
@@ -304,9 +334,27 @@ class _ReaderAppearanceSheetState
   }
 
   Future<void> _deleteBackgroundImage() async {
-    final path = value.customImagePath;
-    _apply(value.copyWith(useCustomImage: false, clearCustomImagePath: true));
-    if (path.isNotEmpty) await widget.onDeleteBackgroundImage?.call(path);
+    final previousPath = value.customImagePath;
+    _apply(
+      value.copyWith(
+        useCustomImage: false,
+        clearCustomImagePath: true,
+        style: _themeStyle(value.themePreset),
+      ),
+    );
+    flushPreferences();
+    await _deleteUnusedBackgroundImage(previousPath);
+  }
+
+  Future<void> _deleteUnusedBackgroundImage(String path) async {
+    if (path.isEmpty || value.customImagePath == path) return;
+    for (final suffix in const ['', 'Night', 'EInk']) {
+      if (value.style.integer('bgType$suffix') > 0 &&
+          value.style.text('bgStr$suffix') == path) {
+        return;
+      }
+    }
+    await widget.onDeleteBackgroundImage?.call(path);
   }
 
   @override
@@ -352,7 +400,7 @@ class _ReaderAppearanceSheetState
     Widget panel = ReaderSettingsTheme(
       preset: preset,
       child: Theme(
-        data: preset.theme(Theme.of(context)),
+        data: ReaderPanelStyle.of(context, preset).theme(Theme.of(context)),
         child: MediaQuery(
           data: media.copyWith(
             disableAnimations: noMotion,
@@ -368,13 +416,18 @@ class _ReaderAppearanceSheetState
             children: [
               if (widget.deviceAvailable) _classicBrightnessRow(),
               _classicNegativeBrightnessRow(),
+              const ReaderSettingsDivider(),
               _classicFontSizeRow(),
               _classicBackgroundRow(preset),
               if (value.useCustomImage && !_backgroundLocked)
                 _customImageSettings(classic: true),
               if (_backgroundLocked) _classicBackgroundLockNotice(preset),
+              const ReaderSettingsDivider(),
               ReaderTurnSettings(value: value, onChanged: _apply),
               _spacingRow(),
+              ReaderSettingsNavRow(label: '详细排版与标题', onTap: _openTypography),
+              ReaderSettingsNavRow(label: '三模式颜色与背景', onTap: _openColors),
+              ..._styleEntries(),
               const ReaderSettingsDivider(),
               _classicActionsRow(),
               // The dock's 操作/听书 entries open this panel directly. Archive
@@ -558,6 +611,7 @@ class _ReaderAppearanceSheetState
                   themePreset: choice,
                   clearCustomBackground: true,
                   useCustomImage: false,
+                  style: _themeStyle(choice),
                 ),
               ),
         borderRadius: BorderRadius.circular(diameter / 2),
@@ -610,6 +664,10 @@ class _ReaderAppearanceSheetState
                     value.copyWith(
                       useCustomImage: true,
                       clearCustomBackground: true,
+                      style: value.style.update({
+                        'bgType${value.styleModeSuffix}': 2,
+                        'bgStr${value.styleModeSuffix}': value.customImagePath,
+                      }),
                     ),
                   );
                 }
@@ -820,6 +878,82 @@ class _ReaderAppearanceSheetState
     }
   }
 
+  List<Widget> _styleEntries() => [
+    if (widget.onPresets != null)
+      ReaderSettingsNavRow(
+        label: '阅读预设',
+        onTap: () => _close(widget.onPresets),
+      ),
+    if (widget.onAdvanced != null)
+      ReaderSettingsNavRow(
+        label: '高级样式',
+        onTap: () => _close(widget.onAdvanced),
+      ),
+  ];
+
+  Future<void> _openTypography() async {
+    _flushAll();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) => ReaderSettingsTheme(
+          preset: _displayPreset,
+          child: ReaderSettingsSheetFrame(
+            preset: _displayPreset,
+            title: '详细排版与标题',
+            closeTooltip: '关闭排版',
+            scrollKey: const ValueKey('reader-full-typography'),
+            onClose: _flushAll,
+            children: [
+              ReaderTypographySettings(
+                value: value,
+                backgroundLocked: _backgroundLocked,
+                onPickTitleFont: widget.onPickFont,
+                onChanged: (next) {
+                  _apply(next);
+                  refresh(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openColors() async {
+    _flushAll();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) => ReaderSettingsTheme(
+          preset: _displayPreset,
+          child: ReaderSettingsSheetFrame(
+            preset: _displayPreset,
+            title: '三模式颜色与背景',
+            closeTooltip: '关闭颜色',
+            scrollKey: const ValueKey('reader-full-colors'),
+            onClose: _flushAll,
+            children: [
+              ReaderStyleColors(
+                value: value,
+                onPickImage: widget.onPickBackgroundImage,
+                onChanged: (next) {
+                  _apply(next);
+                  refresh(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _slider({
     required String id,
     required String label,
@@ -839,18 +973,21 @@ class _ReaderAppearanceSheetState
     }
 
     return _adjustment(
-      ReaderValueSlider(
-        sliderKey: key,
-        label: label,
-        value: current,
-        min: min,
-        max: max,
-        divisions: divisions,
-        format: format,
-        preset: _displayPreset,
-        onPreview: update,
-        onCommitted: (next) => update(next, finish: true),
-        onInteractionChanged: (active) => _preview(key, active),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: ReaderValueSlider(
+          sliderKey: key,
+          label: label,
+          value: current,
+          min: min,
+          max: max,
+          divisions: divisions,
+          format: format,
+          preset: _displayPreset,
+          onPreview: update,
+          onCommitted: (next) => update(next, finish: true),
+          onInteractionChanged: (active) => _preview(key, active),
+        ),
       ),
       key,
     );
@@ -925,6 +1062,7 @@ class _ReaderAppearanceSheetState
         onChanged: _apply,
         backgroundLocked: _backgroundLocked,
         category: category,
+        onPickTitleFont: widget.onPickFont,
         sliderBuilder: _slider,
         decorate: _adjustment,
       );
@@ -949,6 +1087,7 @@ class _ReaderAppearanceSheetState
 
   List<Widget> _items(BuildContext context) => switch (_category) {
     null => [
+      ..._styleEntries(),
       ReaderSettingsCategoryGrid(
         categories: _categories,
         onSelected: _openCategory,
@@ -984,6 +1123,11 @@ class _ReaderAppearanceSheetState
     ],
     'theme' => [
       _adjustment(_backgroundChoices()),
+      ReaderStyleColors(
+        value: value,
+        onChanged: _apply,
+        onPickImage: widget.onPickBackgroundImage,
+      ),
       if (value.useCustomImage && !_backgroundLocked) _customImageSettings(),
       if (_backgroundLocked)
         _adjustment(
@@ -1025,7 +1169,7 @@ class _ReaderAppearanceSheetState
     Widget panel = ReaderSettingsTheme(
       preset: preset,
       child: Theme(
-        data: preset.theme(Theme.of(context)),
+        data: ReaderPanelStyle.of(context, preset).theme(Theme.of(context)),
         child: MediaQuery(
           data: media.copyWith(
             disableAnimations: noMotion,
@@ -1040,12 +1184,17 @@ class _ReaderAppearanceSheetState
                 physics: _activeAdjustment == null
                     ? null
                     : const NeverScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: _items(context),
-                ),
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                child: _category == null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: _items(context),
+                      )
+                    : ReaderPanelSections(
+                        transparent: _activeAdjustment != null,
+                        children: _items(context),
+                      ),
               );
               final contents = Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1123,14 +1272,10 @@ class _ReaderAppearanceSheetState
                 child: contents,
               );
               return DecoratedBox(
-                decoration: BoxDecoration(
-                  color: _activeAdjustment == null
-                      ? preset.sheetColor
-                      : Colors.transparent,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(24),
-                  ),
-                ),
+                decoration: ReaderPanelStyle.of(
+                  context,
+                  preset,
+                ).decoration(transparent: _activeAdjustment != null),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxHeight: media.size.height * .82,
@@ -1280,8 +1425,8 @@ class _ReaderAppearanceSheetState
       children: [
         for (final option in const [
           ('compact', '紧凑', 1.5, 6.0, 12.0, 8.0),
-          ('standard', '标准', 1.8, 12.0, 20.0, 16.0),
-          ('loose', '宽松', 2.1, 20.0, 32.0, 28.0),
+          ('standard', '标准', 1.2, 2.0, 20.0, 16.0),
+          ('loose', '宽松', 1.6, 20.0, 32.0, 28.0),
         ])
           ReaderSettingsChip(
             key: ValueKey('reader-spacing-${option.$1}'),
@@ -1297,6 +1442,12 @@ class _ReaderAppearanceSheetState
                 paragraphSpacing: option.$4,
                 horizontalPadding: option.$5,
                 verticalPadding: option.$6,
+                style: value.style.update({
+                  'paddingLeft': option.$5,
+                  'paddingRight': option.$5,
+                  'paddingTop': option.$6,
+                  'paddingBottom': option.$6,
+                }),
               ),
             ),
           ),
@@ -1333,6 +1484,7 @@ class _ReaderAppearanceSheetState
                         themePreset: choice,
                         clearCustomBackground: true,
                         useCustomImage: false,
+                        style: _themeStyle(choice),
                       ),
                     ),
               child: Row(
@@ -1378,6 +1530,10 @@ class _ReaderAppearanceSheetState
                     value.copyWith(
                       useCustomImage: true,
                       clearCustomBackground: true,
+                      style: value.style.update({
+                        'bgType${value.styleModeSuffix}': 2,
+                        'bgStr${value.styleModeSuffix}': value.customImagePath,
+                      }),
                     ),
                   );
                 }

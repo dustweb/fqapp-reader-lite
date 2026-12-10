@@ -222,6 +222,13 @@ extension _ReaderPageSelection on _ReaderPageState {
       return null;
     }
     final underlined = _selectionUnderlined;
+    final availableActions = _availableSelectionActions(selection);
+    final floatingColors = ReaderFloatingColors.resolve(
+      context: context,
+      settings: _menuSettings,
+      style: _preferences.style,
+      preset: preset,
+    );
     // 段评 entry: whole-paragraph long presses only, and only when the pressed
     // paragraph actually carries comments. Naming the block from the selection
     // start is what the other whole-paragraph actions already do.
@@ -293,6 +300,8 @@ extension _ReaderPageSelection on _ReaderPageState {
       showIdeas: showIdeas,
       avoidBottom: avoidBottom,
       classic: AppUiScope.isClassic(context),
+      menuSettings: _menuSettings,
+      availableActions: availableActions,
     );
     return Positioned(
       key: const ValueKey('reader-selection-bar'),
@@ -306,6 +315,10 @@ extension _ReaderPageSelection on _ReaderPageState {
         maxWidth: (view.width - 20).clamp(0.0, double.infinity),
         showAi: _currentAiView?.aiEnabled == true,
         showIdeas: showIdeas,
+        menuSettings: _menuSettings,
+        availableActions: availableActions,
+        floatingBackground: floatingColors.background,
+        floatingForeground: floatingColors.foreground,
         isDark: preset.isDark,
         belowAnchor: below,
         onAction: (action) {
@@ -330,6 +343,7 @@ extension _ReaderPageSelection on _ReaderPageState {
   }
 
   void _clearSelection() {
+    if (_nativeEpub) unawaited(_epubController.clearSelection());
     _longPressDragging = false;
     if (_selection == null) return;
     _setState(() => _selection = null);
@@ -361,17 +375,68 @@ extension _ReaderPageSelection on _ReaderPageState {
     );
   }
 
+  Set<ReaderParagraphAction> _availableSelectionActions(
+    ReaderTextSelection selection,
+  ) {
+    final layout = _chapterLayout;
+    if (layout == null) return const {};
+    final text = layout.textInRange(selection.start, selection.end);
+    if (text.trim().isEmpty) return const {};
+    return {
+      if (ReaderStyleStore.instance
+              .book(widget.bookId)
+              .flag('useReplaceRule', true) &&
+          _replacementStore.snapshot.rules.length < 50 &&
+          _selectionReplacementSource(selection, layout) != null)
+        ReaderParagraphAction.replace,
+      if (_chapters.isNotEmpty) ReaderParagraphAction.search,
+      if (_currentAiView != null) ReaderParagraphAction.aiPurify,
+      ReaderParagraphAction.sceneIllustration,
+      ReaderParagraphAction.characterCard,
+      if (resolveAppLink(text) != null) ReaderParagraphAction.browser,
+      if (SharePlusLite.handler != null) ReaderParagraphAction.share,
+      ReaderParagraphAction.edit,
+    };
+  }
+
+  String? _selectionReplacementSource(
+    ReaderTextSelection selection,
+    ReaderChapterLayout layout,
+  ) {
+    final first = layout.blockAtOffset(selection.start);
+    final last = layout.blockAtOffset(selection.end - 1);
+    if (first == null ||
+        first.isTitle ||
+        first.isImage ||
+        !identical(first, last)) {
+      return null;
+    }
+    final source = layout.sourceTextInRange(
+      layout.sourceOffsetForDisplay(selection.start),
+      layout.sourceOffsetForDisplay(selection.end, bias: TextBoundaryBias.end),
+    );
+    // AI and display rewrites can change the text seen by custom rules.
+    // Keep quick replacement on unchanged ranges; the settings entry remains.
+    return source.trim().isEmpty ||
+            source.length > 2048 ||
+            source != layout.textInRange(selection.start, selection.end)
+        ? null
+        : source;
+  }
+
   Future<void> _applySelectionAction(ReaderParagraphAction action) async {
     final selection = _selection;
     final layout = _chapterLayout;
     if (selection == null || layout == null || !selection.isValid) return;
+    final selectedText = layout.textInRange(selection.start, selection.end);
+    final selectedBlock = layout.blockAtOffset(selection.start);
+    final paragraphIndex = layout.blocks
+        .where((item) => !item.isTitle && !item.isImage)
+        .toList()
+        .indexWhere((item) => identical(item, selectedBlock));
     switch (action) {
       case ReaderParagraphAction.copy:
-        await Clipboard.setData(
-          ClipboardData(
-            text: layout.textInRange(selection.start, selection.end),
-          ),
-        );
+        await Clipboard.setData(ClipboardData(text: selectedText));
         if (mounted) _showMessage('已复制');
       case ReaderParagraphAction.listen:
         final block = layout.blockAtOffset(selection.start);
@@ -402,6 +467,146 @@ extension _ReaderPageSelection on _ReaderPageState {
         );
       case ReaderParagraphAction.missedChange:
         await _markMissedSelection();
+      case ReaderParagraphAction.replace:
+        await _replaceSelectionText(selection, layout);
+      case ReaderParagraphAction.search:
+        await _showFullSearch(initialQuery: selectedText.trim());
+      case ReaderParagraphAction.aiPurify:
+      case ReaderParagraphAction.sceneIllustration:
+      case ReaderParagraphAction.characterCard:
+        await _showReaderAiFeatures(
+          selectedText: selectedText,
+          paragraphIndex: math.max(0, paragraphIndex),
+          initialFeature: switch (action) {
+            ReaderParagraphAction.sceneIllustration => ReaderAiFeature.scene,
+            ReaderParagraphAction.characterCard => ReaderAiFeature.characters,
+            _ => ReaderAiFeature.purify,
+          },
+        );
+      case ReaderParagraphAction.dictionary:
+        _showMessage('当前版本暂不支持字典查询');
+      case ReaderParagraphAction.browser:
+        await openAppLink(context, selectedText);
+      case ReaderParagraphAction.share:
+        final outcome = await SharePlusLite.share(
+          title: widget.title,
+          text: selectedText,
+        );
+        if (mounted && outcome == ShareLaunchOutcome.unavailable) {
+          _showMessage('暂时无法打开系统分享面板');
+        }
+      case ReaderParagraphAction.edit:
+        await _editReaderContent();
+    }
+  }
+
+  Future<void> _replaceSelectionText(
+    ReaderTextSelection selection,
+    ReaderChapterLayout layout,
+  ) async {
+    final source = _selectionReplacementSource(selection, layout);
+    if (source == null) {
+      _showMessage('快捷替换仅支持单段内不超过 2048 个字符的未改写原文');
+      return;
+    }
+    await _replacementStore.load();
+    if (!mounted) return;
+    if (_replacementStore.snapshot.rules.length >= 50) {
+      _showMessage('替换规则已达 50 条，请先在正文替换设置中整理');
+      return;
+    }
+    _readerPanelOpen = true;
+    final replacement = TextEditingController();
+    var saving = false;
+    String? error;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('替换选中文字'),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('原文匹配内容'),
+                    const SizedBox(height: 8),
+                    SelectableText(source),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: replacement,
+                      enabled: !saving,
+                      autofocus: true,
+                      maxLength: 2048,
+                      decoration: const InputDecoration(
+                        labelText: '替换内容',
+                        helperText: '留空会删除匹配文字；新规则优先应用于所有小说',
+                        helperMaxLines: 2,
+                      ),
+                    ),
+                    if (error != null)
+                      Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(dialogContext),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        setDialogState(() {
+                          saving = true;
+                          error = null;
+                        });
+                        try {
+                          await _replacementStore.save(
+                            enabled: true,
+                            rules: [
+                              TextReplacementRule(
+                                id: 'selection-${DateTime.now().microsecondsSinceEpoch}',
+                                pattern: source,
+                                replacement: replacement.text,
+                              ),
+                              ..._replacementStore.snapshot.rules,
+                            ],
+                          );
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+                          if (mounted) _showMessage('已保存并启用替换规则');
+                        } catch (failure) {
+                          if (dialogContext.mounted) {
+                            setDialogState(() {
+                              saving = false;
+                              error = failure is FormatException
+                                  ? failure.message
+                                  : '替换规则保存失败，请重试';
+                            });
+                          }
+                        }
+                      },
+                child: const Text('保存并启用'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      replacement.dispose();
     }
   }
 
@@ -535,7 +740,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     final textId = block.textId;
     if (textId == null) return;
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
-    final blockIndex = block.index - 1;
+    final blockIndex = block.paraIndex == null ? -textId - 1 : block.index - 1;
     final chapterId = _chapter.itemId;
     final loadGeneration = _loadGeneration;
     try {

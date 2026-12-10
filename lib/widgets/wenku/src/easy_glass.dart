@@ -130,7 +130,6 @@ class EasyScrollEdge extends StatelessWidget {
             builder: (context, constraints) => LiquidGlassScrollEdge(
               edge: fromBottom ? LiquidGlassEdge.bottom : LiquidGlassEdge.top,
               color: const ui.Color(0x00000000),
-              adaptivity: LiquidGlassAdaptivity.none,
               blur: blur,
               blurCurve: _ScrollEdgeFade(
                 constraints.maxHeight > 0

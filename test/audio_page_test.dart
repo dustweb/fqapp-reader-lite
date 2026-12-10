@@ -640,9 +640,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(session.players.single.rate, 1.5);
     expect(session.store.entry?['rate'], 1.5);
+    // Close the speed sheet before touching the chapter controls behind it.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('audio-speed-slider')), findsNothing);
     await tester.ensureVisible(find.byTooltip('下一章'));
     await tester.tap(find.byTooltip('下一章'));
     await _flush(tester);
+    expect(session.players, hasLength(2));
+    expect(session.players.first.disposed, isTrue);
+    expect(session.store.entry?['chapterId'], '2');
+    expect(session.players.last.isPlaying, isTrue);
     expect(session.players.last.rate, 1.5);
   });
 

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'drama_download_store.dart' show deleteOwnedDownloadFile;
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -443,38 +444,6 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
     }
   }
 
-  /// 只删属于本箱目录的文件。
-  ///
-  /// 记录里的路径可以被改箱内容的人指向任意位置，直接 `File(...).delete()`
-  /// 就成了任意文件删除（短剧侧 CRIT 同源问题）。路径不在 `offline-audio`
-  /// 根内时保留文件、只删记录。两边都解析成真实路径再比：`absolute` 不折叠
-  /// `..`，`<root>/../x` 会被误判为根内。
-  Future<void> _deleteOwnedFile(String filePath) async {
-    try {
-      final root = await (await directory()).resolveSymbolicLinks();
-      final file = File(filePath);
-      if (await FileSystemEntity.type(filePath, followLinks: false) ==
-          FileSystemEntityType.notFound) {
-        return;
-      }
-      final resolved = await file.resolveSymbolicLinks();
-      if (!_within(root, resolved)) return;
-      await file.delete();
-      if (await file.exists()) {
-        throw FileSystemException(
-          'Download file deletion incomplete',
-          filePath,
-        );
-      }
-    } on ArgumentError catch (_) {
-      // Invalid persisted paths do not authorize a file deletion.
-    }
-  }
-
-  static bool _within(String root, String candidate) {
-    final normalizedRoot = root.replaceAll('\\', '/').toLowerCase();
-    final normalized = candidate.replaceAll('\\', '/').toLowerCase();
-    return normalized == normalizedRoot ||
-        normalized.startsWith('$normalizedRoot/');
-  }
+  Future<void> _deleteOwnedFile(String filePath) async =>
+      deleteOwnedDownloadFile(await directory(), filePath);
 }

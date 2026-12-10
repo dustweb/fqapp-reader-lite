@@ -5,6 +5,7 @@ import '../services/app_theme.dart';
 import '../services/app_style_tokens.dart';
 import '../services/frame_stats.dart';
 import 'classic_shell_dock.dart';
+import 'minimal_shell_dock.dart';
 import 'wenku/src/easy_glass.dart';
 import 'wenku/wenku_ui.dart';
 
@@ -71,7 +72,16 @@ class ShellDock extends StatelessWidget {
   }
 
   Widget _buildShell(BuildContext context) {
-    if (AppStyleTokens.of(context).isClassic) {
+    final tokens = AppStyleTokens.of(context);
+    if (tokens.isMinimal) {
+      return MinimalShellDock(
+        selectedIndex: _displayIndex,
+        onSelected: _selectDisplayIndex,
+        overVideo: overVideo,
+        showDrama: showDrama,
+      );
+    }
+    if (tokens.isClassic) {
       return ClassicShellDock(
         selectedIndex: _displayIndex,
         onSelected: _selectDisplayIndex,

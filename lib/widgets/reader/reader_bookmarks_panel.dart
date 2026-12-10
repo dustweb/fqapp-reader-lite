@@ -350,6 +350,7 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
   ) {
     final deleting = _deleting == record.key;
     final excerpt = record.text.trim();
+    final note = record.note.trim();
     return InkWell(
       key: ValueKey('reader-bookmark-${record.key}'),
       onTap: busy ? null : () => Navigator.pop(context, record),
@@ -382,6 +383,19 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                         fontSize: 12,
                         height: 1.45,
                         color: preset.mutedTextColor,
+                      ),
+                    ),
+                  ],
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      note,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.4,
+                        color: preset.accentColor,
                       ),
                     ),
                   ],
@@ -589,6 +603,19 @@ class _ReaderBookmarksPanelState extends State<ReaderBookmarksPanel> {
                                   ),
                                   if (record.text.isNotEmpty)
                                     _excerpt(context, record),
+                                  if (record.note.trim().isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    AppText(
+                                      record.note.trim(),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.4,
+                                        color: widget.preset.accentColor,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),

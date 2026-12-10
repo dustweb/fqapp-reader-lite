@@ -10,7 +10,7 @@ import 'home/home_design.dart';
 
 final desktopTab = ValueNotifier<int>(0);
 
-class DesktopAppFrame extends StatelessWidget {
+class DesktopAppFrame extends StatefulWidget {
   const DesktopAppFrame({super.key, required this.child});
   final Widget child;
 
@@ -20,6 +20,16 @@ class DesktopAppFrame extends StatelessWidget {
     (icon: LucideIcons.library_big, label: '书架'),
     (icon: LucideIcons.circle_user_round, label: '我的'),
   ];
+
+  @override
+  State<DesktopAppFrame> createState() => _DesktopAppFrameState();
+}
+
+class _DesktopAppFrameState extends State<DesktopAppFrame> {
+  // Preserve the hosted subtree across fullscreen, mini-window, and
+  // clean-screen/reader chrome reparenting so playback and reading state stay
+  // mounted in place.
+  final _childKey = GlobalKey();
 
   void _select(int index) {
     if (index == 1 && !DramaFeaturePreferences.instance.enabled.value) return;
@@ -39,105 +49,131 @@ class DesktopAppFrame extends StatelessWidget {
   @override
   // MaterialApp.builder is above its Navigator. The frame's own tooltips need
   // an overlay here; the page Navigator below cannot host a sibling's tooltip.
-  Widget build(BuildContext context) => Overlay.wrap(
-    child: ValueListenableBuilder<bool>(
-      valueListenable: DesktopPlatform.fullscreen,
-      builder: (context, full, _) {
-        if (full) return child;
-        final palette = HomePalette.of(context);
-        return DesktopShellScope(
-          hasFrame: true,
-          child: ValueListenableBuilder<DesktopReaderChrome?>(
-            valueListenable: DesktopShellState.readerChrome,
-            builder: (context, readerChrome, _) {
-              final hideNavPane = readerChrome != null;
-              final frameCanvas = readerChrome?.barBackground ?? palette.canvas;
-              final frameLine = readerChrome?.border ?? palette.line;
-              return Material(
-                color: frameCanvas,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final canExpand = constraints.maxWidth >= 1100;
-                    return ValueListenableBuilder<bool>(
-                      valueListenable: DesktopShellState.sidebarExpanded,
-                      builder: (context, userExpanded, _) {
-                        final expanded = canExpand && userExpanded;
-                        return Column(
-                          children: [
+  Widget build(BuildContext context) {
+    final hostedChild = KeyedSubtree(key: _childKey, child: widget.child);
+    return Overlay.wrap(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([
+          DesktopPlatform.fullscreen,
+          DesktopPlatform.miniWindowMode,
+          DesktopShellState.readerChrome,
+          DesktopShellState.playerCleanScreen,
+        ]),
+        builder: (context, _) {
+          final chromeVisible =
+              !DesktopPlatform.fullscreen.value &&
+              !DesktopPlatform.isMiniWindow;
+          final palette = HomePalette.of(context);
+          final readerChrome = chromeVisible
+              ? DesktopShellState.readerChrome.value
+              : null;
+          final playerCleanScreen = chromeVisible && readerChrome == null
+              ? DesktopShellState.playerCleanScreen.value
+              : null;
+          final hideNavPane =
+              !chromeVisible ||
+              readerChrome != null ||
+              playerCleanScreen != null;
+          final frameCanvas = !chromeVisible
+              ? Colors.transparent
+              : (readerChrome?.barBackground ??
+                    (playerCleanScreen != null
+                        ? const Color(0xFF0A0B0E)
+                        : palette.canvas));
+          final frameLine =
+              readerChrome?.border ??
+              (playerCleanScreen != null
+                  ? const Color(0xFF1F2026)
+                  : palette.line);
+          final roundedCorner = chromeVisible && !hideNavPane;
+          return DesktopShellScope(
+            hasFrame: chromeVisible,
+            child: Material(
+              type: chromeVisible
+                  ? MaterialType.canvas
+                  : MaterialType.transparency,
+              color: frameCanvas,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final canExpand = constraints.maxWidth >= 1100;
+                  return ValueListenableBuilder<bool>(
+                    valueListenable: DesktopShellState.sidebarExpanded,
+                    builder: (context, userExpanded, _) {
+                      final expanded = canExpand && userExpanded;
+                      return Column(
+                        children: [
+                          if (chromeVisible)
                             DesktopWindowBar(
                               canToggleSidebar: !hideNavPane && canExpand,
                               sidebarExpanded: expanded,
                               readerChrome: readerChrome,
+                              playerCleanScreen: playerCleanScreen,
                             ),
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  if (!hideNavPane)
-                                    _DesktopNavPane(
-                                      key: const Key('desktop-nav-pane'),
-                                      expanded: expanded,
-                                      palette: palette,
-                                      onSelectTab: _select,
-                                      onOpenSettings: _openSettings,
-                                    ),
-                                  Expanded(
-                                    child: hideNavPane
-                                        ? DecoratedBox(
-                                            decoration: BoxDecoration(
-                                              color: frameCanvas,
-                                              border: Border(
-                                                top: BorderSide(
-                                                  color: frameLine,
-                                                ),
-                                              ),
-                                            ),
-                                            child: child,
-                                          )
-                                        : DecoratedBox(
-                                            decoration: BoxDecoration(
-                                              color: palette.canvas,
-                                              border: Border(
-                                                top: BorderSide(
-                                                  color: palette.line,
-                                                ),
-                                                left: BorderSide(
-                                                  color: palette.line,
-                                                ),
-                                              ),
-                                              borderRadius:
-                                                  const BorderRadius.only(
-                                                    topLeft: Radius.circular(
-                                                      10,
-                                                    ),
-                                                  ),
-                                            ),
-                                            child: ClipRRect(
-                                              borderRadius:
-                                                  const BorderRadius.only(
-                                                    topLeft: Radius.circular(
-                                                      10,
-                                                    ),
-                                                  ),
-                                              child: child,
-                                            ),
-                                          ),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                if (!hideNavPane)
+                                  _DesktopNavPane(
+                                    key: const Key('desktop-nav-pane'),
+                                    expanded: expanded,
+                                    palette: palette,
+                                    onSelectTab: _select,
+                                    onOpenSettings: _openSettings,
                                   ),
-                                ],
-                              ),
+                                Expanded(
+                                  child: DecoratedBox(
+                                    decoration: !chromeVisible
+                                        ? const BoxDecoration()
+                                        : hideNavPane
+                                        ? BoxDecoration(
+                                            color: frameCanvas,
+                                            border: Border(
+                                              top: BorderSide(color: frameLine),
+                                            ),
+                                          )
+                                        : BoxDecoration(
+                                            color: palette.canvas,
+                                            border: Border(
+                                              top: BorderSide(
+                                                color: palette.line,
+                                              ),
+                                              left: BorderSide(
+                                                color: palette.line,
+                                              ),
+                                            ),
+                                            borderRadius:
+                                                const BorderRadius.only(
+                                                  topLeft: Radius.circular(10),
+                                                ),
+                                          ),
+                                    child: ClipRRect(
+                                      borderRadius: roundedCorner
+                                          ? const BorderRadius.only(
+                                              topLeft: Radius.circular(10),
+                                            )
+                                          : BorderRadius.zero,
+                                      clipBehavior: roundedCorner
+                                          ? Clip.antiAlias
+                                          : Clip.none,
+                                      child: hostedChild,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        );
-                      },
-                    );
-                  },
-                ),
-              );
-            },
-          ),
-        );
-      },
-    ),
-  );
+                          ),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _DesktopNavPane extends StatelessWidget {

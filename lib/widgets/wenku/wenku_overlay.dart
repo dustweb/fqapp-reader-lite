@@ -137,7 +137,7 @@ GlassMenuSource? _captureGlassSource(
         foreground: InheritedTheme.capture(
           from: element,
           to: navigator.context,
-        ).wrap(wrapCompactGlassSource(element, foreground)),
+        ).wrap(foreground),
       );
       return;
     }

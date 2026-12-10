@@ -640,6 +640,191 @@ void main() {
     expect(state.items.map((i) => i.id), ['first-1']);
   });
 
+  test('分页失败切分类后仍保留重试，并从失败游标继续', () async {
+    final offsets = <int>[];
+    var failNextPage = true;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        initialTabIndex: 1,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType != 2) {
+                return HomepagePage(
+                  items: [_item('other-tab', kind: 'video')],
+                  nextOffset: null,
+                  sessionId: null,
+                );
+              }
+              offsets.add(offset);
+              if (offset == 10 && failNextPage) {
+                failNextPage = false;
+                throw StateError('分页暂时失败');
+              }
+              return HomepagePage(
+                items: offset == 20 ? [] : [_item('novel-$offset')],
+                nextOffset: offset == 20 ? null : offset + 10,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    final failure = container.read(provider).error;
+    expect(failure, isNotNull);
+
+    notifier.selectTab(2);
+    await _flushMicrotasks();
+    expect(container.read(provider).error, isNull);
+    notifier.selectTab(1);
+    await _flushMicrotasks();
+
+    expect(container.read(provider).error, failure);
+    expect(container.read(provider).hasMore, isFalse);
+    expect(container.read(provider).isLoadMore, isFalse);
+    expect(offsets, [0, 10], reason: '切回失败分类不自动重试');
+    await notifier.loadMore();
+    expect(offsets, [0, 10], reason: '只有显式重试才恢复失败分页');
+
+    await notifier.retryLoadMore();
+    expect(offsets, [0, 10, 10], reason: '重试使用失败页的原游标');
+    expect(container.read(provider).error, isNull);
+    expect(container.read(provider).items.map((item) => item.id), [
+      'novel-0',
+      'novel-10',
+    ]);
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10, 20]);
+    expect(container.read(provider).hasMore, isFalse);
+    expect(container.read(provider).error, isNull);
+  });
+
+  test('切分类取消追加后可继续原游标，迟到响应不能覆盖新分页', () async {
+    final cancelledPage = Completer<HomepagePage>();
+    final offsets = <int>[];
+    var appends = 0;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        initialTabIndex: 1,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (tabType != 2) {
+                return HomepagePage(
+                  items: [_item('other-tab', kind: 'video')],
+                  nextOffset: null,
+                  sessionId: null,
+                );
+              }
+              offsets.add(offset);
+              if (offset == 10 && ++appends == 1) return cancelledPage.future;
+              return HomepagePage(
+                items: [_item('novel-$offset')],
+                nextOffset: offset + 10,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    final interrupted = notifier.loadMore();
+    expect(container.read(provider).isLoadMore, isTrue);
+
+    notifier.selectTab(2);
+    await _flushMicrotasks();
+    notifier.selectTab(1);
+    expect(container.read(provider).isLoadMore, isFalse);
+    expect(container.read(provider).hasMore, isTrue);
+    expect(container.read(provider).error, isNull);
+
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10]);
+    cancelledPage.complete(
+      HomepagePage(
+        items: [_item('cancelled-response')],
+        nextOffset: 999,
+        sessionId: null,
+      ),
+    );
+    await interrupted;
+    expect(container.read(provider).items.map((item) => item.id), [
+      'novel-0',
+      'novel-10',
+    ]);
+    await notifier.loadMore();
+    expect(offsets, [0, 10, 10, 20]);
+  });
+
+  for (final cached in [false, true]) {
+    test('首屏失败保留错误并从首页重试（快照=$cached），刷新重新开始', () async {
+      HomeFeedCache.hiveReady = cached;
+      final cache = HomeFeedCache();
+      addTearDown(cache.close);
+      if (cached) {
+        await cache.save(1, [_item('cached-novel')], hasMore: true);
+      }
+      final offsets = <int>[];
+      final retried = Completer<HomepagePage>();
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          initialTabIndex: 1,
+          feedCache: cache,
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                offsets.add(offset);
+                if (offsets.length == 1) throw StateError('首屏失败');
+                if (offsets.length == 2) return retried.future;
+                return HomepagePage(
+                  items: [_item('refreshed')],
+                  nextOffset: 10,
+                  sessionId: null,
+                );
+              },
+          searchLoader: (query, {int page = 1}) async => [],
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+
+      await notifier.load();
+      expect(container.read(provider).error, isNotNull);
+      expect(container.read(provider).isLoading, isFalse);
+      expect(container.read(provider).hasMore, isFalse);
+      expect(container.read(provider).items.map((item) => item.id), [
+        if (cached) 'cached-novel',
+      ]);
+      final retry = notifier.retryLoadMore();
+      expect(container.read(provider).isLoading, isTrue);
+      expect(container.read(provider).isLoadMore, isFalse);
+      expect(container.read(provider).error, isNull);
+      retried.complete(
+        HomepagePage(
+          items: [_item('fresh-novel')],
+          nextOffset: 10,
+          sessionId: null,
+        ),
+      );
+      await retry;
+      expect(offsets, [0, 0]);
+      expect(container.read(provider).items.map((item) => item.id), [
+        'fresh-novel',
+      ]);
+      await notifier.load(manualRefresh: true);
+      expect(offsets, [0, 0, 0]);
+      expect(container.read(provider).isLoading, isFalse);
+      expect(container.read(provider).error, isNull);
+      expect(container.read(provider).items.single.id, 'refreshed');
+    });
+  }
+
   test('连续追加页在全部旧流之后形成唯一尾块，不复制也不前置', () async {
     // 真实 385 把书卡放在 339 children 里；flatten 先取 items。若追加页写进
     // 原 385.items，新书会跑到旧书前，多流时还会被复制到每一段。

@@ -311,7 +311,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
   @override
   Widget build(BuildContext context) {
     final style = AppUiScope.of(context);
-    final classic = style == AppThemeStyle.classic;
+    final classic = style != AppThemeStyle.archive;
     _anchor.track(style);
     final scheme = Theme.of(context).colorScheme;
     final palette = HomePalette.of(context);

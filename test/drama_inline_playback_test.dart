@@ -1029,7 +1029,7 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-clear')));
+    await tester.tap(find.byKey(const ValueKey('player-more-light-clear-row')));
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 面板退出与清屏重排的动画有重叠窗口，多泵一程让它走完。
@@ -1044,7 +1044,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
     expect(find.text('退出清屏'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-clear')));
+    await tester.tap(find.byKey(const ValueKey('player-more-light-clear-row')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
     expect(find.byKey(const Key('drama_seek_bar')), findsOneWidget);
@@ -1111,7 +1111,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-listen')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-listen-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 听书页有自己的播放器：feed 解码器先进 destroy（不是入池）。
@@ -1147,7 +1149,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-download')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-download-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     // 面板退出与下载弹窗进入的动画有重叠窗口，退出动画在弹窗入场后收尾。
@@ -1175,7 +1179,9 @@ void main() {
     await tester.longPress(find.byKey(const Key('drama_card_gestures')));
     await tester.pump(const Duration(milliseconds: 300));
     await _flush(tester);
-    await tester.tap(find.byKey(const ValueKey('player-more-light-download')));
+    await tester.tap(
+      find.byKey(const ValueKey('player-more-light-download-row')),
+    );
     await tester.pump(const Duration(milliseconds: 400));
     await _flush(tester);
     await tester.pump(const Duration(milliseconds: 400));

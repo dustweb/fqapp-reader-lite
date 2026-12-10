@@ -33,7 +33,6 @@ void sp_atempo_destroy(struct sp_atempo *atempo);
 
 /* 切换倍速。生效点与上游一致：下一次 process 时记入 origin 快照。 */
 int sp_atempo_set_tempo(struct sp_atempo *atempo, double tempo);
-double sp_atempo_get_tempo(const struct sp_atempo *atempo);
 
 /*
  * 喂入 src_bytes、最多写出 dst_capacity。

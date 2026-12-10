@@ -19,9 +19,12 @@ class HomePalette {
   /// 只在深色外观下生效（见 [oledActive]），这里的 `&& dark` 是二重保险。
   final bool oled;
 
-  /// Direct callers retain the archive palette unless they opt into classic.
+  /// Direct callers retain the archive palette unless they opt into classic or minimal.
   final AppThemeStyle style;
-  bool get isClassic => style == AppThemeStyle.classic;
+  bool get isClassic => style != AppThemeStyle.archive;
+  bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isStudy => style == AppThemeStyle.study;
+  bool get isArchive => style == AppThemeStyle.archive;
 
   const HomePalette(
     this.dark, {
@@ -38,13 +41,20 @@ class HomePalette {
   );
 
   /// 档案纸：2026-11 首页重构后画布取奶白 #F4F3EF，卡面 #FDFCFA。
+  /// 极简主题：素净中性浅灰 #F2F3F5 衬托纯白卡片 #FFFFFF，深色用纯炭灰。
   ///
   /// OLED 纯黑只在深色下多出一档：画布给纯黑省电，卡片 / 弹层退回近黑。
-  /// 写成逐层判断而非嵌套三元，三个候选一眼能数清。
+  /// 写成逐层判断而非嵌套三元，候选一眼能数清。
   Color get canvas {
     if (eink) return Colors.white;
     if (oled && dark) return Colors.black;
-    if (isClassic) {
+    if (isMinimal) {
+      return dark ? const Color(0xFF111113) : const Color(0xFFF2F3F5);
+    }
+    if (isStudy) {
+      return dark ? const Color(0xFF17191A) : const Color(0xFFF5F1E8);
+    }
+    if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF151517) : const Color(0xFFF6F6F6);
     }
     return dark ? const Color(0xFF191919) : const Color(0xFFF4F3EF);
@@ -53,26 +63,48 @@ class HomePalette {
   Color get surface {
     if (eink) return Colors.white;
     if (oled && dark) return const Color(0xFF0C0C0E);
-    if (isClassic) return dark ? const Color(0xFF242427) : Colors.white;
+    if (isMinimal) return dark ? const Color(0xFF1B1B1E) : Colors.white;
+    if (isStudy) {
+      return dark ? const Color(0xFF222527) : const Color(0xFFFBF8F2);
+    }
+    if (style == AppThemeStyle.classic) {
+      return dark ? const Color(0xFF242427) : Colors.white;
+    }
     return dark ? const Color(0xFF242424) : const Color(0xFFFDFCFA);
   }
 
   Color get ink => eink
       ? Colors.black
-      : isClassic
+      : isMinimal
+      ? (dark ? const Color(0xFFF4F4F5) : const Color(0xFF111827))
+      : isStudy
+      ? (dark ? const Color(0xFFEEE9E0) : const Color(0xFF2B2A27))
+      : style == AppThemeStyle.classic
       ? (dark ? const Color(0xFFF5F1EB) : const Color(0xFF262522))
       : (dark ? const Color(0xFFF2F2F2) : const Color(0xFF1C1C1B));
   Color get muted => eink
       ? Colors.black
-      : isClassic
+      : isMinimal
+      ? (dark ? const Color(0xFF9A9AA2) : const Color(0xFF6B7280))
+      : isStudy
+      ? (dark ? const Color(0xFFA8A39B) : const Color(0xFF75706A))
+      : style == AppThemeStyle.classic
       ? (dark ? const Color(0xFFA7A39E) : const Color(0xFF706C66))
       : (dark ? const Color(0xFFB7B7B7) : const Color(0xFF6E6D68));
   Color get accentText => eink ? Colors.black : (dark ? accent : accentStrong);
 
   Color get soft {
     if (eink) return Colors.white;
-    if (oled && dark) return const Color(0xFF141417);
-    if (isClassic) {
+    if (oled && dark) {
+      return isMinimal ? const Color(0xFF17171B) : const Color(0xFF141417);
+    }
+    if (isMinimal) {
+      return dark ? const Color(0xFF252529) : const Color(0xFFEAECEF);
+    }
+    if (isStudy) {
+      return dark ? const Color(0xFF2A2D2F) : const Color(0xFFEEE8DC);
+    }
+    if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF202023) : const Color(0xFFF1EEE9);
     }
     return dark ? const Color(0xFF2D2D2D) : const Color(0xFFECE9E2);
@@ -80,8 +112,16 @@ class HomePalette {
 
   Color get line {
     if (eink) return Colors.black;
-    if (oled && dark) return const Color(0xFF2E2E34);
-    if (isClassic) {
+    if (oled && dark) {
+      return isMinimal ? const Color(0xFF27272C) : const Color(0xFF2E2E34);
+    }
+    if (isMinimal) {
+      return dark ? const Color(0xFF2C2C31) : const Color(0xFFE5E7EB);
+    }
+    if (isStudy) {
+      return dark ? const Color(0xFF34383A) : const Color(0xFFE4DDD0);
+    }
+    if (style == AppThemeStyle.classic) {
       return dark ? const Color(0xFF333336) : const Color(0xFFE8E4DE);
     }
     return dark ? const Color(0xFF3C3C3C) : const Color(0xFFE1DFD8);
@@ -99,11 +139,15 @@ class HomePalette {
   /// （res/values/colors.xml），暗色下用 surface。
   Color get searchBar => eink
       ? Colors.white
+      : isMinimal
+      ? surface
       : (dark ? const Color(0xFF2A2A2E) : const Color(0xFFFFFFFF));
 
   /// 官方搜索框提示字色 `skin_color_search_bar_text_v3_light` = #66000000。
   Color get searchBarText => eink
       ? Colors.black
+      : isMinimal
+      ? muted
       : (dark ? const Color(0xFF8E8A85) : const Color(0x66000000));
 
   /// 官方正文次级色 `skin_color_gray_40_light` = **#66000000**（60% 黑）。

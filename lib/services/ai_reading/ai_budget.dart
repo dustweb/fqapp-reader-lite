@@ -61,19 +61,6 @@ class AiBudgetSnapshot {
   final AiBudgetProjection daily;
   final AiBudgetProjection book;
   final AiEffectiveSettings settings;
-
-  double get dailyTokenRatio => settings.dailyTokenLimit <= 0
-      ? 0
-      : daily.tokenSum / settings.dailyTokenLimit;
-  double get bookTokenRatio => settings.bookTokenLimit <= 0
-      ? 0
-      : book.tokenSum / settings.bookTokenLimit;
-  double get dailyRequestRatio => settings.dailyRequestLimit <= 0
-      ? 0
-      : daily.totalRequestCount / settings.dailyRequestLimit;
-  double get bookRequestRatio => settings.bookRequestLimit <= 0
-      ? 0
-      : book.totalRequestCount / settings.bookRequestLimit;
 }
 
 class AiBudgetService {

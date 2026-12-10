@@ -90,6 +90,7 @@ class _SetupSession implements SyncSetupSession {
           '$uri',
           config['username'] ?? '',
           config['password'] ?? '',
+          allowInsecureTls: config['allowInsecureTls'] == 'true',
         );
       }
       return;

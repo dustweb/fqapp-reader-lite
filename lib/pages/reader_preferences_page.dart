@@ -393,15 +393,30 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 ),
               if (_value.pageMode == ReaderPageMode.paged)
                 _choiceRow(
-                  label: '页面分栏',
+                  label: '双页模式',
                   choices: [
-                    _Choice('自动', _value.columnMode == ReaderColumnMode.auto),
-                    _Choice('单栏', _value.columnMode == ReaderColumnMode.single),
-                    _Choice('双栏', _value.columnMode == ReaderColumnMode.dual),
+                    for (final mode in const {
+                      0: '单页',
+                      1: '双页',
+                      2: '横屏双页',
+                      3: '平板或横屏',
+                    }.entries)
+                      _Choice(
+                        mode.value,
+                        _value.style.integer(
+                              'doubleHorizontalPage',
+                              _value.columnMode == ReaderColumnMode.single
+                                  ? 0
+                                  : _value.columnMode == ReaderColumnMode.dual
+                                  ? 1
+                                  : 3,
+                            ) ==
+                            mode.key,
+                      ),
                   ],
                   onSelected: (index) => _apply(
-                    (value) => value.copyWith(
-                      columnMode: ReaderColumnMode.values[index],
+                    (p) => p.copyWith(
+                      style: p.style.update({'doubleHorizontalPage': index}),
                     ),
                   ),
                 ),
@@ -547,85 +562,87 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 label: '字重',
                 choices: [
                   for (final entry in const {
-                    300: '细',
-                    400: '常规',
-                    500: '中等',
-                    600: '粗',
-                    700: '加粗',
+                    100: '100',
+                    200: '200',
+                    300: '300',
+                    400: '400',
+                    500: '500',
+                    600: '600',
+                    700: '700',
+                    800: '800',
+                    900: '900',
                   }.entries)
                     _Choice(entry.value, _value.fontWeight == entry.key),
                 ],
                 onSelected: (index) => _apply(
-                  (value) => value.copyWith(
-                    fontWeight: const [300, 400, 500, 600, 700][index],
-                  ),
+                  (value) => value.copyWith(fontWeight: (index + 1) * 100),
                 ),
               ),
               _sliderRow(
                 label: '行距',
-                value: _value.lineHeight,
-                min: 1.2,
-                max: 2.4,
-                divisions: 12,
+                value: _value.lineHeight - 1,
+                min: -1,
+                max: 1,
+                divisions: 20,
                 format: (value) => value.toStringAsFixed(1),
                 onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(lineHeight: value),
+                  (preferences) => preferences.copyWith(lineHeight: value + 1),
                 ),
               ),
               _sliderRow(
                 label: '段距',
-                value: _value.paragraphSpacing,
+                value: _value.paragraphSpacing / 10,
                 min: 0,
-                max: 32,
-                divisions: 16,
-                format: (value) => value.round().toString(),
+                max: 2,
+                divisions: 20,
+                format: (value) => '${value.toStringAsFixed(1)} 字高',
                 onChanged: (value) => _apply(
                   (preferences) =>
-                      preferences.copyWith(paragraphSpacing: value),
+                      preferences.copyWith(paragraphSpacing: value * 10),
                 ),
               ),
               _sliderRow(
                 label: '字距',
                 value: _value.letterSpacing,
                 min: -0.5,
-                max: 3,
-                divisions: 35,
-                format: (value) => value.toStringAsFixed(1),
+                max: .5,
+                divisions: 100,
+                format: (value) => '${value.toStringAsFixed(2)} em',
                 onChanged: (value) => _apply(
                   (preferences) => preferences.copyWith(letterSpacing: value),
                 ),
               ),
-              _sliderRow(
-                label: '左右边距',
-                value: _value.horizontalPadding,
-                min: 8,
-                max: 48,
-                divisions: 20,
-                format: (value) => value.round().toString(),
-                onChanged: (value) => _apply(
-                  (preferences) =>
-                      preferences.copyWith(horizontalPadding: value),
+              for (final entry in const {
+                'paddingLeft': '左边距',
+                'paddingRight': '右边距',
+                'paddingTop': '上边距',
+                'paddingBottom': '下边距',
+              }.entries)
+                _sliderRow(
+                  label: entry.value,
+                  value: switch (entry.key) {
+                    'paddingLeft' => _value.paddingLeft,
+                    'paddingRight' => _value.paddingRight,
+                    'paddingTop' => _value.paddingTop,
+                    _ => _value.paddingBottom,
+                  },
+                  min: 0,
+                  max: entry.key == 'paddingTop' ? 200 : 100,
+                  divisions: entry.key == 'paddingTop' ? 200 : 100,
+                  format: (n) => n.round().toString(),
+                  onChanged: (n) => _apply(
+                    (p) => p.copyWith(style: p.style.update({entry.key: n})),
+                  ),
                 ),
-              ),
-              _sliderRow(
-                label: '上下边距',
-                value: _value.verticalPadding,
-                min: 0,
-                max: 64,
-                divisions: 16,
-                format: (value) => value.round().toString(),
-                onChanged: (value) => _apply(
-                  (preferences) => preferences.copyWith(verticalPadding: value),
-                ),
-              ),
               _stepperRow(
                 label: '标题字号',
-                value: _value.titleSize.round(),
-                min: ReaderPreferences.minTitleSize.round(),
-                max: ReaderPreferences.maxTitleSize.round(),
+                value: (_value.titleSize - _value.fontSize).round(),
+                min: 0,
+                max: 20,
                 onChanged: (value) => _apply(
-                  (preferences) =>
-                      preferences.copyWith(titleSize: value.toDouble()),
+                  (preferences) => preferences.copyWith(
+                    titleSize: preferences.fontSize + value,
+                  ),
                 ),
               ),
               _choiceRow(
@@ -639,12 +656,14 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                     '居中',
                     _value.titleAlignment == ReaderTitleAlignment.center,
                   ),
+                  _Choice(
+                    '隐藏',
+                    _value.titleAlignment == ReaderTitleAlignment.hidden,
+                  ),
                 ],
                 onSelected: (index) => _apply(
                   (value) => value.copyWith(
-                    titleAlignment: index == 0
-                        ? ReaderTitleAlignment.start
-                        : ReaderTitleAlignment.center,
+                    titleAlignment: ReaderTitleAlignment.values[index],
                   ),
                 ),
               ),
@@ -681,6 +700,26 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 _value.showParagraphBubbles,
                 (enabled) => _apply(
                   (value) => value.copyWith(showParagraphBubbles: enabled),
+                ),
+              ),
+              _stepperRow(
+                label: '段评预加载条数',
+                value: _value.paragraphCommentCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(paragraphCommentCount: count),
+                ),
+              ),
+              _stepperRow(
+                label: '回复单次展开条数',
+                value: _value.commentReplyBatchCount,
+                min: 1,
+                max: 50,
+                suffix: ' 条',
+                onChanged: (count) => _apply(
+                  (value) => value.copyWith(commentReplyBatchCount: count),
                 ),
               ),
               _navRow(label: '点击区域', onTap: _editTapZones),
@@ -867,7 +906,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
         ? TextAlign.center
         : TextAlign.start;
     final bodyAlign = _value.justifyText ? TextAlign.justify : TextAlign.start;
-    final indent = _value.firstLineIndent ? '\u3000\u3000' : '';
+    final indent = '　' * _value.paragraphIndentCount;
     final fontWeight = FontWeight.values[_value.fontWeight ~/ 100 - 1];
     final backgroundName =
         _value.customBackgroundColor != null &&
@@ -924,18 +963,34 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  '第一章 风从纸页间来',
-                  key: const ValueKey('reader-preview-title'),
-                  textAlign: titleAlign,
-                  style: TextStyle(
-                    color: text,
-                    fontFamily: fontFamily,
-                    fontSize: _value.titleSize,
-                    fontWeight: FontWeight.w600,
-                    height: 1.3,
+                if (_value.titleAlignment != ReaderTitleAlignment.hidden)
+                  Text(
+                    '第一章 风从纸页间来',
+                    key: const ValueKey('reader-preview-title'),
+                    textAlign: titleAlign,
+                    style: TextStyle(
+                      color: text,
+                      fontFamily: fontFamily,
+                      fontSize: _value.titleSize,
+                      fontWeight:
+                          FontWeight.values[((_value.style.integer(
+                                                'titleBold',
+                                                400,
+                                              ) ==
+                                              0
+                                          ? 400
+                                          : _value.style.integer(
+                                              'titleBold',
+                                              400,
+                                            )) ~/
+                                      100 -
+                                  1)
+                              .clamp(0, 8)],
+                      height:
+                          _value.style.number('titleLineSpacingExtra', 12) / 10,
+                      letterSpacing: _value.letterSpacing * _value.titleSize,
+                    ),
                   ),
-                ),
                 const SizedBox(height: 8),
                 Text(
                   '$indent山雨初歇，窗外的光落在书页上。',
@@ -947,7 +1002,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                     fontSize: _value.fontSize,
                     fontWeight: fontWeight,
                     height: _value.lineHeight,
-                    letterSpacing: _value.letterSpacing,
+                    letterSpacing: _value.letterSpacing * _value.fontSize,
                   ),
                 ),
               ],

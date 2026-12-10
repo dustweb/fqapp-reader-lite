@@ -67,6 +67,13 @@ extension _ReaderBookPanel on _ReaderPageState {
     return _pageBookmarks
         .where((mark) {
           if (mark.chapterId != _chapter.itemId) return false;
+          if (_nativeEpub) {
+            final position = _epubPosition;
+            return position != null &&
+                mark.sourceOffset >= position.textOffset &&
+                mark.sourceOffset <
+                    math.max(position.endOffset, position.textOffset + 1);
+          }
           final offset = layout.displayOffsetForSource(mark.sourceOffset);
           if (_paged) return layout.pageForOffset(offset) == _pageIndex;
           final block = layout.blockAtOffset(offset);
@@ -142,163 +149,6 @@ extension _ReaderBookPanel on _ReaderPageState {
     );
   }
 
-  Future<void> _showClassicBookPanel() async {
-    _readerPanelOpen = true;
-    _pauseAutoTurn();
-    _setControlsVisible(false);
-    final generation = ++_readerNavigationGeneration;
-    Set<String> cachedIds = {};
-    try {
-      cachedIds = await _diskCache.cachedChapterIds(widget.bookId);
-    } catch (_) {}
-    var aiStatuses = const <AiChapterCheckStatus>[];
-    try {
-      if (AiReadingController.instance.isReady) {
-        aiStatuses = await AiReadingController.instance.chapterStatuses(
-          widget.bookId,
-        );
-      }
-    } catch (_) {}
-    if (!mounted || generation != _readerNavigationGeneration) return;
-    final preset = _effectivePreset;
-    final selected = await showModalBottomSheet<Object>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      constraints: const BoxConstraints(maxWidth: 720),
-      sheetAnimationStyle: _reduceReaderMotion
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (sheetContext) => _readerOverlay(
-        preset,
-        Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(sheetContext).bottom,
-          ),
-          child: FractionallySizedBox(
-            heightFactor: .92,
-            child: ReaderBookPanel(
-              book: _shelfEntry,
-              preset: preset,
-              loadDetail: _loadReaderBookDetail,
-              directory: ReaderDirectorySheet(
-                chapters: widget.chapters,
-                currentIndex: _index,
-                cachedIds: cachedIds,
-                bookId: widget.bookId,
-                aiStatuses: aiStatuses,
-                aiController: AiReadingController.instance,
-                preset: preset,
-                embedded: true,
-                currentProgress: _chapterProgress(),
-              ),
-              notes: ReaderBookNotes(
-                bookId: widget.bookId,
-                chapters: widget.chapters,
-                preset: preset,
-                bookmarkStore: _bookmarkStore,
-                underlineStore:
-                    widget.underlineStore ?? ReaderUnderlineStore.instance,
-                onBookmark: (mark) => Navigator.pop(sheetContext, mark),
-                onUnderline: (mark) => Navigator.pop(sheetContext, mark),
-                onRangeUnderline: (mark) => Navigator.pop(sheetContext, mark),
-              ),
-              onDetails: _canOpenReaderDetails
-                  ? () => Navigator.pop(sheetContext, 'details')
-                  : null,
-              onAuthor: _canOpenReaderAuthor
-                  ? (author) => Navigator.pop(sheetContext, author)
-                  : null,
-              onSearch: () => Navigator.pop(sheetContext, 'search'),
-              onNight: () => Navigator.pop(sheetContext, 'night'),
-              onSettings: () => Navigator.pop(sheetContext, 'settings'),
-              onAi: _currentAiView != null
-                  ? () => Navigator.pop(sheetContext, 'ai')
-                  : null,
-              aiLabel: _currentAiView?.hasCache == true ? 'AI 已校对' : 'AI 校对',
-            ),
-          ),
-        ),
-      ),
-    );
-    if (!mounted || generation != _readerNavigationGeneration) return;
-    _maybeEinkRefresh();
-    // Notes can delete marks from any chapter. Refresh the current chapter's
-    // painter before returning to text; source records remain unchanged.
-    if (!_loading && widget.chapters.isNotEmpty) unawaited(_loadUnderlines());
-    if (!mounted || generation != _readerNavigationGeneration) return;
-    switch (selected) {
-      case int index:
-        await _jumpToChapter(index);
-      case BookAuthor author:
-        await _openReaderAuthor(author);
-      case ReaderBookmark mark:
-        await _runBookNoteNavigation(
-          mark.chapterId,
-          generation,
-          () => _navigateBookmark(mark, generation),
-        );
-      case ReaderUnderline mark:
-        await _runBookNoteNavigation(mark.chapterId, generation, () async {
-          final layout = _chapterLayout;
-          if (layout == null) return;
-          ReaderContentBlock? target;
-          for (final block in layout.blocks) {
-            if (block.isTitle || block.isImage) continue;
-            if (mark.paraIndex != null
-                ? block.paraIndex == mark.paraIndex
-                : block.index == mark.blockIndex + 1) {
-              target = block;
-              break;
-            }
-          }
-          if (target == null ||
-              layout
-                      .sourceTextInRange(
-                        layout.sourceOffsetForDisplay(target.start),
-                        layout.sourceOffsetForDisplay(
-                          target.end,
-                          bias: TextBoundaryBias.end,
-                        ),
-                      )
-                      .trim() !=
-                  mark.text.trim()) {
-            _showMessage('原文段落已变化，无法定位这条划线');
-            return;
-          }
-          await _landAtOffset(target.start, end: target.end);
-        });
-      case ReaderRangeUnderline mark:
-        await _runBookNoteNavigation(mark.chapterId, generation, () async {
-          final layout = _chapterLayout;
-          if (layout == null) return;
-          if (layout.sourceTextInRange(mark.start, mark.end).trim() !=
-              mark.text.trim()) {
-            _showMessage('原文已变化，无法定位这条划线');
-            return;
-          }
-          await _landAtOffset(
-            layout.displayOffsetForSource(mark.start),
-            end: layout.displayOffsetForSource(
-              mark.end,
-              bias: TextBoundaryBias.end,
-            ),
-          );
-        });
-      case 'details':
-        await _openReaderDetails();
-      case 'search':
-        await _showFullSearch();
-      case 'night':
-        _toggleNightTheme();
-      case 'settings':
-        await _showAppearanceSettings();
-      case 'ai':
-        await _showAiPanel();
-    }
-  }
-
   Future<void> _runBookNoteNavigation(
     String chapterId,
     int generation,
@@ -310,7 +160,7 @@ extension _ReaderBookPanel on _ReaderPageState {
         await previous;
       } catch (_) {}
       if (!mounted || generation != _readerNavigationGeneration) return;
-      final target = widget.chapters.indexWhere((c) => c.itemId == chapterId);
+      final target = _chapters.indexWhere((c) => c.itemId == chapterId);
       if (target < 0) {
         _showMessage('目录中已找不到这条记录的章节');
         return;
@@ -319,6 +169,7 @@ extension _ReaderBookPanel on _ReaderPageState {
         await _jumpToChapter(target, navigationGeneration: generation);
       }
       await WidgetsBinding.instance.endOfFrame;
+      if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
       if (!mounted ||
           generation != _readerNavigationGeneration ||
           _chapter.itemId != chapterId ||

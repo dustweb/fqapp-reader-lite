@@ -15,6 +15,11 @@ extension _ReaderJoinedContent on _ReaderPageState {
 
   void _scheduleJoinedAiRefresh() {
     if (!_joined) return;
+    if (_nativeEpub) {
+      _epubPreparedChapters.clear();
+      _epubProjectionLayout = null;
+      return;
+    }
     _joinedAiRefreshTimer?.cancel();
     _joinedAiRefreshTimer = Timer(const Duration(milliseconds: 250), () {
       if (!mounted) return;
@@ -37,12 +42,12 @@ extension _ReaderJoinedContent on _ReaderPageState {
     int index,
     ReaderLayoutSpec spec,
   ) async {
-    final chapter = widget.chapters[index];
+    final chapter = _chapters[index];
     final ideasFuture = _joinedIdeas(chapter);
     final marksFuture = _joinedMarks(chapter);
     final loaded = await _chapterText(chapter);
     final content = ChapterContent.fromCacheText(loaded.text);
-    if (content.withoutLeadingTitle(chapter.title).isEmpty) {
+    if (!_nativeEpub && content.withoutLeadingTitle(chapter.title).isEmpty) {
       throw ApiException('正文为空');
     }
     await _replacementStore.load();
@@ -66,6 +71,8 @@ extension _ReaderJoinedContent on _ReaderPageState {
       content: content,
       replacement: replacement,
       spec: spec,
+      inlineImages: _readerSceneImages(chapter.itemId),
+      inlineImageHeight: _readerSceneHeight,
       illustrationScope: _illustrationScopeFor(chapter),
       paragraphBubbles: _preferences.showParagraphBubbles
           ? ideas.bubbleCounts
@@ -81,6 +88,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
           variant: variant,
         ),
         preset: _effectivePreset,
+        textColor: spec.bodyStyle.color,
         onTap: () => unawaited(
           _showIdeas(
             focusParaIndex: paraIndex,
@@ -99,6 +107,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
       underlines: marks.ids,
       rangeUnderlines: marks.ranges,
       displayRevision: view.composition.displayRevision,
+      sceneRevision: _readerSceneRevision,
       aiView: view,
     );
   }
@@ -131,7 +140,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
     }
   }
 
-  void _onJoinedPosition(JoinedReaderPosition position) {
+  void _onJoinedPosition(JoinedReaderPosition position, {int? sourceOffset}) {
     if (!mounted || !_joined || !_progressReady || _changingChapter) return;
     final changed = position.index != _index;
     if (position.index != _index) {
@@ -161,6 +170,20 @@ extension _ReaderJoinedContent on _ReaderPageState {
         _rangeUnderlines = chapter.rangeUnderlines;
         _layoutIdeasRevision = ++_ideasRevision;
         _layoutUnderlineRevision = ++_underlineRevision;
+        _layoutSceneRevision = chapter.sceneRevision;
+        if (chapter.sceneRevision != _readerSceneRevision) {
+          final oldOffset = sourceOffset == null
+              ? chapter.layout.textOffsetAtScroll(position.scroll)
+              : chapter.layout.displayOffsetForSource(sourceOffset);
+          _savedPosition = {
+            'chapterId': _chapter.itemId,
+            'positionVersion': 2,
+            'textOffset': chapter.layout.sourceOffsetForDisplay(oldOffset),
+          };
+          _needsRestore = true;
+          _requestedStartAtEnd = false;
+          _progressReady = false;
+        }
         _narrationRange = null;
       });
       _saveTimer?.cancel();
@@ -168,9 +191,11 @@ extension _ReaderJoinedContent on _ReaderPageState {
     _lastPosition = position.scroll;
     _lastMaxScroll = position.chapter.layout.maxScroll;
     if (_settingsPreviewSourceOffset == null) {
-      _textOffset = position.chapter.layout.textOffsetAtScroll(position.scroll);
+      _textOffset = sourceOffset == null
+          ? position.chapter.layout.textOffsetAtScroll(position.scroll)
+          : position.chapter.layout.displayOffsetForSource(sourceOffset);
     }
-    if (changed) unawaited(_persistProgress());
+    if (changed && sourceOffset == null) unawaited(_persistProgress());
   }
 
   Widget _buildJoinedContent(
@@ -191,15 +216,16 @@ extension _ReaderJoinedContent on _ReaderPageState {
         underlines: _underlines,
         rangeUnderlines: _rangeUnderlines,
         displayRevision: _aiRevision,
+        sceneRevision: _layoutSceneRevision,
         aiView: _currentAiView,
       ),
-      chapterCount: widget.chapters.length,
+      chapterCount: _chapters.length,
       showParagraphBubbles: _preferences.showParagraphBubbles,
       loader: _loadJoinedChapter,
       onChapterComments: (index, chapter) => unawaited(
         _showIdeas(
           focusParaIndex: chapter.ideas.paragraphs.last.paraIndex,
-          sourceChapter: widget.chapters[index],
+          sourceChapter: _chapters[index],
           sourceIdeas: chapter.ideas,
         ),
       ),

@@ -91,7 +91,8 @@ void main() {
       );
       final sink = _Sink();
       var fanqieCalls = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(
             cacheStore: cache,
@@ -107,9 +108,9 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const Key('cached_book_export_shuqi:abc')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('书旗缓存标识无效'), findsOneWidget);
       expect(fanqieCalls, 0);
       expect(sink.texts, isEmpty);
@@ -171,7 +172,8 @@ void main() {
         'title': '同号番茄书',
       };
       bool? opened;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
@@ -189,7 +191,7 @@ void main() {
         ),
       );
       await tester.tap(find.text('打开缓存'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(reader.bookId, 'shuqi:34078');
       expect(reader.startIndex, 0);
@@ -220,7 +222,7 @@ void main() {
         ),
       );
       Navigator.of(tester.element(find.byType(ReaderPage))).pop();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(opened, isTrue);
 
       await cache.write(
@@ -236,7 +238,7 @@ void main() {
       };
       opened = null;
       await tester.tap(find.text('打开缓存'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final restored = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(restored.bookId, 'shuqi:34078');
       expect(restored.startIndex, 1);
@@ -244,7 +246,7 @@ void main() {
       expect(history.entries['34078']!['chapterId'], '20');
       expect(history.seconds, 0);
       Navigator.of(tester.element(find.byType(ReaderPage))).pop();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(opened, isTrue);
     },
   );
@@ -262,7 +264,8 @@ void main() {
       final cache = await _cache();
       final directoryIds = <String>[];
       bool? opened;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: Builder(
             builder: (context) => TextButton(
@@ -284,7 +287,7 @@ void main() {
         ),
       );
       await tester.tap(find.text('最近阅读'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(opened, isFalse);
       expect(history.readIds, ['shuqi:34078']);
       expect(history.entries['34078']!['chapterId'], '10');
@@ -308,7 +311,7 @@ void main() {
         'title': '书旗缓存书',
       };
       await tester.tap(find.text('最近阅读'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
       expect(reader.bookId, 'shuqi:34078');
       expect(reader.startIndex, 1);
@@ -320,7 +323,7 @@ void main() {
       expect(history.seconds, 0);
       expect(directoryIds, ['shuqi:34078']);
       Navigator.of(tester.element(find.byType(ReaderPage))).pop();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(opened, isTrue);
     },
   );
@@ -341,7 +344,8 @@ void main() {
         );
         final styleStore = AppThemeStyleStore()..value = style;
         addTearDown(styleStore.dispose);
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           AppUiHost(
             store: styleStore,
             home: CachedBooksPage(
@@ -350,14 +354,14 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.textContaining('书旗 · 1/2 章'), findsOneWidget);
         expect(find.textContaining('番茄 · 1/1 章'), findsOneWidget);
         expect(find.textContaining('已缓存 2 本 · 共 2 章'), findsOneWidget);
         await tester.tap(find.byTooltip('删除《书旗缓存书》缓存'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.tap(find.text('删除').last);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(cache.clearedIds, ['shuqi:34078']);
         expect(cache.memory.content['34078']!['10'], '番茄正文');
         expect(find.text('书旗缓存书'), findsNothing);
@@ -374,7 +378,8 @@ void main() {
       final sink = _Sink();
       final requests = <String>[];
       var fanqieCalls = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(
             cacheStore: cache,
@@ -400,9 +405,9 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const Key('cached_book_export_shuqi:34078')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(fanqieCalls, 0);
       expect(requests, ['toc:34078', 'chapter:34078:20']);
       expect(sink.texts, ['# 第一章\n书旗缓存正文\n\n# 第二章\n书旗新章正文\n\n']);
@@ -419,7 +424,8 @@ void main() {
       cache.pendingRead = gate.future;
       final sink = _Sink();
       var chapterCalls = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(
             cacheStore: cache,
@@ -434,7 +440,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final button = find.byKey(const Key('cached_book_export_shuqi:34078'));
       await tester.tap(button);
       await tester.pump();
@@ -443,7 +449,7 @@ void main() {
       await tester.tap(button);
       await tester.pump();
       gate.complete(null);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(chapterCalls, 0);
       expect(sink.texts, isEmpty);
       expect(find.textContaining('已取消导出'), findsOneWidget);
@@ -457,7 +463,8 @@ void main() {
       final cache = await _cache();
       final sink = _Sink();
       var fanqieCalls = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: CachedBooksPage(
             cacheStore: cache,
@@ -470,9 +477,9 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const Key('cached_book_export_shuqi:34078')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(fanqieCalls, 0);
       expect(sink.texts, isEmpty);
       expect(find.textContaining('目录获取失败'), findsOneWidget);

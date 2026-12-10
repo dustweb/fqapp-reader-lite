@@ -1,11 +1,12 @@
 # iOS static core link inputs
 
-The three original `fqapi_core-1.0.207+212-ios*.a` archives are tracked once in
+The three original `fqapi_core-1.0.207+213-ios*.a` archives are tracked once in
 `prebuilt/core/`, alongside the six existing platform libraries. They add
-46,210,432 bytes (46.21 MB / 44.07 MiB) of uncompressed binary content.
+46,212,520 bytes (46.21 MB / 44.07 MiB) of uncompressed binary content.
 
 `scripts/prepare_ios_core.sh` verifies all three SHA256 values against the
-`assembly-verification` record from novel-core CI run `47621814039`, then stages:
+local `build_core.py assemble` record for novel-core CI run `48646171343`
+(the remote assembly job could not start because of account billing), then stages:
 
 | Original archive suffix | Generated link input |
 | --- | --- |

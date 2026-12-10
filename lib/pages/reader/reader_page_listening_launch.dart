@@ -12,6 +12,23 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       (widget.localOnly ||
           AudioPreferences.instance.listenEngine.value == ListenEngine.system);
 
+  int _ttsOffsetForParagraph(int? textId) {
+    if (textId == null) return 0;
+    final body = _replacement?.bodyBlocks(_chapter.title);
+    if (body == null) return 0;
+    var offset = 0;
+    for (var i = 0; i < body.length; i++) {
+      final block = body[i];
+      if (block is! ChapterParagraph) continue;
+      if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
+          textId) {
+        return offset;
+      }
+      offset += block.text.length + 1;
+    }
+    return 0;
+  }
+
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
   /// 「从本页听」共用。
   ///
@@ -29,6 +46,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       return;
     }
     if (fromPage) {
+      if (_nativeEpub && !await _awaitEpubReady(_chapter.itemId)) return;
       final anchor = _currentPageAnchor();
       fromMs ??= anchor.startMs;
       textId ??= anchor.textId;
@@ -63,6 +81,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!mounted || choice == null || chapterId != _chapter.itemId) return;
       // The launch helper owns the same lock; release the source sheet first.
       if (choice == 1) {
+        if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
         final anchor = _currentPageAnchor();
         await _openUpstreamListening(
           fromMs: anchor.startMs ?? fromMs,
@@ -96,23 +115,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         return;
       }
       final content = _chapterContent;
-      final chapter = _chapter;
-      var offset = 0;
-      if (textId != null) {
-        final body = replacement.bodyBlocks(chapter.title);
-        var found = false;
-        for (var i = 0; i < body.length; i++) {
-          final block = body[i];
-          if (block is! ChapterParagraph) continue;
-          if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
-              textId) {
-            found = true;
-            break;
-          }
-          offset += block.text.length + 1;
-        }
-        if (!found) offset = 0;
-      }
+      final offset = _ttsOffsetForParagraph(textId);
       // Capture data and source references before awaiting; the app session
       // never calls this State's cache/prefetch methods after the page leaves.
       final book = SystemTtsBook(
@@ -120,12 +123,15 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         title: widget.title,
         coverUrl: widget.cover,
         chapters: widget.chapters,
-        startIndex: _index,
+        startIndex: ReaderChapterOrder.instance.indexOfChapter(
+          widget.chapters,
+          chapterId,
+        ),
         initialContent: content,
         replacementSnapshot: snapshot,
         replacementStore: _replacementStore,
-        displayResolver: (content, index) async {
-          final target = widget.chapters[index];
+        historyStore: _readerStore,
+        displayResolver: (content, target) async {
           final view = await AiReadingController.instance.viewFor(
             bookId: widget.bookId,
             chapterId: target.itemId,
@@ -203,7 +209,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     _setState(() => _openingListening = true);
     _showMessage('正在开始播放…');
     final chapter = _chapter;
-    final chapterIndex = _index;
+    final chapterIndex = ReaderChapterOrder.instance.indexOfChapter(
+      widget.chapters,
+      chapter.itemId,
+    );
     try {
       _stopAutoTurn();
       await _persistProgress();
@@ -348,6 +357,30 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// 与「从本段听」同源。没有时间轴的章返回 startMs 为 null，调用方退回续播。
   ({int? startMs, int? textId}) _currentPageAnchor() {
     final layout = _chapterLayout;
+    if (_nativeEpub) {
+      if (layout == null ||
+          !_progressReady ||
+          _epubPositionChapterId != _chapter.itemId) {
+        return (startMs: null, textId: null);
+      }
+      final offset = layout.displayOffsetForSource(
+        _epubPosition?.textOffset ?? 0,
+      );
+      final end = layout.displayOffsetForSource(
+        _epubPosition?.endOffset ?? layout.sourceTextLength,
+        bias: TextBoundaryBias.end,
+      );
+      final block = layout.blocks
+          .where(
+            (block) =>
+                !block.isTitle &&
+                !block.isImage &&
+                block.end > offset &&
+                block.start < end,
+          )
+          .firstOrNull;
+      return (startMs: block?.startMs, textId: block?.textId);
+    }
     if (layout == null || layout.pages.isEmpty) {
       return (startMs: null, textId: null);
     }

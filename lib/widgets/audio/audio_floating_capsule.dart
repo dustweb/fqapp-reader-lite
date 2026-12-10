@@ -51,12 +51,21 @@ Future<RecentListen?> loadRecentListen() async {
       );
       final chapters = [for (final volume in volumes) ...volume];
       if (chapters.isEmpty) throw const FormatException('暂无听书目录');
+      await ReaderChapterOrder.instance.load();
+      final startIndex =
+          ReaderChapterOrder.instance.resolveResumeSourceIndex(
+            bookId,
+            chapters,
+            entry,
+            audioOnly: true,
+          ) ??
+          ReaderChapterOrder.instance.defaultStartIndex(bookId, chapters);
       return AudioPage(
         bookId: bookId,
         title: title,
         cover: cover,
         chapters: chapters,
-        startIndex: resumeAudioChapterIndex(entry, chapters) ?? 0,
+        startIndex: startIndex,
       );
     },
   );
@@ -131,8 +140,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
                 bookId: session._bookId,
                 title: session._title,
                 cover: session._cover,
-                chapters: session._chapters,
-                startIndex: session._index,
+                chapters: session._sourceChapters,
+                startIndex: session._canonicalIndex,
                 historyStore: request.historyStore,
                 playerFactory: request.playerFactory,
                 sourceLoader: request.sourceLoader,

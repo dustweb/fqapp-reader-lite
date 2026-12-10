@@ -9,6 +9,13 @@ extension _ReaderPageNavigation on _ReaderPageState {
   double? get _chapterLocalFraction {
     if (_loading || !_progressReady || _chapterLayout == null) return null;
     if (_chapterPreviewFraction != null) return _chapterPreviewFraction;
+    if (_nativeEpub) {
+      final position = _epubPosition;
+      if (position == null) return null;
+      return position.pageCount <= 1
+          ? 0
+          : position.pageIndex / (position.pageCount - 1);
+    }
     if (_paged) {
       final count = _chapterLayout!.pages.length;
       return count <= 1 ? 0 : (_pageIndex / (count - 1)).clamp(0.0, 1.0);
@@ -63,6 +70,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final layout = _chapterLayout;
     if (layout == null || _loading || !_progressReady) return;
     final fraction = value.clamp(0.0, 1.0);
+    if (_nativeEpub) {
+      unawaited(_epubController.command('fraction', {'fraction': fraction}));
+      _setState(() => _chapterPreviewFraction = fraction);
+      return;
+    }
     if (_paged) {
       if (layout.pages.isEmpty) return;
       _pagedKey.currentState?.followPage(
@@ -142,6 +154,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final generation = ++_readerNavigationGeneration;
     final chapterId = _chapter.itemId;
     final replacement = _replacement;
+    final sceneRevision = _layoutSceneRevision;
     final previousFocus = isMediaDesktop
         ? FocusManager.instance.primaryFocus
         : null;
@@ -181,13 +194,16 @@ extension _ReaderPageNavigation on _ReaderPageState {
     // through source offsets would expand a hit inside a replacement to the
     // entire replacement, so retain its exact range while the text is stable.
     await WidgetsBinding.instance.endOfFrame;
+    if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
     if (!mounted ||
         _chapter.itemId != chapterId ||
         generation != _readerNavigationGeneration) {
       return;
     }
     final current = _chapterLayout;
-    if (current == null || !identical(replacement, _replacement)) {
+    if (current == null ||
+        !identical(replacement, _replacement) ||
+        sceneRevision != _layoutSceneRevision) {
       _showMessage('正文已更新，请重新查找');
       return;
     }
@@ -227,7 +243,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       sourceOffset: layout.sourceOffsetForDisplay(offset),
       createdAt: DateTime.now().millisecondsSinceEpoch,
     );
-    await _bookmarkStore.add(bookmark);
+    await _bookmarkStore.add(bookmark, preserveExisting: true);
     return bookmark;
   }
 
@@ -289,7 +305,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
               preset: preset,
               canBookmark:
                   !_loading && _progressReady && _chapterLayout != null,
-              canSearch: widget.chapters.isNotEmpty,
+              canSearch: _chapters.isNotEmpty,
               showParagraphBubbles: _preferences.showParagraphBubbles,
               canDetails: _canOpenReaderDetails,
             ),
@@ -364,9 +380,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
   }
 
   Future<void> _navigateBookmark(ReaderBookmark mark, int generation) async {
-    final target = widget.chapters.indexWhere(
-      (c) => c.itemId == mark.chapterId,
-    );
+    final target = _chapters.indexWhere((c) => c.itemId == mark.chapterId);
     if (target < 0) {
       _showMessage('目录中已找不到这条书签的章节');
       return;
@@ -384,6 +398,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     // Chapter loading completes before the layout's restore callback. Wait for
     // that actual frame, otherwise its restore would overwrite the bookmark.
     await WidgetsBinding.instance.endOfFrame;
+    if (_nativeEpub && !await _awaitEpubReady(mark.chapterId)) return;
     if (!mounted ||
         generation != _readerNavigationGeneration ||
         _chapter.itemId != mark.chapterId) {
@@ -405,7 +420,9 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _takeOverListening();
     _closeSelectionBar(clearSelection: true);
     final start = offset.clamp(0, layout.textLength);
-    if (_paged) {
+    if (_nativeEpub) {
+      await _epubGoDisplayOffset(start);
+    } else if (_paged) {
       _pagedKey.currentState?.followPage(layout.pageForOffset(start));
     } else {
       _jumpScroll(layout.scrollForTextOffset(start));
@@ -418,7 +435,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       // late paragraph bubbles can push this hit onto a different page.
       _textOffset = start;
       _keepChapterEndAnchor = false;
-      if (_paged) _pageIndex = layout.pageForOffset(start);
+      if (_paged && !_nativeEpub) _pageIndex = layout.pageForOffset(start);
       final stop = (end ?? start + 1).clamp(start, layout.textLength);
       _locationHighlight = stop > start
           ? ReaderTextSelection(start: start, end: stop)

@@ -106,9 +106,32 @@ class AiSettingsStore extends ChangeNotifier {
     mode: mode,
   );
 
-  Future<void> init() => _initFuture ??= _init().whenComplete(() {
-    if (!_available) _initFuture = null;
-  });
+  Future<void> init() {
+    if (_box != null && !_box!.isOpen) {
+      _box = null;
+      _initFuture = null;
+      _pendingWrite = null;
+      _global = const AiGlobalSettings();
+      _device = const AiDeviceSettings();
+      _providers.clear();
+      _capabilities.clear();
+      _bookOverrides.clear();
+      _rates.clear();
+    }
+    return _initFuture ??= _init().whenComplete(() {
+      if (!_available) _initFuture = null;
+    });
+  }
+
+  @visibleForTesting
+  Future<void> drainWritesForTesting() async {
+    Future<void>? pending;
+    do {
+      pending = _pendingWrite;
+      await pending;
+    } while (!identical(pending, _pendingWrite));
+    _pendingWrite = null;
+  }
 
   Future<void> _init() async {
     try {
@@ -274,24 +297,28 @@ class AiSettingsStore extends ChangeNotifier {
   }
 
   Future<void> saveGlobal(AiGlobalSettings value) async {
+    await init();
     _global = value;
     await _write(_globalKey, value.toJson());
     notifyListeners();
   }
 
   Future<void> saveDevice(AiDeviceSettings value) async {
+    await init();
     _device = value;
     await _write(_deviceKey, value.toJson());
     notifyListeners();
   }
 
   Future<void> upsertProvider(AiProviderProfile profile) async {
+    await init();
     _providers[profile.id] = profile;
     await _write('$_providerPrefix${profile.id}', profile.toJson());
     notifyListeners();
   }
 
   Future<void> deleteProvider(String id) async {
+    await init();
     _providers.remove(id);
     await _box?.delete('$_providerPrefix$id');
     final stale = _capabilities.values
@@ -310,24 +337,28 @@ class AiSettingsStore extends ChangeNotifier {
   }
 
   Future<void> upsertRate(AiRateProfile rate) async {
+    await init();
     _rates[rate.id] = rate;
     await _write('$_ratePrefix${rate.id}', rate.toJson());
     notifyListeners();
   }
 
   Future<void> deleteRate(String id) async {
+    await init();
     _rates.remove(id);
     await _box?.delete('$_ratePrefix$id');
     notifyListeners();
   }
 
   Future<void> saveCapability(AiModelCapability capability) async {
+    await init();
     _capabilities[capability.key] = capability;
     await _write('$_capabilityPrefix${capability.key}', capability.toJson());
     notifyListeners();
   }
 
   Future<void> setBookOverride(String bookId, String key, Object? value) async {
+    await init();
     final map = _bookOverrides.putIfAbsent(bookId, () => <String, dynamic>{});
     if (value == null) {
       map.remove(key);
@@ -347,6 +378,7 @@ class AiSettingsStore extends ChangeNotifier {
       setBookOverride(bookId, key, null);
 
   Future<void> clearBookOverrides(String bookId) async {
+    await init();
     _bookOverrides.remove(bookId);
     await _box?.delete('$_bookPrefix$bookId');
     notifyListeners();
@@ -358,13 +390,13 @@ class AiSettingsStore extends ChangeNotifier {
   Future<void> _write(String key, Object? value) async {
     final box = _box;
     if (box == null) return;
-    final next = (_pendingWrite ?? Future<void>.value()).then((_) async {
-      await box.put(key, value);
-    });
+    final next = (_pendingWrite ?? Future<void>.value())
+        .catchError((Object _) {})
+        .then((_) async {
+          await box.put(key, value);
+        });
     _pendingWrite = next;
-    try {
-      await next;
-    } finally {}
+    await next;
   }
 
   static String _newCredentialRef() {

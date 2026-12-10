@@ -131,6 +131,9 @@ Finder _delete(String type, String key) =>
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.ensureVisible(finder);
+  // Sliver scrolling updates the viewport before it lays out the revealed row.
+  await tester.pumpAndSettle();
+  expect(finder.hitTestable(), findsOneWidget);
   await tester.tap(finder);
   await tester.pumpAndSettle();
 }
@@ -237,6 +240,10 @@ void main() {
         find.byKey(const ValueKey('reader-book-notes-cancel-delete')),
       );
       expect(bookmarks.deleted, isEmpty);
+      expect(
+        find.byKey(const ValueKey('reader-book-notes-confirm-delete')),
+        findsNothing,
+      );
       await _tap(tester, _delete('bookmark', _bookmark.key));
       bookmarks.failDelete = true;
       await _tap(
@@ -354,6 +361,12 @@ void main() {
         tester,
         find.byKey(const ValueKey('reader-book-notes-cancel-delete')),
       );
+      expect(
+        find.byKey(const ValueKey('reader-book-notes-confirm-delete')),
+        findsNothing,
+      );
+      expect(underlines.deleted, isEmpty);
+      expect(underlines.paragraphs, contains(_paragraph));
       await _tap(tester, _open('underline', _range.key));
       expect(tester.takeException(), isNull);
       expect(find.byType(ReaderBookNotes), findsOneWidget);

@@ -69,7 +69,8 @@ Future<ReaderFullSearchPanel> _mountSearch(
     await _unmount(tester);
     style.dispose();
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: style,
       home: ReaderPage(
@@ -95,15 +96,15 @@ Future<ReaderFullSearchPanel> _mountSearch(
         .isNotEmpty,
     reason: 'The real reader must finish loading the first cached chapter',
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tapAt(
     tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
   return tester.widget<ReaderFullSearchPanel>(
     find.byType(ReaderFullSearchPanel),
   );
@@ -138,8 +139,8 @@ Future<void> _search(
 }
 
 Future<void> _unmount(WidgetTester tester) async {
-  await tester.pumpWidget(const SizedBox.shrink());
-  await tester.pumpAndSettle();
+  await pumpReaderWidget(tester, const SizedBox.shrink());
+  await pumpReaderAndSettle(tester);
 }
 
 void _expectCatalogue(CachedBook? book) {

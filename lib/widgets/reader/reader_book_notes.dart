@@ -21,6 +21,7 @@ class ReaderBookNotes extends StatefulWidget {
     required this.onBookmark,
     required this.onUnderline,
     required this.onRangeUnderline,
+    this.underlinesOnly = false,
   });
 
   final String bookId;
@@ -31,6 +32,7 @@ class ReaderBookNotes extends StatefulWidget {
   final ValueChanged<ReaderBookmark> onBookmark;
   final ValueChanged<ReaderUnderline> onUnderline;
   final ValueChanged<ReaderRangeUnderline> onRangeUnderline;
+  final bool underlinesOnly;
 
   @override
   State<ReaderBookNotes> createState() => _ReaderBookNotesState();
@@ -139,9 +141,10 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
     });
     try {
       final groups = await Future.wait<List<_Note>>([
-        bookmarks
-            .loadBook(bookId)
-            .then((values) => values.map(_Note.new).toList()),
+        if (!widget.underlinesOnly)
+          bookmarks
+              .loadBook(bookId)
+              .then((values) => values.map(_Note.new).toList()),
         underlines
             .loadBook(bookId)
             .then((values) => values.map(_Note.new).toList()),
@@ -229,7 +232,9 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
     final visible =
         (_records ?? const <_Note>[])
             .where(
-              (note) => switch (_filter) {
+              (note) => switch (widget.underlinesOnly
+                  ? _NotesFilter.underlines
+                  : _filter) {
                 _NotesFilter.all => true,
                 _NotesFilter.bookmarks => note.isBookmark,
                 _NotesFilter.underlines => !note.isBookmark,
@@ -267,29 +272,34 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
       child: CustomScrollView(
         key: const ValueKey('reader-book-notes-scroll'),
         slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            sliver: SliverToBoxAdapter(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final filter in _NotesFilter.values)
-                    ChoiceChip(
-                      key: ValueKey('reader-book-notes-filter-${filter.name}'),
-                      label: Text(filter.label),
-                      selected: _filter == filter,
-                      materialTapTargetSize: MaterialTapTargetSize.padded,
-                      // 标签保持正文对比度，选中态由强调底色和勾选标记区分。
-                      selectedColor: preset.accentColor.withValues(alpha: .12),
-                      backgroundColor: preset.fieldColor,
-                      labelStyle: TextStyle(color: preset.textColor),
-                      onSelected: (_) => setState(() => _filter = filter),
-                    ),
-                ],
+          if (!widget.underlinesOnly)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              sliver: SliverToBoxAdapter(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final filter in _NotesFilter.values)
+                      ChoiceChip(
+                        key: ValueKey(
+                          'reader-book-notes-filter-${filter.name}',
+                        ),
+                        label: Text(filter.label),
+                        selected: _filter == filter,
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        // 标签保持正文对比度，选中态由强调底色和勾选标记区分。
+                        selectedColor: preset.accentColor.withValues(
+                          alpha: .12,
+                        ),
+                        backgroundColor: preset.fieldColor,
+                        labelStyle: TextStyle(color: preset.textColor),
+                        onSelected: (_) => setState(() => _filter = filter),
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
           if (_loading)
             const SliverToBoxAdapter(
               child: Padding(
@@ -322,7 +332,9 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Text(
-                  switch (_filter) {
+                  switch (widget.underlinesOnly
+                      ? _NotesFilter.underlines
+                      : _filter) {
                     _NotesFilter.all => '本书还没有书签或划线',
                     _NotesFilter.bookmarks => '本书还没有书签',
                     _NotesFilter.underlines => '本书还没有划线',

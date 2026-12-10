@@ -11,6 +11,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:fqapp/models/fanqie_library_capture.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/pages/about_page.dart';
+import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/pages/api_service_page.dart';
 import 'package:fqapp/pages/fanqie_history_import_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
@@ -628,7 +629,7 @@ void main() {
           isNull,
           reason: '${width}dp × $scale 不得有 RenderFlex 溢出',
         );
-        expect(find.text(AboutPage.versionText), findsOneWidget);
+        expect(find.text(AppBuildInfo.label), findsOneWidget);
         await tester.scrollUntilVisible(
           find.text('微信赞赏'),
           200,
@@ -650,7 +651,7 @@ void main() {
       size: const Size(1280, 900),
     );
     expect(find.byType(SettingsGroupCard), findsOneWidget);
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('支持作者'), findsOneWidget);
     store.value = AppThemeStyle.archive;
     await tester.pumpAndSettle();

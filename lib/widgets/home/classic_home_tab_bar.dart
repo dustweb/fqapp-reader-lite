@@ -208,6 +208,7 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
       _measuredDirection = direction;
       final widths = <double>[];
       var rowHeight = ClassicHomeTabBar.barHeight;
+      final pad = palette.isMinimal ? 10.0 : ClassicHomeTabBar.labelPadding;
       for (final category in categories) {
         final painter = TextPainter(
           text: TextSpan(text: category.label, style: labelStyle),
@@ -215,7 +216,7 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
           textScaler: scaler,
           maxLines: 1,
         )..layout();
-        widths.add(painter.width + ClassicHomeTabBar.labelPadding * 2);
+        widths.add(painter.width + pad * 2);
         if (painter.height + 20 > rowHeight) rowHeight = painter.height + 20;
         painter.dispose();
       }
@@ -261,6 +262,40 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                     child: Stack(
                       alignment: Alignment.topCenter,
                       children: [
+                        // The selected background is one block that slides
+                        // with the underline, so the whole selection travels
+                        // as a single object.
+                        AnimatedPositioned(
+                          key: const ValueKey('home_tab_selection_block'),
+                          left:
+                              _tabCentre(_floatingPosition()) -
+                              _selectedBlockWidth() / 2,
+                          top: palette.isMinimal ? 4 : 0,
+                          width: _selectedBlockWidth(),
+                          height: palette.isMinimal ? rowHeight - 8 : rowHeight,
+                          duration: indicatorDuration,
+                          curve: Curves.easeOutCubic,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: palette.isMinimal
+                                    ? palette.surface
+                                    : palette.ink.withValues(
+                                        alpha: palette.dark ? 0.10 : 0.055,
+                                      ),
+                                borderRadius: BorderRadius.circular(
+                                  palette.isMinimal ? 12 : 10,
+                                ),
+                                border: palette.isMinimal
+                                    ? Border.all(
+                                        color: palette.line,
+                                        width: 0.6,
+                                      )
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -280,53 +315,32 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                             ],
                           ],
                         ),
-                        // The selected background is one block that slides
-                        // with the underline, so the whole selection travels
-                        // as a single object.
-                        AnimatedPositioned(
-                          key: const ValueKey('home_tab_selection_block'),
-                          left:
-                              _tabCentre(_floatingPosition()) -
-                              _selectedBlockWidth() / 2,
-                          top: 0,
-                          width: _selectedBlockWidth(),
-                          height: rowHeight,
-                          duration: indicatorDuration,
-                          curve: Curves.easeOutCubic,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: palette.ink.withValues(
-                                alpha: palette.dark ? 0.10 : 0.055,
-                              ),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
                         // One sliding underline, like PiliPlus's home tab bar:
                         // it travels between the tab centres instead of each
                         // tab fading its own line in and out.
-                        AnimatedPositioned(
-                          key: const ValueKey('home_tab_indicator'),
-                          left:
-                              _tabCentre(_floatingPosition()) -
-                              ClassicHomeTabBar.indicatorWidth / 2,
-                          top:
-                              rowHeight -
-                              ClassicHomeTabBar.indicatorHeight -
-                              ClassicHomeTabBar.indicatorBottomGap,
-                          width: ClassicHomeTabBar.indicatorWidth,
-                          height: ClassicHomeTabBar.indicatorHeight,
-                          duration: indicatorDuration,
-                          curve: Curves.easeOutCubic,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: palette.ink,
-                              borderRadius: BorderRadius.circular(
-                                ClassicHomeTabBar.indicatorRadius,
+                        if (!palette.isMinimal)
+                          AnimatedPositioned(
+                            key: const ValueKey('home_tab_indicator'),
+                            left:
+                                _tabCentre(_floatingPosition()) -
+                                ClassicHomeTabBar.indicatorWidth / 2,
+                            top:
+                                rowHeight -
+                                ClassicHomeTabBar.indicatorHeight -
+                                ClassicHomeTabBar.indicatorBottomGap,
+                            width: ClassicHomeTabBar.indicatorWidth,
+                            height: ClassicHomeTabBar.indicatorHeight,
+                            duration: indicatorDuration,
+                            curve: Curves.easeOutCubic,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: palette.ink,
+                                borderRadius: BorderRadius.circular(
+                                  ClassicHomeTabBar.indicatorRadius,
+                                ),
                               ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -390,10 +404,14 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
   }
 
   TextStyle _labelStyle(bool selected, HomePalette palette) => TextStyle(
-    fontSize: selected
-        ? ClassicHomeTabBar.selectedSize
-        : ClassicHomeTabBar.unselectedSize,
-    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+    fontSize: palette.isMinimal
+        ? (selected ? 15 : 14.5)
+        : (selected
+              ? ClassicHomeTabBar.selectedSize
+              : ClassicHomeTabBar.unselectedSize),
+    fontWeight: palette.isMinimal
+        ? (selected ? FontWeight.w600 : FontWeight.w400)
+        : (selected ? FontWeight.w700 : FontWeight.w500),
     color: selected ? palette.ink : palette.muted,
     height: 1,
   );

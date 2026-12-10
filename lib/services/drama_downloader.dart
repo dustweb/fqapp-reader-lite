@@ -531,7 +531,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
             if (uri == null ||
                 (uri.scheme != 'https' && uri.scheme != 'http') ||
                 uri.host.isEmpty) {
-              throw const DownloadTransferFailure('该集没有可下载的播放地址');
+              throw const DownloadTransferFailure.permanent('该集没有可下载的播放地址');
             }
             await transferDownload(
               run: run,
@@ -571,16 +571,19 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
               rethrow;
             }
             _check(key, run);
-            final reason = error is Exception
-                ? audioDownloadFailureReason(error)
-                : '$error';
-            if (reason == 'stale-url' && !refreshed) {
+            final failure = DownloadTransferFailure.fromError(
+              error,
+              statusCode: error is ApiException ? error.statusCode : null,
+            );
+            if (failure.disposition ==
+                    DownloadFailureDisposition.refreshSource &&
+                !refreshed) {
               refreshed = true;
               continue;
             }
             if (++attempt >= _maxAttempts ||
-                !isRetryableAudioDownloadFailure(reason)) {
-              throw DownloadTransferFailure(reason);
+                failure.disposition == DownloadFailureDisposition.stop) {
+              throw failure;
             }
             await Future<void>.delayed(Duration(milliseconds: 900 * attempt));
             _check(key, run);
@@ -675,7 +678,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
             finalLength != cached.bytes ||
             cached.bytes <= 0 ||
             partLength != null) {
-          throw const DownloadTransferFailure('已下载记录与文件冲突');
+          throw const DownloadTransferFailure.permanent('已下载记录与文件冲突');
         }
         run.completedBytes = cached.bytes;
         run.existingCached = cached;
@@ -684,25 +687,25 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         return true;
       }
       if (finalLength != null) {
-        throw const DownloadTransferFailure('未登记的终稿文件冲突');
+        throw const DownloadTransferFailure.permanent('未登记的终稿文件冲突');
       }
       return false;
     }
     final identity = entry.identity!;
     if (identity.containerId != run.task!.snapshot.seriesId) {
-      throw const DownloadTransferFailure('断点记录与目录不匹配');
+      throw const DownloadTransferFailure.permanent('断点记录与目录不匹配');
     }
     final full = entry.stage != DownloadResumeStage.receiving;
     if (!full) {
       if (cached != null || finalLength != null) {
-        throw const DownloadTransferFailure('断点记录与已下载文件冲突');
+        throw const DownloadTransferFailure.permanent('断点记录与已下载文件冲突');
       }
       return false;
     }
     if ((partLength == null) == (finalLength == null) ||
         (partLength ?? finalLength) != identity.total ||
         (cached != null && !entry.matchesDrama(cached, files.finalFile.path))) {
-      throw const DownloadTransferFailure('断点恢复文件或记录冲突');
+      throw const DownloadTransferFailure.permanent('断点恢复文件或记录冲突');
     }
     run.ownsFinal = finalLength != null;
     if (cached != null && finalLength != null) {
@@ -712,7 +715,9 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       await _journal.remove(run.key);
       return true;
     }
-    if (cached != null) throw const DownloadTransferFailure('已登记记录缺少终稿');
+    if (cached != null) {
+      throw const DownloadTransferFailure.permanent('已登记记录缺少终稿');
+    }
     await _commit(key, run);
     return true;
   }
@@ -741,7 +746,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
       run.ownsFinal = true;
     }
     if (await files.length(files.finalFile) != ready.identity!.total) {
-      throw const DownloadTransferFailure('提交终稿文件长度冲突');
+      throw const DownloadTransferFailure.permanent('提交终稿文件长度冲突');
     }
     final promoted = ready.at(DownloadResumeStage.promoted);
     await _journal.write(promoted);
@@ -749,7 +754,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     final existing = await _store.episode(run.key.itemId);
     if (existing != null &&
         !promoted.matchesDrama(existing, files.finalFile.path)) {
-      throw const DownloadTransferFailure('提交遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('提交遇到其他下载记录，已保留');
     }
     await _store.saveEpisode(promoted.dramaEpisode(files.finalFile.path));
     run.completedBytes = promoted.identity!.total;
@@ -795,7 +800,7 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     if (marker.record != null &&
         cached != null &&
         !marker.matchesDrama(cached, files.finalFile.path)) {
-      throw const DownloadTransferFailure('放弃清理遇到其他下载记录，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到其他下载记录，已保留');
     }
     if ((finalOwned &&
             finalLength != null &&
@@ -803,15 +808,17 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         (partLength != null &&
             finalLength != null &&
             marker.identity != null)) {
-      throw const DownloadTransferFailure('放弃清理遇到冲突文件，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到冲突文件，已保留');
     }
     if (!finalOwned && finalLength != null && marker.identity != null) {
-      throw const DownloadTransferFailure('放弃清理遇到不属于本轮的终稿，已保留');
+      throw const DownloadTransferFailure.permanent('放弃清理遇到不属于本轮的终稿，已保留');
     }
     if (marker.record != null || cached == null) {
       await _store.removeEpisode(run.key.itemId);
       final remaining = await _store.episode(run.key.itemId);
-      if (remaining != null) throw const DownloadTransferFailure('下载记录未清除');
+      if (remaining != null) {
+        throw const DownloadTransferFailure.permanent('下载记录未清除');
+      }
     }
     if (finalOwned) await files.delete(files.finalFile);
     await files.delete(files.part);

@@ -75,6 +75,8 @@ class CachedBook {
           // Older catalogues restore an empty version; opening paragraph
           // comments resolves it from the online directory on demand.
           'version': chapter.version,
+          if (chapter.wordCount != null) 'wordCount': chapter.wordCount,
+          if (chapter.tag.isNotEmpty) 'tag': chapter.tag,
         },
     ],
   };
@@ -94,6 +96,10 @@ class CachedBook {
           title: value['title']?.toString() ?? '',
           volumeName: value['volumeName']?.toString() ?? '',
           version: value['version']?.toString() ?? '',
+          wordCount: value['wordCount'] is int && value['wordCount'] >= 0
+              ? value['wordCount'] as int
+              : null,
+          tag: value['tag']?.toString() ?? '',
         ),
       );
     }
@@ -138,6 +144,7 @@ class ChapterCacheStore implements ChapterCache {
     HiveInterface? hive,
     this.maxEntries = 500,
     this.maxBytes = 80 * 1024 * 1024,
+    this.maxOfflineImageBytes = ChapterOfflineImages.defaultMaxTotalBytes,
     this.catalogTtl = const Duration(days: 30),
   }) : _hive = hive ?? Hive;
 
@@ -156,6 +163,9 @@ class ChapterCacheStore implements ChapterCache {
   /// it as well.
   final int maxBytes;
 
+  /// Total byte budget across all offline chapter illustrations.
+  final int maxOfflineImageBytes;
+
   @override
   int get chapterCapacity => maxEntries;
 
@@ -170,6 +180,8 @@ class ChapterCacheStore implements ChapterCache {
   bool _catalogMigrated = false;
   Future<void> _writes = Future<void>.value();
   final Map<String, int> _accessTimes = {};
+  final Map<String, Map<String, int>> _pendingWordCounts = {};
+  final Map<String, Future<void>> _wordCountFlushes = {};
   final _byteCounter = ChapterCacheByteCounter();
   late final _offlineImages = ChapterOfflineImages(_hive);
   int _lastAccessTime = 0;
@@ -179,6 +191,57 @@ class ChapterCacheStore implements ChapterCache {
   /// re-encoding every chapter.
   @visibleForTesting
   int get textEncodes => _byteCounter.encodes;
+
+  @visibleForTesting
+  Future<void> drainWritesForTesting() async {
+    Future<void> pending;
+    do {
+      await Future.wait(_wordCountFlushes.values.toList());
+      pending = _writes;
+      await pending;
+    } while (!identical(pending, _writes) || _wordCountFlushes.isNotEmpty);
+    _writes = Future<void>.value();
+    _opening = null;
+    _catalogOpening = null;
+    _catalogMigrated = false;
+  }
+
+  /// Drains pending writes, waits for any in-flight box opens and closes
+  /// them. A background open (e.g. the shelf's unawaited cache scan) that
+  /// finishes after `Hive.close()` would otherwise keep the `.lock` file
+  /// handle until the process exits, so Windows cannot delete the temp dir.
+  @visibleForTesting
+  Future<void> closeForTesting() async {
+    const limit = Duration(seconds: 10);
+    Future<void> pending;
+    do {
+      await Future.wait(
+        _wordCountFlushes.values.toList(),
+      ).timeout(limit, onTimeout: () => throw StateError('stuck: flushes'));
+      pending = _writes;
+      await pending.timeout(
+        limit,
+        onTimeout: () => throw StateError('stuck: writes'),
+      );
+    } while (!identical(pending, _writes) || _wordCountFlushes.isNotEmpty);
+    for (final (name, opening) in [
+      ('opening', _opening),
+      ('catalog', _catalogOpening),
+    ]) {
+      if (opening == null) continue;
+      try {
+        final box = await opening.timeout(
+          limit,
+          onTimeout: () => throw StateError('stuck: $name'),
+        );
+        if (box.isOpen) await box.close();
+      } catch (_) {}
+    }
+    // Both closers are test-only; this call is the intended test path.
+    // ignore: invalid_use_of_visible_for_testing_member
+    await _offlineImages.closeForTesting();
+    await drainWritesForTesting();
+  }
 
   Future<Box<dynamic>> _box() async {
     // Make sure the catalogue has been migrated before the chapter box is
@@ -286,6 +349,7 @@ class ChapterCacheStore implements ChapterCache {
 
   ChapterCacheStats _statsOf(Map record) => ChapterCacheStats(
     chapterCount: (record['cachedChapterCount'] as num?)?.toInt() ?? 0,
+    // 只算正文；离线插图字节由 offlineIllustrationBytes 单独提供。
     byteCount: (record['cachedByteCount'] as num?)?.toInt() ?? 0,
   );
 
@@ -360,10 +424,20 @@ class ChapterCacheStore implements ChapterCache {
     final record = book.toMap();
     final previous = box.get('book:${book.id}');
     if (previous is Map) {
+      final old = CachedBook.fromMap(previous);
+      final counts = {
+        for (final chapter in old?.chapters ?? <Chapter>[])
+          chapter.itemId: chapter.wordCount,
+      };
+      for (final row in record['chapters'] as List) {
+        final count = counts[row['itemId']];
+        if (row['wordCount'] == null && count != null) row['wordCount'] = count;
+      }
       for (final field in const [
         'cachedChapterIds',
         'cachedChapterCount',
         'cachedByteCount',
+        'offlineImageByteCount',
         'pinned',
         'lastAccessedAt',
       ]) {
@@ -377,6 +451,45 @@ class ChapterCacheStore implements ChapterCache {
     await box.put('book:${book.id}', record);
     await _sweepCatalogues(box, keepBook: book.id);
   });
+
+  /// Batches concurrent word-count backfills per book into one catalogue write
+  /// and skips writing when no chapter row actually changed.
+  Future<void> rememberWordCount(String bookId, String chapterId, int count) {
+    if (bookId.isEmpty || chapterId.isEmpty || count < 0) {
+      return Future<void>.value();
+    }
+    (_pendingWordCounts[bookId] ??= {})[chapterId] = count;
+    return _wordCountFlushes[bookId] ??= Future<void>.microtask(
+      () => _flushWordCounts(bookId),
+    );
+  }
+
+  Future<void> _flushWordCounts(String bookId) =>
+      _serializeCatalog((box) async {
+        _wordCountFlushes.remove(bookId);
+        final pending = _pendingWordCounts.remove(bookId);
+        if (pending == null || pending.isEmpty) return;
+        final key = 'book:$bookId';
+        final raw = box.get(key);
+        if (raw is! Map || raw['chapters'] is! List) return;
+        final chapters = <Map<String, dynamic>>[];
+        var changed = false;
+        for (final row in raw['chapters'] as List) {
+          if (row is! Map) continue;
+          final itemId = row['itemId'];
+          final count = itemId is String ? pending[itemId] : null;
+          if (count != null && row['wordCount'] == null) {
+            chapters.add({..._map(row), 'wordCount': count});
+            changed = true;
+          } else {
+            chapters.add(_map(row));
+          }
+        }
+        if (!changed) return;
+        final record = _map(raw);
+        record['chapters'] = chapters;
+        await box.put(key, record);
+      });
 
   Future<void> _updateCatalogueAfterWrite({
     required String bookId,
@@ -433,6 +546,8 @@ class ChapterCacheStore implements ChapterCache {
           final raw = box.get(key);
           if (raw is! Map) continue;
           chapters += (raw['cachedChapterCount'] as num?)?.toInt() ?? 0;
+          // 只算正文；离线插图字节由 offlineIllustrationBytes 单独提供，
+          // 缓存页会把两者相加显示，这里再加会重复计算。
           bytes += (raw['cachedByteCount'] as num?)?.toInt() ?? 0;
         }
         return ChapterCacheStats(chapterCount: chapters, byteCount: bytes);
@@ -522,6 +637,9 @@ class ChapterCacheStore implements ChapterCache {
         record['cachedChapterIds'] = [for (final c in bodies) c.itemId];
         record['cachedChapterCount'] = bodies.length;
         record['cachedByteCount'] = sizes[id] ?? 0;
+        record['offlineImageByteCount'] = await _offlineImages.byteCountForBook(
+          id,
+        );
         // Keep catalogue-only records: manga navigation also owns them.
         await catalog.put('book:$id', record);
         if (bodies.isNotEmpty) {
@@ -565,11 +683,42 @@ class ChapterCacheStore implements ChapterCache {
     String url,
   ) => _offlineImages.read(bookId, chapterId, url);
 
+  Future<Map<String, int>> offlineIllustrationBytes(Iterable<String> bookIds) =>
+      _enqueue(() => _offlineImages.byteCountsByBook(bookIds));
+
   Future<bool> hasOfflineIllustrations(
     String bookId,
     String chapterId,
     Iterable<String> urls,
   ) => _offlineImages.containsAll(bookId, chapterId, urls);
+
+  int _totalOfflineImageBytes(Box<dynamic> catalog) {
+    var total = 0;
+    for (final key in catalog.keys) {
+      if (key is! String || !key.startsWith('book:')) continue;
+      final raw = catalog.get(key);
+      if (raw is Map) {
+        total += (raw['offlineImageByteCount'] as num?)?.toInt() ?? 0;
+      }
+    }
+    return total;
+  }
+
+  Future<void> _adjustOfflineImageBytes(
+    Box<dynamic> catalog,
+    String bookId,
+    int delta,
+  ) async {
+    if (delta == 0) return;
+    final key = 'book:$bookId';
+    final raw = catalog.get(key);
+    if (raw is! Map) return;
+    final record = _map(raw);
+    final current = (record['offlineImageByteCount'] as num?)?.toInt() ?? 0;
+    final next = current + delta;
+    record['offlineImageByteCount'] = next < 0 ? 0 : next;
+    await catalog.put(key, record);
+  }
 
   Future<bool> saveOfflineIllustration(
     String bookId,
@@ -580,12 +729,34 @@ class ChapterCacheStore implements ChapterCache {
     final chapter = box.get(_key(bookId, chapterId));
     // A clear made during the image transfer must not leave an orphan.
     if (!_isChapter(chapter) || !_isPinned(chapter as Map)) return false;
-    await _offlineImages.write(bookId, chapterId, url, bytes);
+    final catalog = await _catalogBox();
+    final total = _totalOfflineImageBytes(catalog);
+    if (total + bytes.length > maxOfflineImageBytes) {
+      final existing =
+          (await _offlineImages.read(bookId, chapterId, url))?.length ?? 0;
+      if (total + bytes.length - existing > maxOfflineImageBytes) {
+        return false;
+      }
+    }
+    final delta = await _offlineImages.write(bookId, chapterId, url, bytes);
+    await _adjustOfflineImageBytes(catalog, bookId, delta);
     offlineImageChanges.value = (
       bookId: bookId,
       chapterId: chapterId,
       url: url,
     );
+    return true;
+  });
+
+  Future<bool> removeOfflineIllustration(
+    String bookId,
+    String chapterId,
+    String url,
+  ) => _enqueue(() async {
+    final removed = await _offlineImages.remove(bookId, chapterId, url);
+    if (removed <= 0) return false;
+    final catalog = await _catalogBox();
+    await _adjustOfflineImageBytes(catalog, bookId, -removed);
     return true;
   });
 
@@ -597,6 +768,7 @@ class ChapterCacheStore implements ChapterCache {
       await box.clear();
       await catalog.clear();
       _accessTimes.clear();
+      _pendingWordCounts.clear();
     } else {
       await box.deleteAll([
         'book:$bookId',
@@ -604,6 +776,7 @@ class ChapterCacheStore implements ChapterCache {
           if ((_chapterKeyParts(key)?.first ?? '') == bookId) key,
       ]);
       await catalog.delete('book:$bookId');
+      _pendingWordCounts.remove(bookId);
       _accessTimes.removeWhere((key, _) {
         final parts = _chapterKeyParts(key);
         return key == 'book:$bookId' || (parts != null && parts[0] == bookId);

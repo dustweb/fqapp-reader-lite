@@ -125,7 +125,7 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
   @override
   Widget build(BuildContext context) {
     final style = AppUiScope.of(context);
-    final classic = style == AppThemeStyle.classic;
+    final classic = style != AppThemeStyle.archive;
     _anchor.track(style);
     final snapshot = _store.snapshot;
     final full = snapshot.rules.length >= 50;

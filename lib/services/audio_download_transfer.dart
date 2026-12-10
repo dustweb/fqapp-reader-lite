@@ -7,25 +7,6 @@ import 'download_resume_store.dart';
 const audioDownloadConnectTimeout = Duration(seconds: 10);
 const audioDownloadReadTimeout = Duration(seconds: 20);
 
-String audioDownloadFailureReason(Exception error) =>
-    error is TimeoutException ? '下载超时' : error.toString();
-
-bool isRetryableAudioDownloadFailure(String reason) {
-  if (reason == '无效的章节或音色' ||
-      reason == '取流结果与章节不匹配' ||
-      reason == '该章没有可下载的音频地址' ||
-      reason == '无效的剧集 ID' ||
-      reason == '该集没有可下载的播放地址') {
-    return false;
-  }
-  final match = RegExp(r'HTTP (\d{3})').firstMatch(reason);
-  if (match == null) return true;
-  final status = int.parse(match.group(1)!);
-  return status == HttpStatus.requestTimeout ||
-      status == HttpStatus.tooManyRequests ||
-      status >= 500;
-}
-
 /// Promotes a completed part file and runs the caller's registration step.
 ///
 /// Production ownership paths pass [deletePartOnConflict] false: a racing
@@ -152,9 +133,64 @@ class DownloadSource {
       );
 }
 
+enum DownloadFailureDisposition { retry, refreshSource, stop }
+
+/// Retry policy belongs to the failure, independently of its display text.
 class DownloadTransferFailure implements Exception {
-  const DownloadTransferFailure(this.reason);
+  const DownloadTransferFailure._(
+    this.reason,
+    this.disposition,
+    this.statusCode,
+  );
+
+  const DownloadTransferFailure.retryable(String reason)
+    : this._(reason, DownloadFailureDisposition.retry, null);
+
+  const DownloadTransferFailure.permanent(String reason)
+    : this._(reason, DownloadFailureDisposition.stop, null);
+
+  /// The rejected part has been removed, so a fresh transfer can be retried.
+  const DownloadTransferFailure.rangeRestart()
+    : this._(
+        '续传越界',
+        DownloadFailureDisposition.retry,
+        HttpStatus.requestedRangeNotSatisfiable,
+      );
+
+  factory DownloadTransferFailure.http(int statusCode, {String? reason}) =>
+      DownloadTransferFailure._(
+        reason ?? '下载失败（HTTP $statusCode）',
+        statusCode == HttpStatus.requestTimeout ||
+                statusCode == HttpStatus.tooManyRequests ||
+                statusCode >= 500
+            ? DownloadFailureDisposition.retry
+            : DownloadFailureDisposition.stop,
+        statusCode,
+      );
+
+  /// Only a CDN response can identify an expired direct playback address.
+  factory DownloadTransferFailure.sourceHttp(int statusCode) =>
+      statusCode == HttpStatus.forbidden || statusCode == HttpStatus.gone
+      ? DownloadTransferFailure._(
+          '播放地址已失效（HTTP $statusCode）',
+          DownloadFailureDisposition.refreshSource,
+          statusCode,
+        )
+      : DownloadTransferFailure.http(statusCode);
+
+  factory DownloadTransferFailure.fromError(Object error, {int? statusCode}) {
+    if (error is DownloadTransferFailure) return error;
+    if (statusCode != null) {
+      return DownloadTransferFailure.http(statusCode, reason: '$error');
+    }
+    return DownloadTransferFailure.retryable(
+      error is TimeoutException ? '下载超时' : '$error',
+    );
+  }
+
   final String reason;
+  final DownloadFailureDisposition disposition;
+  final int? statusCode;
   @override
   String toString() => reason;
 }
@@ -204,7 +240,7 @@ Future<int> transferDownload({
       source.qualityHeight < 0 ||
       source.keyHex.length > 128 ||
       DownloadRecord.fromMap(record.toMap()) == null) {
-    throw const DownloadTransferFailure('下载来源或记录无效');
+    throw const DownloadTransferFailure.retryable('下载来源或记录无效');
   }
   final oldLength = await files.length(files.part) ?? 0;
   run.check();
@@ -256,8 +292,9 @@ Future<int> transferDownload({
         },
       );
       run.check();
-      if (response.statusCode == 403 || response.statusCode == 410) {
-        throw const DownloadTransferFailure('stale-url');
+      if (response.statusCode == HttpStatus.forbidden ||
+          response.statusCode == HttpStatus.gone) {
+        throw DownloadTransferFailure.sourceHttp(response.statusCode);
       }
       var effective = source.uri;
       for (final redirect in response.redirects) {
@@ -300,13 +337,13 @@ Future<int> transferDownload({
         run.entry = null;
         await files.delete(files.part);
         progress(0, null);
-        throw const DownloadTransferFailure('续传越界');
+        throw const DownloadTransferFailure.rangeRestart();
       }
       if (response.statusCode != 200 && !validRange) {
-        throw DownloadTransferFailure('下载失败（HTTP ${response.statusCode}）');
+        throw DownloadTransferFailure.sourceHttp(response.statusCode);
       }
       if (encoding != null && encoding.toLowerCase() != 'identity') {
-        throw const DownloadTransferFailure('下载响应编码无效');
+        throw const DownloadTransferFailure.retryable('下载响应编码无效');
       }
       final total = validRange ? range.total : response.contentLength;
       if (total <= 0) {
@@ -320,7 +357,7 @@ Future<int> transferDownload({
         await run.sink!.flush();
         await run.closeIO();
         progress(0, null);
-        throw const DownloadTransferFailure('服务器未提供有效的文件总长度');
+        throw const DownloadTransferFailure.retryable('服务器未提供有效的文件总长度');
       }
       final allowance = validRange ? range.end - range.start + 1 : total;
       final identity = source.identity(
@@ -368,7 +405,7 @@ Future<int> transferDownload({
       await for (final chunk in response.timeout(readTimeout)) {
         run.check();
         if (chunk.length > allowance - responseReceived) {
-          throw const DownloadTransferFailure('下载响应超过声明长度');
+          throw const DownloadTransferFailure.retryable('下载响应超过声明长度');
         }
         responseReceived += chunk.length;
         sincePublish += chunk.length;
@@ -378,7 +415,7 @@ Future<int> transferDownload({
           final previous = await run.prefixReader!.read(compareCount);
           run.check();
           if (previous.length != compareCount) {
-            throw const DownloadTransferFailure('下载半成品在校验期间发生变化');
+            throw const DownloadTransferFailure.retryable('下载半成品在校验期间发生变化');
           }
           var equal = 0;
           while (equal < compareCount && previous[equal] == chunk[equal]) {
@@ -402,7 +439,7 @@ Future<int> transferDownload({
         }
         final append = chunk.length - appendFrom;
         if (append > total - received) {
-          throw const DownloadTransferFailure('下载文件超过声明总长度');
+          throw const DownloadTransferFailure.retryable('下载文件超过声明总长度');
         }
         if (append > 0) {
           await run.sink!.writeFrom(chunk, appendFrom);
@@ -416,14 +453,14 @@ Future<int> transferDownload({
       }
       run.check();
       if (responseReceived != allowance || !installed || received != total) {
-        throw const DownloadTransferFailure('下载不完整');
+        throw const DownloadTransferFailure.retryable('下载不完整');
       }
       await run.sink!.flush();
       run.check();
       await run.closeIO();
       run.check();
       if (await files.length(files.part) != total) {
-        throw const DownloadTransferFailure('下载文件长度发生变化');
+        throw const DownloadTransferFailure.retryable('下载文件长度发生变化');
       }
       run.check();
       progress(received, total);

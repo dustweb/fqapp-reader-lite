@@ -22,6 +22,7 @@ class JoinedReaderChapter {
     this.underlines = const {},
     this.rangeUnderlines = const [],
     this.displayRevision = -1,
+    this.sceneRevision = 0,
     this.aiView,
   });
   final String text;
@@ -35,6 +36,7 @@ class JoinedReaderChapter {
   /// Content-derived AI display revision (mode + formal result + protection +
   /// custom rules). Used to decide whether a cached neighbor layout is stale.
   final int displayRevision;
+  final int sceneRevision;
 
   /// Travels with the content/layout so adopting a neighbor also adopts its
   /// chapter-specific snapshot, rather than reusing the previously read one.
@@ -50,6 +52,7 @@ class JoinedReaderChapter {
         underlines: underlines,
         rangeUnderlines: rangeUnderlines,
         displayRevision: displayRevision,
+        sceneRevision: sceneRevision,
         aiView: aiView,
       );
 }
@@ -100,6 +103,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   final _chapters = <int, JoinedReaderChapter>{};
   final _pending = <int>{};
   final _errors = <int>{};
+  final _heights = Expando<double>();
   int _generation = 0;
   bool _adjusting = false;
   bool _scheduled = false;
@@ -107,6 +111,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   int _restoreRevision = 0;
   double _pendingCorrection = 0;
   bool _refreshing = false;
+  bool _refreshQueued = false;
 
   List<int> get _indices => _chapters.keys.toList()..sort();
   JoinedReaderChapter? chapterAt(int index) => _chapters[index];
@@ -114,10 +119,34 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   bool get nextChapterLoadFailed =>
       _chapters.isNotEmpty && _errors.contains(_indices.last + 1);
 
-  double _height(JoinedReaderChapter chapter) =>
-      chapter.layout.contentHeight +
-      chapter.layout.spec.verticalPadding * 2 +
-      _endHeight(chapter);
+  List<({int index, ReaderContentBlock? block, double height})> _rows(
+    int index,
+    JoinedReaderChapter chapter,
+  ) {
+    final layout = chapter.layout;
+    final spec = layout.spec;
+    return [
+      (index: index, block: null, height: spec.verticalPadding),
+      for (final block in layout.blocks)
+        (
+          index: index,
+          block: block,
+          height: block.lines.isEmpty
+              ? 0
+              : block.height + spec.spacingAfter(block),
+        ),
+      (
+        index: index,
+        block: null,
+        height: spec.verticalPadding + _endHeight(chapter),
+      ),
+    ];
+  }
+
+  double _height(JoinedReaderChapter chapter) => _heights[chapter] ??= _rows(
+    0,
+    chapter,
+  ).fold<double>(0, (sum, row) => sum + row.height);
 
   double _endHeight(JoinedReaderChapter chapter) =>
       ReaderJoinedChapterEnd.height(
@@ -195,8 +224,13 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         final textOffset = before!.chapter.layout.textOffsetAtScroll(
           before.scroll,
         );
+        final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+          textOffset,
+        );
         _correctBy(
-          widget.chapter.layout.scrollForTextOffset(textOffset) +
+          widget.chapter.layout.scrollForTextOffset(
+                widget.chapter.layout.displayOffsetForSource(sourceOffset),
+              ) +
               before.scroll -
               before.chapter.layout.scrollForTextOffset(textOffset) -
               widget.controller.offset,
@@ -220,10 +254,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
           final textOffset = before.chapter.layout.textOffsetAtScroll(
             before.scroll,
           );
+          final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+            textOffset,
+          );
+          final nextLayout = _chapters[before.index]!.layout;
           _correctBy(
             chapterStart(before.index) +
-                _chapters[before.index]!.layout.scrollForTextOffset(
-                  textOffset,
+                nextLayout.scrollForTextOffset(
+                  nextLayout.displayOffsetForSource(sourceOffset),
                 ) +
                 before.scroll -
                 before.chapter.layout.scrollForTextOffset(textOffset) -
@@ -236,10 +274,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   }
 
   /// Loads already-cached neighboring chapters again and swaps only those
-  /// whose AI display revision changed. The visible chapter is owned by the
+  /// whose display or scene revision changed. The visible chapter is owned by the
   /// host through `didUpdateWidget`; this method never replaces it.
   Future<void> refreshChapters() async {
-    if (!mounted || _chapters.isEmpty || _refreshing) return;
+    if (!mounted || _chapters.isEmpty) return;
+    if (_refreshing) {
+      _refreshQueued = true;
+      return;
+    }
     _refreshing = true;
     try {
       final generation = _generation;
@@ -261,11 +303,18 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
           return;
         }
         if (index == widget.index) continue;
-        if (fresh.displayRevision == old.displayRevision) continue;
+        if (fresh.displayRevision == old.displayRevision &&
+            fresh.sceneRevision == old.sceneRevision) {
+          continue;
+        }
         _replaceChapter(index, fresh);
       }
     } finally {
       _refreshing = false;
+      if (_refreshQueued && mounted) {
+        _refreshQueued = false;
+        unawaited(refreshChapters());
+      }
     }
   }
 
@@ -288,9 +337,16 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         final textOffset = before.chapter.layout.textOffsetAtScroll(
           before.scroll,
         );
+        final sourceOffset = before.chapter.layout.sourceOffsetForDisplay(
+          textOffset,
+        );
         _correctBy(
           chapterStart(index) +
-              chapter.layout.scrollForTextOffset(textOffset) -
+              chapter.layout.scrollForTextOffset(
+                chapter.layout.displayOffsetForSource(sourceOffset),
+              ) +
+              before.scroll -
+              before.chapter.layout.scrollForTextOffset(textOffset) -
               (before.start + before.scroll),
         );
       }
@@ -452,7 +508,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     if (row.height == 0) return const SizedBox.shrink();
     if (row.block case final block?) {
       return Padding(
-        padding: EdgeInsets.only(bottom: spec.paragraphSpacing),
+        padding: EdgeInsets.only(bottom: spec.spacingAfter(block)),
         child: widget.blockBuilder(
           row.index,
           _chapters[row.index]!.layout,
@@ -477,26 +533,9 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   Widget build(BuildContext context) {
     final indices = _indices;
     final spec = widget.chapter.layout.spec;
-    final rows = <({int index, ReaderContentBlock? block, double height})>[];
-    // The upper boundary occupies zero scroll space unless it needs an action.
-    for (final index in indices) {
-      final layout = _chapters[index]!.layout;
-      rows.add((index: index, block: null, height: spec.verticalPadding));
-      for (final block in layout.blocks) {
-        rows.add((
-          index: index,
-          block: block,
-          height: block.lines.isEmpty
-              ? 0
-              : block.height + spec.paragraphSpacing,
-        ));
-      }
-      rows.add((
-        index: index,
-        block: null,
-        height: spec.verticalPadding + _endHeight(_chapters[index]!),
-      ));
-    }
+    final chapters = {
+      for (final index in indices) index: _rows(index, _chapters[index]!),
+    };
     return NotificationListener<ScrollStartNotification>(
       onNotification: (notification) {
         if (notification.depth == 0 && notification.dragDetails != null) {
@@ -516,22 +555,27 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
                   padding: EdgeInsets.symmetric(
                     horizontal: spec.horizontalPadding,
                   ),
-                  sliver: SliverVariedExtentList(
-                    itemExtentBuilder: (i, _) =>
-                        i < rows.length ? rows[i].height : _dividerHeight,
-                    delegate: _MeasuredChapterDelegate(
-                      (context, i) {
-                        if (i == rows.length) {
-                          return _boundary(indices.last + 1);
-                        }
-                        return _buildRow(rows[i], spec);
-                      },
-                      childCount: rows.length + 1,
-                      extent: rows.fold<double>(
-                        _dividerHeight,
-                        (sum, row) => sum + row.height,
+                  // Keep row offsets chapter-local. Prepending must not change
+                  // the floating-point additions used to paint existing rows.
+                  sliver: SliverMainAxisGroup(
+                    slivers: [
+                      for (final entry in chapters.entries)
+                        SliverVariedExtentList(
+                          key: ValueKey(entry.key),
+                          itemExtentBuilder: (i, _) => entry.value[i].height,
+                          delegate: _MeasuredChapterDelegate(
+                            (context, i) => _buildRow(entry.value[i], spec),
+                            childCount: entry.value.length,
+                            extent: _height(_chapters[entry.key]!),
+                          ),
+                        ),
+                      SliverToBoxAdapter(
+                        child: SizedBox(
+                          height: _dividerHeight,
+                          child: _boundary(indices.last + 1),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),

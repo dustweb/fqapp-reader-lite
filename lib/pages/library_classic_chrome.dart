@@ -80,7 +80,9 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
                       curve: Curves.easeOutCubic,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: HomePalette.accent,
+                          color: palette.isMinimal
+                              ? palette.ink
+                              : HomePalette.accent,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),

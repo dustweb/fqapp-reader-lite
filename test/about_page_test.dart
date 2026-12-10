@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/about_page.dart';
+import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
@@ -33,7 +34,7 @@ void main() {
     expect(find.text('项目介绍'), findsNothing);
 
     expect(find.text('当前版本'), findsOneWidget);
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('检查更新'), findsOneWidget);
     expect(find.text('前往 GitHub 发布页查看新版本'), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
@@ -89,7 +90,7 @@ void main() {
     await tester.tap(find.text('当前版本'));
     await tester.pump();
 
-    expect(copied, AboutPage.versionText);
+    expect(copied, AppBuildInfo.label);
     expect(find.text('已复制版本号'), findsOneWidget);
   });
 

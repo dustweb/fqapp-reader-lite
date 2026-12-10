@@ -2,6 +2,7 @@ import 'package:fqapp/models/book_comment.dart';
 import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/comment_reply.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/widgets/comment_images.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:flutter/services.dart';
@@ -26,6 +27,7 @@ Future<void> _pumpSheet(
   WidgetTester tester, {
   required List<BookComment> comments,
   CommentReplyPage? replies,
+  Future<CommentReplyPage> Function(BookComment)? replyLoader,
   ReaderThemePreset preset = ReaderThemePreset.light,
 }) async {
   await tester.pumpWidget(
@@ -36,7 +38,8 @@ Future<void> _pumpSheet(
           preset: preset,
           loadComments: (_, _) async =>
               BookCommentPage(comments: comments, totalCount: comments.length),
-          replyLoader: replies == null ? null : (_) async => replies,
+          replyLoader:
+              replyLoader ?? (replies == null ? null : (_) async => replies),
         ),
       ),
     ),
@@ -186,14 +189,64 @@ void main() {
       expect(find.text('收起'), findsNothing);
     });
 
-    testWidgets('服务端标记折叠时先折起并标注', (tester) async {
+    testWidgets('折叠评论须手动展开才显示正文及配图，回复单独展开', (tester) async {
+      var loads = 0;
       await _pumpSheet(
         tester,
-        comments: [BookComment(id: 'c1', text: '短评', collapsedByServer: true)],
+        comments: const [
+          BookComment(
+            id: 'c1',
+            text: '折叠短评',
+            userName: '段评作者',
+            imageUrls: ['https://example.test/folded.jpg'],
+            collapsedByServer: true,
+            replyCount: 1,
+          ),
+        ],
+        replyLoader: (_) async {
+          loads++;
+          return const CommentReplyPage(
+            replies: [CommentReply(id: 'r1', text: '回复内容')],
+            totalCount: 1,
+          );
+        },
       );
 
       expect(find.text('已为你折叠该评论'), findsOneWidget);
       expect(find.text('展开'), findsOneWidget);
+      expect(find.text('折叠短评'), findsNothing);
+      expect(find.byType(CommentImages), findsNothing);
+      expect(find.text('展开 1 条回复'), findsNothing);
+      expect(loads, 0);
+
+      final toggle = find.byKey(const ValueKey('reader_ideas_expand_c1'));
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('已为你折叠该评论'), findsNothing);
+      expect(find.text('折叠短评'), findsOneWidget);
+      expect(find.byType(CommentImages), findsOneWidget);
+      expect(find.text('展开 1 条回复'), findsOneWidget);
+      expect(loads, 0);
+
+      await tester.ensureVisible(find.text('展开 1 条回复'));
+      await tester.tap(find.text('展开 1 条回复'));
+      await tester.pumpAndSettle();
+      final reply = find.textContaining('回复 @段评作者：回复内容', findRichText: true);
+      expect(reply, findsOneWidget);
+      expect(loads, 1);
+
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('折叠短评'), findsNothing);
+      expect(find.byType(CommentImages), findsNothing);
+      expect(reply, findsNothing);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('展开 1 条回复'), findsOneWidget);
+      expect(reply, findsNothing);
+      expect(loads, 1);
     });
   });
 

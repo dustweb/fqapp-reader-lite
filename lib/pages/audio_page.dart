@@ -2,6 +2,7 @@ import '../widgets/tablet_layout.dart';
 import '../services/desktop_platform.dart';
 import '../services/linux_platform.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -41,6 +42,7 @@ import '../services/media_history_store.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/reader_preferences.dart';
+import '../services/reader_chapter_order.dart';
 import '../services/shelf_store.dart';
 import '../services/transient_retry.dart';
 import '../services/system_tts.dart';
@@ -224,7 +226,7 @@ typedef _MoreSnapshot = ({
 });
 
 typedef _RoutePlayback = ({
-  int index,
+  String chapterId,
   Duration position,
   bool completed,
   bool autoplay,
@@ -649,7 +651,7 @@ class _AudioPageState extends State<AudioPage> {
 
   Future<void> _showCatalog() async {
     final unit = c._mode == 'narrator' ? '集' : '章';
-    final selected = await showHomeSheet<int>(
+    final selected = await showHomeSheet<String>(
       context: context,
       title: '目录 · ${c._chapters.length} $unit',
       // 整宽列表：左右留白由列表项自己给，弹层只留上下。
@@ -662,8 +664,12 @@ class _AudioPageState extends State<AudioPage> {
         ),
       ],
     );
-    if (!mounted || selected == null || selected == c._index) return;
-    await c._openChapter(selected);
+    if (!mounted || selected == null) return;
+    final index = c._chapters.indexWhere(
+      (chapter) => chapter.itemId == selected,
+    );
+    if (index < 0 || index == c._index) return;
+    await c._openChapter(index);
   }
 
   static String _rateLabel(double rate) => formatPlaybackRate(rate);
@@ -961,8 +967,8 @@ class _AudioPageState extends State<AudioPage> {
             bookId: c._bookId,
             title: c._title,
             cover: c._cover,
-            chapters: c._chapters,
-            startIndex: c._index,
+            chapters: c._sourceChapters,
+            startIndex: c._canonicalIndex,
           ),
         ),
       );
@@ -1328,7 +1334,7 @@ class _AudioPageState extends State<AudioPage> {
       id: c._bookId,
       title: c._title,
       cover: c._cover,
-      chapters: c._chapters,
+      chapters: c._sourceChapters,
     );
     try {
       await cache.saveBook(book);
@@ -1340,6 +1346,7 @@ class _AudioPageState extends State<AudioPage> {
       (context) => ChapterCacheSheet(
         book: book,
         currentIndex: c._index,
+        readingOrder: c._chapters,
         cache: cache,
         loader: (chapter) => ApiClient.instance.contentText(chapter.itemId),
         extraSection: AudioOfflineSection(
@@ -1347,7 +1354,8 @@ class _AudioPageState extends State<AudioPage> {
           title: c._title,
           cover: c._cover,
           toneId: c._toneId,
-          chapters: c._chapters,
+          chapters: c._sourceChapters,
+          readingOrder: c._chapters,
         ),
       ),
     );
@@ -2111,7 +2119,7 @@ class _AudioCatalogState extends State<_AudioCatalog> {
       trailing: current
           ? Icon(LucideIcons.audio_lines, color: palette.accentText)
           : null,
-      onTap: () => Navigator.pop(context, index),
+      onTap: () => Navigator.pop(context, chapter.itemId),
     );
   }
 }

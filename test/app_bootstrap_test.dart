@@ -12,6 +12,7 @@ import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/legacy_encrypted_hive_migration.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/startup_failure.dart';
+import 'package:fqapp/services/windows_hive_data_migration.dart';
 import 'package:fqapp/widgets/home/home_skeleton.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -186,6 +187,42 @@ void main() {
     await tester.pump();
     expect(find.text('ready'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('migration fallback warns users not to delete legacy files', (
+    tester,
+  ) async {
+    late Directory root;
+    await tester.runAsync(() async {
+      root = await Directory.systemTemp.createTemp(
+        'fqapp-windows-migration-warning-',
+      );
+    });
+    addTearDown(() => tester.runAsync(() => root.delete(recursive: true)));
+    final documents = Directory('${root.path}/Documents')..createSync();
+    final support = Directory('${root.path}/Support')..createSync();
+    File('${documents.path}/history.hive').writeAsStringSync('saved history');
+    File('${support.path}/.hive-migration-v1').writeAsStringSync('blocked');
+    await tester.runAsync(
+      () => WindowsHiveDataMigration.prepare(
+        documentsDirectory: () async => documents,
+        supportDirectory: () async => support,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: app.AppBootstrap(
+          initializer: () async {},
+          child: const Scaffold(body: Text('ready')),
+        ),
+      ),
+    );
+    await pumpUntilFound(tester, find.textContaining('请勿手动删除'));
+
+    expect(find.text('ready'), findsOneWidget);
+    expect(find.textContaining('书架、阅读进度、设置或缓存'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('disposing a pending bootstrap ignores its late completion', (

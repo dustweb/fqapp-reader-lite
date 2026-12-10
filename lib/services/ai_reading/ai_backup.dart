@@ -705,16 +705,6 @@ class AiBackupRestoreResult {
   final int pending;
   final int conflicts;
 
-  int get total =>
-      feedback +
-      prompts +
-      candidates +
-      trials +
-      trialResults +
-      usage +
-      pending +
-      conflicts;
-
   String get summary =>
       '已恢复 $feedback 章反馈、$prompts 条提示词、$candidates 个候选、'
       '$trials 次试验、$trialResults 条试验判定、$usage 个用量聚合'

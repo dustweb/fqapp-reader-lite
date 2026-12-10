@@ -19,6 +19,7 @@ import 'package:fqapp/pages/reading_statistics_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
+import 'package:fqapp/services/app_build_info.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
@@ -276,7 +277,7 @@ void main() {
     for (final title in ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈']) {
       expect(find.text(title), findsOneWidget);
     }
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     // The fqapp-only sponsor card and 赞赏 stay on the classic page.
     expect(find.text('支持作者'), findsOneWidget);
     expect(find.text('前往爱发电'), findsOneWidget);
@@ -303,7 +304,7 @@ void main() {
     expect(find.byType(ContentPanel), findsNothing);
     expect(find.byType(SettingsGroupCard), findsNothing);
     expect(find.byType(SettingsRow), findsNWidgets(5));
-    expect(find.text(AboutPage.versionText), findsOneWidget);
+    expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
     expect(find.text('微信赞赏'), findsOneWidget);
     expect(tester.takeException(), isNull);

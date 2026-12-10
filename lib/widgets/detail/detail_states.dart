@@ -91,27 +91,33 @@ class DetailShelfPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final color = enabled ? palette.ink : palette.muted;
+    final color = enabled
+        ? (inShelf ? palette.muted : palette.ink)
+        : palette.muted;
     return IgnorePointer(
       ignoring: !enabled,
       child: HomePressable(
         key: Key(keyName),
         semanticLabel: inShelf ? '已在书架' : '加入书架',
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(12),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: palette.line, width: 1),
+            color: inShelf ? palette.soft : palette.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: palette.line,
+              width: palette.eink ? 1 : 0.6,
+            ),
           ),
           child: Text(
-            inShelf ? '✓ 书架' : '＋ 书架',
+            inShelf ? '✓ 已在书架' : '＋ 书架',
             style: TextStyle(
               color: color,
-              fontSize: 12,
-              height: 1.5,
-              fontWeight: FontWeight.w400,
+              fontSize: 12.5,
+              height: 1.35,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ),

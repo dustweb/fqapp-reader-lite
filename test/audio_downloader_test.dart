@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/audio_download_transfer.dart';
 import 'package:fqapp/services/audio_downloader.dart';
@@ -22,6 +23,8 @@ class _FakeCdn {
 
   /// 第一次请求回 403（模拟过期的签名直链），之后再正常服务。
   bool expireOnce = false;
+  bool expireAlways = false;
+  int expiredStatus = HttpStatus.forbidden;
   int _served = 0;
 
   /// 忽略 Range 的响应：始终 200 全量。
@@ -58,8 +61,8 @@ class _FakeCdn {
       final range = request.headers.value(HttpHeaders.rangeHeader);
       receivedRanges.add(range);
       _served++;
-      if (expireOnce && _served == 1) {
-        request.response.statusCode = HttpStatus.forbidden;
+      if (expireAlways || (expireOnce && _served == 1)) {
+        request.response.statusCode = expiredStatus;
         await request.response.close();
         return;
       }
@@ -327,6 +330,66 @@ void main() {
     expect(engine.value.single.status, AudioDownloadStatus.completed);
     expect(store.chapters.containsKey('ch1|toneA'), isTrue);
   });
+
+  test('HTTP 410 refreshes an expired direct link before retrying', () async {
+    cdn.expireOnce = true;
+    cdn.expiredStatus = HttpStatus.gone;
+    final engine = downloader();
+    await engine.enqueue(book: book(), chapters: [chapterOne()]);
+    await settle(engine);
+
+    expect(cdn.requestCount, 2);
+    expect(engine.value.single.status, AudioDownloadStatus.completed);
+  });
+
+  test('an expired replacement keeps the existing retry limit', () async {
+    cdn.expireAlways = true;
+    final engine = downloader();
+    await engine.enqueue(book: book(), chapters: [chapterOne()]);
+    await settle(engine);
+
+    expect(engine.value.single.status, AudioDownloadStatus.failed);
+    expect(cdn.requestCount, 4, reason: '首次刷新不占三次失败的重试预算');
+    expect(engine.value.single.error, contains('403'));
+  });
+
+  test(
+    'a mismatched source stops after one resolve without contacting CDN',
+    () async {
+      var resolves = 0;
+      final engine = downloader(
+        resolve: (bookId, itemId, toneId) async {
+          resolves++;
+          return AudioSource(itemId: 'other', url: cdn.url, toneId: toneId);
+        },
+      );
+      await engine.enqueue(book: book(), chapters: [chapterOne()]);
+      await settle(engine);
+
+      expect(engine.value.single.status, AudioDownloadStatus.failed);
+      expect(resolves, 1);
+      expect(cdn.requestCount, 0);
+    },
+  );
+
+  test(
+    'resolver HTTP status controls retries independently of its message',
+    () async {
+      var resolves = 0;
+      final engine = downloader(
+        resolve: (bookId, itemId, toneId) async {
+          resolves++;
+          throw const ApiException('HTTP 503', statusCode: HttpStatus.notFound);
+        },
+      );
+      await engine.enqueue(book: book(), chapters: [chapterOne()]);
+      await settle(engine);
+
+      expect(engine.value.single.status, AudioDownloadStatus.failed);
+      expect(resolves, 1);
+      expect(cdn.requestCount, 0);
+    },
+  );
 
   test('a server that ignores Range restarts from zero', () async {
     cdn.ignoreRange = true;

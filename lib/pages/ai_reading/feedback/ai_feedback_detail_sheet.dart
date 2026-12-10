@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/home/home_sheet.dart';
@@ -66,13 +67,26 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   bool _techOpen = false;
   String? _chapterTitle;
   int? _chapterIndex;
+  VoidCallback? _unsubscribeOrder;
 
   @override
   void initState() {
     super.initState();
     _case = widget.feedback;
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      _case.bookId,
+      () async {
+        if (mounted) await _loadChapterLabel();
+      },
+    );
     unawaited(_refresh());
     unawaited(_loadChapterLabel());
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeOrder?.call();
+    super.dispose();
   }
 
   bool get _versionMatches =>
@@ -132,6 +146,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   Future<void> _loadChapterLabel() async {
     CachedBook? book;
     try {
+      await ReaderChapterOrder.instance.load();
       final store = ChapterCacheStore.instance;
       book = await store.savedCatalogue(_case.bookId);
       book ??= await store.cachedBook(_case.bookId);
@@ -139,13 +154,17 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
       book = null;
     }
     if (book == null) return;
-    final index = book.chapters.indexWhere(
+    final chapters = ReaderChapterOrder.instance.chapters(
+      _case.bookId,
+      book.chapters,
+    );
+    final index = chapters.indexWhere(
       (chapter) => chapter.itemId == _case.chapterId,
     );
     if (index < 0 || !mounted) return;
     setState(() {
       _chapterIndex = index;
-      final title = book!.chapters[index].title.trim();
+      final title = chapters[index].title.trim();
       _chapterTitle = title.isEmpty ? null : title;
     });
   }

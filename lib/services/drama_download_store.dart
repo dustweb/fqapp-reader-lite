@@ -605,32 +605,31 @@ class HiveDramaDownloadStore implements DramaDownloadStore {
   /// 就成了任意文件删除（听书侧 `_deleteOwnedFile` 同源）。路径不在
   /// `offline-video` 根内时保留文件、只删记录。两边都解析成真实路径再比：
   /// `absolute` 不折叠 `..`，`<root>/../x` 会被误判为根内。
-  Future<void> _deleteOwnedFile(String filePath) async {
-    try {
-      final root = await (await directory()).resolveSymbolicLinks();
-      final file = File(filePath);
-      if (await FileSystemEntity.type(filePath, followLinks: false) ==
-          FileSystemEntityType.notFound) {
-        return;
-      }
-      final resolved = await file.resolveSymbolicLinks();
-      if (!_within(root, resolved)) return;
-      await file.delete();
-      if (await file.exists()) {
-        throw FileSystemException(
-          'Download file deletion incomplete',
-          filePath,
-        );
-      }
-    } on ArgumentError catch (_) {
-      // Invalid persisted paths do not authorize a file deletion.
-    }
-  }
+  Future<void> _deleteOwnedFile(String filePath) async =>
+      deleteOwnedDownloadFile(await directory(), filePath);
+}
 
-  static bool _within(String root, String candidate) {
+/// Deletes [filePath] only if its resolved real path resides inside [rootDir].
+Future<void> deleteOwnedDownloadFile(Directory rootDir, String filePath) async {
+  try {
+    final root = await rootDir.resolveSymbolicLinks();
+    final file = File(filePath);
+    if (await FileSystemEntity.type(filePath, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return;
+    }
+    final resolved = await file.resolveSymbolicLinks();
     final normalizedRoot = root.replaceAll('\\', '/').toLowerCase();
-    final normalized = candidate.replaceAll('\\', '/').toLowerCase();
-    return normalized == normalizedRoot ||
-        normalized.startsWith('$normalizedRoot/');
+    final normalized = resolved.replaceAll('\\', '/').toLowerCase();
+    if (normalized != normalizedRoot &&
+        !normalized.startsWith('$normalizedRoot/')) {
+      return;
+    }
+    await file.delete();
+    if (await file.exists()) {
+      throw FileSystemException('Download file deletion incomplete', filePath);
+    }
+  } on ArgumentError catch (_) {
+    // Invalid persisted paths do not authorize a file deletion.
   }
 }

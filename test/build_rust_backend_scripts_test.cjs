@@ -362,12 +362,12 @@ test('the shell host entry point resolves the library before all real FFI checks
   assert.ok(!/cargo|skip-build|skip-codegen|PROFILE_ARGS/.test(source));
 });
 
-test('all ten existing host FFI cases fail rather than skip a missing release', () => {
+test('all eleven host FFI cases fail rather than skip a missing release', () => {
   const source = fs.readFileSync(
     path.join(appDir, 'test/rust_host_integration_test.dart'),
     'utf8',
   );
-  assert.equal((source.match(/^\s*test\(/gm) || []).length, 10);
+  assert.equal((source.match(/^\s*test\(/gm) || []).length, 11);
   assert.ok(!/skipReason|skip:|rust\/target/.test(source));
   assert.ok(source.includes("File('pubspec.yaml')"));
   assert.ok(!source.includes('prebuilt/core/manifest.json'));

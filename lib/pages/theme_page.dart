@@ -75,11 +75,12 @@ class _ThemeBody extends StatelessWidget {
       builder: (context, constraints) {
         final gutter = classic ? 16.0 : tokens.pageGutter;
         final available = constraints.maxWidth - gutter * 2;
-        // Below ~300dp of content, or with enlarged text, the two labels no
-        // longer fit their cards; stack them instead of truncating.
-        final twoUp =
-            available >= 300 &&
-            MediaQuery.textScalerOf(context).scale(14) <= 19;
+        final normalText = MediaQuery.textScalerOf(context).scale(14) <= 19;
+        final columns = !normalText || available < 300
+            ? 1
+            : available >= 520
+            ? 3
+            : 2;
         final cards = [
           for (final style in AppThemeStyle.values)
             _ThemeChoice(
@@ -88,6 +89,32 @@ class _ThemeBody extends StatelessWidget {
               onTap: () => onSelect(style),
             ),
         ];
+        final rows = <Widget>[];
+        if (columns == 1) {
+          for (var i = 0; i < cards.length; i++) {
+            if (i > 0) rows.add(const SizedBox(height: 12));
+            rows.add(cards[i]);
+          }
+        } else {
+          for (var i = 0; i < cards.length; i += columns) {
+            if (i > 0) rows.add(const SizedBox(height: 12));
+            rows.add(
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var col = 0; col < columns; col++) ...[
+                    if (col > 0) const SizedBox(width: 12),
+                    Expanded(
+                      child: i + col < cards.length
+                          ? cards[i + col]
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          }
+        }
         return ListView(
           key: const PageStorageKey('theme-selection'),
           padding: EdgeInsets.fromLTRB(
@@ -119,20 +146,7 @@ class _ThemeBody extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
-            if (twoUp)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: cards[0]),
-                  const SizedBox(width: 12),
-                  Expanded(child: cards[1]),
-                ],
-              )
-            else ...[
-              cards[0],
-              const SizedBox(height: 12),
-              cards[1],
-            ],
+            ...rows,
             const SizedBox(height: 20),
             _Footnote(tokens: tokens),
           ],
@@ -165,7 +179,13 @@ class _ThemeChoice extends StatelessWidget {
     );
     final tokens = AppStyleTokens.forStyle(style);
     final scheme = theme.colorScheme;
-    final radius = BorderRadius.circular(tokens.isClassic ? 16 : 6);
+    final radius = BorderRadius.circular(
+      tokens.isMinimal
+          ? 20
+          : tokens.isClassic
+          ? 16
+          : 6,
+    );
     return Semantics(
       button: true,
       selected: selected,
@@ -268,12 +288,159 @@ class _MiniScreen extends StatelessWidget {
       child: SizedBox(
         width: 200,
         height: 276,
-        child: style == AppThemeStyle.classic
-            ? _ClassicMini(scheme: scheme)
-            : _ArchiveMini(scheme: scheme),
+        child: switch (style) {
+          AppThemeStyle.classic => _ClassicMini(scheme: scheme),
+          AppThemeStyle.archive => _ArchiveMini(scheme: scheme),
+          AppThemeStyle.minimal => _MinimalMini(scheme: scheme),
+          AppThemeStyle.study => _StudyMini(scheme: scheme),
+        },
       ),
     ),
   );
+}
+
+/// 书斋缩略图：宣纸画布 + 温润圆角卡 + 黛青竖签与进度。
+class _StudyMini extends StatelessWidget {
+  const _StudyMini({required this.scheme});
+
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = scheme.onSurface;
+    final muted = scheme.onSurfaceVariant;
+    final line = scheme.outlineVariant;
+    final accent = scheme.primary;
+    BoxDecoration card() => BoxDecoration(
+      color: scheme.surface,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: line, width: 0.7),
+    );
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(width: 3, height: 12, color: accent),
+                    const SizedBox(width: 6),
+                    _Bar(width: 40, height: 5, color: ink),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  decoration: card(),
+                  padding: const EdgeInsets.all(8),
+                  child: Row(
+                    children: [
+                      _Cover(
+                        width: 26,
+                        height: 36,
+                        radius: 3,
+                        color: accent.withValues(alpha: .18),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _Bar(width: 70, height: 4.5, color: ink),
+                            const SizedBox(height: 5),
+                            _Bar(
+                              width: 46,
+                              height: 3.5,
+                              color: muted.withValues(alpha: .55),
+                            ),
+                            const SizedBox(height: 7),
+                            Container(
+                              height: 2.5,
+                              color: line,
+                              alignment: Alignment.centerLeft,
+                              child: FractionallySizedBox(
+                                widthFactor: .42,
+                                child: Container(color: accent),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      _Cover(
+                        width: 50,
+                        height: 66,
+                        radius: 6,
+                        color: scheme.surface,
+                        border: line,
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  decoration: card(),
+                  padding: const EdgeInsets.all(8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _Bar(
+                        width: 84,
+                        height: 4,
+                        color: ink.withValues(alpha: .85),
+                      ),
+                      const SizedBox(height: 6),
+                      _Bar(
+                        width: 60,
+                        height: 4,
+                        color: muted.withValues(alpha: .5),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Container(
+          height: 24,
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: line, width: 0.7)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Row(
+            children: [
+              for (var i = 0; i < 4; i++) ...[
+                if (i > 0) const Spacer(),
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: i == 0 ? accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(2.5),
+                    border: Border.all(
+                      color: i == 0 ? accent : muted.withValues(alpha: .6),
+                      width: 1,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _ClassicMini extends StatelessWidget {
@@ -554,6 +721,285 @@ class _ArchiveMini extends StatelessWidget {
   }
 }
 
+class _MinimalMini extends StatelessWidget {
+  const _MinimalMini({required this.scheme});
+
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = scheme.onSurface;
+    final muted = scheme.onSurfaceVariant;
+    final line = scheme.outlineVariant;
+    final accent = scheme.primary;
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 极简顶栏：纯白细描边搜索框 + 同款功能轻按钮
+                Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: scheme.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: line, width: 0.7),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 7),
+                        child: Row(
+                          children: [
+                            Icon(Icons.search, size: 10, color: muted),
+                            const SizedBox(width: 5),
+                            _Bar(
+                              width: 54,
+                              height: 3.5,
+                              color: muted.withValues(alpha: .45),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: line, width: 0.7),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // 极简频道条：浮起纯白细边胶囊选中态
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: line, width: 0.7),
+                      ),
+                      child: _Bar(width: 18, height: 3.5, color: ink),
+                    ),
+                    const SizedBox(width: 10),
+                    _Bar(
+                      width: 16,
+                      height: 3.5,
+                      color: muted.withValues(alpha: .5),
+                    ),
+                    const SizedBox(width: 10),
+                    _Bar(
+                      width: 16,
+                      height: 3.5,
+                      color: muted.withValues(alpha: .5),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                // 分组白卡 1（概览 / 继续阅读）
+                Container(
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: line, width: 0.7),
+                  ),
+                  padding: const EdgeInsets.all(7),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _Bar(
+                        width: 48,
+                        height: 3,
+                        color: muted.withValues(alpha: .55),
+                      ),
+                      const SizedBox(height: 5),
+                      _Bar(width: 88, height: 4.5, color: ink),
+                      const SizedBox(height: 7),
+                      Container(
+                        height: 2.5,
+                        decoration: BoxDecoration(
+                          color: line,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          widthFactor: 0.56,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: accent,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 7),
+                // 分组白卡 2（标准分组列表卡片 + 缩进分隔线）
+                Container(
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: line, width: 0.7),
+                  ),
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < 3; i++) ...[
+                        if (i > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 24),
+                            child: Container(height: 0.6, color: line),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6.5,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(3),
+                                  border: Border.all(
+                                    color: muted.withValues(alpha: .8),
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              _Bar(
+                                width: i == 0 ? 52 : (i == 1 ? 42 : 60),
+                                height: 4,
+                                color: ink.withValues(alpha: .85),
+                              ),
+                              const Spacer(),
+                              Icon(
+                                Icons.chevron_right,
+                                size: 9,
+                                color: muted.withValues(alpha: .55),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 7),
+                // 分组白卡 3（系统区 2 行分组卡）
+                Container(
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: line, width: 0.7),
+                  ),
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < 2; i++) ...[
+                        if (i > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 24),
+                            child: Container(height: 0.6, color: line),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6.5,
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(3),
+                                  border: Border.all(
+                                    color: muted.withValues(alpha: .8),
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              _Bar(
+                                width: i == 0 ? 38 : 30,
+                                height: 4,
+                                color: ink.withValues(alpha: .85),
+                              ),
+                              const Spacer(),
+                              Icon(
+                                Icons.chevron_right,
+                                size: 9,
+                                color: muted.withValues(alpha: .55),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        // 贴底极简纯白细边底栏
+        Container(
+          height: 24,
+          decoration: BoxDecoration(
+            color: scheme.surface,
+            border: Border(top: BorderSide(color: line, width: 0.7)),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              for (var i = 0; i < 4; i++) ...[
+                if (i > 0) const Spacer(),
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(2.5),
+                        border: Border.all(
+                          color: i == 0 ? accent : muted.withValues(alpha: .55),
+                          width: 1.1,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 2.5),
+                    _Bar(
+                      width: 9,
+                      height: 2,
+                      color: i == 0 ? accent : muted.withValues(alpha: .4),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _Bar extends StatelessWidget {
   const _Bar({required this.width, required this.height, required this.color});
 
@@ -610,8 +1056,17 @@ class _Footnote extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(tokens.isClassic ? 12 : 4),
+        color: tokens.isMinimal ? scheme.surface : scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(
+          tokens.isMinimal
+              ? 16
+              : tokens.isClassic
+              ? 12
+              : 4,
+        ),
+        border: tokens.isMinimal
+            ? Border.all(color: scheme.outlineVariant, width: 0.6)
+            : null,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -620,8 +1075,10 @@ class _Footnote extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '经典主题恢复老版首页、封面书架、阅读统计和设置列表。'
-              '两套书架布局分别记忆；阅读配色、明暗、OLED 与墨水屏在「外观」中单独设置。',
+              '经典主题保留老版首页、封面书架与阅读统计；档案主题提供纸面留白与档案编号；'
+              '极简主题采用素净中性灰底、纯白分组卡片与贴底极简底栏；'
+              '书斋主题以宣纸暖底、黛青点缀与温润圆角营造书房氛围。'
+              '阅读配色、明暗、OLED 与墨水屏在「外观」中单独设置。',
               style: TextStyle(
                 fontSize: 11.5,
                 height: 1.5,

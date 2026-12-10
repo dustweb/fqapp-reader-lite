@@ -14,8 +14,14 @@ esac
 
 bash scripts/prepare_ios_core.sh
 
+revision="$(git rev-parse HEAD 2>/dev/null || true)"
+build_channel="${FQAPP_BUILD_CHANNEL:-local}"
+build_sha="${FQAPP_BUILD_SHA:-$revision}"
+
 if [[ "$target" == "all" || "$target" == "device" ]]; then
-  flutter build ios --release --no-codesign --no-pub
+  flutter build ios --release --no-codesign --no-pub \
+    --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
+    --dart-define="FQAPP_BUILD_SHA=$build_sha"
   app="$ROOT/build/ios/iphoneos/Runner.app"
   executable="$app/Runner"
   xcrun lipo "$executable" -verify_arch arm64
@@ -38,5 +44,8 @@ fi
 
 if [[ "$target" == "all" || "$target" == "simulator" ]]; then
   # The simulator runs the full application with a CI-only startup diagnostic.
-  flutter build ios --simulator --debug --no-codesign --no-pub --dart-define=FQAPP_IOS_SMOKE=true
+  flutter build ios --simulator --debug --no-codesign --no-pub \
+    --dart-define=FQAPP_IOS_SMOKE=true \
+    --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
+    --dart-define="FQAPP_BUILD_SHA=$build_sha"
 fi

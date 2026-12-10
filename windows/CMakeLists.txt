@@ -60,7 +60,29 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
-include(flutter/generated_plugins.cmake)
+# Keep compatibility fixes in build-local copies, never in the shared Pub cache.
+# This runs for direct `flutter build windows` and for the CI build alike.
+find_program(FQAPP_POWERSHELL NAMES pwsh powershell)
+if(NOT FQAPP_POWERSHELL)
+  message(FATAL_ERROR "PowerShell is required to prepare Windows plugin compatibility fixes.")
+endif()
+set(FQAPP_PLUGIN_PREPARER "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/prepare_windows_plugins.ps1")
+set(FQAPP_PACKAGE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/../.dart_tool/package_config.json")
+set(FQAPP_GENERATED_PLUGINS "${CMAKE_CURRENT_SOURCE_DIR}/flutter/generated_plugins.cmake")
+execute_process(
+  COMMAND "${FQAPP_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass
+    -File "${FQAPP_PLUGIN_PREPARER}"
+    -PackageConfigPath "${FQAPP_PACKAGE_CONFIG}"
+    -GeneratedPluginsPath "${FQAPP_GENERATED_PLUGINS}"
+    -BuildDirectory "${CMAKE_BINARY_DIR}"
+  RESULT_VARIABLE FQAPP_PREPARE_PLUGINS_RESULT
+)
+if(NOT FQAPP_PREPARE_PLUGINS_RESULT STREQUAL "0")
+  message(FATAL_ERROR "Windows plugin preparation failed; inspect the error above.")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${FQAPP_PLUGIN_PREPARER}" "${FQAPP_PACKAGE_CONFIG}" "${FQAPP_GENERATED_PLUGINS}")
+include("${CMAKE_BINARY_DIR}/fqapp_plugins/generated_plugins.cmake")
 
 # The pinned core and its streaming decoder are part of every desktop bundle.
 set(FQAPP_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../prebuilt/core")

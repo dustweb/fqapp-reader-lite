@@ -1,6 +1,7 @@
 package com.fqapp.fqapp
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -170,6 +171,26 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == "configureReader") {
+            val activity = binding?.activity
+            if (activity == null) { result.error("NO_ACTIVITY", "阅读界面尚未就绪", null); return }
+            activity.requestedOrientation = when (call.argument<Int>("orientation") ?: 0) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                3 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                5 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            if (Build.VERSION.SDK_INT >= 28) {
+                val attributes = activity.window.attributes
+                attributes.layoutInDisplayCutoutMode = if (call.argument<Boolean>("bodyToCutout") == true && call.argument<Boolean>("avoidCutout") != true)
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                activity.window.attributes = attributes
+            }
+            result.success(null)
+            return
+        }
         if (call.method == "pickFont") {
             pickFont(result)
             return

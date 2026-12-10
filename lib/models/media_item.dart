@@ -762,6 +762,8 @@ class Chapter {
   final String itemId;
   final String title;
   final String volumeName;
+  final int? wordCount;
+  final String tag;
 
   /// Chapter content version from the directory (`item_data_list[i].version`).
   ///
@@ -799,6 +801,8 @@ class Chapter {
     required this.title,
     required this.volumeName,
     this.version = '',
+    this.wordCount,
+    this.tag = '',
     this.trailer = false,
     this.highlight = false,
     this.disabled = false,
@@ -812,8 +816,13 @@ class Chapter {
     title: _entryTitle(m, index: index),
     volumeName: (m['volume_name'] ?? m['volumeName'] ?? '').toString(),
     version: (m['version'] ?? '').toString(),
+    wordCount: switch (_asInt(m['chapter_word_number'])) {
+      final count? when count >= 0 => count,
+      _ => null,
+    },
+    tag: (m['tag'] ?? '').toString(),
     // 目录行可能带同一批官方选集字段（见 [Episode.fromRaw]）。不在这里
-    // 读出来，`_withVersion` 和分卷归一化重建 Chapter 时「预告 / 不可播 /
+    // 读出来，`_withDirectoryMetadata` 和分卷归一化重建 Chapter 时「预告 / 不可播 /
     // 新」角标就全没了。
     trailer: _flag(m, const [
       'is_preview_material',
@@ -921,7 +930,7 @@ class SearchTab {
 /// is merged in from the raw `item_data_list` in the same payload — see
 /// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
 List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
-  final versions = _directoryVersions(payload);
+  final metadata = _directoryMetadata(payload);
   final inner = _directoryInner(payload);
   if (inner is List) {
     final entries = _asMapList(inner);
@@ -931,7 +940,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
                 for (var i = 0; i < entries.length; i++)
                   Chapter.fromRaw(entries[i], index: i),
               ]
-              .map((chapter) => _withVersion(chapter, versions))
+              .map((chapter) => _withDirectoryMetadata(chapter, metadata))
               .where((chapter) => chapter.itemId.isNotEmpty)
               .toList();
       return chapters.isEmpty ? [] : [chapters];
@@ -953,6 +962,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
         final raw = rawChapters[i];
         final chapter = Chapter.fromRaw(raw, index: i);
         if (chapter.itemId.isEmpty) continue;
+        final enriched = _withDirectoryMetadata(chapter, metadata);
         chapters.add(
           Chapter(
             itemId: chapter.itemId,
@@ -960,7 +970,9 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
             volumeName: chapter.volumeName.isEmpty
                 ? volumeName
                 : chapter.volumeName,
-            version: _withVersion(chapter, versions).version,
+            version: enriched.version,
+            wordCount: enriched.wordCount,
+            tag: enriched.tag,
             trailer: chapter.trailer,
             highlight: chapter.highlight,
             disabled: chapter.disabled,
@@ -990,7 +1002,7 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
             ? Episode.fromRaw(found.entries[i], index: i).toChapter()
             : Chapter.fromRaw(found.entries[i], index: i);
         if (chapter.itemId.isNotEmpty) {
-          chapters.add(_withVersion(chapter, versions));
+          chapters.add(_withDirectoryMetadata(chapter, metadata));
         }
       }
       if (chapters.isNotEmpty) volumes.add(chapters);
@@ -999,44 +1011,44 @@ List<List<Chapter>> parseDirectory(Map<String, dynamic> payload) {
   return volumes;
 }
 
-/// Fills in a chapter's missing `version` from the raw `item_data_list` of the
-/// same payload; the bridge-normalized entries omit it entirely.
-Chapter _withVersion(Chapter chapter, Map<String, String> versions) =>
-    chapter.version.isEmpty && versions[chapter.itemId]?.isNotEmpty == true
-    ? Chapter(
-        itemId: chapter.itemId,
-        title: chapter.title,
-        volumeName: chapter.volumeName,
-        version: versions[chapter.itemId]!,
-        trailer: chapter.trailer,
-        highlight: chapter.highlight,
-        disabled: chapter.disabled,
-        newlyUpdate: chapter.newlyUpdate,
-        vertical: chapter.vertical,
-        hasKnownIndex: chapter.hasKnownIndex,
-      )
-    : chapter;
+/// The bridge-normalized list omits chapter metadata. Merge by identity from
+/// the raw directory, including counts for chapters whose text is not cached.
+Chapter _withDirectoryMetadata(Chapter chapter, Map<String, Chapter> metadata) {
+  final raw = metadata[chapter.itemId];
+  if (raw == null) return chapter;
+  return Chapter(
+    itemId: chapter.itemId,
+    title: chapter.title,
+    volumeName: chapter.volumeName,
+    version: chapter.version.isEmpty ? raw.version : chapter.version,
+    wordCount: chapter.wordCount ?? raw.wordCount,
+    tag: chapter.tag.isEmpty ? raw.tag : chapter.tag,
+    trailer: chapter.trailer,
+    highlight: chapter.highlight,
+    disabled: chapter.disabled,
+    newlyUpdate: chapter.newlyUpdate,
+    vertical: chapter.vertical,
+    hasKnownIndex: chapter.hasKnownIndex,
+  );
+}
 
-/// Indexes `item_id → version` from the first raw `item_data_list` found in
-/// the payload. The normalized bridge chapters have no `version`, but the same
-/// response always also embeds the raw upstream list, which does.
-Map<String, String> _directoryVersions(dynamic value, [int depth = 0]) {
-  final versions = <String, String>{};
-  if (depth > 6 || value is! Map) return versions;
+Map<String, Chapter> _directoryMetadata(dynamic value, [int depth = 0]) {
+  if (depth > 6 || value is! Map) return {};
   final raw = value['item_data_list'];
-  if (raw is List) {
+  if (raw is List && raw.isNotEmpty) {
+    final result = <String, Chapter>{};
     for (final entry in raw) {
       if (entry is! Map) continue;
-      final id = (entry['item_id'] ?? entry['itemId'] ?? '').toString();
-      final version = (entry['version'] ?? '').toString();
-      if (id.isNotEmpty && version.isNotEmpty) versions[id] = version;
+      final map = Map<String, dynamic>.from(entry);
+      final id = _entryId(map);
+      if (id.isNotEmpty) result[id] = Chapter.fromRaw(map);
     }
-    if (versions.isNotEmpty) return versions;
+    return result;
   }
-  for (final child in value.values) {
-    if (child is Map) versions.addAll(_directoryVersions(child, depth + 1));
-  }
-  return versions;
+  return {
+    for (final child in value.values)
+      if (child is Map) ..._directoryMetadata(child, depth + 1),
+  };
 }
 
 /// Directory entries plus whether they came from the drama-shaped `episodes`

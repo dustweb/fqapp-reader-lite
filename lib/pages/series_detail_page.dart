@@ -18,6 +18,7 @@ import '../services/platform_capabilities.dart';
 import '../services/video_catalogue.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
+import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/story_player_panel.dart' show SeriesStatus;
@@ -481,37 +482,46 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       );
     }
     final palette = HomePalette.of(context);
+    final cardShell = AppUiScope.isClassic(context);
+    final topTitle = widget.kind == 'manju' ? '漫剧详情' : '短剧详情';
     return Scaffold(
       key: const ValueKey('series-detail-page'),
       backgroundColor: palette.canvas,
       body: Stack(
         children: [
-          Positioned.fill(child: _backdrop(palette)),
+          if (!cardShell) Positioned.fill(child: _backdrop(palette)),
           SafeArea(
             child: Column(
               children: [
                 SeriesDetailTopBar(
                   onBack: () => Navigator.of(context).maybePop(),
+                  title: cardShell ? topTitle : null,
                 ),
                 Expanded(
-                  child: CustomScrollView(
-                    key: const ValueKey('series-detail-content'),
-                    controller: _scroll,
-                    slivers: [
-                      SliverToBoxAdapter(child: _hero()),
-                      SliverToBoxAdapter(child: _episodeSection()),
-                      SliverToBoxAdapter(child: _introSection()),
-                      SliverToBoxAdapter(child: _reviewsSection()),
-                      if (_detail.originalBook != null)
-                        SliverToBoxAdapter(
-                          child: SeriesDetailBookSection(
-                            book: _detail.originalBook!,
-                            onOpen: () =>
-                                _openOriginalBook(_detail.originalBook!),
-                          ),
-                        ),
-                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                    ],
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 840),
+                      child: CustomScrollView(
+                        key: const ValueKey('series-detail-content'),
+                        controller: _scroll,
+                        slivers: [
+                          SliverToBoxAdapter(child: _hero()),
+                          SliverToBoxAdapter(child: _episodeSection()),
+                          SliverToBoxAdapter(child: _introSection()),
+                          SliverToBoxAdapter(child: _reviewsSection()),
+                          if (_detail.originalBook != null)
+                            SliverToBoxAdapter(
+                              child: SeriesDetailBookSection(
+                                book: _detail.originalBook!,
+                                onOpen: () =>
+                                    _openOriginalBook(_detail.originalBook!),
+                              ),
+                            ),
+                          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],

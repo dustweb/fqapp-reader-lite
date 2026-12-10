@@ -402,6 +402,7 @@ Future<void> _mount(
   WidgetTester tester,
   Widget app, {
   bool settle = true,
+  bool reader = false,
 }) async {
   await tester.binding.setSurfaceSize(const Size(430, 932));
   addTearDown(() async {
@@ -409,9 +410,19 @@ Future<void> _mount(
     await _flush(tester);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(app);
+  if (reader) {
+    await pumpReaderWidget(tester, app);
+  } else {
+    await tester.pumpWidget(app);
+  }
   await _flush(tester);
-  if (settle) await tester.pumpAndSettle();
+  if (settle) {
+    if (reader) {
+      await pumpReaderAndSettle(tester);
+    } else {
+      await tester.pumpAndSettle();
+    }
+  }
 }
 
 Future<void> _mountReader(
@@ -455,6 +466,7 @@ Future<void> _mountReader(
         },
       ),
     ),
+    reader: true,
   );
 }
 
@@ -462,7 +474,11 @@ Future<void> _tapReaderCenter(WidgetTester tester) async {
   final surface = tester.getRect(
     find.byKey(const ValueKey('reader-page-surface')),
   );
-  await tester.tapAt(Offset(surface.center.dx, surface.bottom - 4));
+  // Keep the tap in the menu's central third, clear of the completion page's
+  // centered comment button and the configured edge exclusion strip.
+  await tester.tapAt(
+    Offset(surface.center.dx, surface.top + surface.height * .64),
+  );
 }
 
 Future<void> _startAutoTurn(WidgetTester tester) async {

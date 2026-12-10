@@ -177,20 +177,24 @@ class SettingsGroupCard extends StatelessWidget {
     super.key,
     required this.children,
     this.showDividers = true,
+    this.indent,
   });
 
   /// 设置卡片的唯一圆角。
   static const double radius = 20;
 
-  /// 行间分隔线的左侧缩进。
+  /// 行间分隔线的默认左侧缩进（38dp 图标砖 + 12dp 间距 + 16dp 边距）。
   static const double dividerIndent = 68;
 
   final List<Widget> children;
   final bool showDividers;
+  final double? indent;
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final effectiveIndent =
+        indent ?? (palette.isMinimal ? 48.0 : dividerIndent);
     return SurfacePanel(
       ink: true,
       child: Column(
@@ -198,7 +202,7 @@ class SettingsGroupCard extends StatelessWidget {
         children: [
           for (var i = 0; i < children.length; i++) ...[
             if (i > 0 && showDividers)
-              Divider(height: 1, indent: dividerIndent, color: palette.line),
+              Divider(height: 1, indent: effectiveIndent, color: palette.line),
             children[i],
           ],
         ],
@@ -250,15 +254,19 @@ class SettingsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final polished = SettingsPresentation.of(context);
+    final minimal = palette.isMinimal;
     final trailing = this.trailing ?? _defaultTrailing(palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
         minHeight: subtitle == null
-            ? (polished ? 56 : minHeight)
+            ? (minimal ? minHeight : (polished ? 56 : minHeight))
             : minHeightWithSubtitle,
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: minimal ? (subtitle == null ? 14 : 12) : 8,
+        ),
         child: Row(
           children: [
             if (icon != null) ...[
@@ -275,12 +283,12 @@ class SettingsRow extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       height: 1.3,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,
                       color: enabled ? palette.ink : palette.muted,
                     ),
                   ),
                   if (subtitle != null) ...[
-                    const SizedBox(height: 4),
+                    SizedBox(height: minimal ? 2 : 4),
                     Text(
                       subtitle!,
                       style: TextStyle(
@@ -299,7 +307,7 @@ class SettingsRow extends StatelessWidget {
       ),
     );
     if (onTap == null || !enabled) return content;
-    if (polished) {
+    if (minimal || polished) {
       return Semantics(
         button: true,
         label: subtitle == null ? title : '$title，$subtitle',
@@ -307,7 +315,9 @@ class SettingsRow extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: minimal
+                ? BorderRadius.zero
+                : BorderRadius.circular(8),
             splashColor: palette.accentText.withValues(alpha: .08),
             child: content,
           ),
@@ -323,11 +333,15 @@ class SettingsRow extends StatelessWidget {
   }
 
   Widget _icon(HomePalette palette, bool polished) {
-    final icon = polished
+    final icon = (polished || palette.isMinimal)
         ? settingsPresentationIcon(title, this.icon!)
         : this.icon!;
-    if (!iconTile) {
-      return Icon(icon, size: polished ? 20 : 19, color: palette.muted);
+    if (!iconTile || palette.isMinimal) {
+      return Icon(
+        icon,
+        size: (polished || palette.isMinimal) ? 20 : 19,
+        color: palette.muted,
+      );
     }
     return Container(
       width: polished ? 40 : 38,
@@ -341,11 +355,16 @@ class SettingsRow extends StatelessWidget {
   }
 
   Widget? _defaultTrailing(HomePalette palette, bool polished) {
+    final minimal = palette.isMinimal;
     final chevron = (showChevron ?? onTap != null)
         ? Icon(
             LucideIcons.chevron_right,
-            size: polished ? 20 : 18,
-            color: palette.muted,
+            size: minimal ? 18 : (polished ? 20 : 18),
+            color: minimal
+                ? (palette.eink
+                      ? palette.ink
+                      : palette.muted.withValues(alpha: 0.65))
+                : palette.muted,
           )
         : null;
     if (value == null && chevron == null) return null;

@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/search_discovery.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
+import 'search_discovery.dart' show splitSearchHighlight;
 
 // 经典搜索页的发现区：联想词、热搜榜、搜索历史。
 //
@@ -85,7 +86,7 @@ class _SuggestionText extends StatelessWidget {
       color: palette.accentText,
       fontWeight: FontWeight.w600,
     );
-    final parts = _splitHighlight(suggestion.highlighted);
+    final parts = splitSearchHighlight(suggestion.highlighted);
     if (parts.isEmpty) {
       return Text(
         suggestion.text,
@@ -106,29 +107,6 @@ class _SuggestionText extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  /// Splits `<em>x</em>` into (text, isHighlighted) runs; the tags are dropped.
-  static List<(String, bool)> _splitHighlight(String raw) {
-    if (raw.isEmpty || !raw.contains('<em>')) return const [];
-    final out = <(String, bool)>[];
-    var rest = raw;
-    while (rest.isNotEmpty) {
-      final start = rest.indexOf('<em>');
-      if (start < 0) {
-        out.add((rest, false));
-        break;
-      }
-      if (start > 0) out.add((rest.substring(0, start), false));
-      final end = rest.indexOf('</em>', start);
-      if (end < 0) {
-        out.add((rest.substring(start + 4), true));
-        break;
-      }
-      out.add((rest.substring(start + 4, end), true));
-      rest = rest.substring(end + 5);
-    }
-    return out.where((part) => part.$1.isNotEmpty).toList();
   }
 }
 

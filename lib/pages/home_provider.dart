@@ -32,6 +32,57 @@ typedef SearchTabsLoader =
     Future<List<SearchTab>> Function(String query, {int page});
 typedef CategorySearchLoader = Future<List<SearchTab>> Function({int offset});
 
+enum HomeLoadStage { initial, append }
+
+/// One tab's request and continuation state. A failure keeps its retry target
+/// with the message instead of masquerading as an exhausted cursor.
+sealed class HomePagination {
+  const HomePagination();
+
+  bool get isLoading => switch (this) {
+    HomePaginationLoading(stage: HomeLoadStage.initial) => true,
+    _ => false,
+  };
+
+  bool get isLoadMore => switch (this) {
+    HomePaginationLoading(stage: HomeLoadStage.append) => true,
+    _ => false,
+  };
+
+  bool get hasMore => switch (this) {
+    HomePaginationReady() || HomePaginationLoading() => true,
+    HomePaginationFailed() || HomePaginationExhausted() => false,
+  };
+
+  String? get error => switch (this) {
+    HomePaginationFailed(:final message) => message,
+    HomePaginationReady() ||
+    HomePaginationLoading() ||
+    HomePaginationExhausted() => null,
+  };
+}
+
+final class HomePaginationReady extends HomePagination {
+  const HomePaginationReady();
+}
+
+final class HomePaginationLoading extends HomePagination {
+  const HomePaginationLoading(this.stage);
+
+  final HomeLoadStage stage;
+}
+
+final class HomePaginationFailed extends HomePagination {
+  const HomePaginationFailed(this.message, {required this.stage});
+
+  final String message;
+  final HomeLoadStage stage;
+}
+
+final class HomePaginationExhausted extends HomePagination {
+  const HomePaginationExhausted();
+}
+
 /// Immutable view-model of the home recommendation feed.
 class HomeState {
   final List<MediaItem> items;
@@ -57,10 +108,12 @@ class HomeState {
   /// 的本地兜底表。
   final List<HomeTabItem> tabs;
 
-  final bool isLoading;
-  final bool isLoadMore;
-  final bool hasMore;
-  final String? error;
+  final HomePagination pagination;
+
+  bool get isLoading => pagination.isLoading;
+  bool get isLoadMore => pagination.isLoadMore;
+  bool get hasMore => pagination.hasMore;
+  String? get error => pagination.error;
 
   const HomeState({
     this.items = const [],
@@ -68,10 +121,7 @@ class HomeState {
     this.cellsTabIndex,
     this.tabs = const [],
     this.tabIndex = 0,
-    this.isLoading = false,
-    this.isLoadMore = false,
-    this.hasMore = true,
-    this.error,
+    this.pagination = const HomePaginationReady(),
   });
 
   HomeState copyWith({
@@ -81,11 +131,7 @@ class HomeState {
     bool clearCellsTabIndex = false,
     List<HomeTabItem>? tabs,
     int? tabIndex,
-    bool? isLoading,
-    bool? isLoadMore,
-    bool? hasMore,
-    String? error,
-    bool clearError = false,
+    HomePagination? pagination,
   }) {
     return HomeState(
       items: items ?? this.items,
@@ -96,10 +142,7 @@ class HomeState {
           : (cellsTabIndex ?? this.cellsTabIndex),
       tabs: tabs ?? this.tabs,
       tabIndex: tabIndex ?? this.tabIndex,
-      isLoading: isLoading ?? this.isLoading,
-      isLoadMore: isLoadMore ?? this.isLoadMore,
-      hasMore: hasMore ?? this.hasMore,
-      error: clearError ? null : (error ?? this.error),
+      pagination: pagination ?? this.pagination,
     );
   }
 }
@@ -129,7 +172,8 @@ class _TabFeed {
   bool audioSearchExhausted = false;
   final Set<String> seen = {};
   bool recommendExhausted = false;
-  bool hasMore = true;
+  HomePagination pagination = const HomePaginationReady();
+  bool get hasMore => pagination.hasMore;
   bool loaded = false;
 
   /// 上一次 load 的响应没落地（被切分类取消、或页面已换）：列表里可能是
@@ -163,7 +207,7 @@ class _TabFeed {
     audioSearchExhausted = false;
     seen.clear();
     recommendExhausted = false;
-    hasMore = true;
+    pagination = const HomePaginationReady();
     loaded = false;
     stale = false;
     // A cancelled load must not leave its resume intent behind; lastVid is
@@ -537,6 +581,19 @@ class HomeNotifier extends Notifier<HomeState> {
 
   _TabFeed _feedFor(int tabIndex) => _feeds.putIfAbsent(tabIndex, _TabFeed.new);
 
+  /// A cancelled request no longer owns a loading state. First pages must be
+  /// fetched again; an interrupted append keeps its already-published cursor.
+  void _cancelCurrentLoad() {
+    final feed = _feeds[state.tabIndex];
+    if (feed != null) {
+      if (feed.pagination case HomePaginationLoading(:final stage)) {
+        if (stage == HomeLoadStage.initial) feed.stale = true;
+        feed.pagination = const HomePaginationReady();
+      }
+    }
+    _activeRequest?.cancel();
+  }
+
   /// Reloads the selected tab from page one.
   ///
   /// A manual refresh (pull-to-refresh, error retry) always replaces the list
@@ -599,14 +656,12 @@ class HomeNotifier extends Notifier<HomeState> {
         feed.cells = snapshot.cells;
       }
     }
+    feed.pagination = const HomePaginationLoading(HomeLoadStage.initial);
     state = state.copyWith(
       items: feed.items,
       cells: feed.cellsForView(),
       cellsTabIndex: tabIndex,
-      isLoading: true,
-      isLoadMore: false,
-      hasMore: true,
-      clearError: true,
+      pagination: feed.pagination,
     );
 
     _activeRequest?.cancel();
@@ -620,8 +675,8 @@ class HomeNotifier extends Notifier<HomeState> {
       if (!ref.mounted ||
           generation != _generation ||
           state.tabIndex != tabIndex) {
-        // 响应没落地：列表里可能只剩快照种子，下次进入要回源。
-        feed.stale = true;
+        // Tab cancellation marks stale synchronously. A superseded request
+        // must not change the state now owned by a newer load of this feed.
         return;
       }
       final resume = feed.resumedVid != null;
@@ -634,9 +689,7 @@ class HomeNotifier extends Notifier<HomeState> {
         cells: feed.cellsForView(),
         cellsTabIndex: tabIndex,
         tabs: feed.tabs,
-        isLoading: false,
-        isLoadMore: false,
-        hasMore: feed.hasMore,
+        pagination: feed.pagination,
       );
       // 播放视频页在滑动前可能还没有上报 lastVid，保存时用首卡兜底；其他
       // 网格不写续播点。当前页立即落盘，但不能取消其他 tab 的待保存位置。
@@ -656,20 +709,17 @@ class HomeNotifier extends Notifier<HomeState> {
       if (!ref.mounted ||
           generation != _generation ||
           state.tabIndex != tabIndex) {
-        feed.stale = true;
         return;
       }
       // 请求失败也是「没落地」：下次进入要重试，而不是拿着快照当已加载。
       feed.stale = true;
-      feed.hasMore = false;
+      feed.pagination = HomePaginationFailed(
+        userFacingError(error),
+        stage: HomeLoadStage.initial,
+      );
       // The seeded snapshot (or nothing, on a cold start) stays on screen;
       // the error surface only takes over when there is nothing to show.
-      state = state.copyWith(
-        error: userFacingError(error),
-        isLoading: false,
-        isLoadMore: false,
-        hasMore: false,
-      );
+      state = state.copyWith(pagination: feed.pagination);
     }
   }
 
@@ -687,7 +737,7 @@ class HomeNotifier extends Notifier<HomeState> {
     // 上游据此知道用户是从哪个分类过来的。
     _lastTabIndex = state.tabIndex;
     ++_generation;
-    _activeRequest?.cancel();
+    _cancelCurrentLoad();
     final cached = _feeds[index];
     state = state.copyWith(
       tabIndex: index,
@@ -700,12 +750,9 @@ class HomeNotifier extends Notifier<HomeState> {
       cellsTabIndex: cached == null ? null : index,
       clearCellsTabIndex: cached == null,
       tabs: state.tabs,
-      isLoading: false,
-      isLoadMore: false,
-      hasMore: identityOf(index).kind == 'ugc'
-          ? false
-          : cached?.hasMore ?? true,
-      clearError: true,
+      pagination: identityOf(index).kind == 'ugc'
+          ? const HomePaginationExhausted()
+          : cached?.pagination ?? const HomePaginationReady(),
     );
     if (identityOf(index).kind == 'ugc') {
       return;
@@ -737,7 +784,8 @@ class HomeNotifier extends Notifier<HomeState> {
     final tabIndex = state.tabIndex;
     final generation = _generation;
     final feed = _feedFor(tabIndex);
-    state = state.copyWith(isLoadMore: true, clearError: true);
+    feed.pagination = const HomePaginationLoading(HomeLoadStage.append);
+    state = state.copyWith(pagination: feed.pagination);
 
     _activeRequest?.cancel();
     final request = _activeRequest = BackendRequest();
@@ -757,8 +805,7 @@ class HomeNotifier extends Notifier<HomeState> {
         items: feed.items,
         cells: feed.cellsForView(),
         cellsTabIndex: tabIndex,
-        isLoadMore: false,
-        hasMore: feed.hasMore,
+        pagination: feed.pagination,
       );
       AppLog.d(
         'home',
@@ -776,26 +823,31 @@ class HomeNotifier extends Notifier<HomeState> {
       // Stop automatic bottom-of-grid retry loops; the error reaches the
       // stream footer's retry state (hasMore alone would read as 「已显示全部
       // 内容」, which lies about a failed page). Pull-to-refresh resets both.
-      feed.hasMore = false;
-      state = state.copyWith(
-        error: userFacingError(error),
-        isLoadMore: false,
-        hasMore: false,
+      feed.pagination = HomePaginationFailed(
+        userFacingError(error),
+        stage: HomeLoadStage.append,
       );
+      state = state.copyWith(pagination: feed.pagination);
     }
   }
 
   /// 重试上一页失败的追加。
   ///
-  /// [loadMore] 失败时会把 `feed.hasMore` 与 `state.hasMore` 一起置 false（免得
-  /// 滚动到底反复自动重试）。流尾的「加载失败，点击重试」是用户的显式动作，
-  /// 必须先把游标恢复，否则 [loadMore] 会以「没有下一页」直接返回，按钮成了
-  /// 摆设。
+  /// Failed pages block automatic loading until this explicit retry. First-page
+  /// failures (including cached content shown during refresh) restart page one.
   Future<void> retryLoadMore() async {
     if (identityOf(state.tabIndex).kind == 'ugc') return;
-    if (state.isLoading || state.isLoadMore) return;
-    _feedFor(state.tabIndex).hasMore = true;
-    state = state.copyWith(hasMore: true, clearError: true);
+    final feed = _feedFor(state.tabIndex);
+    if (feed.pagination case HomePaginationFailed(:final stage)) {
+      if (stage == HomeLoadStage.initial) {
+        await load(manualRefresh: true);
+        return;
+      }
+    } else {
+      return;
+    }
+    feed.pagination = const HomePaginationReady();
+    state = state.copyWith(pagination: feed.pagination);
     await loadMore();
   }
 
@@ -1390,7 +1442,9 @@ class HomeNotifier extends Notifier<HomeState> {
       ..mangaSearchExhausted = fetched.mangaSearchExhausted
       ..audioSearchExhausted = fetched.audioSearchExhausted
       ..recommendExhausted = fetched.recommendExhausted
-      ..hasMore = fetched.hasMore
+      ..pagination = fetched.hasMore
+          ? const HomePaginationReady()
+          : const HomePaginationExhausted()
       ..loaded = true;
 
     // If a page contained only duplicates and no source has a known cursor,
@@ -1399,7 +1453,7 @@ class HomeNotifier extends Notifier<HomeState> {
         fresh.isEmpty &&
         fetched.nextOffset == null &&
         !fetched.searchCanAdvance) {
-      feed.hasMore = false;
+      feed.pagination = const HomePaginationExhausted();
     }
   }
 

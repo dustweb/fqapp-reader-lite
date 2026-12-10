@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/drama_downloader.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
@@ -36,13 +37,22 @@ class _FakeCdn {
 
   /// 恒 403 的路径：模拟过期的签名直链。
   String get staleUrl => 'http://127.0.0.1:${server.port}/stale';
+  int staleStatus = HttpStatus.forbidden;
+  int? firstStatus;
+  int requests = 0;
 
   Future<void> start() async {
     server = await HttpServer.bind('127.0.0.1', 0);
     server.listen((request) async {
+      requests++;
       // /stale 路径恒 403：模拟过期的签名直链。
       if (request.uri.path == '/stale') {
-        request.response.statusCode = 403;
+        request.response.statusCode = staleStatus;
+        await request.response.close();
+        return;
+      }
+      if (requests == 1 && firstStatus != null) {
+        request.response.statusCode = firstStatus!;
         await request.response.close();
         return;
       }
@@ -224,6 +234,81 @@ void main() {
     );
     await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
     await settle(downloader);
+    expect(calls, 2);
+    expect(downloader.value.single.status, DramaDownloadStatus.completed);
+  });
+
+  test('HTTP 410 直链会刷新后完成', () async {
+    cdn.staleStatus = HttpStatus.gone;
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async =>
+          EpisodeSource(++calls == 1 ? cdn.staleUrl : cdn.url),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(calls, 2);
+    expect(downloader.value.single.status, DramaDownloadStatus.completed);
+  });
+
+  test('刷新后仍失效会按原有次数终止', () async {
+    final downloader = buildDownloader(
+      resolve: (episode) async => EpisodeSource(cdn.staleUrl),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(cdn.requests, 4);
+    expect(downloader.value.single.error, contains('403'));
+  });
+
+  test('CDN 404 会终止且不重试', () async {
+    cdn.firstStatus = HttpStatus.notFound;
+    final downloader = buildDownloader(
+      resolve: (episode) async => EpisodeSource(cdn.url),
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(cdn.requests, 1);
+  });
+
+  test('无效播放地址只取流一次', () async {
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async {
+        calls++;
+        return const EpisodeSource('');
+      },
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
+    expect(downloader.value.single.status, DramaDownloadStatus.failed);
+    expect(calls, 1);
+    expect(cdn.requests, 0);
+  });
+
+  test('取流 HTTP 状态独立于展示文案决定是否重试', () async {
+    var calls = 0;
+    final downloader = buildDownloader(
+      resolve: (episode) async {
+        calls++;
+        if (calls == 1) {
+          throw const ApiException(
+            'HTTP 404',
+            statusCode: HttpStatus.serviceUnavailable,
+          );
+        }
+        return EpisodeSource(cdn.url);
+      },
+    );
+    await downloader.enqueue(drama: drama(1), episodes: drama(1).episodes);
+    await settle(downloader);
+
     expect(calls, 2);
     expect(downloader.value.single.status, DramaDownloadStatus.completed);
   });

@@ -25,7 +25,7 @@ class _Wing extends HomeNotifier {
           kind: kind,
         ),
     ],
-    hasMore: false,
+    pagination: const HomePaginationExhausted(),
   );
   @override
   Future<void> load({bool manualRefresh = false}) async {}

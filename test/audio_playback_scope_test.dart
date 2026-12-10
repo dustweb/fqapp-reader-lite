@@ -232,11 +232,12 @@ Future<_Harness> _mount(
   await tester.binding.setSurfaceSize(size);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
     await _flush(tester);
     await tester.binding.setSurfaceSize(null);
   });
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       navigatorKey: app.navigator,
       builder: (_, child) =>
@@ -257,6 +258,7 @@ Future<void> _flush(WidgetTester tester) async {
   // single long pump does not finish them. Pump several more frames so
   // the popped page disposes and the scope rebuilds its mini bar.
   for (var i = 0; i < 6; i++) {
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump(const Duration(milliseconds: 100));
   }
   await tester.pump();

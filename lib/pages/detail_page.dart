@@ -22,6 +22,7 @@ import '../services/book_open_preferences.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
+import '../services/reader_chapter_order.dart';
 import '../services/connectivity_status.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
@@ -50,6 +51,8 @@ import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/media_card.dart';
+import '../widgets/missing_illustration_chapters.dart';
+import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'audio_page.dart';
 import 'author_page.dart';
@@ -205,7 +208,7 @@ class _DetailPageState extends State<DetailPage> {
   /// AppBar above the body. Desktop shares one widget tree for both styles and
   /// has no anchor keys.
   double _anchorTopInset(BuildContext context, AppThemeStyle style) =>
-      style == AppThemeStyle.classic ? 0 : archiveChromeInset(context);
+      style != AppThemeStyle.archive ? 0 : archiveChromeInset(context);
 
   /// Data index of an anchored catalogue row, or null for section anchors.
   int? _anchorIndexOf(String anchorId) {
@@ -697,7 +700,7 @@ class _DetailPageState extends State<DetailPage> {
     final palette = HomePalette.of(context);
     final style = AppUiScope.of(context);
     _anchors.noteLayoutStyle(style);
-    final classic = style == AppThemeStyle.classic;
+    final classic = style != AppThemeStyle.archive;
     final desktop =
         (isWindowsDesktop && MediaQuery.sizeOf(context).width >= 700) ||
         TabletLayout.activeOf(context, minWidth: 840);
@@ -1829,8 +1832,41 @@ class _DetailPageState extends State<DetailPage> {
     required bool hasReviews,
     required bool showEmpty,
     bool flush = false,
+    bool card = false,
   }) {
     if (_reviewsError != null) {
+      if (card) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            flush ? 0 : homeGutter,
+            12,
+            flush ? 0 : homeGutter,
+            0,
+          ),
+          child: SurfacePanel(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '书评',
+                  style: TextStyle(
+                    fontSize: 15,
+                    height: 1.3,
+                    fontWeight: FontWeight.w600,
+                    color: palette.ink,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                DetailInlineError(
+                  message: _reviewsError!,
+                  onRetry: _retryReviews,
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1859,6 +1895,7 @@ class _DetailPageState extends State<DetailPage> {
       onOpenAll: _openAllReviews,
       loadingMore: _commentsLoadingMore,
       flush: flush,
+      card: card,
     );
   }
 
@@ -2055,10 +2092,27 @@ class _DetailPageState extends State<DetailPage> {
         // History is optional. Its absence must not block opening a book.
         saved = null;
       }
+      if (saved == null ||
+          ReaderChapterOrder.instance.needsOrderForResume(
+            saved,
+            audioOnly: true,
+          )) {
+        await ReaderChapterOrder.instance.load();
+      }
       if (!mounted || generation != _openGeneration || _allChapters.isEmpty) {
         return;
       }
-      final index = resumeAudioChapterIndex(saved, _allChapters) ?? 0;
+      final index =
+          ReaderChapterOrder.instance.resolveResumeSourceIndex(
+            _contentId,
+            _allChapters,
+            saved,
+            audioOnly: true,
+          ) ??
+          ReaderChapterOrder.instance.defaultStartIndex(
+            _contentId,
+            _allChapters,
+          );
       await _push(
         AudioPage(
           bookId: _contentId,
@@ -2123,19 +2177,26 @@ class _DetailPageState extends State<DetailPage> {
     ChapterCache cache, {
     required bool includeIllustrations,
   }) async {
+    await ReaderChapterOrder.instance.load();
+    final ordered = ReaderChapterOrder.instance.chapters(
+      _contentId,
+      _allChapters,
+    );
     var startIndex = 0;
     if (!includeIllustrations) {
       final cached = await cache.cachedChapterIds(_contentId);
       if (!mounted) return;
-      startIndex = _allChapters.indexWhere(
+      startIndex = ordered.indexWhere(
         (chapter) => !cached.contains(chapter.itemId),
       );
       if (startIndex < 0) {
         _snack('已全部缓存');
         return;
       }
+    } else if (!mounted) {
+      return;
     }
-    final count = _allChapters.length - startIndex;
+    final count = ordered.length - startIndex;
     _attachDownload(
       WholeBookDownload.start(
         cache: cache,
@@ -2150,6 +2211,7 @@ class _DetailPageState extends State<DetailPage> {
             (chapter) => ApiClient.instance.contentText(chapter.itemId),
         startIndex: startIndex,
         count: count,
+        readingOrder: ordered,
         includeIllustrations: includeIllustrations,
       ),
     );
@@ -2160,6 +2222,7 @@ class _DetailPageState extends State<DetailPage> {
     final palette = HomePalette.of(context);
     final progress = _downloadProgress;
     final cached = _cachedBook != null;
+    final active = WholeBookDownload.active;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: homeSheetColor(palette),
@@ -2169,8 +2232,10 @@ class _DetailPageState extends State<DetailPage> {
         child: Padding(
           key: const Key('detail_download_sheet'),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            shrinkWrap: true,
+            primary: false,
+            padding: EdgeInsets.zero,
             children: [
               DetailSheetOption(
                 key: const Key('detail_download_all'),
@@ -2197,6 +2262,22 @@ class _DetailPageState extends State<DetailPage> {
                   onTap: () {
                     Navigator.pop(sheetContext);
                     _toggleDownload(includeIllustrations: true);
+                  },
+                ),
+              if (active != null &&
+                  active.book.id == _contentId &&
+                  !active.value.running &&
+                  active.value.missingIllustrationChapters.isNotEmpty)
+                MissingIllustrationChapters(
+                  chapters: active.value.missingIllustrationChapters,
+                  onRetry: () {
+                    if (!identical(WholeBookDownload.active, active) ||
+                        active.value.running) {
+                      return;
+                    }
+                    Navigator.pop(sheetContext);
+                    _attachDownload(active);
+                    unawaited(active.retryMissingIllustrations());
                   },
                 ),
               DetailSheetOption(
@@ -2285,12 +2366,30 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   int? _savedIndex(Map<String, dynamic>? saved) => _isAudio
-      ? resumeAudioChapterIndex(saved, _allChapters)
+      ? ReaderChapterOrder.instance.resolveResumeSourceIndex(
+          _contentId,
+          _allChapters,
+          saved,
+          audioOnly: true,
+        )
+      : _isBook
+      ? ReaderChapterOrder.instance.resolveResumeSourceIndex(
+          _contentId,
+          _allChapters,
+          saved,
+        )
       : resumeEpisodeIndex(saved, _allChapters);
 
   Future<void> _refreshResume() async {
     final generation = ++_historyGeneration;
     final saved = await _readSavedRecord();
+    if ((_isBook || _isAudio) &&
+        ReaderChapterOrder.instance.needsOrderForResume(
+          saved,
+          audioOnly: _isAudio,
+        )) {
+      await ReaderChapterOrder.instance.load();
+    }
     if (!mounted || generation != _historyGeneration) return;
     final next = _savedIndex(saved);
     final time = switch (saved?['time']) {
@@ -2401,6 +2500,14 @@ class _DetailPageState extends State<DetailPage> {
     setState(() => _opening = true);
     try {
       final saved = await _readSavedRecord();
+      if ((_isBook || _isAudio) &&
+          (saved == null ||
+              ReaderChapterOrder.instance.needsOrderForResume(
+                saved,
+                audioOnly: _isAudio,
+              ))) {
+        await ReaderChapterOrder.instance.load();
+      }
       if (!mounted || generation != _openGeneration || _allChapters.isEmpty) {
         return;
       }
@@ -2413,7 +2520,14 @@ class _DetailPageState extends State<DetailPage> {
         );
         return;
       }
-      final index = restored ?? 0;
+      final index =
+          restored ??
+          (_isBook || _isAudio
+              ? ReaderChapterOrder.instance.defaultStartIndex(
+                  _contentId,
+                  _allChapters,
+                )
+              : 0);
       _openChapter(_allChapters[index], replace: replace);
     } finally {
       if (mounted && generation == _openGeneration) {

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'reader_background_store.dart';
+import 'reader_style_store.dart';
 
 class ReaderDeviceStatus {
   final DateTime time;
@@ -120,6 +121,26 @@ class ReaderDevice {
     }
   }
 
+  Future<void> configureReader({
+    required int orientation,
+    required bool bodyToCutout,
+    required bool avoidCutout,
+  }) async {
+    if (_closed) return;
+    try {
+      await _channel.invokeMethod<void>('configureReader', {
+        'orientation': orientation,
+        'bodyToCutout': bodyToCutout,
+        'avoidCutout': avoidCutout,
+        'session': _session,
+      });
+    } on MissingPluginException {
+      /* Desktop uses the existing window geometry. */
+    } on PlatformException {
+      /* Retry when the activity is resumed. */
+    }
+  }
+
   Future<void> suspend() => _finish('suspend');
 
   // Android 16 enforces edge-to-edge; hide bars through WindowInsetsController
@@ -196,6 +217,7 @@ class ReaderDevice {
   }
 
   Future<void> deleteBackgroundImage(String path) async {
+    if (await ReaderStyleStore.instance.referencesBackgroundImage(path)) return;
     await ReaderBackgroundStore.instance.delete(path);
   }
 }

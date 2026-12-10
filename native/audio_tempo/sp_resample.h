@@ -18,9 +18,6 @@ struct sp_resampler;
 struct sp_resampler *sp_resampler_create(int in_rate, int out_rate, int channels);
 void sp_resampler_destroy(struct sp_resampler *r);
 
-/* 清空跨块状态（seek / 换曲时调用）。 */
-void sp_resampler_reset(struct sp_resampler *r);
-
 /*
  * 处理一段交错 int16，返回写入 out 的帧数。
  * 输出容量用 sp_resampler_output_bound 估算；SIZE_MAX 表示拒绝且未接收输入。

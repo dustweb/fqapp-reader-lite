@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/reader_preferences.dart';
+import '../../services/reader_menu_settings.dart';
 import 'reader_classic_listening_controls.dart';
 import 'reader_listen_capsule.dart';
 import 'reader_theme.dart';
@@ -152,6 +153,9 @@ class ReaderClassicControls extends StatefulWidget {
     this.autoTurnActive = false,
     this.playback,
     this.aiLabel = 'AI 校对',
+    this.menuSettings = const ReaderMenuSettings(),
+    this.onToolSelected,
+    this.progressControl,
   });
 
   final ReaderThemePreset preset;
@@ -172,6 +176,9 @@ class ReaderClassicControls extends StatefulWidget {
   final ReaderMenuPlayback? playback;
   final VoidCallback onAi;
   final String aiLabel;
+  final ReaderMenuSettings menuSettings;
+  final ValueChanged<ReaderBottomTool>? onToolSelected;
+  final Widget? progressControl;
 
   @override
   State<ReaderClassicControls> createState() => _ReaderClassicControlsState();
@@ -289,8 +296,10 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                                 preset: preset,
                                 playback: playback,
                               )
-                            else
-                              _chapterSeek(preset),
+                            else if (widget.menuSettings.flag(
+                              'readMenuShowChapterProgress',
+                            ))
+                              widget.progressControl ?? _chapterSeek(preset),
                             _actions(),
                           ],
                         ),
@@ -398,71 +407,127 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     );
   }
 
-  Widget _actions() => Column(
-    key: const ValueKey('reader-classic-actions'),
-    children: [
-      Row(
-        key: const ValueKey('reader-classic-action-row'),
-        children: [
-          _action(
-            'reader-full-search-entry',
-            LucideIcons.search,
-            '搜索',
-            widget.onSearch,
+  VoidCallback? _toolCallback(ReaderBottomTool tool) {
+    if (tool == ReaderBottomTool.readAloud && widget.onListen == null) {
+      return null;
+    }
+    if (widget.onToolSelected case final dispatch?) return () => dispatch(tool);
+    return switch (tool) {
+      ReaderBottomTool.catalog => widget.onDirectory,
+      ReaderBottomTool.readAloud => widget.onListen,
+      ReaderBottomTool.interfaceSettings ||
+      ReaderBottomTool.pageTurning => widget.onAppearance,
+      ReaderBottomTool.more || ReaderBottomTool.floating => widget.onSettings,
+      ReaderBottomTool.content => widget.onReplace,
+      ReaderBottomTool.scroll => widget.onAutoTurn,
+      ReaderBottomTool.ai => widget.onAi,
+      ReaderBottomTool.characters => null,
+    };
+  }
+
+  (String, IconData) _toolPresentation(ReaderBottomTool tool) => switch (tool) {
+    ReaderBottomTool.catalog => ('reader-catalogue-entry', LucideIcons.list),
+    ReaderBottomTool.readAloud => (
+      'reader-classic-listen-entry',
+      LucideIcons.headphones,
+    ),
+    ReaderBottomTool.interfaceSettings => (
+      'reader-settings',
+      LucideIcons.a_large_small,
+    ),
+    ReaderBottomTool.more => (
+      'reader-more-settings-entry',
+      LucideIcons.settings,
+    ),
+    ReaderBottomTool.pageTurning => (
+      'reader-page-turning-entry',
+      LucideIcons.book_open,
+    ),
+    ReaderBottomTool.content => ('reader-content-entry', LucideIcons.file_text),
+    ReaderBottomTool.floating => (
+      'reader-floating-entry',
+      LucideIcons.panels_top_left,
+    ),
+    ReaderBottomTool.characters => (
+      'reader-characters-entry',
+      LucideIcons.users,
+    ),
+    ReaderBottomTool.scroll => (
+      'reader-auto-turn-entry',
+      LucideIcons.circle_play,
+    ),
+    ReaderBottomTool.ai => ('reader-ai-settings-entry', LucideIcons.sparkles),
+  };
+
+  Widget _actions() {
+    final tools = widget.menuSettings.bottomTools;
+    return Column(
+      key: const ValueKey('reader-classic-actions'),
+      children: [
+        Row(
+          key: const ValueKey('reader-classic-shortcuts'),
+          children: [
+            _action(
+              'reader-full-search-entry',
+              LucideIcons.search,
+              '搜索',
+              widget.onSearch,
+            ),
+            _action(
+              'reader-classic-auto-entry',
+              widget.autoTurnActive
+                  ? LucideIcons.circle_pause
+                  : LucideIcons.circle_play,
+              '自动',
+              widget.onAutoTurn,
+              selected: widget.autoTurnActive,
+            ),
+            _action(
+              'reader-replace-entry',
+              LucideIcons.replace,
+              '替换',
+              widget.onReplace,
+            ),
+            _action(
+              'reader-ai',
+              LucideIcons.sparkles,
+              widget.aiLabel,
+              widget.onAi,
+            ),
+          ],
+        ),
+        const Divider(height: 1),
+        for (var start = 0; start < tools.length; start += 4)
+          Row(
+            key: ValueKey(
+              start == 0
+                  ? 'reader-classic-action-row'
+                  : 'reader-classic-action-row-secondary',
+            ),
+            children: [
+              for (final tool in tools.skip(start).take(4))
+                _action(
+                  _toolPresentation(tool).$1,
+                  _toolPresentation(tool).$2,
+                  tool.label,
+                  _toolCallback(tool),
+                  selected:
+                      tool == ReaderBottomTool.scroll &&
+                          widget.autoTurnActive ||
+                      tool == ReaderBottomTool.readAloud &&
+                          widget.playback != null,
+                ),
+              for (
+                var empty = tools.skip(start).take(4).length;
+                empty < 4;
+                empty++
+              )
+                const Expanded(child: SizedBox.shrink()),
+            ],
           ),
-          _action(
-            'reader-auto-turn-entry',
-            LucideIcons.circle_play,
-            '自动',
-            widget.onAutoTurn,
-            selected: widget.autoTurnActive,
-          ),
-          _action(
-            'reader-replace-entry',
-            LucideIcons.replace,
-            '替换',
-            widget.onReplace,
-          ),
-          _action(
-            'reader-ai',
-            LucideIcons.sparkles,
-            widget.aiLabel,
-            widget.onAi,
-          ),
-        ],
-      ),
-      Row(
-        key: const ValueKey('reader-classic-action-row-secondary'),
-        children: [
-          _action(
-            'reader-catalogue-entry',
-            LucideIcons.list,
-            '目录',
-            widget.onDirectory,
-          ),
-          _action(
-            'reader-classic-listen-entry',
-            LucideIcons.headphones,
-            '朗读',
-            widget.onListen,
-            selected: widget.playback != null,
-          ),
-          _action(
-            'reader-settings',
-            LucideIcons.a_large_small,
-            '界面',
-            widget.onAppearance,
-          ),
-          _action(
-            'reader-more-settings-entry',
-            LucideIcons.settings,
-            '设置',
-            widget.onSettings,
-          ),
-        ],
-      ),
-    ],
-  );
+      ],
+    );
+  }
 
   Widget _action(
     String key,

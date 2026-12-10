@@ -44,7 +44,7 @@ void main() {
             videoChapterSync: true,
           ),
           store: store,
-          section: style == AppThemeStyle.classic
+          section: style != AppThemeStyle.archive
               ? ReaderSettingsSection.operations
               : ReaderSettingsSection.all,
         );
@@ -72,7 +72,7 @@ void main() {
         expect(changes.last.volumeKeyTurn, isTrue);
         expect(changes.last.showVideoButton, isTrue);
         expect(changes.last.videoChapterSync, isTrue);
-        if (style == AppThemeStyle.classic) {
+        if (style != AppThemeStyle.archive) {
           await tester.tap(find.byTooltip('关闭排版设置'));
           await tester.pumpAndSettle();
         } else {
@@ -116,19 +116,18 @@ void main() {
   });
 
   group('opening from the reading menu', () {
-    testWidgets('外观 opens the reading settings sheet directly', (tester) async {
+    testWidgets('设置 opens the reading settings sheet directly', (tester) async {
       await _mountReader(tester);
       await _openMenu(tester);
       await tester.tap(find.byKey(const ValueKey('reader-settings')));
       await tester.pumpAndSettle();
 
-      // 坞上的「外观」直接进外观分类网格，亮度在「屏幕」分类里。
-      // 标题文案与坞按钮同为「外观」，所以断言面板自身的结构而非文本。
+      // 工具栏的「设置」直接进阅读设置分类网格，亮度在「屏幕」分类里。
       expect(
         find.byKey(const ValueKey('reader-settings-category-grid')),
         findsOneWidget,
       );
-      expect(find.byTooltip('关闭外观'), findsOneWidget);
+      expect(find.byTooltip('关闭阅读设置'), findsOneWidget);
       await openReaderSettingsCategory(tester, 'page');
       expect(find.byKey(const ValueKey('reader-brightness')), findsOneWidget);
       expect(find.text('排版'), findsNothing);
@@ -262,7 +261,7 @@ void main() {
       // 面板按 120ms 尾随合并写入阅读页，等合并窗口过去再取终值。
       await tester.pump(const Duration(milliseconds: 150));
       final loose = changes.last;
-      expect(loose.lineHeight, 2.1);
+      expect(loose.lineHeight, 1.6);
       expect(loose.paragraphSpacing, 20);
       expect(loose.horizontalPadding, 32);
       expect(loose.verticalPadding, 28);
@@ -547,7 +546,8 @@ void _sizeView(WidgetTester tester, Size size) {
 
 Future<void> _mountReader(WidgetTester tester) async {
   _sizeView(tester, const Size(390, 844));
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     MaterialApp(
       home: ReaderPage(
         bookId: 'settings-sheet-test',
@@ -565,7 +565,7 @@ Future<void> _mountReader(WidgetTester tester) async {
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Future<void> _openMenu(WidgetTester tester) async {

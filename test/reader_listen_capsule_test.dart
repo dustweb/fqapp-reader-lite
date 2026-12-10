@@ -17,6 +17,7 @@ import 'package:fqapp/widgets/reader/reader_listen_capsule.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
+import 'support/fakes.dart' show MemoryReaderStore;
 
 /// 阅读页菜单里那颗胶囊（`ReaderListenCapsuleHost`）的规矩：
 ///
@@ -267,6 +268,7 @@ Future<void> _startAudio(
       title: 'Audio book',
       chapters: [Chapter(itemId: 'a1', title: 'Chapter', volumeName: '')],
       startIndex: 0,
+      historyStore: MemoryReaderStore(),
       sourceLoader: (id, {toneId}) async => AudioSource(
         itemId: id,
         url: 'https://example.invalid/a.mp3',

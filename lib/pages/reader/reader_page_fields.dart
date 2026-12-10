@@ -3,8 +3,14 @@ part of '../reader_page.dart';
 /// State storage for [ReaderPage]: chapter text, paging layout, selection,
 /// listening and device state.
 mixin _ReaderPageFields on State<ReaderPage> {
-  final _joinedKey = GlobalKey<ReaderJoinedScrollState>();
+  var _joinedKey = GlobalKey<ReaderJoinedScrollState>();
   late int _index;
+  late List<Chapter> _chapters;
+  int _chapterOrderRevision = 0;
+  VoidCallback? _unsubscribeChapterOrder;
+  Future<Set<String>>? _tocCachedIdsFuture;
+  Future<List<AiChapterCheckStatus>>? _tocAiStatusesFuture;
+  final _tocWordCounts = <String, int>{};
   final ScrollController _scrollController = ScrollController();
   Timer? _saveTimer;
   // 小米公平运行内存 KILL 广播的刷盘注销函数：dispose 时注销，避免 KILL
@@ -25,6 +31,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   TextReplacementResult? _replacement;
   AiChapterView? _aiView;
   int _aiRevision = -1;
+  int _readerSceneRevision = 0;
+  int _layoutSceneRevision = -1;
   bool _aiChangeRunning = false;
   bool _aiChangeQueued = false;
   bool _aiTemporaryOriginal = false;
@@ -56,6 +64,26 @@ mixin _ReaderPageFields on State<ReaderPage> {
   double _lastMaxScroll = 0;
   String? _error;
   ReaderPreferences _preferences = const ReaderPreferences();
+  ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
+  bool _narrationParagraphJumping = false;
+  bool _isEpub = false;
+  ReaderEpubDocument? _epubDocument;
+  ReaderConfigValues _epubFeatures = const ReaderConfigValues();
+  final _epubController = ReaderEpubController();
+  ReaderEpubPosition? _epubPosition;
+  String? _epubPositionChapterId;
+  ReaderChapterLayout? _epubProjectionLayout;
+  Future<_ReaderEpubPreparedWindow>? _epubWindowFuture;
+  _ReaderEpubPreparedWindow? _epubPreparedWindow;
+  final _epubPreparedChapters = <int, _ReaderEpubPreparedChapter>{};
+  int _epubContentRevision = 0;
+  int _epubWindowGeneration = 0;
+  Size _epubViewport = Size.zero;
+  bool _epubGesture = false;
+  String? _epubRenderError;
+  String _bookAuthor = '';
+  Timer? _keepLightTimer;
+  String? _titleFontFamily;
   ReaderThemePreset _dayTheme = ReaderThemePreset.light;
   final ValueNotifier<bool> _controlsVisibility = ValueNotifier(false);
   bool get _controlsVisible => _controlsVisibility.value;
@@ -70,8 +98,10 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _readerPanelOpen = false;
   bool _findSheetOpen = false;
   final Object _desktopShellOwner = Object();
+  final FocusNode _desktopFocusNode = FocusNode(debugLabel: 'reader-desktop');
   bool _desktopCanToggleSidebar = false;
   bool _desktopCanToggleFullscreen = false;
+  bool _desktopCanToggleMiniWindow = false;
   double? _pendingChapterPreview;
   bool _chapterPreviewScheduled = false;
   int? _previewLoadGeneration;

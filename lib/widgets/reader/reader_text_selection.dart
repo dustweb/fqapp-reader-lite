@@ -281,17 +281,6 @@ class ReaderSelectionGeometry {
     return entry.block.start + snapToCharacter(entry.block.text, textOffset);
   }
 
-  /// The block whose window holds [global] (nearest one when none does).
-  ///
-  /// This is 官方的「长按命中」: the reader resolves the finger to a *block*, then
-  /// reads its upstream `para_index` — the same ordinal the paragraph-comment
-  /// anchors use (`PositionInfoV2.start_container_index`).
-  ReaderSelectionEntry? entryAt(Offset global) => _entryAt(global);
-
-  /// Upstream `para_index` under [global], or null when the block carries none
-  /// (titles, images, and markup that ships no `idx` attribute).
-  int? paragraphIndexAt(Offset global) => entryAt(global)?.block.paraIndex;
-
   /// Global rect one block occupies on screen, or null when it is not mounted.
   ///
   /// Whole paragraph in scroll mode; in paged mode the rect is narrowed to the

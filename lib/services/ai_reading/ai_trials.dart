@@ -67,8 +67,8 @@ class AiTrialService {
     final trial = AiTrialRecord(
       trialId: trialId,
       bookId: bookId,
-      candidateHash: _hash(candidatePrompt),
-      configSnapshotHash: _hash(
+      candidateHash: aiIntegrityHash(candidatePrompt),
+      configSnapshotHash: aiIntegrityHash(
         jsonEncode({
           'prompt': candidatePrompt,
           'provider': effective.providerId,
@@ -76,7 +76,7 @@ class AiTrialService {
           'restoreCensoredWords': restoreCensoredWords,
         }),
       ),
-      feedbackSnapshotHash: _hash(jsonEncode(feedbackRevisions)),
+      feedbackSnapshotHash: aiIntegrityHash(jsonEncode(feedbackRevisions)),
       feedbackCaseRevisions: feedbackRevisions,
       chapterHashes: snapshots.values.map((s) => s.canonicalHash).toList(),
       startedAt: now,
@@ -359,14 +359,5 @@ class AiTrialService {
       );
     }
     return verdicts;
-  }
-
-  static String _hash(String value) {
-    var hash = 2166136261;
-    for (final code in value.codeUnits) {
-      hash ^= code;
-      hash = (hash * 16777619) & 0x7fffffff;
-    }
-    return hash.toRadixString(16);
   }
 }

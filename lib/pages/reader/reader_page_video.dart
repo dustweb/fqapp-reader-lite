@@ -11,7 +11,7 @@ extension _ReaderPageVideo on _ReaderPageState {
     if (!DramaFeaturePreferences.instance.enabled.value ||
         !supportsVideoPlayback ||
         widget.localOnly ||
-        widget.chapters.isEmpty ||
+        _chapters.isEmpty ||
         !_preferencesReady ||
         !_preferences.showVideoButton ||
         _videoMatch != null ||
@@ -104,7 +104,9 @@ extension _ReaderPageVideo on _ReaderPageState {
             ? '已定位在读章节剧情'
             : resumeIndex == null
             ? '暂无本章剧情，将从首集播放'
-            : maxIndex >= 0 && _index > maxIndex
+            : maxIndex >= 0 &&
+                  widget.chapters.indexWhere((c) => c.itemId == chapterId) >
+                      maxIndex
             ? '暂无后续章节剧情，已定位上次在看'
             : '暂无本章剧情，已定位上次在看';
       }

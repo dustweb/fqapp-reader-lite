@@ -9,6 +9,7 @@ import '../../models/related_series.dart';
 import '../../services/api_client.dart';
 import '../../services/backend_transport.dart';
 import '../../services/player_history.dart';
+import '../../services/series_detail_cache.dart';
 import '../../services/library_store.dart';
 import '../../services/user_facing_error.dart';
 import '../../services/video_catalogue.dart';
@@ -101,7 +102,10 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
             _detailRequest,
             () =>
                 widget.seriesLoader?.call(id) ??
-                ApiClient.instance.seriesDetail(id),
+                // 这里只读 `hasRelatedSeries`（来自 `related_album_id`），不读
+                // 原著书卡与评论计数，所以可以吃批量预热过的列表级缓存；
+                // 缓存未命中时 `load` 自己回落单条接口。
+                SeriesDetailCache.instance.load(id),
           )
           .timeout(const Duration(seconds: 20));
       if (mounted) setState(() => _hasRelatedSeries = detail.hasRelatedSeries);

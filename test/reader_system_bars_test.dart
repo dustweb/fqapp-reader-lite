@@ -47,12 +47,12 @@ void main() {
   ) async {
     // 默认显示状态栏：先关再开。
     for (final visible in [false, true]) {
-      await tester.pumpWidget(MaterialApp(home: _reader()));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+      await pumpReaderAndSettle(tester);
       await tester.tapAt(tester.getRect(_surface).center);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await tester.tap(find.byKey(const ValueKey('reader-settings')));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       // 状态栏/导航栏开关在「屏幕」分类里。
       await openReaderSettingsCategory(tester, 'page');
       final row = find
@@ -65,7 +65,7 @@ void main() {
       await tester.ensureVisible(toggle);
       expect(tester.widget<AppGlassSwitch>(toggle).value, !visible);
       await tester.tap(toggle);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.widget<AppGlassSwitch>(toggle).value, visible);
       await closeReaderSettingsSheet(tester);
       final request = calls.lastWhere((call) => call.method == 'setImmersive');
@@ -74,7 +74,7 @@ void main() {
       expect((await ReaderPreferences.load()).showSystemStatusBar, visible);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     }
   });
 
@@ -85,10 +85,11 @@ void main() {
         'reader_show_system_status_bar': true,
       });
       final navigator = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(navigatorKey: navigator, home: _reader()),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
 
       void expectStatusBarVisible() {
         final request = calls.lastWhere(
@@ -101,15 +102,15 @@ void main() {
       expectStatusBarVisible();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expectStatusBarVisible();
       navigator.currentState!.push(
         MaterialPageRoute<void>(builder: (_) => const Scaffold()),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(immersiveRequests().last, isFalse);
       navigator.currentState!.pop();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expectStatusBarVisible();
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -119,13 +120,14 @@ void main() {
     tester,
   ) async {
     final navigator = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(navigatorKey: navigator, home: const Scaffold()),
     );
     navigator.currentState!.push(
       MaterialPageRoute<void>(builder: (_) => _reader()),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests(), [true]);
     final viewport = tester.getRect(_surface);
     final layout = tester
@@ -133,7 +135,7 @@ void main() {
         .layout;
     for (var i = 0; i < 2; i++) {
       await tester.tapAt(viewport.center);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(tester.getRect(_surface), viewport);
       expect(
         tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).layout,
@@ -146,7 +148,7 @@ void main() {
     await tester.pump();
     expect(calls.any((call) => call.method == 'suspend'), isTrue);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests().last, isTrue);
 
     navigator.currentState!.push(
@@ -154,23 +156,23 @@ void main() {
         builder: (_) => const Scaffold(body: Text('Other page')),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests().last, isFalse);
     calls.clear();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests(), isNot(contains(true)));
     navigator.currentState!.pop();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests().last, isTrue);
     navigator.currentState!.pop();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(calls.any((call) => call.method == 'stop'), isTrue);
     final count = immersiveRequests().length;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(immersiveRequests(), hasLength(count));
   });
 
@@ -182,19 +184,20 @@ void main() {
           'reader_show_system_status_bar': showStatusBar,
         });
         final navigator = GlobalKey<NavigatorState>();
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(navigatorKey: navigator, home: const Scaffold()),
         );
         navigator.currentState!.push(
           MaterialPageRoute<void>(builder: (_) => _readerWithIdeas()),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(immersiveRequests(), isNot(contains(false)));
         expect(immersiveRequests().last, isTrue);
 
         // Open the ideas sheet via the paragraph bubble.
         await tester.tap(find.text('42'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('这段太真实了'), findsOneWidget);
         // The sheet pushes a route; immersive must NOT be released.
         expect(immersiveRequests(), isNot(contains(false)));
@@ -203,7 +206,7 @@ void main() {
         // Close the sheet; immersive stays on with no transient release:
         // the close used to flash the status bar for a frame (#57).
         navigator.currentState!.pop();
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.text('这段太真实了'), findsNothing);
         expect(immersiveRequests(), isNot(contains(false)));
         expect(immersiveRequests().last, isTrue);
@@ -223,8 +226,8 @@ void main() {
   ) async {
     einkModeNotifier.value = true;
     addTearDown(() => einkModeNotifier.value = false);
-    await tester.pumpWidget(MaterialApp(home: _readerWithIdeas()));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, MaterialApp(home: _readerWithIdeas()));
+    await pumpReaderAndSettle(tester);
 
     // A fully transparent barrierColor makes the bottom-sheet route build
     // a plain (colorless) ModalBarrier for hit-testing; any visible dim
@@ -246,7 +249,7 @@ void main() {
     }
 
     await tester.tap(find.text('42'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('这段太真实了'), findsOneWidget);
     // Transparent: no animated dim barrier, but the dismissible
     // (tap-outside-to-close) barrier is still there.
@@ -256,19 +259,19 @@ void main() {
     // Dismiss via the barrier, then reopen without e-ink: the dimmed
     // scrim returns.
     await tester.tapAt(const Offset(200, 100));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('这段太真实了'), findsNothing);
     einkModeNotifier.value = false;
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.text('42'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(animatedBarrierColor(), Colors.black.withValues(alpha: 0.4));
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('empty reader does not hide system navigation', (tester) async {
-    await tester.pumpWidget(MaterialApp(home: _reader(empty: true)));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, MaterialApp(home: _reader(empty: true)));
+    await pumpReaderAndSettle(tester);
     expect(find.text('暂无可阅读章节'), findsOneWidget);
     expect(immersiveRequests(), isNot(contains(true)));
     await tester.pumpWidget(const SizedBox.shrink());
@@ -285,7 +288,8 @@ void main() {
         });
         await tester.binding.setSurfaceSize(const Size(390, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
@@ -304,7 +308,7 @@ void main() {
             home: _reader(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(
           tester.getRect(find.byType(Scaffold)),
           const Rect.fromLTWH(0, 0, 390, 800),
@@ -312,7 +316,7 @@ void main() {
         final viewport = tester.getRect(_surface);
         expect(viewport.top, greaterThanOrEqualTo(40));
         await tester.tapAt(viewport.center);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(
           tester.getRect(find.byTooltip('返回书籍')).top,
           greaterThanOrEqualTo(40),
@@ -336,7 +340,8 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(390, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         final padding = EdgeInsets.only(top: 32, bottom: bottom);
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             builder: (context, child) => MediaQuery(
               data: MediaQuery.of(
@@ -347,12 +352,12 @@ void main() {
             home: _reader(),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final viewport = tester.getRect(_surface);
         expect(viewport.top, greaterThanOrEqualTo(32));
         expect(viewport.bottom, lessThanOrEqualTo(800 - bottom));
         await tester.tapAt(viewport.center);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final settings = tester.getRect(
           find.byKey(const ValueKey('reader-settings')),
         );
@@ -360,7 +365,7 @@ void main() {
         expect(tester.getRect(_surface), viewport);
         // 新版顶栏没有收起钮：点正文区即可收起菜单。
         await tester.tapAt(viewport.center);
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tester.getRect(_surface), viewport);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());

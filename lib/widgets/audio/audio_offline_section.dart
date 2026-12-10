@@ -19,6 +19,7 @@ class AudioOfflineSection extends StatefulWidget {
     required this.cover,
     required this.toneId,
     required this.chapters,
+    this.readingOrder,
     this.downloader,
     this.store,
   });
@@ -30,6 +31,7 @@ class AudioOfflineSection extends StatefulWidget {
   /// 当前音色。同一章在不同音色下是两份资源，因此下载也按音色区分。
   final String toneId;
   final List<Chapter> chapters;
+  final List<Chapter>? readingOrder;
 
   /// 测试注入用；生产走单例。
   final AudioDownloader? downloader;
@@ -102,7 +104,7 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
   }
 
   List<Chapter> get _pending => [
-    for (final chapter in widget.chapters)
+    for (final chapter in widget.readingOrder ?? widget.chapters)
       if (!_downloaded.contains(chapter.itemId)) chapter,
   ];
 

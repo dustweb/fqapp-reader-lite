@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,15 +17,16 @@ import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_background_store.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_custom_background.dart';
+import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_page_curl.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
-import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  tearDownAll(disposeReaderPortTestConfiguration);
 
   setUp(() {
     setSingleChapterPrefs({'reader_page_mode': 'scroll'});
@@ -39,7 +39,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(320, 560));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var attempts = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(
         chapterLoader: (chapter) async {
           if (chapter.itemId == 'chapter-1' && ++attempts == 1) {
@@ -49,13 +50,13 @@ void main() {
         },
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(tester.takeException(), isNull);
     await tester.ensureVisible(find.text('重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('重试').hitTestable(), findsOneWidget);
     await tester.tap(find.text('重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('这是 第一章 的正文。'), findsOneWidget);
     expect(attempts, 2);
     expect(tester.takeException(), isNull);
@@ -74,7 +75,8 @@ void main() {
           'positionVersion': 2,
           'textOffset': 120,
         };
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _readerApp(
           readerStore: store,
           chapterLoader: _longChapterLoader,
@@ -85,7 +87,7 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(ideaRequests, 0);
       final pager = tester.widget<ReaderPagedView>(
         find.byType(ReaderPagedView),
@@ -127,13 +129,14 @@ void main() {
         'progress': 4 / 9,
       };
       final store = _FakeReaderStore()..entry = Map.of(saved);
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _readerApp(readerStore: store, chapterLoader: (_) => pending.future),
       );
       await tester.pump();
       if (loadState == 'failed') {
         pending.completeError(StateError('chapter unavailable'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.textContaining('chapter unavailable'), findsOneWidget);
       } else if (loadState == 'not yet displayed') {
         pending.complete('A chapter that has not been displayed.');
@@ -146,7 +149,7 @@ void main() {
       expect(store.entry, saved);
       await tester.pumpWidget(const SizedBox.shrink());
       if (!pending.isCompleted) pending.complete('A chapter opened too late.');
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(store.entry, saved);
       expect(tester.takeException(), isNull);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -158,7 +161,8 @@ void main() {
   ) async {
     final nextChapter = Completer<String>();
     final store = _FakeReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(
         readerStore: store,
         chapterLoader: (chapter) => chapter.itemId == 'chapter-1'
@@ -166,7 +170,7 @@ void main() {
             : nextChapter.future,
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final controller = tester
         .widget<ListView>(find.byType(ListView))
         .controller!;
@@ -182,7 +186,7 @@ void main() {
     expect(store.entry, saved);
 
     nextChapter.completeError(StateError('next chapter unavailable'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('next chapter unavailable'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -198,14 +202,15 @@ void main() {
       'reader_negative_brightness': 0.45,
     });
     final nextChapter = Completer<String>();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(
         chapterLoader: (chapter) => chapter.itemId == 'chapter-1'
             ? _longChapterLoader(chapter)
             : nextChapter.future,
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _openMenu(tester);
     await tester.tap(find.byTooltip('下一章'));
     await tester.pump();
@@ -231,7 +236,7 @@ void main() {
     );
 
     nextChapter.complete('这是下一章的正文。');
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(tester.takeException(), isNull);
   });
 
@@ -242,14 +247,14 @@ void main() {
       final store = _FakeReaderStore()
         ..failHistoryRead = operation == 'read history'
         ..failHistoryWrite = operation == 'add history';
-      await tester.pumpWidget(_readerApp(readerStore: store));
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _readerApp(readerStore: store));
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这是 第一章 的正文。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
       if (operation == 'update progress') store.failHistoryWrite = true;
       await _openMenu(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这是 第二章 的正文。'), findsOneWidget);
       expect(find.text('重试'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -268,10 +273,11 @@ void main() {
         'maxScroll': 900.0,
         'progress': 1 / 9,
       };
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final controller = tester
         .widget<ListView>(find.byType(ListView))
         .controller!;
@@ -293,10 +299,11 @@ void main() {
           'position': 300.0,
           'maxScroll': 900.0,
         };
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final controller = tester
           .widget<ListView>(find.byType(ListView))
           .controller!;
@@ -311,10 +318,11 @@ void main() {
   ) async {
     final historyWrite = Completer<void>();
     final store = _FakeReaderStore()..historyWriteDelay = historyWrite.future;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byKey(const ValueKey('reader-page-surface')), findsOneWidget);
     final controller = tester
         .widget<ListView>(find.byType(ListView))
@@ -323,7 +331,7 @@ void main() {
     await tester.pump();
     await tester.pumpWidget(const SizedBox.shrink());
     historyWrite.complete();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(store.entry?['chapterId'], 'chapter-1');
     expect(store.entry?['position'], 300);
     expect(tester.takeException(), isNull);
@@ -333,10 +341,11 @@ void main() {
     tester,
   ) async {
     final store = _FakeReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final controller = tester
         .widget<ListView>(find.byType(ListView))
         .controller!;
@@ -346,14 +355,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     store.historyWriteDelay = null;
 
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
     );
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-page-surface')), findsNothing);
     exitWrite.complete();
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final reopened = tester.widget<ListView>(find.byType(ListView)).controller!;
     expect(reopened.offset, greaterThan(200));
     reopened.jumpTo(700);
@@ -367,7 +377,8 @@ void main() {
   ) async {
     final cache = MemoryChapterCache();
     final pending = Completer<String>();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(
         chapterCache: cache,
         chapterLoader: (chapter) => chapter.itemId == 'chapter-1'
@@ -375,12 +386,12 @@ void main() {
             : pending.future,
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.pumpWidget(const SizedBox.shrink());
     cache.content.clear();
     cache.catalogs.clear();
     pending.complete('A chapter fetched after the reader was closed.');
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(cache.content, isEmpty);
     expect(cache.catalogs, isEmpty);
   });
@@ -398,7 +409,8 @@ void main() {
         );
       }
       final requests = <String>[];
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         _readerApp(
           chapterCache: cache,
           chapterLoader: (chapter) async {
@@ -407,18 +419,31 @@ void main() {
           },
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('第一章的离线正文'), findsOneWidget);
       expect(requests, [_chapters.first.itemId]);
       await _openMenu(tester);
       await tester.tap(find.text('目录'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('已缓存'), findsNWidgets(3));
+      for (final chapter in _chapters) {
+        final row = find.byKey(
+          ValueKey('reader-directory-chapter-${chapter.itemId}'),
+        );
+        expect(row, findsOneWidget);
+        expect(
+          find.descendant(of: row, matching: find.text(chapter.title)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: row, matching: find.byTooltip('未缓存')),
+          findsNothing,
+        );
+      }
       await tester.tap(
-        find.descendant(of: find.byType(ListTile), matching: find.text('尾声')),
+        find.byKey(const ValueKey('reader-directory-chapter-chapter-3')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('尾声的离线正文'), findsOneWidget);
       expect(requests, [_chapters.first.itemId, _chapters.last.itemId]);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -431,13 +456,12 @@ void main() {
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(360, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        // The detailed info row shows the chapter title a second time
-        // (the first is the content title block). It is compact by
-        // default, so opt into detailed here to keep both assertions.
-        // Keep the file setUp's scroll page mode as well.
+        // The content title now exposes a Text widget as well as its stable
+        // reader key. Keep this paragraph-layout fixture in compact mode so
+        // its title lookup identifies the content heading.
         setSingleChapterPrefs({
           'reader_page_mode': 'scroll',
-          'reader_info_mode': 'detailed',
+          'reader_info_mode': 'compact',
         });
         const first = '“尉迟，南宫，欧阳，上官，司马，东方……”';
         const second = '黎问音站在学校门口的优秀学生公告栏那，碎碎念着这些学生的姓氏，就明白了。';
@@ -453,7 +477,8 @@ void main() {
           }
         }
         final requests = <String>[];
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           _readerApp(
             chapterCache: cache,
             textScaler: TextScaler.linear(offline ? 1.3 : 1),
@@ -467,9 +492,12 @@ void main() {
             },
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
 
-        expect(find.text('第一章'), findsNWidgets(2));
+        // The chapter heading remains visible through both its text and the
+        // stable reader key used for content layout.
+        expect(find.text('第一章'), findsOneWidget);
+        expect(_chapterTitle('第一章'), findsOneWidget);
         expect(find.textContaining(first), findsOneWidget);
         expect(find.textContaining(second), findsOneWidget);
         if (offline) expect(requests, [_chapters.first.itemId]);
@@ -491,10 +519,22 @@ void main() {
         );
         expect(contentBoxes[1].left, closeTo(0, .01));
         expect(contentBoxes.last.right, lessThan(firstRender.size.width - 9));
+        final glyph = TextPainter(
+          text: const TextSpan(
+            text: '国',
+            style: TextStyle(fontSize: ReaderPreferences.defaultFontSize),
+          ),
+          textDirection: TextDirection.ltr,
+          textScaler: TextScaler.linear(offline ? 1.3 : 1),
+        )..layout();
+        addTearDown(glyph.dispose);
         expect(
           tester.getRect(secondParagraph).top -
               tester.getRect(firstParagraph).bottom,
-          closeTo(12, .01),
+          closeTo(
+            glyph.height * const ReaderPreferences().paragraphSpacing / 10,
+            .01,
+          ),
         );
 
         final secondRender = _paragraphRender(tester, secondParagraph);
@@ -510,7 +550,7 @@ void main() {
           ),
         );
         await tester.binding.setSurfaceSize(const Size(280, 900));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         final narrowRender = _paragraphRender(tester, secondParagraph);
         final narrowBoxes = narrowRender.getBoxesForSelection(selection);
         final narrowLineEnd = narrowRender.getPositionForOffset(
@@ -533,10 +573,11 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final store = _FakeReaderStore();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       _readerApp(chapterLoader: _longChapterLoader, readerStore: store),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     final listView = tester.widget<ListView>(find.byType(ListView));
     final controller = listView.controller!;
@@ -551,7 +592,7 @@ void main() {
     );
 
     await tester.tapAt(rightSide);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     expect(find.byKey(const ValueKey('reader-toolbar')), findsNothing);
     expect(controller.offset, greaterThan(0));
@@ -570,9 +611,9 @@ void main() {
       lessThan(2),
     );
     await tester.tapAt(rightSide);
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
-    expect(find.text('第二章'), findsWidgets);
+    expect(_chapterTitle('第二章'), findsOneWidget);
     expect(store.entry?['episode'], 1);
   });
 
@@ -583,60 +624,83 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final store = _FakeReaderStore();
-    await tester.pumpWidget(_readerApp(readerStore: store));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(tester, _readerApp(readerStore: store));
+    await pumpReaderAndSettle(tester);
     await _openMenu(tester);
     await tester.tap(find.text('目录'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('目录'), findsOneWidget);
-    // 目录弹层走阅读设置面板的骨架，配色跟随当前 preset（默认浅色）。
-    final frame = tester.widget<ReaderSettingsSheetFrame>(
-      find.byType(ReaderSettingsSheetFrame),
-    );
-    expect(frame.preset, ReaderThemePreset.light);
-    // 上游目录默认收起搜索，点搜索钮才展开输入框。
-    await tester.tap(
-      find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-    );
-    // 搜索框用 AnimatedSize 展开，点清空钮前先等它完全露出。
-    await tester.pumpAndSettle();
+    final directoryFinder = find.byType(ReaderDirectorySheet);
+    final directory = tester.widget<ReaderDirectorySheet>(directoryFinder);
+    expect(directory.preset, ReaderThemePreset.light);
+    expect(directory.embedded, isFalse);
+    expect(directory.reverseToc, isFalse);
+    final search = find.byKey(const ValueKey('reader-chapter-search'));
+    expect(search, findsNothing);
+    await tester.tap(find.byTooltip('搜索'));
+    await pumpReaderAndSettle(tester);
+    expect(search, findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-        matching: find.byIcon(CupertinoIcons.search),
+        of: find.byTooltip('关闭搜索'),
+        matching: find.byIcon(Icons.close),
       ),
       findsOneWidget,
     );
-    final selectedTiles = tester
-        .widgetList<ListTile>(find.byType(ListTile))
-        .where((tile) => tile.selected)
-        .toList(growable: false);
-    expect(selectedTiles, hasLength(1));
-    expect((selectedTiles.single.title as Text).data, '第一章');
+    for (var index = 0; index < _chapters.length; index++) {
+      final row = find.byKey(
+        ValueKey('reader-directory-chapter-${_chapters[index].itemId}'),
+      );
+      final semantics = tester.widget<Semantics>(
+        find.ancestor(
+          of: row,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.selected != null,
+          ),
+        ),
+      );
+      expect(semantics.properties.selected, index == 0);
+      expect(
+        find.descendant(of: row, matching: find.text(_chapters[index].title)),
+        findsOneWidget,
+      );
+    }
 
-    await tester.enterText(find.byType(TextField), '尾声');
-    // The directory filters on a 200ms debounce; settle past it.
+    await tester.enterText(search, '尾声');
     await tester.pump(const Duration(milliseconds: 250));
-    final filteredTiles = tester.widgetList<ListTile>(find.byType(ListTile));
-    expect(filteredTiles, hasLength(1));
-    expect((filteredTiles.single.title as Text).data, '尾声');
-
-    // 上游搜索框的清空钮是玻璃图标钮，直接点图标本体。
-    await tester.tap(find.byIcon(CupertinoIcons.xmark_circle_fill));
-    // 清空同样走 200ms 合并；等过滤恢复后再切倒序。
-    await tester.pump(const Duration(milliseconds: 250));
-    await tester.tap(find.byKey(const ValueKey('reader-catalogue-order')));
-    await tester.pump();
-
-    final firstChapter = find.descendant(
-      of: find.byType(ListTile),
-      matching: find.text('第一章'),
+    expect(find.text('找到 1 章'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-directory-chapter-chapter-1')),
+      findsNothing,
     );
-    final lastChapter = find.descendant(
-      of: find.byType(ListTile),
-      matching: find.text('尾声'),
+    expect(
+      find.byKey(const ValueKey('reader-directory-chapter-chapter-2')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('reader-directory-chapter-chapter-3')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.pumpAndSettle();
+    expect(search, findsNothing);
+    await tester.tap(find.text('升序'));
+    await tester.pump();
+    expect(find.text('降序'), findsOneWidget);
+    expect(
+      tester.widget<ReaderDirectorySheet>(directoryFinder).reverseToc,
+      isFalse,
+    );
+
+    final firstChapter = find.byKey(
+      const ValueKey('reader-directory-chapter-chapter-1'),
+    );
+    final lastChapter = find.byKey(
+      const ValueKey('reader-directory-chapter-chapter-3'),
     );
     expect(
       tester.getCenter(lastChapter).dy,
@@ -644,8 +708,8 @@ void main() {
     );
 
     await tester.tap(lastChapter);
-    await tester.pumpAndSettle();
-    expect(find.text('尾声'), findsWidgets);
+    await pumpReaderAndSettle(tester);
+    expect(_chapterTitle('尾声'), findsOneWidget);
     expect(store.entry?['episode'], 2);
   });
 
@@ -655,11 +719,14 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(280, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    await tester.pumpWidget(_readerApp(textScaler: const TextScaler.linear(2)));
-    await tester.pumpAndSettle();
+    await pumpReaderWidget(
+      tester,
+      _readerApp(textScaler: const TextScaler.linear(2)),
+    );
+    await pumpReaderAndSettle(tester);
     await _openMenu(tester);
     await tester.tap(find.byKey(const ValueKey('reader-settings')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
 
     // 坞上的「外观」直接进外观分类网格。
     expect(
@@ -717,7 +784,7 @@ void main() {
     expect((await ReaderPreferences.load()).useCustomImage, isTrue);
 
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _pumpReaderWithBackground(tester, imagePath: privatePath);
     expect(
       find.byKey(ValueKey('reader-custom-background-$privatePath')),
@@ -756,19 +823,35 @@ void main() {
       () => backgrounds.importBytes(bytes!, 'reader_custom_background.png'),
     ))!;
 
-    Future<List<int>> centerPixel() async {
-      final center = tester.getCenter(find.byType(ReaderPage));
+    Future<List<int>> centerPixel({
+      Offset? position,
+      String? captureName,
+    }) async {
       final boundary = tester.renderObject<RenderRepaintBoundary>(
         find.byKey(const ValueKey('reader-custom-background-capture')),
+      );
+      final point = boundary.globalToLocal(
+        position ?? tester.getCenter(find.byType(ReaderPage)),
       );
       return (await tester.runAsync(() async {
         final image = await boundary.toImage();
         try {
+          if (const bool.fromEnvironment('READER_CAPTURE_VALIDATION') &&
+              captureName != null) {
+            final png = (await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            ))!;
+            final directory = Directory('build/validation');
+            await directory.create(recursive: true);
+            await File('${directory.path}/$captureName.png').writeAsBytes(
+              png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            );
+          }
           final data = (await image.toByteData(
             format: ui.ImageByteFormat.rawRgba,
           ))!;
-          final x = center.dx.round().clamp(0, image.width - 1);
-          final y = center.dy.round().clamp(0, image.height - 1);
+          final x = point.dx.round().clamp(0, image.width - 1);
+          final y = point.dy.round().clamp(0, image.height - 1);
           final offset = (y * image.width + x) * 4;
           return [
             data.getUint8(offset),
@@ -802,13 +885,14 @@ void main() {
             customImageOverlayOpacity: 0,
           )
           .save();
-      await tester.pumpWidget(
-        RepaintBoundary(
-          key: const ValueKey('reader-custom-background-capture'),
-          child: _readerApp(chapterLoader: _longChapterLoader),
-        ),
-      );
+      await prepareReaderPortTestConfiguration(tester);
       await tester.runAsync(() async {
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: const ValueKey('reader-custom-background-capture'),
+            child: _readerApp(chapterLoader: _longChapterLoader),
+          ),
+        );
         final clock = Stopwatch()..start();
         while (find.textContaining('第 1 段').evaluate().isEmpty) {
           if (clock.elapsed > const Duration(seconds: 10)) {
@@ -819,14 +903,11 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           await tester.pump();
         }
-      });
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.runAsync(
-        () => precacheImage(
+        await precacheImage(
           FileImage(File(imagePath)),
           tester.element(find.byType(ReaderPage)),
-        ),
-      );
+        );
+      });
       await tester.pump(const Duration(milliseconds: 100));
 
       final preferences = await ReaderPreferences.load();
@@ -886,6 +967,13 @@ void main() {
       expect(pixel, [0, 220, 255, 255]);
     }
 
+    PageView pageView() => tester.widget<PageView>(
+      find.descendant(
+        of: find.byType(ReaderPagedView),
+        matching: find.byType(PageView),
+      ),
+    );
+
     for (final turnStyle in [
       ReaderPageTurnStyle.slide,
       ReaderPageTurnStyle.cover,
@@ -903,15 +991,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       final progress = turnStyle == ReaderPageTurnStyle.curl
           ? tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress
-          : tester
-                .widget<PageView>(
-                  find.descendant(
-                    of: find.byType(ReaderPagedView),
-                    matching: find.byType(PageView),
-                  ),
-                )
-                .controller!
-                .page!;
+          : pageView().controller!.page!;
       expect(progress, allOf(greaterThan(0), lessThan(1)));
       final midTurnPixel = await centerPixel();
       expect(
@@ -920,9 +1000,107 @@ void main() {
         reason: 'image background remains visible mid-turn for $turnStyle',
       );
       expect(midTurnPixel[2] - midTurnPixel[0], greaterThan(100));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await turn;
       expect(await centerPixel(), [0, 220, 255, 255]);
+
+      pageView().controller!.jumpToPage(pager.layout.pages.length - 1);
+      await pumpReaderAndSettle(tester);
+      expect(
+        tester.widget<ReaderPagedView>(find.byType(ReaderPagedView)).pageIndex,
+        pager.layout.pages.length - 1,
+      );
+      for (final direction in [1, -1]) {
+        final boundaryTurn = tester
+            .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+            .turnPage(direction);
+        // Follow the real ReaderPage load/rebuild without advancing its new
+        // chapter animation until the host has supplied both chapter pages.
+        await tester.runAsync(() async {
+          final clock = Stopwatch()..start();
+          while (find.byType(ReaderPagedView).evaluate().isEmpty ||
+              tester
+                      .widget<ReaderPagedView>(find.byType(ReaderPagedView))
+                      .chapterTurn ==
+                  null) {
+            if (clock.elapsed > const Duration(seconds: 10)) {
+              throw TimeoutException('No $turnStyle chapter turn: $direction');
+            }
+            await Future<void>.delayed(Duration.zero);
+            await tester.pump();
+          }
+        });
+        await tester.pump(const Duration(milliseconds: 100));
+        final transitioning = tester.widget<ReaderPagedView>(
+          find.byType(ReaderPagedView),
+        );
+        expect(transitioning.chapterTurn?.direction, direction);
+        expect(
+          tester
+              .state<ReaderPagedViewState>(find.byType(ReaderPagedView))
+              .isTurning,
+          isTrue,
+        );
+        // The bottom padding is inside the chapter surface and clear of text
+        // on both pages. Cyan channels prove the PNG still paints through the
+        // host's chapter transition, including curl shading.
+        final surface = tester.getRect(find.byType(ReaderPagedView));
+        final pixel = await centerPixel(
+          position: Offset(surface.center.dx, surface.bottom - 2),
+          captureName: 'reader-chapter-${turnStyle.name}-$direction-mid',
+        );
+        expect(pixel[1] - pixel[0], greaterThan(100));
+        expect(pixel[2] - pixel[0], greaterThan(100));
+        await pumpReaderAndSettle(tester);
+        await boundaryTurn;
+        final arrived = tester.widget<ReaderPagedView>(
+          find.byType(ReaderPagedView),
+        );
+        expect(arrived.chapterTurn, isNull);
+        expect(arrived.layout.blocks.first.text, direction > 0 ? '第二章' : '第一章');
+        expect(
+          arrived.pageIndex,
+          direction > 0 ? 0 : arrived.layout.pages.length - 1,
+        );
+        expect(arrived.endPage, isNull);
+        expect(
+          pageView().childrenDelegate.estimatedChildCount,
+          arrived.layout.pages.length,
+        );
+        expect(
+          arrived.layout.pages.every((page) => page.fragments.isNotEmpty),
+          isTrue,
+        );
+        final lastPage = arrived.layout.pages.last;
+        final lastFragment = lastPage.fragments.last;
+        expect(lastPage.end, arrived.layout.textLength);
+        expect(lastPage.height, lastFragment.top + lastFragment.height);
+        if (direction < 0) {
+          final textPage = find.byKey(
+            ValueKey('reader-text-page-${arrived.pageIndex}'),
+          );
+          final lastParagraph = find.descendant(
+            of: textPage,
+            matching: find.byKey(
+              ValueKey(
+                'reader-paragraph-press-${lastFragment.block.index - 1}',
+              ),
+            ),
+          );
+          expect(
+            tester.getBottomLeft(lastParagraph).dy -
+                tester.getTopLeft(textPage).dy,
+            closeTo(arrived.layout.spec.pagePadding + lastPage.height, .01),
+          );
+        }
+        expect(
+          await centerPixel(
+            position: Offset(surface.center.dx, surface.bottom - 2),
+            captureName: 'reader-chapter-${turnStyle.name}-$direction-settled',
+          ),
+          [0, 220, 255, 255],
+        );
+      }
     }
 
     await pumpMode(ReaderPageMode.scroll);
@@ -974,8 +1152,8 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(320, 560));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(_readerApp());
-      await tester.pumpAndSettle();
+      await pumpReaderWidget(tester, _readerApp());
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这是 第一章 的正文。'), findsOneWidget);
 
       // The overscroll notifications are dispatched directly: tester.drag does
@@ -996,7 +1174,7 @@ void main() {
         velocity: 0,
         dragDetails: DragUpdateDetails(globalPosition: Offset.zero),
       ).dispatch(listElement);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这是 第二章 的正文。'), findsOneWidget);
 
       // Dragging past the top retreats to the previous chapter, landing at
@@ -1014,7 +1192,7 @@ void main() {
         velocity: 0,
         dragDetails: DragUpdateDetails(globalPosition: Offset.zero),
       ).dispatch(listElement2);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('这是 第一章 的正文。'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -1025,8 +1203,15 @@ Future<void> _openMenu(WidgetTester tester) async {
   await tester.tapAt(
     tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
   );
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
+
+Finder _chapterTitle(String title) => find.descendant(
+  of: find.byWidgetPredicate(
+    (widget) => widget is Semantics && widget.properties.label == title,
+  ),
+  matching: find.byKey(const ValueKey('reader-chapter-title')),
+);
 
 RenderParagraph _paragraphRender(WidgetTester tester, Finder paragraph) =>
     tester.renderObject<RenderParagraph>(
@@ -1037,6 +1222,7 @@ Future<void> _pumpReaderWithBackground(
   WidgetTester tester, {
   String? imagePath,
 }) async {
+  await prepareReaderPortTestConfiguration(tester);
   await tester.runAsync(() async {
     await tester.pumpWidget(_readerApp());
     // Yield to real file I/O, then flush fake microtasks until the reader is ready.
@@ -1055,7 +1241,7 @@ Future<void> _pumpReaderWithBackground(
       );
     }
   });
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }
 
 Widget _readerApp({

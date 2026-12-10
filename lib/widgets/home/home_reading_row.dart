@@ -112,23 +112,28 @@ class HomeContinueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final tokens = AppStyleTokens.of(context);
-    if (tokens.isClassic) {
+    if (tokens.isClassic && !tokens.isMinimal) {
       return ClassicHomeContinueRow(
         now: now,
         onOpen: onOpen,
         onDismiss: onDismiss,
       );
     }
-    final panelRadius = BorderRadius.circular(tokens.panelRadius);
+    final minimal = tokens.isMinimal;
+    final panelRadius = BorderRadius.circular(
+      minimal ? 16 : tokens.panelRadius,
+    );
     final percent = (now.progress * 100).round();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      padding: EdgeInsets.fromLTRB(16, minimal ? 10 : 14, 16, 0),
       child: Container(
         decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: panelRadius,
           border: palette.eink
               ? Border.all(color: palette.ink, width: 1)
+              : minimal
+              ? Border.all(color: palette.line, width: 0.6)
               : null,
         ),
         child: Row(
@@ -194,12 +199,16 @@ class HomeContinueRow extends StatelessWidget {
                       ),
                       const SizedBox(height: 9),
                       ClipRRect(
-                        borderRadius: BorderRadius.circular(1),
+                        borderRadius: BorderRadius.circular(minimal ? 2 : 1),
                         child: LinearProgressIndicator(
                           value: now.progress,
-                          minHeight: 2,
-                          backgroundColor: palette.line,
-                          valueColor: AlwaysStoppedAnimation(palette.mark),
+                          minHeight: minimal ? 2.5 : 2,
+                          backgroundColor: minimal
+                              ? palette.soft
+                              : palette.line,
+                          valueColor: AlwaysStoppedAnimation(
+                            minimal ? palette.accentText : palette.mark,
+                          ),
                         ),
                       ),
                     ],

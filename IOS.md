@@ -1,6 +1,6 @@
 # iOS 版：构建与已知限制
 
-iOS 核心以静态库随仓分发，App 版本保持 `1.0.207+212`。三份原始 `.a` 来自 novel-core CI run `47621814039`，取包后已按该 run 的 `assembly-verification` 记录逐一核对 SHA256 与大小。原始成品统一放在 `prebuilt/core/`；构建前校验并分发到按 SDK 区分的 `ios/Frameworks/`，不需要私仓权限或 Rust 工具链。三份库新增 46,210,432 字节（46.21 MB / 44.07 MiB），Git 压缩后的实际体积另受压缩与历史影响。
+iOS 核心以静态库随仓分发，App 版本为 `1.0.207+213`。三份原始 `.a` 来自 novel-core CI run `48646171343`，取包后已使用私仓原有 `build_core.py assemble` 在本地逐一校验来源、iOS 运行记录、SHA256 与大小（远端组装 job 受账户计费限制未启动）。原始成品统一放在 `prebuilt/core/`；构建前校验并分发到按 SDK 区分的 `ios/Frameworks/`，不需要私仓权限或 Rust 工具链。三份库共 46,212,520 字节（46.21 MB / 44.07 MiB），Git 压缩后的实际体积另受压缩与历史影响。
 
 ## 构建环境
 
@@ -10,7 +10,7 @@ iOS 核心以静态库随仓分发，App 版本保持 `1.0.207+212`。三份原�
 | Xcode | CI 26.2 | `/Applications/Xcode_26.2.app/Contents/Developer`，与 macOS CI 一致 |
 | Flutter | **3.50.0** | 与 `pubspec.lock`、Android / Windows / Linux CI 保持一致 |
 | CocoaPods | 1.17.0 | `brew install cocoapods`（系统 Ruby 太旧，别用 gem 装） |
-| 预编译 iOS 核心 | `1.0.207+212` 三份 `.a` | 真机 ARM64；模拟器 ARM64 / x86_64；最低 iOS 15.0 |
+| 预编译 iOS 核心 | `1.0.207+213` 三份 `.a` | 真机 ARM64；模拟器 ARM64 / x86_64；最低 iOS 15.0 |
 
 ## 构建
 
@@ -25,7 +25,7 @@ python3 scripts/smoke_ios_launch.py
 
 原先 Runner 的 `Run Script` 阶段无条件打印“本批没有 iOS 核心”并 `exit 1`，现在恢复为校验与分发后调用 Flutter `xcode_backend.sh build`。原先仅限 `iphoneos` 的支持平台设置同时允许 `iphonesimulator`。加载契约、FRB 绑定、`-force_load`、符号导出与系统链接依赖均保留。
 
-未签名真机 Release App 打入 `Payload/Runner.app` 后压成 `dist/fqapp-1.0.207+212-ios-unsigned.ipa`，旁附 SHA256。它需要自行签名才能安装到 iPhone；构建不读取签名密钥、不发 Release、不打 tag。
+未签名真机 Release App 打入 `Payload/Runner.app` 后压成 `dist/fqapp-1.0.207+213-ios-unsigned.ipa`，旁附 SHA256。它需要自行签名才能安装到 iPhone；构建不读取签名密钥、不发 Release、不打 tag。
 
 ## 没有 Mac 或 iPhone 时
 
@@ -56,7 +56,7 @@ Xcode 会把 `DEVELOPMENT_TEAM` 写回 `ios/Runner.xcodeproj/project.pbxproj`，
 下面的命令按你自己的签名脚本替换：
 
 ```bash
-BUNDLE_ID=com.fqapp.fqapp IPA=dist/fqapp-1.0.207+212-ios-unsigned.ipa ./your-sign-script.sh
+BUNDLE_ID=com.fqapp.fqapp IPA=dist/fqapp-1.0.207+213-ios-unsigned.ipa ./your-sign-script.sh
 ```
 
 ## iOS 专用改动（为什么需要）

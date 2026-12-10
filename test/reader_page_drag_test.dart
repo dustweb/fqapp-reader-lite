@@ -68,6 +68,132 @@ void main() {
   });
 
   for (final style in [ReaderPageTurnStyle.slide, ReaderPageTurnStyle.cover]) {
+    for (final waitForSettle in [false, true]) {
+      testWidgets(
+        '$style two real swipes advance twice (wait for settle: $waitForSettle)',
+        (tester) async {
+          await _pumpPager(tester, style);
+          final view = find.byType(PageView);
+          final controller = tester.widget<PageView>(view).controller!;
+          final pager = tester.state<ReaderPagedViewState>(
+            find.byType(ReaderPagedView),
+          );
+          final viewport = tester.getRect(view);
+          final start = viewport.centerRight - const Offset(50, 0);
+          final first = await tester.createGesture();
+          await first.down(
+            start,
+            timeStamp: tester.binding.currentSystemFrameTimeStamp,
+          );
+          for (var sample = 0; sample < 3; sample++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await first.moveBy(
+              Offset(-viewport.width * .2, 0),
+              timeStamp: tester.binding.currentSystemFrameTimeStamp,
+            );
+          }
+          expect(controller.page, closeTo(1.6, .01));
+          await first.up(timeStamp: tester.binding.currentSystemFrameTimeStamp);
+          expect(controller.position.isScrollingNotifier.value, isTrue);
+
+          if (waitForSettle) {
+            await tester.pumpAndSettle();
+            expect(controller.page, 2);
+            expect(controller.position.isScrollingNotifier.value, isFalse);
+          }
+          final second = await tester.createGesture();
+          await second.down(
+            start,
+            timeStamp: tester.binding.currentSystemFrameTimeStamp,
+          );
+          for (var sample = 0; sample < 3; sample++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await second.moveBy(
+              Offset(-viewport.width * .8 / 3, 0),
+              timeStamp: tester.binding.currentSystemFrameTimeStamp,
+            );
+          }
+          await second.up(
+            timeStamp: tester.binding.currentSystemFrameTimeStamp,
+          );
+          await tester.pumpAndSettle();
+
+          expect(controller.page, 3);
+          expect(pager.isTurning, isFalse);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    testWidgets(
+      '$style held queued pointer turns exactly once after settling',
+      (tester) async {
+        await _pumpPager(tester, style);
+        final view = find.byType(PageView);
+        final controller = tester.widget<PageView>(view).controller!;
+        final pager = tester.state<ReaderPagedViewState>(
+          find.byType(ReaderPagedView),
+        );
+        final viewport = tester.getRect(view);
+        final firstTurn = pager.turnPage(1);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(controller.position.isScrollingNotifier.value, isTrue);
+        final gesture = await tester.startGesture(
+          viewport.centerRight - const Offset(50, 0),
+        );
+
+        // Only pointer down happens during the first turn. Moving after it
+        // finishes must retain the captured gesture instead of also dragging.
+        await tester.pumpAndSettle();
+        await firstTurn;
+        expect(controller.page, 2);
+        expect(controller.position.isScrollingNotifier.value, isFalse);
+        await gesture.moveBy(Offset(-viewport.width, 0));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(controller.page, 3);
+        expect(pager.isTurning, isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('$style queued swipe release schedules a frame from idle', (
+      tester,
+    ) async {
+      await _pumpPager(tester, style);
+      final view = find.byType(PageView);
+      final controller = tester.widget<PageView>(view).controller!;
+      final pager = tester.state<ReaderPagedViewState>(
+        find.byType(ReaderPagedView),
+      );
+      final viewport = tester.getRect(view);
+      final firstTurn = pager.turnPage(1);
+      await tester.pump(const Duration(milliseconds: 16));
+      final gesture = await tester.startGesture(
+        viewport.centerRight - const Offset(50, 0),
+      );
+      await gesture.moveBy(Offset(-viewport.width * .6, 0));
+
+      // Leave the captured swipe held until every existing animation stops.
+      // No page turn is queued until pointer up below.
+      await tester.pumpAndSettle();
+      await firstTurn;
+      expect(controller.page, 2);
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      await gesture.up();
+      // Check before pumping: pumpAndSettle would supply a frame itself and
+      // conceal a queue drain that only registered a post-frame callback.
+      expect(tester.binding.hasScheduledFrame, isTrue);
+      await tester.pumpAndSettle();
+
+      expect(controller.page, 3);
+      expect(pager.isTurning, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('$style rapid reversals reuse the active pair and settle', (
       tester,
     ) async {
@@ -276,7 +402,7 @@ Future<ValueNotifier<ReaderPageTurnStyle>> _pumpPager(
       fontFamily: null,
     ),
   );
-  expect(layout.pages.length, greaterThan(2));
+  expect(layout.pages.length, greaterThan(3));
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(

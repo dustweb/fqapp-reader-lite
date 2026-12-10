@@ -39,15 +39,6 @@ class AiChapterView {
   final String? lastError;
 
   bool get hasCache => composition.formal != null;
-  int get editCount => composition.formal?.edits.length ?? 0;
-  int get visibleCount =>
-      _visibleCount(composition.formal, composition.skippedByProtection) +
-      composition.approvedCount;
-
-  static int _visibleCount(AiFormalCacheEntry? formal, int skipped) {
-    final total = formal?.edits.length ?? 0;
-    return (total - skipped).clamp(0, total);
-  }
 }
 
 /// Process-wide facade used by the reader, settings pages and backup.
@@ -63,7 +54,6 @@ class AiReadingController extends ChangeNotifier {
   final _store = AiStore.instance;
   final _composition = AiDisplayComposition.instance;
   final _coordinator = AiCoordinator.instance;
-  final _budget = AiBudgetService.instance;
 
   bool _initialized = false;
   Future<void>? _initFuture;
@@ -119,11 +109,9 @@ class AiReadingController extends ChangeNotifier {
 
   AiSettingsStore get settings => _settings;
   AiStore get store => _store;
-  AiBudgetService get budget => _budget;
 
   bool get isReady =>
       _initialized && _settings.isAvailable && _store.isAvailable;
-  String? get unavailableReason => _settings.status ?? _store.status;
 
   Future<void> init() {
     if (_initialized) return Future.value();
@@ -657,36 +645,11 @@ class AiReadingController extends ChangeNotifier {
     );
   }
 
-  Future<void> setDisplayMode(String bookId, AiDisplayMode mode) async {
-    final overrides = _settings.bookOverrides(bookId);
-    if (overrides.containsKey('displayMode')) {
-      await _settings.setBookOverride(bookId, 'displayMode', mode.name);
-    } else {
-      await _settings.saveGlobal(_settings.global.copyWith(displayMode: mode));
-    }
-    _invalidateDisplays();
-    revision++;
-    notifyListeners();
-  }
-
   Future<void> setBookDisplayMode(String bookId, AiDisplayMode? mode) async {
     if (mode == null) {
       await _settings.clearBookOverride(bookId, 'displayMode');
     } else {
       await _settings.setBookOverride(bookId, 'displayMode', mode.name);
-    }
-    _invalidateDisplays();
-    revision++;
-    notifyListeners();
-  }
-
-  Future<void> setEnabled(String bookId, bool enabled) async {
-    if (!enabled) cancelPrefetch();
-    final overrides = _settings.bookOverrides(bookId);
-    if (overrides.containsKey('enabled')) {
-      await _settings.setBookOverride(bookId, 'enabled', enabled);
-    } else {
-      await _settings.saveGlobal(_settings.global.copyWith(enabled: enabled));
     }
     _invalidateDisplays();
     revision++;

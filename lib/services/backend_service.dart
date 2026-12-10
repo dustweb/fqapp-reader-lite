@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -131,8 +132,8 @@ class BackendService {
       return false;
     }
     final existing = await file.readAsBytes();
-    if (bundled.length < 256 * 1024) return _bytesEqual(existing, bundled);
-    return Isolate.run(() => _bytesEqual(existing, bundled));
+    if (bundled.length < 256 * 1024) return listEquals(existing, bundled);
+    return Isolate.run(() => listEquals(existing, bundled));
   }
 
   /// Deploys the runtime files the Rust core reads (config + filters).
@@ -526,12 +527,4 @@ class BackendService {
       _log('shutdown failed or physical cleanup still pending: $e');
     }
   }
-}
-
-bool _bytesEqual(List<int> left, List<int> right) {
-  if (left.length != right.length) return false;
-  for (var index = 0; index < left.length; index++) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
 }

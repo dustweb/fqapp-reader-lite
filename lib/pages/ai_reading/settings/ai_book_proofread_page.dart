@@ -9,6 +9,7 @@ import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/api_client.dart';
 import '../../../services/chapter_cache_store.dart';
 import '../../../services/library_store.dart';
+import '../../../services/reader_chapter_order.dart';
 import '../../../services/reader_history.dart';
 
 /// 全本校对：从第一章（或当前章节）逐章跑 AI 校对，报告通过 / 失败 / 跳过。
@@ -27,7 +28,7 @@ class AiBookProofreadPage extends StatefulWidget {
   final String bookId;
   final String title;
 
-  /// 调用方已拿到的目录；为空时页面自己取（阅读器侧的 AI 面板不持有目录）。
+  /// 源顺序目录；为空时页面自己取（阅读器侧的 AI 面板不持有目录）。
   final List<Chapter> chapters;
   final ChapterCache? cache;
 
@@ -36,7 +37,9 @@ class AiBookProofreadPage extends StatefulWidget {
 }
 
 class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
-  late List<Chapter> _chapters = widget.chapters;
+  late List<Chapter> _sourceChapters = widget.chapters;
+  List<Chapter> _chapters = const [];
+  VoidCallback? _unsubscribeOrder;
   AiBookProofread? _runner;
   int _currentIndex = -1;
   bool _aiReady = false;
@@ -47,21 +50,36 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   @override
   void initState() {
     super.initState();
-    _loading = _chapters.isEmpty;
+    _loading = true;
+    _unsubscribeOrder = ReaderChapterOrder.instance.subscribe(
+      widget.bookId,
+      _onOrderChanged,
+    );
     unawaited(_prepare());
   }
 
   Future<void> _prepare() async {
-    if (_chapters.isEmpty) {
+    if (_sourceChapters.isEmpty) {
       try {
         final volumes = await ApiClient.instance.directoryChapters(
           widget.bookId,
         );
         if (!mounted) return;
-        _chapters = volumes.expand((volume) => volume).toList();
+        _sourceChapters = volumes.expand((volume) => volume).toList();
       } catch (_) {
         if (mounted) setState(() => _loadError = '目录读取失败，请联网后重试');
       }
+    }
+    try {
+      await ReaderChapterOrder.instance.load();
+      if (!mounted) return;
+      _chapters = ReaderChapterOrder.instance.chapters(
+        widget.bookId,
+        _sourceChapters,
+      );
+      await _attachRunner();
+    } catch (_) {
+      if (mounted) setState(() => _loadError = '目录顺序读取失败，请重试');
     }
     try {
       await AiReadingController.instance.init();
@@ -74,32 +92,49 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
       _loading = false;
       _aiReady = AiReadingController.instance.isReady;
       _checked = true;
-      _attachRunner();
+    });
+  }
+
+  Future<void> _onOrderChanged() async {
+    if (!mounted) return;
+    final chapters = ReaderChapterOrder.instance.chapters(
+      widget.bookId,
+      _sourceChapters,
+    );
+    final currentIndex = await _loadCurrentIndex(chapters);
+    if (!mounted) return;
+    setState(() {
+      _chapters = chapters;
+      _currentIndex = currentIndex;
     });
   }
 
   /// 这本书上次读到的章节；找不到返回 -1。
-  Future<int> _loadCurrentIndex() async {
+  Future<int> _loadCurrentIndex([List<Chapter>? chapters]) async {
     try {
       final saved = await ReaderHistory(
         LibraryStore.instance,
       ).load(widget.bookId);
       final id = saved?['chapterId']?.toString() ?? '';
       if (id.isEmpty) return -1;
-      return _chapters.indexWhere((chapter) => chapter.itemId == id);
+      return (chapters ?? _chapters).indexWhere(
+        (chapter) => chapter.itemId == id,
+      );
     } catch (_) {
       return -1;
     }
   }
 
   /// 拿到共享的校对器并开始监听；页面退出只摘监听，不销毁它。
-  void _attachRunner() {
+  Future<void> _attachRunner() async {
     final runner = AiBookProofread.shared(
       bookId: widget.bookId,
-      chapters: _chapters,
+      chapters: _sourceChapters,
       loader: (chapter) => ApiClient.instance.contentText(chapter.itemId),
       cache: widget.cache,
     );
+    await runner.prepare();
+    if (!mounted) return;
     if (identical(runner, _runner)) return;
     _runner?.removeListener(_onChanged);
     _runner = runner..addListener(_onChanged);
@@ -111,6 +146,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
 
   @override
   void dispose() {
+    _unsubscribeOrder?.call();
     _runner?.removeListener(_onChanged);
     super.dispose();
   }
@@ -121,6 +157,10 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
       return;
     }
     final startIndex = fromCurrent && _currentIndex > 0 ? _currentIndex : 0;
+    final startChapterId = fromCurrent && _currentIndex >= 0
+        ? _chapters[_currentIndex].itemId
+        : null;
+    final reversed = ReaderChapterOrder.instance.isReversed(widget.bookId);
     final count = _chapters.length - startIndex;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -146,7 +186,26 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    unawaited(runner.start(confirmedOverBudget: true, startIndex: startIndex));
+    if (reversed != ReaderChapterOrder.instance.isReversed(widget.bookId)) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('目录顺序已变化，请重新确认校对范围')));
+      return;
+    }
+    unawaited(
+      runner
+          .start(
+            confirmedOverBudget: true,
+            startIndex: startIndex,
+            startChapterId: startChapterId,
+          )
+          .catchError((Object error) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text('校对未开始：$error')));
+          }),
+    );
   }
 
   @override

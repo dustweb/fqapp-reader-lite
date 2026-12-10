@@ -13,12 +13,14 @@ class ReaderBookmark {
     required this.text,
     required this.sourceOffset,
     required this.createdAt,
+    this.note = '',
   });
 
   final String bookId;
   final String chapterId;
   final String title;
   final String text;
+  final String note;
 
   /// Offset into the untransformed source chapter, not its current display.
   final int sourceOffset;
@@ -31,6 +33,7 @@ class ReaderBookmark {
     'chapterId': chapterId,
     'title': title,
     'text': text,
+    'note': note,
     'sourceOffset': sourceOffset,
     'createdAt': createdAt,
   };
@@ -47,6 +50,7 @@ class ReaderBookmark {
     final chapterId = raw['chapterId'];
     final title = raw['title'];
     final text = raw['text'];
+    final note = raw['note'] ?? '';
     final sourceOffset = _nonnegativeInteger(raw['sourceOffset']);
     final createdAt = _nonnegativeInteger(raw['createdAt']);
     if (bookId is! String ||
@@ -55,6 +59,7 @@ class ReaderBookmark {
         chapterId.trim().isEmpty ||
         title is! String ||
         text is! String ||
+        note is! String ||
         sourceOffset == null ||
         createdAt == null) {
       return null;
@@ -64,6 +69,7 @@ class ReaderBookmark {
       chapterId: chapterId,
       title: title,
       text: text,
+      note: note,
       sourceOffset: sourceOffset,
       createdAt: createdAt,
     );
@@ -152,16 +158,18 @@ class ReaderBookmarkStore {
     return missing.length;
   });
 
-  Future<void> add(ReaderBookmark record) => _serialize((box) async {
-    if (ReaderBookmark.fromMap(record.toMap()) == null) {
-      throw const FormatException('书签位置无效');
-    }
-    if (!box.containsKey(record.key) && box.length >= maxEntries) {
-      throw StateError('书签已达 $maxEntries 条上限，请先删除不需要的书签');
-    }
-    await box.put(record.key, record.toMap());
-    changes.value++;
-  });
+  Future<void> add(ReaderBookmark record, {bool preserveExisting = false}) =>
+      _serialize((box) async {
+        if (ReaderBookmark.fromMap(record.toMap()) == null) {
+          throw const FormatException('书签位置无效');
+        }
+        if (preserveExisting && box.containsKey(record.key)) return;
+        if (!box.containsKey(record.key) && box.length >= maxEntries) {
+          throw StateError('书签已达 $maxEntries 条上限，请先删除不需要的书签');
+        }
+        await box.put(record.key, record.toMap());
+        changes.value++;
+      });
 
   Future<void> remove(String key) => _serialize((box) async {
     if (!box.containsKey(key)) return;

@@ -164,7 +164,9 @@ class AiPromptService {
         bookId: bookId,
         chapterId: '',
         canonicalHash: '',
-        configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+        configSnapshotHash: aiIntegrityHash(
+          _settings.resolvedPrompt(bookId).text,
+        ),
         state: AiRunState.running,
         attemptCount: 0,
         formalEligible: false,
@@ -253,7 +255,9 @@ class AiPromptService {
             bookId: bookId,
             chapterId: '',
             canonicalHash: '',
-            configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+            configSnapshotHash: aiIntegrityHash(
+              _settings.resolvedPrompt(bookId).text,
+            ),
             state: AiRunState.failed,
             attemptCount: 1,
             formalEligible: false,
@@ -291,7 +295,9 @@ class AiPromptService {
           bookId: bookId,
           chapterId: '',
           canonicalHash: '',
-          configSnapshotHash: _hash(_settings.resolvedPrompt(bookId).text),
+          configSnapshotHash: aiIntegrityHash(
+            _settings.resolvedPrompt(bookId).text,
+          ),
           state: AiRunState.success,
           attemptCount: 1,
           formalEligible: false,
@@ -334,7 +340,7 @@ class AiPromptService {
         revision: (previous.isEmpty ? 0 : previous.first.revision) + 1,
         source: 'adopted',
         text: candidate.body,
-        hash: _hash(candidate.body),
+        hash: aiIntegrityHash(candidate.body),
         parentId: previous.isEmpty
             ? candidate.basePromptId
             : previous.first.promptId,
@@ -355,18 +361,6 @@ class AiPromptService {
     );
   }
 
-  Future<void> restoreInherit(String bookId) =>
-      _settings.clearBookOverride(bookId, 'behaviorPrompt');
-
-  Future<void> restoreFactory(String bookId) => _settings.setBookOverride(
-    bookId,
-    'behaviorPrompt',
-    kAiDefaultBehaviorPrompt,
-  );
-
-  Future<void> setGlobalPrompt(String? text) =>
-      _settings.saveGlobal(_settings.global.copyWith(behaviorPrompt: text));
-
   AiNetworkException? _liveGate(String bookId) {
     final live = _settings.resolve(bookId);
     if (!live.enabled) {
@@ -379,14 +373,5 @@ class AiPromptService {
       return const AiNetworkException('NO_CONSENT', '还没有同意云端正文传输');
     }
     return null;
-  }
-
-  static String _hash(String value) {
-    var hash = 2166136261;
-    for (final code in value.codeUnits) {
-      hash ^= code;
-      hash = (hash * 16777619) & 0x7fffffff;
-    }
-    return hash.toRadixString(16);
   }
 }

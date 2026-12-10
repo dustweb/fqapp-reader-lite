@@ -428,17 +428,4 @@ class ReaderUnderlineStore {
     onUnavailable: null,
     failWhenUnavailable: true,
   );
-
-  Future<void> clearBook(String bookId) => _serialize((box) async {
-    final doomed = <dynamic>[];
-    for (final key in box.keys) {
-      final raw = box.get(key);
-      final book =
-          ReaderUnderline.fromMap(raw)?.bookId ??
-          ReaderRangeUnderline.fromMap(raw)?.bookId;
-      if (book == bookId) doomed.add(key);
-    }
-    if (doomed.isNotEmpty) await box.deleteAll(doomed);
-    changes.value++;
-  }, onUnavailable: null);
 }

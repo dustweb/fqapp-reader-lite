@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show TlsException;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+
+import 'webdav_http_client.dart';
 
 class WebDavException implements Exception {
   const WebDavException(this.message);
@@ -17,11 +21,13 @@ class WebDavConfig {
     required this.username,
     required this.password,
     required this.enabled,
+    this.allowInsecureTls = false,
   });
   final String directory;
   final String username;
   final String password;
   final bool enabled;
+  final bool allowInsecureTls;
 
   Uri get fileUri {
     final uri = Uri.tryParse(directory.trim());
@@ -44,6 +50,7 @@ class WebDavConfig {
     'username': username,
     'password': password,
     'enabled': enabled,
+    if (allowInsecureTls) 'allowInsecureTls': true,
   };
 
   factory WebDavConfig.fromJson(Map<String, dynamic> json) => WebDavConfig(
@@ -51,6 +58,7 @@ class WebDavConfig {
     username: json['username'] as String,
     password: json['password'] as String,
     enabled: json['enabled'] == true,
+    allowInsecureTls: json['allowInsecureTls'] == true,
   );
 }
 
@@ -64,7 +72,21 @@ class WebDavRemote {
 /// Redirects are deliberately not followed with the Authorization header.
 class WebDavClient {
   WebDavClient(this.config, {http.Client? client, this.forSyncMetadata = false})
-    : _client = client ?? http.Client();
+    : _client = client ?? _defaultClient(config);
+
+  // Keep http.Client() for the default strict-TLS path so http.runWithClient
+  // test zones continue intercepting requests; only construct a dedicated
+  // IOClient when this WebDAV server explicitly skips TLS verification.
+  static http.Client _defaultClient(WebDavConfig config) {
+    if (!config.allowInsecureTls) return http.Client();
+    return IOClient(
+      createWebDavHttpClient(
+        Uri.tryParse(config.directory.trim()),
+        allowInsecureTls: true,
+      ),
+    );
+  }
+
   final WebDavConfig config;
   final http.Client _client;
   final bool forSyncMetadata;
@@ -112,6 +134,10 @@ class WebDavClient {
       })().timeout(const Duration(seconds: 30));
     } on TimeoutException {
       throw const WebDavException('WebDAV 请求超时，请检查网络后重试');
+    } on TlsException {
+      throw const WebDavException(
+        'WebDAV HTTPS 证书验证失败；如使用内网自签证书，可在同步设置中开启“跳过 HTTPS 证书验证”',
+      );
     } on http.ClientException {
       throw const WebDavException('无法连接 WebDAV，请检查地址和网络');
     }

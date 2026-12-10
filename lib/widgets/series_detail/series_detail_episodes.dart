@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/desktop_platform.dart';
 import '../../models/media_item.dart' show Chapter;
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
 import '../home/home_design.dart';
 import '../player/story_player_panel.dart' show episodeTileLabel;
@@ -246,34 +247,37 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
     );
   }
 
-  Widget _rangeChip(HomePalette palette, int page, bool selected) => Container(
-    key: selected ? _selectedRangeKey : null,
-    margin: const EdgeInsets.only(right: 6),
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() {
-        _range = page;
-        _expanded = false;
-      }),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-        decoration: BoxDecoration(
-          color: selected ? palette.ink : palette.soft,
-          borderRadius: BorderRadius.circular(99),
-        ),
-        child: Text(
-          '${page * widget.pageSize + 1}–'
-          '${((page + 1) * widget.pageSize).clamp(0, widget.episodes.length)}',
-          style: TextStyle(
-            fontSize: 12,
-            height: 1.5,
-            fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
-            color: selected ? palette.canvas : palette.muted,
+  Widget _rangeChip(HomePalette palette, int page, bool selected) {
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
+    return Container(
+      key: selected ? _selectedRangeKey : null,
+      margin: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() {
+          _range = page;
+          _expanded = false;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+          decoration: BoxDecoration(
+            color: selected ? palette.ink : palette.soft,
+            borderRadius: BorderRadius.circular(cardMode ? 10 : 99),
+          ),
+          child: Text(
+            '${page * widget.pageSize + 1}–'
+            '${((page + 1) * widget.pageSize).clamp(0, widget.episodes.length)}',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.5,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+              color: selected ? palette.canvas : palette.muted,
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _reverseToggle(HomePalette palette) {
     final color = _reversed ? palette.accentText : palette.muted;
@@ -371,6 +375,10 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
           ? BorderSide(color: seriesAccent(palette))
           : const BorderSide(color: Colors.transparent);
     }
+    final cardMode = !isWindowsDesktop && AppUiScope.isClassic(context);
+    final tileColor = isCurrent
+        ? seriesCurrentFill(palette)
+        : (cardMode && !palette.eink ? palette.soft : palette.surface);
     return Semantics(
       key: ValueKey('series-episode-$index'),
       label: episode.hasKnownIndex ? '第 ${index + 1} 集' : '当前视频',
@@ -380,7 +388,7 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       excludeSemantics: true,
       onTap: episode.disabled ? null : () => widget.onSelect(index),
       child: Material(
-        color: isCurrent ? seriesCurrentFill(palette) : palette.surface,
+        color: tileColor,
         shape: RoundedRectangleBorder(
           borderRadius: const BorderRadius.all(Radius.circular(8)),
           side: border,

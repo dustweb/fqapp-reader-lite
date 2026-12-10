@@ -7,12 +7,15 @@ import 'dart:math' as math;
 
 import '../pages/search_page.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../services/desktop_platform.dart';
+import 'desktop_shell_scope.dart';
 import 'video_player_chrome.dart';
 import 'windows_hongguo_player_drawer.dart';
+import 'player/playlet_clear_screen_button.dart';
 import 'player/playlet_danmaku_layer.dart';
 import 'player/playlet_danmaku_settings.dart';
 import 'player/player_statistics_overlay.dart';
@@ -38,8 +41,11 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
   bool get _windowsHongguo => isWindowsDesktop && c.shortSeries;
   bool _visible = true;
   bool _dockCollapsed = false;
+  bool _clearScreen = false;
+  bool _miniHovered = false;
   int _drawerTab = 0;
   bool _statisticsVisible = false;
+  final Object _cleanScreenOwner = Object();
   double _volume = 1;
   double _rate = 1;
   double? _scrub;
@@ -79,6 +85,8 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
       }),
     );
     _volume = c.defaultMute ? 0 : PlayerPanelPreferences.volumeLevel;
+    DesktopPlatform.fullscreen.addListener(_syncCleanScreenShell);
+    DesktopPlatform.miniWindowMode.addListener(_syncCleanScreenShell);
   }
 
   void _bindPosition() {
@@ -100,15 +108,85 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
     if (oldWidget.configuration.currentIndex != c.currentIndex) {
       _ensureCatalogCurrentVisible();
     }
+    if (oldWidget.routeVisible != widget.routeVisible ||
+        oldWidget.configuration.seriesTitle != c.seriesTitle ||
+        oldWidget.configuration.title != c.title) {
+      _syncCleanScreenShell();
+    }
   }
 
   bool get _ready => c.enabled && c.player?.isCreated == true;
+  bool get _inMiniWindow =>
+      DesktopPlatform.miniWindowMode.value == DesktopMiniWindowMode.player;
+
+  double get _currentVideoAspect {
+    final videoWidth = c.player?.videoWidth ?? 0;
+    final videoHeight = c.player?.videoHeight ?? 0;
+    if (videoWidth > 0 && videoHeight > 0) return videoWidth / videoHeight;
+    return _windowsHongguo
+        ? (c.currentEpisodeVertical == false ? 16 / 9 : 9 / 16)
+        : 16 / 9;
+  }
+
+  void _syncCleanScreenShell() {
+    if (!isWindowsDesktop) return;
+    if (_clearScreen &&
+        widget.routeVisible &&
+        !DesktopPlatform.fullscreen.value &&
+        !DesktopPlatform.isMiniWindow) {
+      DesktopShellState.setPlayerCleanScreen(
+        DesktopPlayerCleanScreen(
+          owner: _cleanScreenOwner,
+          title: c.seriesTitle.isNotEmpty ? c.seriesTitle : c.title,
+        ),
+      );
+    } else {
+      DesktopShellState.clearPlayerCleanScreen(_cleanScreenOwner);
+    }
+  }
+
+  void _toggleClearScreen([bool? next]) {
+    final target = next ?? !_clearScreen;
+    if (_clearScreen == target) return;
+    setState(() {
+      _clearScreen = target;
+      if (target) {
+        _statisticsVisible = false;
+      } else {
+        _visible = true;
+      }
+    });
+    _syncCleanScreenShell();
+    if (!target) _show();
+  }
+
+  Future<void> _toggleMiniWindow() async {
+    if (_inMiniWindow) {
+      await DesktopPlatform.instance.exitMiniWindow();
+    } else {
+      await DesktopPlatform.instance.enterMiniWindow(
+        DesktopMiniWindowMode.player,
+        aspectRatio: _currentVideoAspect,
+      );
+    }
+    if (mounted) {
+      _syncCleanScreenShell();
+      _show();
+    }
+  }
+
   @override
   void dispose() {
+    DesktopPlatform.fullscreen.removeListener(_syncCleanScreenShell);
+    DesktopPlatform.miniWindowMode.removeListener(_syncCleanScreenShell);
+    DesktopShellState.clearPlayerCleanScreen(_cleanScreenOwner);
     _hide?.cancel();
     _positionSub?.cancel();
     _catalogController.dispose();
     _position.dispose();
+    if (DesktopPlatform.miniWindowMode.value == DesktopMiniWindowMode.player) {
+      unawaited(DesktopPlatform.instance.exitMiniWindow());
+    }
     if (DesktopPlatform.fullscreen.value) {
       unawaited(DesktopPlatform.instance.setFullscreen(false));
     }
@@ -177,22 +255,29 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
-    if (key == LogicalKeyboardKey.space) {
+    final keyboard = HardwareKeyboard.instance;
+    final noModifiers =
+        !keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isMetaPressed &&
+        !keyboard.isShiftPressed;
+    if (key == LogicalKeyboardKey.space && noModifiers) {
       unawaited(_toggle());
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
+    } else if (key == LogicalKeyboardKey.arrowLeft && noModifiers) {
       unawaited(
         _seek(
           (c.player?.position ?? Duration.zero) - const Duration(seconds: 10),
         ),
       );
-    } else if (key == LogicalKeyboardKey.arrowRight) {
+    } else if (key == LogicalKeyboardKey.arrowRight && noModifiers) {
       unawaited(
         _seek(
           (c.player?.position ?? Duration.zero) + const Duration(seconds: 10),
         ),
       );
-    } else if (key == LogicalKeyboardKey.arrowUp ||
-        key == LogicalKeyboardKey.arrowDown) {
+    } else if ((key == LogicalKeyboardKey.arrowUp ||
+            key == LogicalKeyboardKey.arrowDown) &&
+        noModifiers) {
       setState(
         () => _volume =
             (_volume + (key == LogicalKeyboardKey.arrowUp ? .05 : -.05)).clamp(
@@ -201,11 +286,22 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
             ),
       );
       unawaited(_applyVolume(_volume) ?? Future<void>.value());
-    } else if (key == LogicalKeyboardKey.keyF) {
+    } else if (key == LogicalKeyboardKey.keyF && noModifiers) {
       unawaited(_full());
-    } else if (key == LogicalKeyboardKey.escape &&
-        DesktopPlatform.fullscreen.value) {
-      unawaited(_full());
+    } else if (key == LogicalKeyboardKey.keyC && noModifiers) {
+      _toggleClearScreen();
+    } else if (key == LogicalKeyboardKey.keyM && noModifiers) {
+      unawaited(_toggleMiniWindow());
+    } else if (key == LogicalKeyboardKey.escape) {
+      if (DesktopPlatform.fullscreen.value) {
+        unawaited(_full());
+      } else if (_clearScreen) {
+        _toggleClearScreen(false);
+      } else if (_inMiniWindow) {
+        unawaited(DesktopPlatform.instance.exitMiniWindow());
+      } else {
+        return KeyEventResult.ignored;
+      }
     } else {
       return KeyEventResult.ignored;
     }
@@ -574,6 +670,12 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                           children: [
                             IconButton(
                               tooltip: '播放 / 暂停（空格）',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 36,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
                               onPressed: _ready ? _toggle : null,
                               icon: Icon(
                                 c.playing ? Icons.pause : Icons.play_arrow,
@@ -581,6 +683,12 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                             ),
                             IconButton(
                               tooltip: '上一集',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
                               onPressed: c.currentIndex > 0
                                   ? () => c.onSelectEpisode(c.currentIndex - 1)
                                   : null,
@@ -588,18 +696,35 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                             ),
                             IconButton(
                               tooltip: '下一集',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
                               onPressed: c.currentIndex + 1 < c.episodes.length
                                   ? () => c.onSelectEpisode(c.currentIndex + 1)
                                   : null,
                               icon: const Icon(Icons.chevron_right),
                             ),
-                            Text(
-                              '${_time(position)} / ${_time(c.duration)}',
-                              style: const TextStyle(fontSize: 12),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              child: Text(
+                                '${_time(position)} / ${_time(c.duration)}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
                             if (c.onToggleDanmaku != null)
                               IconButton(
                                 tooltip: '弹幕开关',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 34,
+                                  height: 36,
+                                ),
+                                padding: EdgeInsets.zero,
                                 onPressed: c.onToggleDanmaku,
                                 icon: Icon(
                                   c.danmakuEnabled
@@ -622,8 +747,14 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                   ),
                               ],
                               child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Text('${_rate}x'),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 8,
+                                ),
+                                child: Text(
+                                  '${_rate}x',
+                                  style: const TextStyle(fontSize: 12.5),
+                                ),
                               ),
                             ),
                             if (c.qualityVariants.isNotEmpty &&
@@ -639,12 +770,24 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                     ),
                                 ],
                                 child: const Padding(
-                                  padding: EdgeInsets.all(8),
-                                  child: Text('清晰度'),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 8,
+                                  ),
+                                  child: Text(
+                                    '清晰度',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
                                 ),
                               ),
                             IconButton(
                               tooltip: '静音',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
                               onPressed: () {
                                 setState(
                                   () => _volume = _volume == 0
@@ -698,21 +841,22 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                 ),
                               ],
                               child: const Padding(
-                                padding: EdgeInsets.all(8),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 8,
+                                ),
                                 child: Icon(Icons.more_horiz, size: 18),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: '全屏（F / Esc）',
-                              onPressed: _full,
-                              icon: Icon(
-                                full ? Icons.fullscreen_exit : Icons.fullscreen,
-                                size: 20,
                               ),
                             ),
                             IconButton(
                               key: const ValueKey('desktop-player-statistics'),
                               tooltip: '详细统计信息',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints.tightFor(
+                                width: 34,
+                                height: 36,
+                              ),
+                              padding: EdgeInsets.zero,
                               onPressed: () => setState(
                                 () => _statisticsVisible = !_statisticsVisible,
                               ),
@@ -722,18 +866,79 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                         ),
                       ),
                     ),
+                    IconButton(
+                      key: const ValueKey('desktop-player-clear-screen'),
+                      tooltip: _clearScreen ? '退出清屏 (C / Esc)' : '清屏观看 (C)',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 34,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _toggleClearScreen,
+                      icon: PlayletClearScreenIcon(
+                        color: _clearScreen
+                            ? const Color(0xffff4b3e)
+                            : Colors.white,
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('desktop-player-mini-window'),
+                      tooltip: '迷你窗 (M)',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 34,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _toggleMiniWindow,
+                      icon: const Icon(
+                        LucideIcons.picture_in_picture_2,
+                        size: 18,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '全屏（F / Esc）',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 34,
+                        height: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: _full,
+                      icon: Icon(
+                        full ? Icons.fullscreen_exit : Icons.fullscreen,
+                        size: 20,
+                      ),
+                    ),
                     TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       onPressed: () => _openDrawer(1, canDock),
                       child: const Text('评论'),
                     ),
                     TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       onPressed: () => _openDrawer(0, canDock),
                       child: const Text('选集'),
                     ),
                     TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       onPressed: () => _openDrawer(2, canDock),
                       child: const Text('弹幕'),
                     ),
+                    const SizedBox(width: 4),
                   ],
                 ),
               ),
@@ -835,300 +1040,297 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
     ),
   );
 
-  @override
-  Widget build(BuildContext context) => Theme(
-    data: ThemeData.dark(useMaterial3: true).copyWith(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xffef5038),
-        brightness: Brightness.dark,
+  Widget _clearScreenExitPill() => Positioned(
+    right: 20,
+    bottom: 20,
+    child: AnimatedOpacity(
+      opacity: _visible || !c.playing ? 0.96 : 0.45,
+      duration: const Duration(milliseconds: 160),
+      child: Material(
+        color: const Color(0xB3121318),
+        shape: StadiumBorder(
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('desktop-player-clear-screen-exit'),
+          onTap: () => _toggleClearScreen(false),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.eye, size: 15, color: Colors.white),
+                SizedBox(width: 6),
+                Text(
+                  '退出清屏',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     ),
-    child: ValueListenableBuilder<bool>(
-      valueListenable: DesktopPlatform.fullscreen,
-      builder: (context, full, _) => PopScope(
-        canPop: !full,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && full) unawaited(_full());
+  );
+
+  Widget _buildMiniPlayer(BuildContext context, Widget pictureContent) {
+    final seriesName = c.seriesTitle.isNotEmpty ? c.seriesTitle : c.title;
+    final episodeTag = c.episodes.isNotEmpty ? '第${c.currentIndex + 1}集' : '';
+    final headerTitle = episodeTag.isEmpty
+        ? seriesName
+        : seriesName.contains(episodeTag)
+        ? seriesName
+        : '$seriesName · $episodeTag';
+    final showHud = _miniHovered || _visible || !c.playing || _scrub != null;
+    return DecoratedBox(
+      key: const ValueKey('desktop-player-mini-stage'),
+      decoration: BoxDecoration(
+        color: Colors.black,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: MouseRegion(
+        onEnter: (_) {
+          setState(() => _miniHovered = true);
+          _show();
         },
-        child: Focus(
-          autofocus: true,
-          onKeyEvent: _key,
-          child: Scaffold(
-            backgroundColor: Colors.black,
-            body: LayoutBuilder(
-              builder: (context, constraints) {
-                final canDock = !full && constraints.maxWidth >= 1000;
-                final docked = canDock && !_dockCollapsed;
-                // 全屏时运输条浮在画面上（官方全屏播放器同型）：非全屏仍占
-                // 固定 112 的高度，画面几何不随控件显隐跳动；全屏若也占位，
-                // 画面会被顶上去，底下留一条黑条。
-                final videoWidth = c.player?.videoWidth ?? 0;
-                final videoHeight = c.player?.videoHeight ?? 0;
-                final videoAspect = videoWidth > 0 && videoHeight > 0
-                    ? videoWidth / videoHeight
-                    : _windowsHongguo
-                    ? (c.currentEpisodeVertical == false ? 16 / 9 : 9 / 16)
-                    : 16 / 9;
-                final pictureContent = GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _toggle,
-                  onDoubleTap: _full,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Center(
-                        child: AspectRatio(
-                          aspectRatio: videoAspect,
-                          child: c.child,
+        onHover: (_) => _show(),
+        onExit: (_) => setState(() => _miniHovered = false),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Stack(
+            fit: StackFit.expand,
+            children: [
+              Center(child: pictureContent),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: AnimatedOpacity(
+                  opacity: showHud ? 1 : 0,
+                  duration: const Duration(milliseconds: 140),
+                  child: IgnorePointer(
+                    ignoring: !showHud,
+                    child: Container(
+                      key: const ValueKey('desktop-player-mini-header'),
+                      height: 36,
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [Color(0xD8000000), Colors.transparent],
                         ),
                       ),
-                      Positioned.fill(
-                        child: Listener(
-                          behavior: HitTestBehavior.translucent,
-                          onPointerSignal: _onPointerSignal,
-                        ),
-                      ),
-                      if (c.danmakuEnabled)
-                        IgnorePointer(
-                          child: PlayletDanmakuLayer(
-                            entries: c.danmaku,
-                            position: _position,
-                            playing: c.playing,
-                            enabled: true,
-                            settings: c.danmakuSettings,
-                            rate: _rate,
-                            landscape: true,
-                          ),
-                        ),
-                      if (_statisticsVisible)
-                        Positioned.fill(
-                          child: LayoutBuilder(
-                            builder: (context, pictureConstraints) =>
-                                PlayerStatisticsOverlay(
-                                  player: c.player,
-                                  position: _position,
-                                  duration: c.duration,
-                                  playbackRate: _rate,
-                                  currentIndex: c.currentIndex,
-                                  episodeLabel: '第${c.currentIndex + 1}集',
-                                  active: widget.routeVisible,
-                                  loadSample: c.loadSample,
-                                  displaySize: pictureConstraints.biggest,
-                                  onClose: () => setState(
-                                    () => _statisticsVisible = false,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onPanStart: (_) => unawaited(
+                                DesktopPlatform.instance.startWindowDragging(),
+                              ),
+                              onDoubleTap: _toggleMiniWindow,
+                              child: SizedBox(
+                                height: 36,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 10,
+                                      right: 4,
+                                    ),
+                                    child: Text(
+                                      headerTitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
                                   ),
                                 ),
+                              ),
+                            ),
                           ),
-                        ),
-                    ],
+                          ValueListenableBuilder<bool>(
+                            valueListenable: DesktopPlatform.alwaysOnTop,
+                            builder: (context, pinned, _) => _MiniIconButton(
+                              key: const ValueKey('desktop-player-mini-pin'),
+                              tooltip: pinned ? '取消置顶' : '窗口置顶',
+                              icon: pinned
+                                  ? LucideIcons.pin
+                                  : LucideIcons.pin_off,
+                              color: pinned
+                                  ? const Color(0xffff4b3e)
+                                  : Colors.white,
+                              onTap: () => unawaited(
+                                DesktopPlatform.instance.toggleAlwaysOnTop(),
+                              ),
+                            ),
+                          ),
+                          _MiniIconButton(
+                            key: const ValueKey('desktop-player-mini-restore'),
+                            tooltip: '还原窗口 (M / Esc)',
+                            icon: LucideIcons.maximize_2,
+                            color: Colors.white,
+                            onTap: _toggleMiniWindow,
+                          ),
+                          _MiniIconButton(
+                            key: const ValueKey('desktop-player-mini-close'),
+                            tooltip: '关闭',
+                            icon: LucideIcons.x,
+                            color: Colors.white,
+                            hoverBackground: const Color(0xFFC42B1C),
+                            onTap: () => unawaited(
+                              DesktopPlatform.instance.closeWindow(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                );
-                final picture = _windowsHongguo
-                    ? Center(child: pictureContent)
-                    : Center(
-                        child: AspectRatio(
-                          aspectRatio: 16 / 9,
-                          child: pictureContent,
-                        ),
-                      );
-                final legacyTransport = SizedBox(
-                  height: 112,
+                ),
+              ),
+              if (!_clearScreen)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
                   child: AnimatedOpacity(
-                    opacity: _visible || !c.playing ? 1 : 0,
-                    duration: const Duration(milliseconds: 150),
+                    opacity: showHud ? 1 : 0,
+                    duration: const Duration(milliseconds: 140),
                     child: IgnorePointer(
-                      ignoring: !_visible && c.playing,
-                      child: DecoratedBox(
+                      ignoring: !showHud,
+                      child: Container(
+                        key: const ValueKey('desktop-player-mini-controls'),
                         decoration: const BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Color(0xB3000000)],
+                            colors: [Colors.transparent, Color(0xDD000000)],
                           ),
                         ),
+                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
                         child: StreamBuilder<Duration>(
                           stream: c.player?.positionStream,
                           initialData: c.player?.position ?? Duration.zero,
                           builder: (context, snapshot) {
+                            final position = snapshot.data ?? Duration.zero;
                             final max = math
                                 .max(1, c.duration.inMilliseconds)
                                 .toDouble();
-                            final position = snapshot.data ?? Duration.zero;
                             return Column(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Row(
-                                  children: [
-                                    const SizedBox(width: 16),
-                                    Text(_time(position)),
-                                    Expanded(
-                                      child: Slider(
-                                        value:
-                                            (_scrub ??
-                                                    position.inMilliseconds
-                                                        .toDouble())
-                                                .clamp(0, max),
-                                        max: max,
-                                        onChanged: _ready
-                                            ? (v) => setState(() => _scrub = v)
-                                            : null,
-                                        onChangeEnd: (v) {
-                                          unawaited(
-                                            _seek(
-                                              Duration(milliseconds: v.round()),
-                                            ),
-                                          );
-                                          setState(() => _scrub = null);
-                                          _show();
-                                        },
+                                SizedBox(
+                                  height: 18,
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      trackHeight: 2.5,
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                            overlayRadius: 9,
+                                          ),
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 4,
                                       ),
                                     ),
-                                    Text(_time(c.duration)),
-                                    const SizedBox(width: 16),
-                                  ],
+                                    child: Slider(
+                                      value:
+                                          (_scrub ??
+                                                  position.inMilliseconds
+                                                      .toDouble())
+                                              .clamp(0, max),
+                                      max: max,
+                                      activeColor: const Color(0xffff4b3e),
+                                      onChanged: _ready
+                                          ? (value) =>
+                                                setState(() => _scrub = value)
+                                          : null,
+                                      onChangeEnd: (value) {
+                                        unawaited(
+                                          _seek(
+                                            Duration(
+                                              milliseconds: value.round(),
+                                            ),
+                                          ),
+                                        );
+                                        setState(() => _scrub = null);
+                                        _show();
+                                      },
+                                    ),
+                                  ),
                                 ),
                                 Row(
                                   children: [
-                                    IconButton(
+                                    _MiniIconButton(
+                                      key: const ValueKey(
+                                        'desktop-player-mini-play-pause',
+                                      ),
+                                      tooltip: '播放 / 暂停（空格）',
+                                      icon: c.playing
+                                          ? Icons.pause
+                                          : Icons.play_arrow,
+                                      iconSize: 18,
+                                      color: Colors.white,
+                                      onTap: _ready ? _toggle : null,
+                                    ),
+                                    _MiniIconButton(
                                       tooltip: '上一集',
-                                      onPressed: c.currentIndex > 0
+                                      icon: Icons.chevron_left,
+                                      iconSize: 18,
+                                      color: c.currentIndex > 0
+                                          ? Colors.white
+                                          : Colors.white38,
+                                      onTap: c.currentIndex > 0
                                           ? () => c.onSelectEpisode(
                                               c.currentIndex - 1,
                                             )
                                           : null,
-                                      icon: const Icon(Icons.skip_previous),
                                     ),
-                                    IconButton(
-                                      tooltip: '快退 10 秒',
-                                      onPressed: _ready
-                                          ? () => _seek(
-                                              position -
-                                                  const Duration(seconds: 10),
-                                            )
-                                          : null,
-                                      icon: const Icon(Icons.replay_10),
-                                    ),
-                                    IconButton(
-                                      tooltip: '播放 / 暂停（空格）',
-                                      onPressed: _ready ? _toggle : null,
-                                      icon: Icon(
-                                        c.playing
-                                            ? Icons.pause
-                                            : Icons.play_arrow,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: '快进 10 秒',
-                                      onPressed: _ready
-                                          ? () => _seek(
-                                              position +
-                                                  const Duration(seconds: 10),
-                                            )
-                                          : null,
-                                      icon: const Icon(Icons.forward_10),
-                                    ),
-                                    IconButton(
+                                    _MiniIconButton(
                                       tooltip: '下一集',
-                                      onPressed:
+                                      icon: Icons.chevron_right,
+                                      iconSize: 18,
+                                      color:
+                                          c.currentIndex + 1 < c.episodes.length
+                                          ? Colors.white
+                                          : Colors.white38,
+                                      onTap:
                                           c.currentIndex + 1 < c.episodes.length
                                           ? () => c.onSelectEpisode(
                                               c.currentIndex + 1,
                                             )
                                           : null,
-                                      icon: const Icon(Icons.skip_next),
                                     ),
-                                    const Spacer(),
-                                    if (c.onToggleDanmaku != null)
-                                      IconButton(
-                                        tooltip: '弹幕',
-                                        onPressed: c.onToggleDanmaku,
-                                        icon: Icon(
-                                          c.danmakuEnabled
-                                              ? Icons.subtitles
-                                              : Icons.subtitles_off,
-                                        ),
-                                      ),
-                                    if (c.onDanmakuSettingsChanged != null)
-                                      IconButton(
-                                        tooltip: '弹幕设置',
-                                        onPressed: () => showDialog<void>(
-                                          context: context,
-                                          builder: (_) => Dialog(
-                                            child: SizedBox(
-                                              width: 420,
-                                              child: PlayletDanmakuSettingsPanel(
-                                                settings: c.danmakuSettings,
-                                                landscape: true,
-                                                onChanged:
-                                                    c.onDanmakuSettingsChanged,
-                                              ),
-                                            ),
+                                    if (constraints.maxWidth >= 275) ...[
+                                      const SizedBox(width: 2),
+                                      Expanded(
+                                        child: Text(
+                                          '${_time(position)} / ${_time(c.duration)}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            color: Colors.white70,
                                           ),
                                         ),
-                                        icon: const Icon(Icons.tune),
                                       ),
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'desktop-player-statistics',
-                                      ),
-                                      tooltip: '详细统计信息',
-                                      onPressed: () => setState(
-                                        () => _statisticsVisible =
-                                            !_statisticsVisible,
-                                      ),
-                                      icon: const Icon(Icons.query_stats),
-                                    ),
-                                    _DesktopPlayerMenu(
-                                      label: '倍速',
-                                      items: [
-                                        for (final rate
-                                            in PlayerPreferences.playbackRates)
-                                          MenuItemButton(
-                                            style: rate == _rate
-                                                ? ButtonStyle(
-                                                    backgroundColor:
-                                                        WidgetStatePropertyAll(
-                                                          Theme.of(
-                                                            context,
-                                                          ).highlightColor,
-                                                        ),
-                                                  )
-                                                : null,
-                                            onPressed: () {
-                                              setState(() => _rate = rate);
-                                              unawaited(
-                                                widget.onRateSelected(rate),
-                                              );
-                                            },
-                                            child: Text('${rate}x'),
-                                          ),
-                                      ],
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(8),
-                                        child: Text('${_rate}x'),
-                                      ),
-                                    ),
-                                    if (c.qualityVariants.isNotEmpty &&
-                                        c.onQualitySelected != null)
-                                      _DesktopPlayerMenu(
-                                        label: '清晰度',
-                                        items: [
-                                          for (final variant
-                                              in c.qualityVariants)
-                                            MenuItemButton(
-                                              onPressed: () =>
-                                                  c.onQualitySelected!(variant),
-                                              child: Text(variant.name),
-                                            ),
-                                        ],
-                                        child: const Padding(
-                                          padding: EdgeInsets.all(8),
-                                          child: Text('清晰度'),
-                                        ),
-                                      ),
-                                    IconButton(
+                                    ] else
+                                      const Spacer(),
+                                    _MiniIconButton(
                                       tooltip: '静音',
-                                      onPressed: () {
-                                        // 解除静音回到记住的档位，不跳到系统满音量。
+                                      icon: _volume == 0
+                                          ? Icons.volume_off
+                                          : Icons.volume_up,
+                                      iconSize: 16,
+                                      color: Colors.white,
+                                      onTap: () {
                                         setState(
                                           () => _volume = _volume == 0
                                               ? PlayerPanelPreferences.takeUnmuteLevel()
@@ -1139,41 +1341,18 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                                               Future<void>.value(),
                                         );
                                       },
-                                      icon: Icon(
-                                        _volume == 0
-                                            ? Icons.volume_off
-                                            : Icons.volume_up,
-                                      ),
                                     ),
-                                    if (constraints.maxWidth >= 900)
-                                      SizedBox(
-                                        width: 82,
-                                        child: Slider(
-                                          value: _volume,
-                                          onChanged: (v) {
-                                            setState(() => _volume = v);
-                                            unawaited(
-                                              _applyVolume(v) ??
-                                                  Future<void>.value(),
-                                            );
-                                          },
-                                        ),
+                                    if (c.onToggleDanmaku != null &&
+                                        constraints.maxWidth >= 245)
+                                      _MiniIconButton(
+                                        tooltip: '弹幕开关',
+                                        icon: c.danmakuEnabled
+                                            ? Icons.subtitles
+                                            : Icons.subtitles_off,
+                                        iconSize: 16,
+                                        color: Colors.white,
+                                        onTap: c.onToggleDanmaku,
                                       ),
-                                    IconButton(
-                                      tooltip: '选集',
-                                      onPressed: _showCatalog,
-                                      icon: const Icon(Icons.playlist_play),
-                                    ),
-                                    IconButton(
-                                      tooltip: '全屏（F / Esc）',
-                                      onPressed: _full,
-                                      icon: Icon(
-                                        full
-                                            ? Icons.fullscreen_exit
-                                            : Icons.fullscreen,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
                                   ],
                                 ),
                               ],
@@ -1183,51 +1362,535 @@ class _DesktopVideoChromeState extends State<DesktopVideoChrome> {
                       ),
                     ),
                   ),
-                );
-                final transport = _windowsHongguo
-                    ? _hongguoTransport(full, canDock)
-                    : legacyTransport;
-                return Row(
-                  children: [
-                    Expanded(
-                      child: MouseRegion(
-                        onHover: (_) => _show(),
-                        onEnter: (_) => _show(),
-                        child: Column(
-                          children: [
-                            if (!full)
-                              _titleBar(docked: docked, canDock: canDock),
-                            Expanded(
-                              child: full
-                                  ? Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        picture,
-                                        Positioned(
-                                          left: 0,
-                                          right: 0,
-                                          bottom: 0,
-                                          child: transport,
-                                        ),
-                                      ],
-                                    )
-                                  : picture,
+                )
+              else
+                _clearScreenExitPill(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: ThemeData.dark(useMaterial3: true).copyWith(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xffef5038),
+        brightness: Brightness.dark,
+      ),
+    ),
+    child: ListenableBuilder(
+      listenable: Listenable.merge([
+        DesktopPlatform.fullscreen,
+        DesktopPlatform.miniWindowMode,
+      ]),
+      builder: (context, _) {
+        final full = DesktopPlatform.fullscreen.value;
+        final mini = _inMiniWindow;
+        return PopScope(
+          canPop: !full && !mini && !_clearScreen,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (full) {
+              unawaited(_full());
+            } else if (_clearScreen) {
+              _toggleClearScreen(false);
+            } else if (mini) {
+              unawaited(DesktopPlatform.instance.exitMiniWindow());
+            }
+          },
+          child: Focus(
+            autofocus: true,
+            onKeyEvent: _key,
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: LayoutBuilder(
+                builder: (context, constraints) {
+                  final canDock =
+                      !full &&
+                      !mini &&
+                      !_clearScreen &&
+                      constraints.maxWidth >= 1000;
+                  final docked = canDock && !_dockCollapsed;
+                  // 全屏时运输条浮在画面上（官方全屏播放器同型）：非全屏仍占
+                  // 固定 112 的高度，画面几何不随控件显隐跳动；全屏若也占位，
+                  // 画面会被顶上去，底下留一条黑条。
+                  final videoAspect = _currentVideoAspect;
+                  final pictureContent = GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _toggle,
+                    onDoubleTap: mini ? _toggleMiniWindow : _full,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Center(
+                          child: AspectRatio(
+                            aspectRatio: videoAspect,
+                            child: c.child,
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: Listener(
+                            behavior: HitTestBehavior.translucent,
+                            onPointerSignal: _onPointerSignal,
+                          ),
+                        ),
+                        if (c.danmakuEnabled && !_clearScreen)
+                          IgnorePointer(
+                            child: PlayletDanmakuLayer(
+                              entries: c.danmaku,
+                              position: _position,
+                              playing: c.playing,
+                              enabled: true,
+                              settings: c.danmakuSettings,
+                              rate: _rate,
+                              landscape: true,
                             ),
-                            if (!full) transport,
-                          ],
+                          ),
+                        if (_statisticsVisible && !_clearScreen && !mini)
+                          Positioned.fill(
+                            child: LayoutBuilder(
+                              builder: (context, pictureConstraints) =>
+                                  PlayerStatisticsOverlay(
+                                    player: c.player,
+                                    position: _position,
+                                    duration: c.duration,
+                                    playbackRate: _rate,
+                                    currentIndex: c.currentIndex,
+                                    episodeLabel: '第${c.currentIndex + 1}集',
+                                    active: widget.routeVisible,
+                                    loadSample: c.loadSample,
+                                    displaySize: pictureConstraints.biggest,
+                                    onClose: () => setState(
+                                      () => _statisticsVisible = false,
+                                    ),
+                                  ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                  if (mini) {
+                    return _buildMiniPlayer(context, pictureContent);
+                  }
+                  final picture = _windowsHongguo || _clearScreen
+                      ? Center(child: pictureContent)
+                      : Center(
+                          child: AspectRatio(
+                            aspectRatio: 16 / 9,
+                            child: pictureContent,
+                          ),
+                        );
+                  final legacyTransport = SizedBox(
+                    height: 112,
+                    child: AnimatedOpacity(
+                      opacity: _visible || !c.playing ? 1 : 0,
+                      duration: const Duration(milliseconds: 150),
+                      child: IgnorePointer(
+                        ignoring: !_visible && c.playing,
+                        child: DecoratedBox(
+                          decoration: const BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, Color(0xB3000000)],
+                            ),
+                          ),
+                          child: StreamBuilder<Duration>(
+                            stream: c.player?.positionStream,
+                            initialData: c.player?.position ?? Duration.zero,
+                            builder: (context, snapshot) {
+                              final max = math
+                                  .max(1, c.duration.inMilliseconds)
+                                  .toDouble();
+                              final position = snapshot.data ?? Duration.zero;
+                              return Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      const SizedBox(width: 16),
+                                      Text(_time(position)),
+                                      Expanded(
+                                        child: Slider(
+                                          value:
+                                              (_scrub ??
+                                                      position.inMilliseconds
+                                                          .toDouble())
+                                                  .clamp(0, max),
+                                          max: max,
+                                          onChanged: _ready
+                                              ? (v) =>
+                                                    setState(() => _scrub = v)
+                                              : null,
+                                          onChangeEnd: (v) {
+                                            unawaited(
+                                              _seek(
+                                                Duration(
+                                                  milliseconds: v.round(),
+                                                ),
+                                              ),
+                                            );
+                                            setState(() => _scrub = null);
+                                            _show();
+                                          },
+                                        ),
+                                      ),
+                                      Text(_time(c.duration)),
+                                      const SizedBox(width: 16),
+                                    ],
+                                  ),
+                                  Row(
+                                    children: [
+                                      IconButton(
+                                        tooltip: '上一集',
+                                        onPressed: c.currentIndex > 0
+                                            ? () => c.onSelectEpisode(
+                                                c.currentIndex - 1,
+                                              )
+                                            : null,
+                                        icon: const Icon(Icons.skip_previous),
+                                      ),
+                                      IconButton(
+                                        tooltip: '快退 10 秒',
+                                        onPressed: _ready
+                                            ? () => _seek(
+                                                position -
+                                                    const Duration(seconds: 10),
+                                              )
+                                            : null,
+                                        icon: const Icon(Icons.replay_10),
+                                      ),
+                                      IconButton(
+                                        tooltip: '播放 / 暂停（空格）',
+                                        onPressed: _ready ? _toggle : null,
+                                        icon: Icon(
+                                          c.playing
+                                              ? Icons.pause
+                                              : Icons.play_arrow,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: '快进 10 秒',
+                                        onPressed: _ready
+                                            ? () => _seek(
+                                                position +
+                                                    const Duration(seconds: 10),
+                                              )
+                                            : null,
+                                        icon: const Icon(Icons.forward_10),
+                                      ),
+                                      IconButton(
+                                        tooltip: '下一集',
+                                        onPressed:
+                                            c.currentIndex + 1 <
+                                                c.episodes.length
+                                            ? () => c.onSelectEpisode(
+                                                c.currentIndex + 1,
+                                              )
+                                            : null,
+                                        icon: const Icon(Icons.skip_next),
+                                      ),
+                                      const Spacer(),
+                                      if (c.onToggleDanmaku != null)
+                                        IconButton(
+                                          tooltip: '弹幕',
+                                          onPressed: c.onToggleDanmaku,
+                                          icon: Icon(
+                                            c.danmakuEnabled
+                                                ? Icons.subtitles
+                                                : Icons.subtitles_off,
+                                          ),
+                                        ),
+                                      if (c.onDanmakuSettingsChanged != null)
+                                        IconButton(
+                                          tooltip: '弹幕设置',
+                                          onPressed: () => showDialog<void>(
+                                            context: context,
+                                            builder: (_) => Dialog(
+                                              child: SizedBox(
+                                                width: 420,
+                                                child: PlayletDanmakuSettingsPanel(
+                                                  settings: c.danmakuSettings,
+                                                  landscape: true,
+                                                  onChanged: c
+                                                      .onDanmakuSettingsChanged,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          icon: const Icon(Icons.tune),
+                                        ),
+                                      IconButton(
+                                        key: const ValueKey(
+                                          'desktop-player-statistics',
+                                        ),
+                                        tooltip: '详细统计信息',
+                                        onPressed: () => setState(
+                                          () => _statisticsVisible =
+                                              !_statisticsVisible,
+                                        ),
+                                        icon: const Icon(Icons.query_stats),
+                                      ),
+                                      _DesktopPlayerMenu(
+                                        label: '倍速',
+                                        items: [
+                                          for (final rate
+                                              in PlayerPreferences
+                                                  .playbackRates)
+                                            MenuItemButton(
+                                              style: rate == _rate
+                                                  ? ButtonStyle(
+                                                      backgroundColor:
+                                                          WidgetStatePropertyAll(
+                                                            Theme.of(
+                                                              context,
+                                                            ).highlightColor,
+                                                          ),
+                                                    )
+                                                  : null,
+                                              onPressed: () {
+                                                setState(() => _rate = rate);
+                                                unawaited(
+                                                  widget.onRateSelected(rate),
+                                                );
+                                              },
+                                              child: Text('${rate}x'),
+                                            ),
+                                        ],
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(8),
+                                          child: Text('${_rate}x'),
+                                        ),
+                                      ),
+                                      if (c.qualityVariants.isNotEmpty &&
+                                          c.onQualitySelected != null)
+                                        _DesktopPlayerMenu(
+                                          label: '清晰度',
+                                          items: [
+                                            for (final variant
+                                                in c.qualityVariants)
+                                              MenuItemButton(
+                                                onPressed: () =>
+                                                    c.onQualitySelected!(
+                                                      variant,
+                                                    ),
+                                                child: Text(variant.name),
+                                              ),
+                                          ],
+                                          child: const Padding(
+                                            padding: EdgeInsets.all(8),
+                                            child: Text('清晰度'),
+                                          ),
+                                        ),
+                                      IconButton(
+                                        tooltip: '静音',
+                                        onPressed: () {
+                                          // 解除静音回到记住的档位，不跳到系统满音量。
+                                          setState(
+                                            () => _volume = _volume == 0
+                                                ? PlayerPanelPreferences.takeUnmuteLevel()
+                                                : 0,
+                                          );
+                                          unawaited(
+                                            _applyVolume(_volume) ??
+                                                Future<void>.value(),
+                                          );
+                                        },
+                                        icon: Icon(
+                                          _volume == 0
+                                              ? Icons.volume_off
+                                              : Icons.volume_up,
+                                        ),
+                                      ),
+                                      if (constraints.maxWidth >= 900)
+                                        SizedBox(
+                                          width: 82,
+                                          child: Slider(
+                                            value: _volume,
+                                            onChanged: (v) {
+                                              setState(() => _volume = v);
+                                              unawaited(
+                                                _applyVolume(v) ??
+                                                    Future<void>.value(),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      IconButton(
+                                        tooltip: '选集',
+                                        onPressed: _showCatalog,
+                                        icon: const Icon(Icons.playlist_play),
+                                      ),
+                                      IconButton(
+                                        key: const ValueKey(
+                                          'desktop-player-clear-screen',
+                                        ),
+                                        tooltip: _clearScreen
+                                            ? '退出清屏 (C / Esc)'
+                                            : '清屏观看 (C)',
+                                        onPressed: _toggleClearScreen,
+                                        icon: PlayletClearScreenIcon(
+                                          color: _clearScreen
+                                              ? const Color(0xffff4b3e)
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        key: const ValueKey(
+                                          'desktop-player-mini-window',
+                                        ),
+                                        tooltip: '迷你窗 (M)',
+                                        onPressed: _toggleMiniWindow,
+                                        icon: const Icon(
+                                          LucideIcons.picture_in_picture_2,
+                                          size: 20,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: '全屏（F / Esc）',
+                                        onPressed: _full,
+                                        icon: Icon(
+                                          full
+                                              ? Icons.fullscreen_exit
+                                              : Icons.fullscreen,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
-                    if (docked) _catalog(docked: true),
-                  ],
-                );
-              },
+                  );
+                  final transport = _windowsHongguo
+                      ? _hongguoTransport(full, canDock)
+                      : legacyTransport;
+                  if (_clearScreen) {
+                    return MouseRegion(
+                      onHover: (_) => _show(),
+                      onEnter: (_) => _show(),
+                      child: Stack(
+                        key: const ValueKey(
+                          'desktop-player-clear-screen-stage',
+                        ),
+                        fit: StackFit.expand,
+                        children: [picture, _clearScreenExitPill()],
+                      ),
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: MouseRegion(
+                          onHover: (_) => _show(),
+                          onEnter: (_) => _show(),
+                          child: Column(
+                            children: [
+                              if (!full)
+                                _titleBar(docked: docked, canDock: canDock),
+                              Expanded(
+                                child: full
+                                    ? Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          picture,
+                                          Positioned(
+                                            left: 0,
+                                            right: 0,
+                                            bottom: 0,
+                                            child: transport,
+                                          ),
+                                        ],
+                                      )
+                                    : picture,
+                              ),
+                              if (!full) transport,
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (docked) _catalog(docked: true),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _MiniIconButton extends StatefulWidget {
+  const _MiniIconButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    this.iconSize = 14,
+    this.hoverBackground,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final Color color;
+  final double iconSize;
+  final Color? hoverBackground;
+  final VoidCallback? onTap;
+
+  @override
+  State<_MiniIconButton> createState() => _MiniIconButtonState();
+}
+
+class _MiniIconButtonState extends State<_MiniIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Tooltip(
+      message: widget.tooltip,
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        label: widget.tooltip,
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 90),
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: _hovered && enabled
+                    ? (widget.hoverBackground ??
+                          Colors.white.withValues(alpha: 0.16))
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                widget.icon,
+                size: widget.iconSize,
+                color: widget.color,
+              ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _DesktopPlayerMenu extends StatefulWidget {

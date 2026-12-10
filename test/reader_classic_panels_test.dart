@@ -3,7 +3,6 @@ import 'dart:ui' show Tristate;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -37,15 +36,14 @@ import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
+import 'support/reader_settings_nav.dart';
 
-/// Classic reader panels (PR #292 task E) against the one live business layer.
-///
-/// Every panel keeps its current State/store/algorithm; these tests pin the
-/// renderer split (classic Material vs archive Wenku8), the input/scroll
-/// survival across a live style switch, the current find/bookmark/volume
-/// behaviour, and that archive output is unchanged.
+/// Shared directory and classic reader panels against the live business layer.
+/// Keeps chapter identity, input/scroll state across style changes, and the
+/// current find/bookmark/volume behaviour under the unified TOC presentation.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  tearDownAll(disposeReaderPortTestConfiguration);
 
   setUpAll(() {
     // `ApiClient.instance` captures the ambient http client when built.
@@ -67,59 +65,50 @@ void main() {
           store,
           _directory(chapters: _volumes, cachedIds: const {'c1'}),
         );
-
-        expect(find.text('目录 · 3 章'), findsOneWidget);
+        expect(find.text('目录'), findsOneWidget);
+        expect(find.text('已读 1 / 3 章 · 33.3%'), findsOneWidget);
+        expect(find.byTooltip('搜索'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey('reader-catalogue-search-toggle')),
+          find.byKey(const ValueKey('reader-chapter-search')),
           findsNothing,
         );
-        // Classic keeps the search field mounted instead of a toggle.
+        expect(find.text('暮色'), findsOneWidget);
+        await tester.tap(_volume('卷二'));
+        await tester.pumpAndSettle();
+        expect(find.text('暮色'), findsNothing);
+        await tester.tap(_volume('卷二'));
+        await tester.pumpAndSettle();
+        expect(find.text('AI 已校验'), findsOneWidget);
         expect(
-          find.byKey(const ValueKey('reader-chapter-search')),
+          find.descendant(of: _row(tester, 1), matching: find.byTooltip('未缓存')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: _row(tester, 0), matching: find.byTooltip('未缓存')),
           findsOneWidget,
         );
-        expect(find.text('当前第 1 章'), findsOneWidget);
-
-        // Collapsed volume keeps its chapters out until expanded.
-        expect(find.text('晨光'), findsOneWidget);
-        expect(find.text('暮色'), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
-        expect(find.text('暮色'), findsOneWidget);
-        // AI status and cache markers are the classic trailing labels.
-        expect(find.text('已校验'), findsOneWidget);
-        expect(find.text('已缓存'), findsOneWidget);
-
-        // Search penetrates the collapsed volume, including its name.
-        await tester.enterText(
-          find.byKey(const ValueKey('reader-chapter-search')),
-          '卷二',
-        );
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.pump();
+        await _searchDirectory(tester, '卷二');
         expect(find.text('找到 2 章'), findsOneWidget);
         expect(find.text('晨光'), findsNothing);
         expect(find.text('暮色'), findsOneWidget);
-
-        await tester.enterText(
-          find.byKey(const ValueKey('reader-chapter-search')),
-          '',
-        );
-        await tester.pump(const Duration(milliseconds: 250));
-        await tester.pump();
-
-        // Reverse order flips the row projection without changing the indices.
-        await tester.tap(find.byKey(const ValueKey('reader-catalogue-order')));
+        expect(_volume('卷二'), findsNothing);
+        await _searchDirectory(tester, '');
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
-        expect(find.text('倒序'), findsOneWidget);
-        final titles = tester
-            .widgetList<ListTile>(find.byType(ListTile))
-            .map((tile) => (tile.title as Text).data)
-            .toList(growable: false);
-        expect(titles, ['夜雨', '暮色', '晨光']);
-
-        // A tapped row still returns the real chapter index.
-        await tester.tap(find.byKey(const ValueKey('reader-directory-row-2')));
+        await tester.tap(find.text('升序'));
+        await tester.pumpAndSettle();
+        expect(find.text('降序'), findsOneWidget);
+        expect(
+          tester.getTopLeft(_row(tester, 2)).dy,
+          lessThan(tester.getTopLeft(_row(tester, 1)).dy),
+        );
+        expect(
+          tester.getTopLeft(_row(tester, 1)).dy,
+          lessThan(tester.getTopLeft(_row(tester, 0)).dy),
+        );
+        await tester.tap(_row(tester, 2));
         await tester.pumpAndSettle();
         expect(launched.value, 2);
       },
@@ -131,40 +120,14 @@ void main() {
       ) async {
         final store = await _style(style);
         await _launch<int>(tester, store, _directory(chapters: _volumes));
+        _expectVolumeGeometry(tester, '卷一', 0);
+        _expectVolumeGeometry(tester, '卷二', 1);
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
-
-        // The header owns a shorter extent than the chapter rows, but its
-        // label hugs the slot bottom: the spare height reads as separation
-        // above the group instead of a gap above the first chapter.
-        final slot = tester.getRect(
-          find.byKey(const ValueKey('reader-volume-卷一')),
-        );
-        final header = tester.getRect(find.text('卷一'));
-        if (style == AppThemeStyle.classic) {
-          // The filled bar shrinks to 40dp while the whole slot stays
-          // tappable. Assert the bar itself: a bare slot-height check would
-          // stay green even if the bar grew back to fill the whole slot.
-          final fill = tester.getRect(
-            find.byKey(const ValueKey('reader-volume-fill-卷一')),
-          );
-          expect(fill.height, closeTo(40, .5));
-          expect(fill.bottom, closeTo(slot.bottom, .5));
-          expect(slot.height, greaterThanOrEqualTo(48));
-        }
-        expect(header.bottom, closeTo(slot.bottom - 10, 1));
-        final first = tester.getRect(find.text('晨光'));
-        expect(
-          first.top - header.bottom,
-          lessThan(34),
-          reason: '${style.name} 卷头必须贴近其下第一章',
-        );
-
-        // Expanding a collapsed volume keeps the same tight spacing.
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
+        expect(find.text('暮色'), findsNothing);
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
-        final secondHeader = tester.getRect(find.text('卷二'));
-        final secondFirst = tester.getRect(find.text('暮色'));
-        expect(secondFirst.top - secondHeader.bottom, lessThan(34));
+        _expectVolumeGeometry(tester, '卷二', 1);
         expect(tester.takeException(), isNull);
       });
     }
@@ -174,19 +137,16 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.classic);
       await _launch<int>(tester, store, _directory(chapters: _volumes));
+      final slot = tester.getRect(_volume('卷二'));
+      expect(slot.height, greaterThanOrEqualTo(48));
+      expect(_volume('fill-卷二'), findsNothing);
+      await tester.tapAt(Offset(slot.center.dx, slot.top + 4));
       await tester.pumpAndSettle();
-      final slot = tester.getRect(
-        find.byKey(const ValueKey('reader-volume-卷二')),
-      );
-      final fill = tester.getRect(
-        find.byKey(const ValueKey('reader-volume-fill-卷二')),
-      );
-      expect(fill.height, closeTo(40, .5));
-      expect(slot.top, lessThan(fill.top), reason: '填充栏上方的空槽仍是热区');
-      // Tap the bare slot band above the filled bar, not the bar itself.
+      expect(find.text('暮色'), findsNothing);
       await tester.tapAt(Offset(slot.center.dx, slot.top + 4));
       await tester.pumpAndSettle();
       expect(find.text('暮色'), findsOneWidget);
+      expect(find.text('夜雨'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -194,45 +154,8 @@ void main() {
       tester,
     ) async {
       final store = await _style(AppThemeStyle.classic);
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(
-        AppUiHost(
-          store: store,
-          home: Scaffold(
-            body: SizedBox(
-              height: 700,
-              child: ReaderDirectorySheet(
-                embedded: true,
-                chapters: _volumes,
-                currentIndex: 0,
-                cachedIds: const {},
-                bookId: 'directory-book',
-                aiStatuses: const [],
-                aiController: AiReadingController.instance,
-              ),
-            ),
-          ),
-        ),
-      );
-      // The embedded sheet keeps a live animation, so settle is not available.
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-
-      final slot = tester.getRect(
-        find.byKey(const ValueKey('reader-volume-卷一')),
-      );
-      expect(slot.height, closeTo(48, .5), reason: '嵌入卷头只占自己的行高');
-      final header = tester.getRect(find.text('卷一'));
-      expect(header.bottom, closeTo(slot.bottom - 8, 1));
-      final first = tester.getRect(find.text('晨光'));
-      expect(
-        first.top - header.bottom,
-        lessThan(34),
-        reason: '嵌入目录的卷头必须贴近其下第一章',
-      );
+      await _pumpEmbeddedDirectory(tester, store: store, chapters: _volumes);
+      _expectVolumeGeometry(tester, '卷一', 0);
       expect(tester.takeException(), isNull);
     });
 
@@ -244,14 +167,9 @@ void main() {
       final viewport = tester.getRect(
         find.byKey(const ValueKey('reader-directory-scroll')),
       );
-      final slot = tester.getRect(
-        find.byKey(const ValueKey('reader-volume-卷一')),
-      );
-      final header = tester.getRect(find.text('卷一'));
-      // Only the list's own 8dp top padding sits above the first header; the
-      // old shared chapter slot left most of a 71dp row blank here.
-      expect(slot.top - viewport.top, closeTo(8, .5));
-      expect(header.top - slot.top, lessThanOrEqualTo(21));
+      final slot = tester.getRect(_volume('卷一'));
+      expect(slot.top, closeTo(viewport.top, .5));
+      _expectVolumeGeometry(tester, '卷一', 0);
       expect(tester.takeException(), isNull);
     });
 
@@ -269,25 +187,18 @@ void main() {
             chapters: _volumes,
             preset: preset,
           );
-          final viewport = tester.getRect(
-            find.byKey(const ValueKey('reader-directory-scroll')),
-          );
-          final slot = tester.getRect(
-            find.byKey(const ValueKey('reader-volume-卷一')),
-          );
-          final ruleFinder = find.byKey(
-            const ValueKey('reader-volume-rule-卷一'),
-          );
+          final slot = tester.getRect(_volume('卷一'));
+          final ruleFinder = find
+              .descendant(of: _volume('卷一'), matching: find.byType(Container))
+              .first;
           final rule = tester.getRect(ruleFinder);
           final decoration =
-              tester.widget<DecoratedBox>(ruleFinder).decoration
-                  as BoxDecoration;
+              tester.widget<Container>(ruleFinder).decoration! as BoxDecoration;
           final side = (decoration.border! as Border).bottom;
-          // The same inset 0.5dp line the chapter rows draw under every title.
           expect(rule.bottom, closeTo(slot.bottom, .5));
-          expect(rule.left, closeTo(viewport.left + 16, .5));
-          expect(rule.right, closeTo(viewport.right - 16, .5));
-          expect(side.color, preset.borderColor);
+          expect(rule.left, closeTo(slot.left, .5));
+          expect(rule.right, closeTo(slot.right, .5));
+          expect(side.color, preset.textColor.withValues(alpha: .09));
           expect(side.width, .5);
           expect(tester.takeException(), isNull);
         },
@@ -299,22 +210,20 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.classic);
       await _pumpEmbeddedDirectory(tester, store: store, chapters: _volumes);
-      final volume = find.byKey(const ValueKey('reader-volume-卷二'));
+      final volume = _volume('卷二');
       Finder chevron(IconData icon) =>
           find.descendant(of: volume, matching: find.byIcon(icon));
-      expect(find.text('暮色'), findsNothing);
-      expect(chevron(LucideIcons.chevron_right), findsOneWidget);
+      expect(find.text('暮色'), findsOneWidget);
+      expect(chevron(Icons.expand_more), findsOneWidget);
       await tester.tap(volume);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('暮色'), findsNothing);
+      expect(chevron(Icons.chevron_right), findsOneWidget);
+      await tester.tap(volume);
+      await tester.pumpAndSettle();
       expect(find.text('暮色'), findsOneWidget);
       expect(find.text('夜雨'), findsOneWidget);
-      expect(chevron(LucideIcons.chevron_down), findsOneWidget);
-      await tester.tap(volume);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('暮色'), findsNothing);
-      expect(chevron(LucideIcons.chevron_right), findsOneWidget);
+      expect(chevron(Icons.expand_more), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -359,10 +268,10 @@ void main() {
         }
 
         for (var i = 0; i < chapters.length; i++) {
-          consider(find.byKey(ValueKey('reader-directory-row-$i')));
+          consider(_row(tester, i));
         }
         for (final v in volumeNames) {
-          consider(find.byKey(ValueKey('reader-volume-$v')));
+          consider(_volume(v));
         }
         return (best, residual);
       }
@@ -406,7 +315,7 @@ void main() {
       expect(tester.takeException(), isNull);
       // 锚定的行必须不变：既没跳回顶部，也没跳回「当前章」（第 1 章）。
       expect(afterKey, beforeKey);
-      expect(afterKey, isNot(const ValueKey('reader-directory-row-0')));
+      expect(afterKey, isNot(const ValueKey('reader-directory-chapter-v0-c0')));
       // 行内残差按像素保留（重锚用 residual 原值加到新行偏移上）。
       expect(
         afterResidual,
@@ -431,31 +340,8 @@ void main() {
             size: const Size(320, 700),
             textScale: scale,
           );
-          await tester.pumpAndSettle();
-          final slot = tester.getRect(
-            find.byKey(const ValueKey('reader-volume-卷一')),
-          );
-          final header = tester.getRect(find.text('卷一'));
-          expect(
-            slot.bottom - header.bottom,
-            inInclusiveRange(0, 12),
-            reason: '${style.name} 卷头在 ${scale}x 下仍贴槽底',
-          );
-          final first = tester.getRect(find.text('晨光'));
-          final row0 = tester.getRect(
-            find.byKey(const ValueKey('reader-directory-row-0')),
-          );
-          expect(
-            first.top - header.bottom,
-            lessThan(row0.height * .65),
-            reason: '${style.name} 在 ${scale}x 下卷头仍贴近首章',
-          );
-          if (style == AppThemeStyle.classic) {
-            final fill = tester.getRect(
-              find.byKey(const ValueKey('reader-volume-fill-卷一')),
-            );
-            expect(fill.height, closeTo(40, .5));
-          }
+          _expectVolumeGeometry(tester, '卷一', 0);
+          _expectVolumeGeometry(tester, '卷二', 1);
           expect(tester.takeException(), isNull);
         });
       }
@@ -471,20 +357,8 @@ void main() {
           size: const Size(320, 700),
           textScale: scale,
         );
-        final slot = tester.getRect(
-          find.byKey(const ValueKey('reader-volume-卷一')),
-        );
-        final header = tester.getRect(find.text('卷一'));
-        expect(header.bottom, closeTo(slot.bottom - 8, 2));
-        final first = tester.getRect(find.text('晨光'));
-        final row0 = tester.getRect(
-          find.byKey(const ValueKey('reader-directory-row-0')),
-        );
-        expect(
-          first.top - header.bottom,
-          lessThan(row0.height * .65),
-          reason: '嵌入目录在 ${scale}x 下卷头仍贴近首章',
-        );
+        _expectVolumeGeometry(tester, '卷一', 0);
+        _expectVolumeGeometry(tester, '卷二', 1);
         expect(tester.takeException(), isNull);
       });
     }
@@ -494,30 +368,19 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.classic);
       await _launch<int>(tester, store, _directory(chapters: _volumes));
+      await tester.tap(_volume('卷二'));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('reader-chapter-search')),
-        '卷二',
-      );
-      await tester.pump(const Duration(milliseconds: 250));
-      await tester.pump();
+      expect(find.text('暮色'), findsNothing);
+      await _searchDirectory(tester, '卷二');
       expect(find.text('找到 2 章'), findsOneWidget);
-      final volume = find.byKey(const ValueKey('reader-volume-卷二'));
-      // Filtering forces every matching group open and disables the toggle.
-      expect(tester.widget<InkWell>(volume).onTap, isNull);
-      final slot = tester.getRect(volume);
-      final header = tester.getRect(
-        find.descendant(of: volume, matching: find.text('卷二')),
-      );
-      expect(header.bottom, closeTo(slot.bottom - 10, 1));
-      final first = tester.getRect(find.text('暮色'));
-      expect(first.top - header.bottom, lessThan(34));
-      // Tapping the inert header must not collapse the filtered group.
-      await tester.tapAt(slot.center);
-      await tester.pump();
+      expect(_volume('卷二'), findsNothing);
       expect(find.text('晨光'), findsNothing);
       expect(find.text('暮色'), findsOneWidget);
       expect(find.text('夜雨'), findsOneWidget);
+      expect(tester.widget<InkWell>(_row(tester, 1)).onTap, isNotNull);
+      await _searchDirectory(tester, '');
+      expect(_volume('卷二'), findsOneWidget);
+      expect(find.text('暮色'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -528,14 +391,13 @@ void main() {
       try {
         final store = await _style(AppThemeStyle.classic);
         await _launch<int>(tester, store, _directory(chapters: _volumes));
+        expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
         expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
         expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
-        await tester.pumpAndSettle();
-        expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
       } finally {
         semantics.dispose();
       }
@@ -548,14 +410,13 @@ void main() {
       try {
         final store = await _style(AppThemeStyle.archive);
         await _launch<int>(tester, store, _directory(chapters: _volumes));
+        expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
         expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
+        await tester.tap(_volume('卷二'));
         await tester.pumpAndSettle();
         expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
-        await tester.pumpAndSettle();
-        expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
       } finally {
         semantics.dispose();
       }
@@ -568,15 +429,13 @@ void main() {
       try {
         final store = await _style(AppThemeStyle.classic);
         await _pumpEmbeddedDirectory(tester, store: store, chapters: _volumes);
-        expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
         expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
-        await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
+        await tester.tap(_volume('卷二'));
+        await tester.pumpAndSettle();
         expect(_expandedOf(tester, '卷二'), Tristate.isFalse);
+        await tester.tap(_volume('卷二'));
+        await tester.pumpAndSettle();
+        expect(_expandedOf(tester, '卷二'), Tristate.isTrue);
       } finally {
         semantics.dispose();
       }
@@ -587,26 +446,22 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.classic);
       await _launch<int>(tester, store, _directory(chapters: _volumes));
+      await tester.tap(find.text('升序'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('reader-catalogue-order')));
+      expect(find.text('降序'), findsOneWidget);
+      _expectVolumeGeometry(tester, '卷一', 0, after: true);
+      _expectVolumeGeometry(tester, '卷二', 1, after: true);
+      expect(
+        tester.getTopLeft(_row(tester, 2)).dy,
+        lessThan(tester.getTopLeft(_row(tester, 1)).dy),
+      );
+      await tester.tap(_volume('卷二'));
       await tester.pumpAndSettle();
-      // Reverse projection: the collapsed 卷二 header comes first, then 卷一.
       expect(find.text('夜雨'), findsNothing);
       expect(find.text('暮色'), findsNothing);
-      expect(find.text('晨光'), findsOneWidget);
-      final slot = tester.getRect(
-        find.byKey(const ValueKey('reader-volume-卷一')),
-      );
-      final header = tester.getRect(find.text('卷一'));
-      expect(header.bottom, closeTo(slot.bottom - 10, 1));
-      final first = tester.getRect(find.text('晨光'));
-      expect(first.top - header.bottom, lessThan(34));
-      // Expanding 卷二 in reverse order hugs 夜雨, its first projected chapter.
-      await tester.tap(find.byKey(const ValueKey('reader-volume-卷二')));
+      await tester.tap(_volume('卷二'));
       await tester.pumpAndSettle();
-      final secondHeader = tester.getRect(find.text('卷二'));
-      final secondFirst = tester.getRect(find.text('夜雨'));
-      expect(secondFirst.top - secondHeader.bottom, lessThan(34));
+      _expectVolumeGeometry(tester, '卷二', 1, after: true);
       expect(tester.takeException(), isNull);
     });
 
@@ -623,19 +478,18 @@ void main() {
           store,
           _directory(chapters: _volumes, preset: preset),
         );
-        await tester.pumpAndSettle();
-        final fill = tester.widget<Ink>(
-          find.byKey(const ValueKey('reader-volume-fill-卷一')),
+        final container = tester.widget<Container>(
+          find
+              .descendant(of: _volume('卷一'), matching: find.byType(Container))
+              .first,
         );
-        final decoration = fill.decoration! as BoxDecoration;
-        expect(decoration.color, preset.fieldColor);
+        final border =
+            ((container.decoration! as BoxDecoration).border! as Border).bottom;
+        expect(border.color, preset.textColor.withValues(alpha: .09));
+        expect(border.width, .5);
         final label = tester.widget<Text>(find.text('卷一'));
-        expect(label.style?.color, preset.textColor);
-        final slot = tester.getRect(
-          find.byKey(const ValueKey('reader-volume-卷一')),
-        );
-        final header = tester.getRect(find.text('卷一'));
-        expect(header.bottom, closeTo(slot.bottom - 10, 1));
+        expect(label.style?.color, preset.mutedTextColor);
+        _expectVolumeGeometry(tester, '卷一', 0);
         expect(tester.takeException(), isNull);
       });
     }
@@ -649,8 +503,7 @@ void main() {
         store,
         _directory(chapters: _manyChapters, currentIndex: 38),
       );
-      await tester.pumpAndSettle();
-      final row = find.byKey(const ValueKey('reader-directory-row-38'));
+      final row = _row(tester, 38);
       expect(row, findsOneWidget);
       final viewport = tester.getRect(
         find.byKey(const ValueKey('reader-directory-scroll')),
@@ -658,11 +511,15 @@ void main() {
       final rect = tester.getRect(row);
       expect(rect.top, greaterThanOrEqualTo(viewport.top));
       expect(rect.bottom, lessThanOrEqualTo(viewport.bottom));
-      expect(rect.center.dy, closeTo(viewport.center.dy, 40));
+      // The unified TOC keeps one row of context above the current chapter.
+      expect(rect.top - viewport.top, closeTo(rect.height, 1));
+      expect(_row(tester, 0), findsNothing);
+      final semantics = tester.ensureSemantics();
       expect(
-        find.byKey(const ValueKey('reader-directory-row-0')),
-        findsNothing,
+        tester.getSemantics(row).flagsCollection.isSelected,
+        Tristate.isTrue,
       );
+      semantics.dispose();
       expect(tester.takeException(), isNull);
     });
 
@@ -671,15 +528,11 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.archive);
       await _launch<int>(tester, store, _directory(chapters: _volumes));
-
       expect(find.text('目录'), findsOneWidget);
       expect(find.text('目录 · 3 章'), findsNothing);
-      expect(
-        find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-        findsOneWidget,
-      );
+      expect(find.byTooltip('搜索'), findsOneWidget);
       expect(find.byKey(const ValueKey('reader-chapter-search')), findsNothing);
-      // Archive rows are the current ListTiles with a trailing column.
+      expect(find.text('已读 1 / 3 章 · 33.3%'), findsOneWidget);
       expect(find.text('晨光'), findsOneWidget);
     });
 
@@ -693,9 +546,8 @@ void main() {
           store,
           _directory(
             chapters: [
-              Chapter(itemId: 'm0', title: '第一章', volumeName: ''),
-              Chapter(itemId: 'm1', title: '第二章', volumeName: ''),
-              Chapter(itemId: 'm2', title: '第三章', volumeName: ''),
+              for (var i = 0; i < 3; i++)
+                Chapter(itemId: 'm$i', title: '第 ${i + 1} 章', volumeName: ''),
             ],
             cachedIds: const {'m0', 'm2'},
             aiStatuses: [
@@ -706,19 +558,23 @@ void main() {
           size: const Size(320, 700),
           textScale: scale,
         );
-        await tester.pumpAndSettle();
+        expect(find.text('AI 已校验'), findsOneWidget);
+        expect(find.text('AI 校对失败'), findsOneWidget);
+        expect(find.byTooltip('未缓存'), findsOneWidget);
+        for (final index in [0, 2]) {
+          expect(
+            find.descendant(
+              of: _row(tester, index),
+              matching: find.byTooltip('未缓存'),
+            ),
+            findsNothing,
+          );
+        }
+        final status = tester.getRect(find.text('AI 校对失败'));
+        final cloud = tester.getRect(find.byTooltip('未缓存'));
+        expect(status.right, lessThanOrEqualTo(cloud.left));
         expect(tester.takeException(), isNull);
-        // m0 carries both markers at once; m1 AI only; m2 cache only.
-        expect(find.text('已校验'), findsOneWidget);
-        expect(find.text('失败'), findsOneWidget);
-        // m0 shows both markers, m2 shows cache only.
-        expect(find.text('已缓存'), findsNWidgets(2));
-
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('reader-directory-row-2')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('reader-directory-row-2')));
+        await tester.tap(_row(tester, 2));
         await tester.pumpAndSettle();
         expect(launched.value, 2);
         expect(tester.takeException(), isNull);
@@ -730,9 +586,7 @@ void main() {
     ) async {
       final store = await _style(AppThemeStyle.archive);
       await _launch<int>(tester, store, _directory(chapters: _manyChapters));
-      await tester.tap(
-        find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-      );
+      await tester.tap(find.byTooltip('搜索'));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('reader-chapter-search')),
@@ -740,7 +594,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pump();
-      expect(find.byType(ListTile), findsNWidgets(10));
+      expect(find.text('找到 10 章'), findsOneWidget);
 
       // Clear, then scroll the unfiltered list and switch styles.
       await tester.enterText(
@@ -760,7 +614,7 @@ void main() {
 
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
-      expect(find.text('目录 · 60 章'), findsOneWidget);
+      expect(find.text('已读 1 / 60 章 · 1.7%'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('reader-chapter-search')),
         findsOneWidget,
@@ -768,8 +622,7 @@ void main() {
       final after = _firstVisibleDirectoryRow(tester);
       expect(after, isNotNull);
       expect(after!.$1, before.$1, reason: '切风格后首个可见章节必须不变');
-      // The classic row wraps its ListTile in 2dp padding and uses a taller
-      // list padding; the chapter and its scroll position are what anchor.
+      // A style change retains the visible chapter and its scroll position.
       expect(after.$2, closeTo(before.$2, 8));
 
       await store.select(AppThemeStyle.archive);
@@ -896,7 +749,8 @@ void main() {
       );
       expect(transformed, isNotNull);
       final store = await _style(AppThemeStyle.classic);
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         AppUiHost(
           store: store,
           home: ReaderPage(
@@ -929,7 +783,7 @@ void main() {
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
       await _openControls(tester);
-      await tester.tap(find.byKey(const ValueKey('reader-find-entry')));
+      await openReaderOverflowEntry(tester, 'reader-find-entry');
       await tester.pumpAndSettle();
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
@@ -1484,8 +1338,8 @@ void main() {
       expect(find.byKey(const ValueKey('reader-font-size')), findsOneWidget);
       expect(find.text('阅读设置'), findsOneWidget);
 
-      // Font size: two quick taps then an immediate close must still deliver
-      // the final value exactly once through the 120ms merge.
+      // Two quick taps move the new default 18 to 20 in unit steps; immediate
+      // close must still deliver the final value through the 120ms merge.
       await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
       await tester.pump();
       await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
@@ -1495,21 +1349,33 @@ void main() {
         find.byKey(const ValueKey('reader-appearance-scroll')),
         findsNothing,
       );
-      expect(changes.last.fontSize, 26);
+      expect(changes.last.fontSize, 20);
 
       // Reopen (a fresh sheet gets the committed value) and exercise the rest.
       changes.clear();
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('26'), findsOneWidget);
+      expect(find.text('20'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-spacing-loose')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('reader-spacing-loose')));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(changes.last.lineHeight, 2.1);
+      expect(changes.last.lineHeight, 1.6);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-theme-dark')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('reader-theme-dark')));
       await tester.pump(const Duration(milliseconds: 150));
       expect(changes.last.themePreset, ReaderThemePreset.dark);
 
       // Brightness: the classic Material slider keeps the device contract.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-brightness')),
+      );
+      await tester.pumpAndSettle();
       await tester.drag(
         find.byKey(const ValueKey('reader-brightness')),
         const Offset(60, 0),
@@ -1530,6 +1396,10 @@ void main() {
       // 更多设置 is the current full sheet: every option stays reachable.
       // Scroll to the deep 正文替换 entry and exercise it, instead of only
       // finding eagerly-built text.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-more-appearance')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('reader-more-appearance')));
       await tester.pumpAndSettle();
       // The action row below the new sheet still says 更多设置 too.
@@ -1588,6 +1458,10 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('reader-follow-system')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('reader-follow-system')));
         await tester.pump();
         expect(followCalls, 1, reason: '跟随系统必须调用设备回调');
@@ -1611,6 +1485,10 @@ void main() {
             find.byKey(const ValueKey('reader-font-size-increase')),
           );
         } else {
+          await tester.ensureVisible(
+            find.byKey(const ValueKey('reader-info-compact')),
+          );
+          await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('reader-info-compact')));
         }
         await tester.pump(const Duration(milliseconds: 150));
@@ -1663,6 +1541,7 @@ void main() {
       final store = await _style(AppThemeStyle.classic);
       final changes = <ReaderPreferences>[];
       await _openSettings(tester, store, changes: changes);
+      // One unit step from the new default 18 must survive both renderers.
       await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
       await tester.pump(const Duration(milliseconds: 150));
 
@@ -1672,11 +1551,11 @@ void main() {
         find.byKey(const ValueKey('reader-settings-category-grid')),
         findsOneWidget,
       );
-      expect(changes.last.fontSize, 25);
+      expect(changes.last.fontSize, 19);
 
       await store.select(AppThemeStyle.classic);
       await tester.pumpAndSettle();
-      expect(find.text('25'), findsOneWidget);
+      expect(find.text('19'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -1909,12 +1788,17 @@ void main() {
       'reader-action-underline',
       'reader-action-bookmark',
     ]) {
+      await tester.ensureVisible(find.byKey(ValueKey(key)));
+      await tester.pump();
       expect(
         find.byKey(ValueKey(key)).hitTestable(),
         findsOneWidget,
         reason: key,
       );
     }
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('reader-action-copy')),
+    );
     await tester.tap(find.byKey(const ValueKey('reader-action-copy')));
     await tester.pumpAndSettle();
     expect(copied, hasLength(1));
@@ -1935,9 +1819,9 @@ void main() {
 
     // The more sheet adds immediately at the current source position.
     await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('classic-reader-add-bookmark')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(marks.records, hasLength(1));
     expect(marks.records.single.chapterId, 'c1');
     expect(find.byKey(const ValueKey('reader-bookmarks-scroll')), findsNothing);
@@ -1946,15 +1830,12 @@ void main() {
     // The unified book panel opens on its directory tab.
     await _openControls(tester);
     await tester.tap(find.byKey(const ValueKey('reader-catalogue-entry')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('reader-book-panel')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('reader-catalogue-search-toggle')),
-      findsOneWidget,
-    );
+    await pumpReaderAndSettle(tester);
+    expect(find.byType(ReaderDirectorySheet), findsOneWidget);
+    expect(find.byTooltip('搜索'), findsOneWidget);
     expect(find.byKey(const ValueKey('reader-chapter-search')), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('reader-directory-row-1')));
-    await tester.pumpAndSettle();
+    await tester.tap(_row(tester, 1));
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('c2 第 0 段'), findsOneWidget);
 
     // The stored source anchor brings the reader back to chapter one.
@@ -1963,7 +1844,7 @@ void main() {
     await tester.tap(
       find.byKey(ValueKey('reader-bookmark-${marks.records.single.key}')),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('c1 第 0 段'), findsOneWidget);
     await _openControls(tester);
     expect(
@@ -1978,6 +1859,60 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+}
+
+Finder _row(WidgetTester tester, int index) {
+  final sheet = tester.widget<ReaderDirectorySheet>(
+    find.byType(ReaderDirectorySheet),
+  );
+  return find.byKey(
+    ValueKey('reader-directory-chapter-${sheet.chapters[index].itemId}'),
+  );
+}
+
+Finder _volume(String volume) => find.ancestor(
+  of: find.text(volume),
+  matching: find.byWidgetPredicate(
+    (widget) =>
+        widget is InkWell &&
+        widget.key is ValueKey<String> &&
+        (widget.key! as ValueKey<String>).value.startsWith('volume:'),
+  ),
+);
+
+Future<void> _searchDirectory(WidgetTester tester, String query) async {
+  if (find.byKey(const ValueKey('reader-chapter-search')).evaluate().isEmpty) {
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+  }
+  await tester.enterText(
+    find.byKey(const ValueKey('reader-chapter-search')),
+    query,
+  );
+  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pumpAndSettle();
+}
+
+void _expectVolumeGeometry(
+  WidgetTester tester,
+  String volume,
+  int chapter, {
+  bool after = false,
+}) {
+  final slot = tester.getRect(_volume(volume));
+  final label = tester.getRect(find.text(volume));
+  final row = tester.getRect(_row(tester, chapter));
+  expect(slot.height, greaterThanOrEqualTo(48));
+  expect(slot.height, closeTo(row.height, .5));
+  expect(label.center.dy, closeTo(slot.center.dy, .5));
+  expect(label.left, greaterThanOrEqualTo(slot.left));
+  expect(label.right, lessThanOrEqualTo(slot.right));
+  expect(label.top, greaterThanOrEqualTo(slot.top));
+  expect(label.bottom, lessThanOrEqualTo(slot.bottom));
+  expect(
+    after ? slot.top : row.top,
+    closeTo(after ? row.bottom : slot.bottom, .5),
+  );
 }
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -2060,10 +1995,8 @@ Future<void> _pumpEmbeddedDirectory(
 }
 
 /// Expanded flag of a volume header; call inside `ensureSemantics`.
-Tristate _expandedOf(WidgetTester tester, String volume) => tester
-    .getSemantics(find.byKey(ValueKey('reader-volume-$volume')))
-    .flagsCollection
-    .isExpanded;
+Tristate _expandedOf(WidgetTester tester, String volume) =>
+    tester.getSemantics(_volume(volume)).flagsCollection.isExpanded;
 
 AiChapterCheckStatus _aiStatus(
   String chapterId,
@@ -2124,9 +2057,16 @@ Future<_Launched<T>> _launch<T>(
             body: Center(
               child: TextButton(
                 onPressed: () async {
-                  launched.value = await Navigator.of(
-                    context,
-                  ).push<T>(MaterialPageRoute(builder: (_) => panel));
+                  launched.value = await Navigator.of(context).push<T>(
+                    MaterialPageRoute(
+                      builder: (context) => MediaQuery(
+                        data: MediaQuery.of(
+                          context,
+                        ).copyWith(textScaler: TextScaler.linear(textScale)),
+                        child: panel,
+                      ),
+                    ),
+                  );
                   launched.closed = true;
                 },
                 child: const Text('open'),
@@ -2232,8 +2172,11 @@ Future<void> _openSettings(
   if (list.evaluate().isEmpty) return null;
   final bounds = tester.getRect(list);
   (int, double)? best;
-  for (var index = 0; index < 200; index++) {
-    final row = find.byKey(ValueKey('reader-directory-row-$index'));
+  final chapters = tester
+      .widget<ReaderDirectorySheet>(find.byType(ReaderDirectorySheet))
+      .chapters;
+  for (var index = 0; index < chapters.length; index++) {
+    final row = _row(tester, index);
     if (row.evaluate().isEmpty) continue;
     final rect = tester.getRect(row);
     if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
@@ -2334,7 +2277,8 @@ Future<void> _mountReader(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(
+  await pumpReaderWidget(
+    tester,
     AppUiHost(
       store: store,
       home: Builder(
@@ -2399,7 +2343,13 @@ class _PanelStore extends ReaderBookmarkStore {
   }
 
   @override
-  Future<void> add(ReaderBookmark record) async {
+  Future<void> add(
+    ReaderBookmark record, {
+    bool preserveExisting = false,
+  }) async {
+    if (preserveExisting && records.any((entry) => entry.key == record.key)) {
+      return;
+    }
     records.removeWhere((entry) => entry.key == record.key);
     records.add(record);
     changes.value++;

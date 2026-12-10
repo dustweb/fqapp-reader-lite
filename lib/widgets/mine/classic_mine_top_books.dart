@@ -4,14 +4,13 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
-import '../../models/media_item.dart';
 import '../../models/reading_stats.dart';
 import '../../services/poster_cache.dart';
 import '../home/home_cell_blocks.dart';
 import '../home/home_design.dart';
-import '../home/home_media_card.dart';
 import '../home/home_shelf.dart';
 import '../home/home_sheet.dart';
+import 'mine_top_books.dart' show formatMineTopBookMeta;
 
 typedef ClassicMineOpenEntry = void Function(Map<String, dynamic> entry);
 
@@ -150,7 +149,7 @@ class ClassicMineRankRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    _meta(item.entry),
+                    formatMineTopBookMeta(item.entry),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -177,20 +176,6 @@ class ClassicMineRankRow extends StatelessWidget {
       ),
     );
   }
-}
-
-/// 类型 · 读到第几章 · 最近打开日期；缺的项直接省略。
-String _meta(Map<String, dynamic> entry) {
-  final kind = entry['kind']?.toString() ?? 'book';
-  final episode = (entry['episode'] as num?)?.toInt();
-  final time = (entry['time'] as num?)?.toInt() ?? 0;
-  final opened = DateTime.fromMillisecondsSinceEpoch(time);
-  return [
-    homeKindLabel(kind),
-    if (episode != null)
-      isVideoKind(kind) ? '看到第${episode + 1}集' : '读到第${episode + 1}章',
-    if (time > 0) '最近 ${opened.month}月${opened.day}日',
-  ].join(' · ');
 }
 
 class _Cover extends StatelessWidget {

@@ -3,8 +3,8 @@ part of '../reader_page.dart';
 /// Full-book lookup uses the chapter cache/loader without changing the active
 /// chapter, history or progress. Only choosing a hit enters reader navigation.
 extension _ReaderPageFullSearch on _ReaderPageState {
-  Future<void> _showFullSearch() async {
-    if (widget.chapters.isEmpty) return;
+  Future<void> _showFullSearch({String initialQuery = ''}) async {
+    if (_chapters.isEmpty) return;
     final generation = ++_readerNavigationGeneration;
     _pauseAutoTurn();
     _takeOverListening();
@@ -19,7 +19,15 @@ extension _ReaderPageFullSearch on _ReaderPageState {
       return;
     }
     if (!mounted || generation != _readerNavigationGeneration) return;
-    final snapshot = _replacementStore.snapshot;
+    final bookConfig = ReaderStyleStore.instance.book(widget.bookId);
+    final storedSnapshot = _replacementStore.snapshot;
+    final snapshot = bookConfig.flag('useReplaceRule', true)
+        ? storedSnapshot
+        : TextReplacementSnapshot(
+            enabled: false,
+            rules: storedSnapshot.rules,
+            revision: storedSnapshot.revision,
+          );
     final preset = _effectivePreset;
     var active = true;
     ReaderFullSearchHit? hit;
@@ -29,8 +37,9 @@ extension _ReaderPageFullSearch on _ReaderPageState {
         reduceMotion: _reduceReaderMotion,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
         builder: (_) => ReaderFullSearchPanel(
-          chapters: widget.chapters,
+          chapters: _chapters,
           preset: preset,
+          initialQuery: initialQuery,
           loadChapter: (chapter) async =>
               throw StateError('Search requires cancellation context'),
           loadChapterForSearch: (chapter, cancellation) async {
@@ -58,7 +67,10 @@ extension _ReaderPageFullSearch on _ReaderPageState {
               replacementEngine: widget.replacementEngine,
             );
             cancellation.throwIfCancelled();
-            return view.composition.replacement;
+            return ReaderContentConfig.transformReplacement(
+              view.composition.replacement,
+              bookConfig,
+            );
           },
         ),
       );
@@ -98,7 +110,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     ReaderFullSearchHit hit,
     int generation,
   ) async {
-    final target = widget.chapters.indexWhere((c) => c.itemId == hit.chapterId);
+    final target = _chapters.indexWhere((c) => c.itemId == hit.chapterId);
     if (target < 0) {
       _showMessage('目录中已找不到这条结果的章节');
       return;
@@ -121,6 +133,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     }
     // Wait for chapter restore before positioning the selected hit.
     await WidgetsBinding.instance.endOfFrame;
+    if (_nativeEpub && !await _awaitEpubReady(hit.chapterId)) return;
     if (!mounted ||
         generation != _readerNavigationGeneration ||
         _chapter.itemId != hit.chapterId) {

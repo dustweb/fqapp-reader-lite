@@ -25,6 +25,18 @@ import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart' show gappedVideoDirectory;
 
 void main() {
+  setUp(() {
+    const nativeChannel = MethodChannel('fqapp/native_player');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    // Navigation may mount a PlayerPage while real reader I/O is being drained.
+    // This suite inspects route intent; no native player plugin is installed.
+    messenger.setMockMethodCallHandler(nativeChannel, (_) async => null);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(nativeChannel, null);
+    });
+  });
+
   for (final action in ['directory', 'resume']) {
     testWidgets('Windows gapped video $action keeps ordinal 99 and entry ID', (
       tester,
@@ -36,7 +48,7 @@ void main() {
       messenger.setMockMethodCallHandler(nativeChannel, (_) async => null);
       await tester.binding.setSurfaceSize(const Size(1366, 900));
       addTearDown(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
         await tester.pump();
         messenger.setMockMethodCallHandler(nativeChannel, null);
         debugDefaultTargetPlatformOverride = null;
@@ -58,7 +70,8 @@ void main() {
             : null,
       );
       final observer = _RouteObserver();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           navigatorObservers: [observer],
           home: DetailPage(
@@ -79,11 +92,11 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final context = tester.element(find.byType(DetailPage));
       if (action == 'directory') {
         await tester.tap(find.text('目录'));
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.enterText(
           find.descendant(
             of: find.byType(DesktopChapterSidebar),
@@ -91,7 +104,7 @@ void main() {
           ),
           '第99集',
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await tester.tap(
           find.byWidgetPredicate(
             (widget) => widget is Text && widget.data == '第99集',
@@ -111,10 +124,11 @@ void main() {
 
       // Continue the captured production route through source resolution to
       // the native create boundary, without opening a decoder or remote media.
-      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderWidget(tester, const SizedBox.shrink());
       final players = <ControlledNativePlayer>[];
       final requested = <String>[];
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: PlayerPage(
             bookId: page.bookId,
@@ -199,7 +213,8 @@ void main() {
                 tester.view.devicePixelRatio = 1;
                 await tester.binding.setSurfaceSize(const Size(390, 844));
                 final observer = _RouteObserver();
-                await tester.pumpWidget(
+                await pumpReaderWidget(
+                  tester,
                   MaterialApp(
                     theme: ThemeData(
                       extensions: [AppStyleTokens.forStyle(style)],
@@ -218,19 +233,19 @@ void main() {
                     ),
                   ),
                 );
-                await tester.pumpAndSettle();
+                await pumpReaderAndSettle(tester);
                 expect(tester.takeException(), isNull);
                 expect(observer.pushes, 1);
                 final context = tester.element(find.byType(DetailPage));
                 expect(MediaQuery.sizeOf(context).width, 390);
                 var target = find.byKey(const Key('detail_read_button'));
                 if (action == 'episode') {
-                  if (style == AppThemeStyle.classic) {
+                  if (style != AppThemeStyle.archive) {
                     target = find.byKey(
                       const ValueKey('detail_preview_chapter_second'),
                     );
                     await tester.ensureVisible(target);
-                    await tester.pumpAndSettle();
+                    await pumpReaderAndSettle(tester);
                   } else {
                     await _revealSecondChapter(tester);
                     target = find.byKey(
@@ -270,7 +285,7 @@ void main() {
                   expect(page.startIndex, action == 'episode' ? 1 : 0);
                 }
               } finally {
-                await tester.pumpWidget(const SizedBox.shrink());
+                await pumpReaderWidget(tester, const SizedBox.shrink());
                 debugDefaultTargetPlatformOverride = previousPlatform;
                 tester.view.resetPhysicalSize();
                 tester.view.resetDevicePixelRatio();
@@ -298,7 +313,8 @@ void main() {
             'position': 37.0,
           },
         );
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             navigatorObservers: [observer],
             home: DetailPage(
@@ -324,7 +340,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(requests, ['短剧:series', '短剧:series']);
         // 主按钮现在写明要读的集数（`继续观看 · 第2集`）。
         expect(find.textContaining('继续观看'), findsOneWidget);
@@ -338,7 +354,7 @@ void main() {
         expect(page.bookId, 'series');
         expect(page.startIndex, 1);
         expect(page.historyStore, same(store));
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
   }
@@ -349,7 +365,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(320, 560));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var attempts = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -365,14 +382,14 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(tester.takeException(), isNull);
     await tester.ensureVisible(find.text('重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('重试').hitTestable(), findsOneWidget);
     await tester.ensureVisible(find.text('重试'));
     await tester.tap(find.text('重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('第一章'), findsOneWidget);
     expect(attempts, 2);
     expect(tester.takeException(), isNull);
@@ -383,7 +400,8 @@ void main() {
   ) async {
     final store = _PendingHistory();
     final observer = _RouteObserver();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -394,7 +412,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await _revealSecondChapter(tester);
     await tester.tap(find.byKey(const Key('detail_read_button')));
     await tester.tap(find.text('第二章'));
@@ -402,14 +420,15 @@ void main() {
     store.pending.complete({'chapterId': 'first', 'episode': 0});
     await tester.idle();
     expect(observer.pushes, 2);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('a failed directory stays retryable when metadata succeeds', (
     tester,
   ) async {
     var attempts = 0;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -423,7 +442,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('重试'), findsOneWidget);
     expect(find.text('暂无目录'), findsNothing);
     // The bottom glass dock overlays the viewport bottom; scroll to the end so
@@ -436,7 +455,7 @@ void main() {
       await tester.pump();
     }
     await tester.tap(find.text('重试'));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('第一章'), findsOneWidget);
     expect(find.byKey(const Key('detail_read_button')), findsOneWidget);
     expect(attempts, 2);
@@ -454,7 +473,8 @@ void main() {
       title: '第一章',
       text: '离线正文',
     );
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -466,21 +486,22 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('重试'), findsOneWidget);
     // 改版后不再有额外的「从缓存阅读」按钮：它收进底栏「下载」弹层。
     expect(find.text('从缓存阅读'), findsNothing);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
     await tester.tap(find.byKey(const Key('detail_download_cached')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderPage, skipOffstage: false), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('目录失败且本地没有缓存时，只留重试', (tester) async {
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -492,11 +513,11 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('重试'), findsOneWidget);
     expect(find.text('从缓存阅读'), findsNothing);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('暂无本地缓存'), findsOneWidget);
   });
 
@@ -518,7 +539,8 @@ void main() {
       if (!pending.isCompleted) pending.complete(const []);
     });
     final observer = _RouteObserver();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -550,11 +572,12 @@ void main() {
       (observer.lastRoute! as MaterialPageRoute).builder(context),
       isA<ReaderPage>(),
     );
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('metadata failure keeps the directory usable', (tester) async {
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -564,7 +587,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('第一章'), findsOneWidget);
     expect(find.byKey(const Key('detail_read_button')), findsOneWidget);
     // 简介自己失败、目录仍在：简介区给出自己的内联重试，不再整页静默。
@@ -573,7 +596,8 @@ void main() {
 
   testWidgets('continue follows the saved chapter ID', (tester) async {
     final observer = _RouteObserver();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -586,21 +610,22 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final context = tester.element(find.byType(DetailPage));
     await tester.tap(find.byKey(const Key('detail_read_button')));
     final page = (observer.lastRoute! as MaterialPageRoute).builder(context);
     expect(page, isA<ReaderPage>());
     expect((page as ReaderPage).startIndex, 1);
     // Inspect the navigation result before mounting the network-backed reader.
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   testWidgets('a book resumes listening from the audio-scoped record', (
     tester,
   ) async {
     final observer = _RouteObserver();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -619,7 +644,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final context = tester.element(find.byType(DetailPage));
     await tester.tap(find.byKey(const Key('detail_action_听书')));
     await tester.idle();
@@ -627,7 +652,7 @@ void main() {
     expect(page, isA<AudioPage>());
     expect((page as AudioPage).startIndex, 1);
     // Inspect the navigation result before mounting the audio player.
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
   });
 
   for (final media in [
@@ -639,7 +664,8 @@ void main() {
       (tester) async {
         final observer = _RouteObserver();
         final tabs = <String>[];
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             navigatorObservers: [observer],
             home: DetailPage(
@@ -655,7 +681,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(tabs, [media.tab, media.tab]);
         expect(find.text(media.action), findsOneWidget);
         final context = tester.element(find.byType(DetailPage));
@@ -673,7 +699,7 @@ void main() {
           expect((page as ComicReaderPage).startIndex, 1);
           expect(page.bookId, 'book');
         }
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
 
@@ -682,7 +708,8 @@ void main() {
         '${media.kind} checks the saved $savedKind kind before resuming',
         (tester) async {
           final observer = _RouteObserver();
-          await tester.pumpWidget(
+          await pumpReaderWidget(
+            tester,
             MaterialApp(
               navigatorObservers: [observer],
               home: DetailPage(
@@ -701,7 +728,7 @@ void main() {
               ),
             ),
           );
-          await tester.pumpAndSettle();
+          await pumpReaderAndSettle(tester);
           final context = tester.element(find.byType(DetailPage));
           await tester.tap(find.byKey(const Key('detail_read_button')));
           await tester.idle();
@@ -714,7 +741,7 @@ void main() {
             _ => -1,
           };
           expect(index, savedKind == media.kind ? 1 : 0);
-          await tester.pumpWidget(const SizedBox.shrink());
+          await pumpReaderWidget(tester, const SizedBox.shrink());
         },
       );
     }
@@ -724,7 +751,8 @@ void main() {
       (tester) async {
         final store = _PendingHistory();
         final observer = _RouteObserver();
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             navigatorObservers: [observer],
             home: DetailPage(
@@ -735,7 +763,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         await _revealSecondChapter(tester);
         await tester.tap(find.byKey(const Key('detail_read_button')));
         await tester.tap(find.text('第二章'));
@@ -743,7 +771,7 @@ void main() {
         store.pending.complete({'kind': media.kind, 'chapterId': 'first'});
         await tester.idle();
         expect(observer.pushes, 2);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       },
     );
   }
@@ -752,7 +780,8 @@ void main() {
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     final cache = MemoryChapterCache(chapterCapacity: 1);
     final fetched = <String>[];
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -770,11 +799,11 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_download_all')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(fetched, ['first', 'second']);
     expect(await cache.cachedChapterIds('book'), {'first', 'second'});
     // A download is pinned: the cache's one-chapter automatic budget neither
@@ -791,7 +820,8 @@ void main() {
     final cache = MemoryChapterCache();
     final pending = Completer<String>();
     final fetched = <String>[];
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -806,9 +836,9 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_action_下载')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_download_all')));
     await tester.pump();
     await tester.pump();
@@ -816,12 +846,12 @@ void main() {
     expect(find.byKey(const Key('detail_download_progress')), findsOneWidget);
     // 再次点「下载」打开弹层，整本下载在运行中即停止。
     await tester.tap(find.byKey(const Key('detail_action_下载')));
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.text('下载中 0/2'), findsOneWidget);
     await tester.tap(find.byKey(const Key('detail_download_all')));
     await tester.pump();
     pending.complete('不应在停止后保存的正文');
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(await cache.cachedChapterIds('book'), isEmpty);
     expect(find.textContaining('已停止缓存'), findsOneWidget);
     expect(find.byKey(const Key('detail_download_progress')), findsNothing);
@@ -833,7 +863,8 @@ void main() {
   ) async {
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     final observer = _RouteObserver();
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         navigatorObservers: [observer],
         home: DetailPage(
@@ -874,7 +905,8 @@ void main() {
     tester,
   ) async {
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _item('audio'),
@@ -885,12 +917,13 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(DetailPage), findsOneWidget);
     expect(find.byType(AudioPage), findsNothing);
     expect(find.byType(ReaderPage), findsNothing);
 
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: DetailPage(
           item: _book,
@@ -902,7 +935,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.byType(DetailPage), findsOneWidget);
     expect(find.byType(ReaderPage), findsNothing);
     expect(tester.takeException(), isNull);
@@ -981,5 +1014,5 @@ Future<void> _revealSecondChapter(WidgetTester tester) async {
     );
     await tester.pump();
   }
-  await tester.pumpAndSettle();
+  await pumpReaderAndSettle(tester);
 }

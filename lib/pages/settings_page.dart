@@ -118,7 +118,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsItem(
             icon: CupertinoIcons.paintbrush,
             title: '主题风格',
-            subtitle: '经典主题、档案主题',
+            subtitle: AppThemeStyle.values.map((s) => s.label).join('、'),
             trailingBuilder: (_) =>
                 Text(AppThemeStyleStore.instance.value.label),
             onTap: (context, _) => Navigator.push(
@@ -206,35 +206,10 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       SettingsCategory(
-        icon: SettingsCategoryIcons.service,
-        title: '网络设置',
-        subtitle: '代理与本地接口服务',
-        items: [
-          if (isWindowsDesktop || isLinuxDesktop)
-            SettingsItem(
-              icon: CupertinoIcons.arrow_right_arrow_left,
-              title: '代理设置',
-              subtitle: '核心网络代理、代理地址与连接配置',
-              onTap: (context, _) => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ProxySettingsPage()),
-              ),
-            ),
-          SettingsItem(
-            icon: SettingsCategoryIcons.service,
-            title: '接口服务',
-            subtitle: '本地接口地址与可用端点',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ApiServicePage()),
-            ),
-          ),
-        ],
-      ),
-      SettingsCategory(
         icon: CupertinoIcons.slider_horizontal_3,
         title: '功能设置',
         subtitle: isWindowsDesktop ? '短剧功能、振动与桌面快捷键' : '振动与快捷键',
+        group: SettingsCategoryGroup.experience,
         items: [
           if (isWindowsDesktop) _dramaFeatureItem(),
           if (HapticPreferences.supported) _hapticsItem(),
@@ -289,6 +264,7 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: SettingsCategoryIcons.data,
         title: '数据管理',
         subtitle: '备份与恢复、缓存与历史',
+        group: SettingsCategoryGroup.dataAndNetwork,
         itemsBuilder: (context) => [
           SettingsItem(
             icon: CupertinoIcons.folder,
@@ -325,6 +301,7 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: Icons.sync,
         title: '同步设置',
         subtitle: '多端同步',
+        group: SettingsCategoryGroup.dataAndNetwork,
         items: [
           SettingsItem(
             icon: Icons.sync,
@@ -338,9 +315,37 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
       SettingsCategory(
+        icon: SettingsCategoryIcons.service,
+        title: '网络设置',
+        subtitle: '代理与本地接口服务',
+        group: SettingsCategoryGroup.dataAndNetwork,
+        items: [
+          if (isWindowsDesktop || isLinuxDesktop)
+            SettingsItem(
+              icon: CupertinoIcons.arrow_right_arrow_left,
+              title: '代理设置',
+              subtitle: '核心网络代理、代理地址与连接配置',
+              onTap: (context, _) => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ProxySettingsPage()),
+              ),
+            ),
+          SettingsItem(
+            icon: SettingsCategoryIcons.service,
+            title: '接口服务',
+            subtitle: '本地接口地址与可用端点',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ApiServicePage()),
+            ),
+          ),
+        ],
+      ),
+      SettingsCategory(
         icon: CupertinoIcons.square_stack_3d_up,
         title: '核心库',
         subtitle: isIOSPlatform ? '查看内置核心，iOS 不支持导入' : '查看、导入或恢复本机核心库',
+        group: SettingsCategoryGroup.system,
         pageBuilder: (_) => const CoreLibraryPage(),
         items: const [],
       ),
@@ -348,6 +353,7 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: SettingsCategoryIcons.about,
         title: '关于',
         subtitle: '版本与应用信息',
+        group: SettingsCategoryGroup.system,
         pageBuilder: (_) => const AboutPage(),
         items: const [],
       ),

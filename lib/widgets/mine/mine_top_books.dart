@@ -160,7 +160,7 @@ class MineRankRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 AppText(
-                  _meta(item.entry),
+                  formatMineTopBookMeta(item.entry),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -189,7 +189,7 @@ class MineRankRow extends StatelessWidget {
 }
 
 /// 类型 · 读到第几章 · 最近打开日期；缺的项直接省略。
-String _meta(Map<String, dynamic> entry) {
+String formatMineTopBookMeta(Map<String, dynamic> entry) {
   final kind = entry['kind']?.toString() ?? 'book';
   final episode = (entry['episode'] as num?)?.toInt();
   final time = (entry['time'] as num?)?.toInt() ?? 0;

@@ -19,6 +19,10 @@ class MainActivity : FlutterActivity() {
     // volumeKey 回调让 Dart 翻页。该方案在原生层拦截，不受 Flutter 生命周期
     // 过渡事件漏发导致的 HardwareKeyboard 派发丢失影响。
     private var volumeKeyEnabled = false
+    private var pageVolumeKeys = true
+    private var pageKeyLongPress = false
+    private var previousPageKeys = emptySet<Int>()
+    private var nextPageKeys = emptySet<Int>()
     private var volumeChannel: MethodChannel? = null
     private var hapticsChannel: MethodChannel? = null
     private var coreRestartChannel: MethodChannel? = null
@@ -49,6 +53,8 @@ class MainActivity : FlutterActivity() {
         // Native ExoPlayer host for DRM short dramas (CENC streaming decrypt).
         flutterEngine.plugins.add(NativePlayerPlugin())
         flutterEngine.plugins.add(ReaderDevicePlugin())
+        flutterEngine.plugins.add(ReaderCharacterPlugin())
+        flutterEngine.plugins.add(ReaderEpubPlugin())
         // 全屏播放用 WindowInsetsController 隐藏系统栏；immersiveSticky 在
         // target SDK 36 的 edge-to-edge 下已不生效（issue #176）。
         flutterEngine.plugins.add(PlayerSystemUiPlugin())
@@ -142,7 +148,13 @@ class MainActivity : FlutterActivity() {
                 ch.setMethodCallHandler { call, result ->
                     when (call.method) {
                         "setEnabled" -> {
-                            volumeKeyEnabled = call.arguments as? Boolean ?: false
+                            if (call.arguments is Map<*, *>) {
+                                volumeKeyEnabled = call.argument<Boolean>("enabled") == true
+                                pageVolumeKeys = call.argument<Boolean>("volumeKeys") == true
+                                pageKeyLongPress = call.argument<Boolean>("longPress") == true
+                                previousPageKeys = call.argument<List<Int>>("previousKeys")?.toSet() ?: emptySet()
+                                nextPageKeys = (call.argument<List<Int>>("nextKeys")?.toSet() ?: emptySet()) - previousPageKeys
+                            } else { volumeKeyEnabled = call.arguments as? Boolean ?: false }
                             result.success(null)
                         }
 
@@ -280,10 +292,12 @@ class MainActivity : FlutterActivity() {
     override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
         if (volumeKeyEnabled && event != null) {
             val key = event.keyCode
-            if (key == KeyEvent.KEYCODE_VOLUME_DOWN || key == KeyEvent.KEYCODE_VOLUME_UP) {
+            val previous = key in previousPageKeys || (pageVolumeKeys && key == KeyEvent.KEYCODE_VOLUME_UP)
+            val next = key in nextPageKeys || (pageVolumeKeys && key == KeyEvent.KEYCODE_VOLUME_DOWN)
+            if (previous || next) {
                 // 仅在首次按下（非长按重复）触发一次翻页，避免按住连翻。
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    val direction = if (key == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
+                if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || pageKeyLongPress)) {
+                    val direction = if (previous) -1 else 1
                     volumeChannel?.invokeMethod("volumeKey", direction)
                 }
                 // 无论按下/抬起都吃掉音量键，系统音量面板不再弹出。

@@ -68,16 +68,6 @@ void sp_resampler_destroy(struct sp_resampler *r)
     free(r);
 }
 
-void sp_resampler_reset(struct sp_resampler *r)
-{
-    if (!r) return;
-    r->phase_q16 = 0;
-    r->has_previous = 0;
-    if (r->prev_frame) {
-        memset(r->prev_frame, 0, sizeof(int16_t) * (size_t)r->channels);
-    }
-}
-
 /*
  * 处理一段交错 int16。返回写入输出的帧数。
  *

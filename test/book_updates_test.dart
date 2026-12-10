@@ -40,7 +40,8 @@ void main() {
     final history = MemoryReaderStore();
     var chapters = _chapters.take(2).toList();
     late StateSetter update;
-    await tester.pumpWidget(
+    await pumpReaderWidget(
+      tester,
       MaterialApp(
         home: StatefulBuilder(
           builder: (context, setState) {
@@ -59,7 +60,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     final controller = tester
         .widget<ListView>(find.byType(ListView))
         .controller!;
@@ -71,14 +72,14 @@ void main() {
         ..._chapters,
       ],
     );
-    await tester.pumpAndSettle();
+    await pumpReaderAndSettle(tester);
     expect(find.textContaining('第二章的测试正文。'), findsWidgets);
     expect(controller.offset, 300);
     expect(
       (await cache.savedCatalogue(_book.id))!.chapters.map((c) => c.itemId),
       ['preface', '1', '2', '3'],
     );
-    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderWidget(tester, const SizedBox.shrink());
     await tester.pump();
     expect(history.entry?['chapterId'], '2');
     expect(history.entry?['episode'], 2);
@@ -128,7 +129,8 @@ void main() {
         await cache.saveBook(
           CachedBook(id: _book.id, title: _book.title, chapters: _chapters),
         );
-        await tester.pumpWidget(
+        await pumpReaderWidget(
+          tester,
           MaterialApp(
             home: LibraryPage(
               cacheStore: cache,
@@ -136,7 +138,7 @@ void main() {
             ),
           ),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.textContaining('更新'), findsWidgets);
         expect(find.text('共2章·已读完'), findsNothing);
         await tester.runAsync(
@@ -150,9 +152,9 @@ void main() {
             'progress': 0.5,
           }),
         );
-        await tester.pumpAndSettle();
+        await pumpReaderAndSettle(tester);
         expect(find.textContaining('更新'), findsNothing);
-        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpReaderWidget(tester, const SizedBox.shrink());
       });
     }
 
@@ -164,7 +166,8 @@ void main() {
         CachedBook(id: _book.id, title: _book.title, chapters: _chapters),
       );
       final probe = Completer<({bool online, bool metered})>();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: cache,
@@ -174,12 +177,12 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
       expect(find.text('共2章·已读完'), findsNothing);
 
       probe.complete((online: false, metered: false));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
     });
 
@@ -187,7 +190,8 @@ void main() {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       await _seedShelf(tester);
       var count = 2;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: MemoryChapterCache(),
@@ -198,14 +202,14 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('共2章·已读完'), findsOneWidget);
       expect(find.textContaining('更新'), findsNothing);
       count = 3;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
       expect(find.text('共2章·已读完'), findsNothing);
     });
@@ -214,7 +218,8 @@ void main() {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       await _seedShelf(tester);
       var attempts = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: MemoryChapterCache(),
@@ -223,19 +228,19 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(attempts, 1);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(attempts, 1);
 
       final refresh = tester.state<RefreshIndicatorState>(
         find.byType(RefreshIndicator),
       );
       final refreshed = refresh.show();
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await refreshed;
       expect(attempts, 2);
     });
@@ -261,7 +266,8 @@ void main() {
         );
       }
       final pending = Completer<List<Chapter>>();
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: cache,
@@ -279,18 +285,18 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('shelf-book-book:updated-book')),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPage>(find.byType(ReaderPage)).chapters,
         hasLength(2),
       );
       pending.complete(_chapters);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(
         tester.widget<ReaderPage>(find.byType(ReaderPage)).chapters,
         hasLength(3),
@@ -309,7 +315,8 @@ void main() {
           chapters: [_chapters.first],
         ),
       );
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: cache,
@@ -318,7 +325,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('更新'), findsNothing);
       expect(find.text('共2章·已读完'), findsOneWidget);
     });
@@ -336,7 +343,8 @@ void main() {
           'progress': 0.5,
         }),
       );
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: MemoryChapterCache(),
@@ -345,7 +353,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.textContaining('更新'), findsNothing);
       expect(find.textContaining('共3章'), findsOneWidget);
     });
@@ -362,7 +370,8 @@ void main() {
         ),
       );
       var attempt = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: cache,
@@ -375,12 +384,12 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       await tester.pump();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
     });
 
@@ -400,7 +409,8 @@ void main() {
           ),
         );
       });
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: MemoryChapterCache(),
@@ -412,7 +422,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(find.text('更新'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('shelf-book-book:failing')),
@@ -427,7 +437,8 @@ void main() {
       await _seedShelf(tester);
       final pending = Completer<int>();
       var attempt = 0;
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: LibraryPage(
             cacheStore: MemoryChapterCache(),
@@ -437,7 +448,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       final refresh = tester.state<RefreshIndicatorState>(
         find.byType(RefreshIndicator),
       );
@@ -448,7 +459,7 @@ void main() {
         () => ShelfStore.instance.removeKeys([ShelfStore.keyOf(_book)]),
       );
       pending.complete(3);
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       await completion;
       expect(find.text(_book.title), findsNothing);
       expect(ShelfStore.instance.records(), isEmpty);

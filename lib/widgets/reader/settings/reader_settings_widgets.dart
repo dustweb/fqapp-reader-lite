@@ -21,6 +21,9 @@ import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
 import '../../wenku/wenku_ui.dart';
 import '../reader_theme.dart';
+import 'reader_panel_style.dart';
+
+export 'reader_panel_style.dart';
 
 /// 阅读设置面板里的取色来源：面板本身、点击区域编辑器等子界面共用当前
 /// 阅读预设，避免在浅色面板上残留写死的白色 / 黑色。
@@ -66,6 +69,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
     this.actions = const [],
     this.maxHeightFactor = 0.82,
     this.onClose,
+    this.groupChildren = true,
   });
 
   final ReaderThemePreset preset;
@@ -74,6 +78,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
   final Key scrollKey;
   final double maxHeightFactor;
   final List<Widget> children;
+  final bool groupChildren;
 
   /// 关闭前先执行：面板把尾随合并的最后一个值交给阅读页，避免关闭按钮
   /// 触发 pop 后、退出动画期间才 dispose 补发，导致这次保存漏掉终值。
@@ -87,31 +92,20 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final style = ReaderPanelStyle.of(context, preset);
     return ReaderSettingsTheme(
       preset: preset,
       child: _plainScope(
         // 墨水屏 / 高对比：玻璃透镜只会产生灰阶残影，统一退回轻量底板。
         child: Theme(
-          data: preset.theme(Theme.of(context)),
+          data: style.theme(Theme.of(context)),
           child: AnimatedContainer(
+            key: const ValueKey('reader-panel-surface'),
             // 墨水屏：任何插值动画都会留残影，面板直接跳变。
             duration: preset.isEink
                 ? Duration.zero
                 : const Duration(milliseconds: 160),
-            decoration: BoxDecoration(
-              color: preset.sheetColor,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(22),
-              ),
-              border: Border(
-                top: BorderSide(
-                  color: preset.isDark
-                      ? Colors.white.withValues(alpha: 0.08)
-                      : Colors.black.withValues(alpha: 0.06),
-                  width: 0.8,
-                ),
-              ),
-            ),
+            decoration: style.decoration(),
             constraints: BoxConstraints(
               maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
             ),
@@ -135,11 +129,16 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                             )
                           : SingleChildScrollView(
                               key: scrollKey,
-                              padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: children,
-                              ),
+                              padding: groupChildren
+                                  ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
+                                  : const EdgeInsets.fromLTRB(0, 4, 0, 16),
+                              child: groupChildren
+                                  ? ReaderPanelSections(children: children)
+                                  : Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: children,
+                                    ),
                             ),
                     ),
                   ],
@@ -179,12 +178,9 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: classic
-              ? const EdgeInsets.fromLTRB(20, 0, 8, 2)
-              : const EdgeInsets.fromLTRB(14, 0, 8, 4),
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
           child: Row(
             children: [
-              if (!classic) const SizedBox(width: 2),
               Expanded(
                 child: Text(
                   title,
@@ -239,8 +235,7 @@ class ReaderSettingsFormLayout extends InheritedWidget {
           ?.compact ??
       false;
 
-  static double gutterOf(BuildContext context) =>
-      MediaQuery.sizeOf(context).width <= 360 ? 16 : 20;
+  static double gutterOf(BuildContext context) => ReaderPanelStyle.gutter;
 
   @override
   bool updateShouldNotify(ReaderSettingsFormLayout oldWidget) =>
@@ -552,7 +547,7 @@ class ReaderSettingsSwitchRow extends StatelessWidget {
                 ? EdgeInsets.symmetric(
                     horizontal: ReaderSettingsFormLayout.gutterOf(context),
                   )
-                : const EdgeInsets.fromLTRB(16, 0, 8, 0),
+                : ReaderPanelStyle.rowPadding,
             child: Row(
               children: [
                 Expanded(
@@ -793,4 +788,91 @@ class ReaderSettingsDivider extends StatelessWidget {
       color: ReaderSettingsTheme.of(context).borderColor,
     ),
   );
+}
+
+/// Groups settings at their existing section boundaries. A card owns its
+/// controls while all row labels keep the same 16dp inset inside that card.
+class ReaderPanelSections extends StatelessWidget {
+  const ReaderPanelSections({
+    super.key,
+    required this.children,
+    this.transparent = false,
+  });
+
+  final List<Widget> children;
+  final bool transparent;
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = <List<Widget>>[];
+    var current = <Widget>[];
+    void finish() {
+      if (current.isNotEmpty) groups.add(current);
+      current = <Widget>[];
+    }
+
+    for (final child in children) {
+      if (child is ReaderSettingsDivider) {
+        finish();
+      } else {
+        if (child is ReaderSettingsSectionHeader) finish();
+        current.add(child);
+      }
+    }
+    finish();
+    final preset = ReaderSettingsTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < groups.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          ReaderPanelCard(
+            preset: preset,
+            transparent: transparent,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: groups[i],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Shared field and popup geometry; the popup uses the same card surface as
+/// its sheet rather than Material's independently seeded menu color.
+class ReaderPanelDropdown<T> extends StatelessWidget {
+  const ReaderPanelDropdown({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = ReaderPanelStyle.of(context, ReaderSettingsTheme.of(context));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: DropdownButtonFormField<T>(
+        initialValue: value,
+        isExpanded: true,
+        dropdownColor: style.surface,
+        borderRadius: BorderRadius.circular(style.tokens.panelRadius),
+        icon: const Icon(LucideIcons.chevron_down, size: 18),
+        decoration: InputDecoration(labelText: label),
+        items: items,
+        onChanged: onChanged,
+      ),
+    );
+  }
 }

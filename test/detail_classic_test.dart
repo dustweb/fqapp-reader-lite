@@ -25,7 +25,6 @@ import 'package:fqapp/widgets/detail/detail_archive.dart';
 import 'package:fqapp/widgets/detail/detail_hero.dart';
 import 'package:fqapp/widgets/detail/detail_reviews.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
-import 'package:fqapp/widgets/detail/detail_states.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/fakes.dart';
@@ -160,9 +159,9 @@ void main() {
 
       final openAll = find.byKey(const Key('detail_directory_button'));
       expect(openAll, findsOneWidget);
-      // 章节数搬到了标题下方自己的元信息行,「全部目录 ›」是独立控件。
+      // 章节数搬到了标题下方自己的元信息行,「全部目录」是独立控件。
       expect(find.text('连载中 共30章'), findsOneWidget);
-      expect(find.text('全部目录 ›'), findsOneWidget);
+      expect(find.text('全部目录'), findsOneWidget);
       expect(tester.getSize(openAll).height, greaterThanOrEqualTo(48));
       await tester.tap(openAll);
       await tester.pumpAndSettle();
@@ -267,7 +266,7 @@ void main() {
       await tester.pump();
       expect(ShelfStore.instance.containsItem(_book), isTrue);
       await tester.pumpAndSettle();
-      expect(find.text('✓ 书架'), findsOneWidget);
+      expect(find.text('✓ 已在书架'), findsOneWidget);
 
       // Tapping again removes it.
       await tester.runAsync(() async {
@@ -343,8 +342,8 @@ void main() {
           find.byKey(const Key('detail_preview_chapters')),
           findsOneWidget,
         );
-        expect(find.text('全部目录 ›'), findsOneWidget);
-        expect(find.text('查看现有章节 ›'), findsNothing);
+        expect(find.text('全部目录'), findsOneWidget);
+        expect(find.text('查看现有章节'), findsNothing);
         if (media.kind == 'video') {
           await tester.pumpWidget(const SizedBox.shrink());
           final partialStore = await _pumpClassic(
@@ -355,8 +354,8 @@ void main() {
           );
           addTearDown(partialStore.dispose);
           expect(find.text('完整目录暂不可用'), findsOneWidget);
-          expect(find.text('查看现有章节 ›'), findsOneWidget);
-          expect(find.text('全部目录 ›'), findsNothing);
+          expect(find.text('查看现有章节'), findsOneWidget);
+          expect(find.text('全部目录'), findsNothing);
           final action = find.byKey(const Key('detail_directory_button'));
           expect(tester.widget<HomePressable>(action).semanticLabel, '查看现有章节');
           await tester.ensureVisible(action);
@@ -429,17 +428,17 @@ void main() {
 
       final header = find.byKey(const Key('detail_reviews_header'));
       expect(header, findsOneWidget);
-      expect(tester.widget(header), isA<DetailSectionHeader>());
       expect(
         find.descendant(of: header, matching: find.byType(ArchiveSection)),
         findsNothing,
       );
-      // No archive glass and no separate count subtitle in classic.
+      // No archive glass in classic/minimal grouped card.
       expect(find.byType(GlassTextButton), findsNothing);
       expect(find.text('03 / REVIEWS'), findsNothing);
       final entry = find.byKey(const Key('detail_reviews_more'));
       expect(tester.widget(entry), isA<HomePressable>());
-      expect(find.text('1 条 · 全部 ›'), findsOneWidget);
+      expect(find.text('1 条'), findsOneWidget);
+      expect(find.text('全部'), findsOneWidget);
 
       await tester.tap(entry);
       await tester.pumpAndSettle();
@@ -570,9 +569,9 @@ void main() {
       final rowX = tester
           .getTopLeft(find.byKey(const ValueKey('detail_review_c1')))
           .dx;
-      // One gutter, exactly like 简介: the header must not stack its own 16dp
-      // on top of the block's.
-      expect(titleX, closeTo(homeGutter, 0.5));
+      // Inside grouped cards, title, synopsis body and review rows share the
+      // same card inner gutter (page gutter + 16dp card padding).
+      expect(titleX, closeTo(homeGutter + 16, 0.5));
       expect(titleX, closeTo(bodyX, 0.5));
       expect(rowX, closeTo(bodyX, 0.5));
     });

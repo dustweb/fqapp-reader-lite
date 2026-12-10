@@ -17,6 +17,7 @@ class DesktopWindowBar extends StatefulWidget {
     required this.canToggleSidebar,
     required this.sidebarExpanded,
     this.readerChrome,
+    this.playerCleanScreen,
   });
 
   static const double height = 44.0;
@@ -24,6 +25,7 @@ class DesktopWindowBar extends StatefulWidget {
   final bool canToggleSidebar;
   final bool sidebarExpanded;
   final DesktopReaderChrome? readerChrome;
+  final DesktopPlayerCleanScreen? playerCleanScreen;
 
   @override
   State<DesktopWindowBar> createState() => _DesktopWindowBarState();
@@ -53,11 +55,18 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final reader = widget.readerChrome;
-    final barBg = reader?.barBackground ?? palette.canvas;
-    final hoverColor = reader?.hoverBackground ?? palette.soft;
-    final inkColor = reader?.ink ?? palette.ink;
-    final mutedColor = reader?.muted ?? palette.muted;
-    final eink = reader?.isEink ?? palette.eink;
+    final cleanPlayer = reader == null ? widget.playerCleanScreen : null;
+    final barBg =
+        reader?.barBackground ??
+        (cleanPlayer != null ? const Color(0xFF0A0B0E) : palette.canvas);
+    final hoverColor =
+        reader?.hoverBackground ??
+        (cleanPlayer != null ? const Color(0x1FFFFFFF) : palette.soft);
+    final inkColor =
+        reader?.ink ?? (cleanPlayer != null ? Colors.white : palette.ink);
+    final mutedColor =
+        reader?.muted ?? (cleanPlayer != null ? Colors.white70 : palette.muted);
+    final eink = reader?.isEink ?? (cleanPlayer != null ? false : palette.eink);
     final accent = palette.eink ? palette.ink : HomePalette.accent;
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
@@ -130,6 +139,19 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                   ),
                 ),
               ),
+              if (reader.canToggleMiniWindow &&
+                  reader.onToggleMiniWindow != null) ...[
+                const SizedBox(width: 4),
+                _TitleBarIconButton(
+                  key: const Key('desktop-reader-mini-window-toggle'),
+                  tooltip: '迷你窗阅读 (Ctrl+M)',
+                  icon: LucideIcons.picture_in_picture_2,
+                  color: mutedColor,
+                  hoverColor: hoverColor,
+                  eink: eink,
+                  onTap: reader.onToggleMiniWindow!,
+                ),
+              ],
               if (reader.canToggleFullscreen) ...[
                 const SizedBox(width: 4),
                 _TitleBarIconButton(
@@ -143,6 +165,41 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                       unawaited(DesktopPlatform.instance.setFullscreen(true)),
                 ),
               ],
+              const SizedBox(width: 8),
+            ] else if (cleanPlayer != null) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onPanStart: (_) =>
+                      unawaited(DesktopPlatform.instance.startWindowDragging()),
+                  onDoubleTap: () => unawaited(
+                    DesktopPlatform.instance.toggleMaximizeWindow(),
+                  ),
+                  child: SizedBox(
+                    height: DesktopWindowBar.height,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Text(
+                          cleanPlayer.title.trim().isNotEmpty
+                              ? cleanPlayer.title
+                              : '什锦铺',
+                          key: const Key('desktop-player-clean-title'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w500,
+                            fontSize: 13,
+                            color: mutedColor,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(width: 8),
             ] else ...[
               ListenableBuilder(

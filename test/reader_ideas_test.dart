@@ -52,6 +52,8 @@ ChapterIdeas _ideas() => ChapterIdeas.fromPayload(const {
 });
 
 void main() {
+  tearDownAll(disposeReaderPortTestConfiguration);
+
   // The reader resolves its preferences through SharedPreferences, which never
   // answers in a widget test unless a mock store is installed first.
   setUp(() {
@@ -609,7 +611,7 @@ void main() {
       expect(find.text('重试后的第二页'), findsOneWidget);
     });
 
-    testWidgets('a short first page preloads the next one without scrolling', (
+    testWidgets('a short first page waits for explicit loading', (
       tester,
     ) async {
       final cursors = <String?>[];
@@ -632,6 +634,10 @@ void main() {
           );
         },
       );
+      await tester.pumpAndSettle();
+      expect(cursors, [null]);
+      expect(find.text('补进来的第二条'), findsNothing);
+      await tester.tap(find.text('加载更多评论'));
       await tester.pumpAndSettle();
       expect(cursors, [null, '20']);
       expect(find.text('只有一条的第一页'), findsOneWidget);
@@ -664,7 +670,8 @@ void main() {
     }) async {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
+      await pumpReaderWidget(
+        tester,
         MaterialApp(
           home: ReaderPage(
             bookId: 'book',
@@ -682,7 +689,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
     }
 
     Future<void> openControls(WidgetTester tester) async {
@@ -745,6 +752,10 @@ void main() {
       // The bubble stays the primary entry; this one covers paragraphs whose
       // bubble the reader is not drawing (long press 命中段落 → para_index).
       expect(find.byKey(const ValueKey('reader-action-ideas')), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('reader-action-ideas')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('reader-action-ideas')));
       await tester.pumpAndSettle();
 
@@ -853,7 +864,7 @@ void main() {
       expect(calls, ['c1']);
       await openControls(tester);
       await tester.tap(find.byTooltip('下一章'));
-      await tester.pumpAndSettle();
+      await pumpReaderAndSettle(tester);
       expect(calls, ['c1', 'c2']);
     });
   });

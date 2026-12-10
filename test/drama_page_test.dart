@@ -2373,7 +2373,13 @@ void main() {
 
     // 往右：漫剧 → 看剧。
     await tester.drag(
-      find.byKey(const Key('drama_manju_grid')),
+      find.descendant(
+        of: find.byType(TabSwipeArea),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is PageView && widget.scrollDirection == Axis.horizontal,
+        ),
+      ),
       const Offset(260, 0),
     );
     await _settleSwipe(tester);
@@ -2479,7 +2485,13 @@ void main() {
 
     // 往右滑回去：看剧 → 推荐，双向一致。
     await tester.drag(
-      find.byKey(const Key('drama_episode_grid')),
+      find.descendant(
+        of: find.byType(TabSwipeArea),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is PageView && widget.scrollDirection == Axis.horizontal,
+        ),
+      ),
       const Offset(260, 0),
     );
     await _settleSwipe(tester);

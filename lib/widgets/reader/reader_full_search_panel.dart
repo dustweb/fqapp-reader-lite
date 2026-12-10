@@ -19,12 +19,14 @@ class ReaderFullSearchPanel extends StatefulWidget {
     required this.loadChapter,
     this.loadChapterForSearch,
     required this.preset,
+    this.initialQuery = '',
   });
 
   final List<Chapter> chapters;
   final ReaderFullSearchLoader loadChapter;
   final ReaderFullSearchCancellableLoader? loadChapterForSearch;
   final ReaderThemePreset preset;
+  final String initialQuery;
 
   @override
   State<ReaderFullSearchPanel> createState() => _ReaderFullSearchPanelState();
@@ -54,6 +56,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
     super.initState();
     _query.addListener(_edited);
     _search.addListener(_updated);
+    if (widget.initialQuery.isNotEmpty) _query.text = widget.initialQuery;
   }
 
   void _updated() {

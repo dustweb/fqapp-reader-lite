@@ -18,11 +18,15 @@ import '../widgets/settings/settings_archive_page.dart';
 import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/wenku/wenku_ui.dart';
 
+/// Grouping for mobile settings home cards.
+enum SettingsCategoryGroup { experience, dataAndNetwork, system }
+
 /// PiliPlus-style settings category entry (shown on the settings home page).
 class SettingsCategory {
   final IconData icon;
   final String title;
   final String subtitle;
+  final SettingsCategoryGroup group;
   final List<SettingsItem> items;
 
   /// 行会随全局偏好增删的分类（如外观的 OLED）用 builder：分类页每次重建
@@ -43,6 +47,7 @@ class SettingsCategory {
     required this.icon,
     required this.title,
     required this.subtitle,
+    this.group = SettingsCategoryGroup.experience,
     this.items = const [],
     this.itemsBuilder,
     this.pageBuilder,

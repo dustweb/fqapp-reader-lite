@@ -173,11 +173,6 @@ class AiStore {
     return completer.future;
   }
 
-  Future<void> deleteFormal(String bookId, String hash) async {
-    await _bumpHashEpoch(bookId, hash);
-    await _formal?.delete(formalKey(bookId, hash));
-  }
-
   /// Drops every formal correction result for the selected books, together
   /// with the per-chapter status rows that point at those results. Feedback,
   /// protections, prompts and usage ledgers live in other boxes and are left
@@ -260,16 +255,6 @@ class AiStore {
     await _chapterStatus?.put(
       chapterStatusKey(status.bookId, status.chapterId),
       status.toJson(),
-    );
-  }
-
-  Future<AiChapterCheckStatus?> chapterStatus(
-    String bookId,
-    String chapterId,
-  ) async {
-    if (!_available) return null;
-    return AiChapterCheckStatus.fromJson(
-      _chapterStatus?.get(chapterStatusKey(bookId, chapterId)),
     );
   }
 
@@ -501,10 +486,6 @@ class AiStore {
   Future<void> putAggregate(AiFeedbackAggregate aggregate) async {
     _validateAggregate(aggregate);
     await _feedback?.put(aggregate.key, aggregate.toJson());
-  }
-
-  Future<void> deleteAggregate(AiFeedbackAggregate aggregate) async {
-    await _feedback?.delete(aggregate.key);
   }
 
   // ── Prompts / candidates / trials ───────────────────────────────────────

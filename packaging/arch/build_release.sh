@@ -19,6 +19,8 @@ PY
 export CFLAGS="${CFLAGS:-} $maps"
 export CXXFLAGS="${CXXFLAGS:-} $maps"
 export CMAKE_TOOLCHAIN_FILE="$root/packaging/arch/toolchain.cmake"
-flutter build linux --release --no-pub -t lib/main.dart
+flutter build linux --release --no-pub -t lib/main.dart \
+  --dart-define="FQAPP_BUILD_CHANNEL=${FQAPP_BUILD_CHANNEL:-experimental}" \
+  --dart-define="FQAPP_BUILD_SHA=$revision"
 # Provenance marker only after a successful build, never copied from old caches.
 if [[ -n $revision ]]; then printf '%s\n' "$revision" > build/linux/x64/release/bundle/source-commit.txt; fi

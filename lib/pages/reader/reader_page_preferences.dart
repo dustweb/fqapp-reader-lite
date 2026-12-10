@@ -13,7 +13,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   bool get _ownsDesktopShell =>
       isWindowsDesktop &&
       mounted &&
-      widget.chapters.isNotEmpty &&
+      _chapters.isNotEmpty &&
       (_routeCurrent || _ideasSheetOpen || _readerPanelOpen);
 
   void _setDesktopSidebarOpen(bool open) {
@@ -101,7 +101,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (!mounted ||
         !_routeCurrent ||
         _controlsVisible ||
-        !_preferences.volumeKeyTurn ||
+        !(_preferences.volumeKeyTurn ||
+            _menuSettings.strings('prevKeyCodes').isNotEmpty ||
+            _menuSettings.strings('nextKeyCodes').isNotEmpty) ||
         !_paged) {
       return;
     }
@@ -116,9 +118,23 @@ extension _ReaderPagePreferences on _ReaderPageState {
     unawaited(
       VolumeKeyService.instance.setEnabled(
         _routeCurrent &&
-            _preferences.volumeKeyTurn &&
+            (_preferences.volumeKeyTurn ||
+                _menuSettings.strings('prevKeyCodes').isNotEmpty ||
+                _menuSettings.strings('nextKeyCodes').isNotEmpty) &&
             !_controlsVisible &&
             _paged,
+        volumeKeys: _preferences.volumeKeyTurn,
+        longPress: _menuSettings.flag('keyPageOnLongPress'),
+        previousKeys: _menuSettings
+            .strings('prevKeyCodes')
+            .map(int.tryParse)
+            .whereType<int>()
+            .toList(),
+        nextKeys: _menuSettings
+            .strings('nextKeyCodes')
+            .map(int.tryParse)
+            .whereType<int>()
+            .toList(),
       ),
     );
   }
@@ -129,8 +145,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
       _device.setImmersive(
         _appActive &&
             (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
-            widget.chapters.isNotEmpty,
-        showStatusBar: _preferences.showSystemStatusBar,
+            _chapters.isNotEmpty,
+        showStatusBar:
+            _preferences.showSystemStatusBar &&
+            !(readerHasConfiguredTips(_preferences.style) &&
+                _preferences.style.integer('headerMode', 2) == 1),
         showNavigationBar: _preferences.showSystemNavigationBar,
       ),
     );
@@ -139,7 +158,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
   Future<void> _loadPreferences() async {
     ReaderPreferences preferences;
     try {
-      preferences = await ReaderPreferences.load();
+      preferences = await _loadReaderConfiguration(
+        await ReaderPreferences.load(),
+      );
     } catch (_) {
       preferences = const ReaderPreferences();
     }
@@ -175,14 +196,15 @@ extension _ReaderPagePreferences on _ReaderPageState {
     });
     _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
-    _syncSystemBars();
     _syncVolumeKeyEnabled();
     await _loadFont(preferences.fontPath);
+    await _loadTitleFont(preferences.style.text('titleFont'));
+    _changeMenuSettings(_menuSettings);
     if (mounted && _appActive) unawaited(_refreshDevice());
   }
 
   Future<void> _refreshDevice() async {
-    if (!_preferencesReady || !_appActive || widget.chapters.isEmpty) return;
+    if (!_preferencesReady || !_appActive || _chapters.isEmpty) return;
     final generation = ++_deviceGeneration;
     final status = await _device.start(
       followSystem: _preferences.followSystemBrightness,
@@ -200,7 +222,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
     // 进入阅读器即按偏好应用常亮(否则只有动过设置才生效)。
     unawaited(
-      _device.keepScreenOn(_autoRead.isActive || _preferences.keepScreenOn),
+      _device.keepScreenOn(
+        _autoRead.isActive ||
+            _menuSettings.integer(
+                  'keep_light',
+                  _preferences.keepScreenOn ? -1 : 0,
+                ) !=
+                0,
+      ),
     );
   }
 
@@ -243,13 +272,23 @@ extension _ReaderPagePreferences on _ReaderPageState {
     return image;
   }
 
-  Future<void> _deleteBackgroundImage(String path) =>
-      _device.deleteBackgroundImage(path);
+  Future<void> _deleteBackgroundImage(String path) async {
+    await _savePreferences();
+    await _device.deleteBackgroundImage(path);
+  }
 
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
     if (applyKeepScreenOn) {
+      _syncKeepLight();
       unawaited(
-        _device.keepScreenOn(_autoRead.isActive || _preferences.keepScreenOn),
+        _device.keepScreenOn(
+          _autoRead.isActive ||
+              _menuSettings.integer(
+                    'keep_light',
+                    _preferences.keepScreenOn ? -1 : 0,
+                  ) !=
+                  0,
+        ),
       );
     }
     if (!_preferencesReady || !_preferencesDirty) return;
@@ -257,6 +296,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _preferencesDirty = false;
     try {
       await snapshot.save();
+      await ReaderStyleStore.instance.saveForBook(widget.bookId, snapshot);
     } catch (_) {
       _preferencesDirty = true;
       if (mounted) _showMessage('设置保存失败，请重试');
@@ -417,6 +457,36 @@ extension _ReaderPagePreferences on _ReaderPageState {
         unawaited(_next());
       case ReaderTapZoneAction.toc:
         unawaited(_showDirectory());
+      case ReaderTapZoneAction.bookmark:
+        unawaited(_addCurrentBookmark());
+      case ReaderTapZoneAction.editContent:
+        unawaited(_editReaderContent());
+      case ReaderTapZoneAction.toggleReplacement:
+        unawaited(
+          ReaderStyleStore.instance
+              .updateBook(widget.bookId, {
+                'useReplaceRule': !ReaderStyleStore.instance
+                    .book(widget.bookId)
+                    .flag('useReplaceRule', true),
+              })
+              .then((_) => _reloadReaderContentSettings()),
+        );
+      case ReaderTapZoneAction.search:
+        unawaited(_showFullSearch());
+      case ReaderTapZoneAction.syncProgress:
+        unawaited(
+          _persistProgress().then((_) {
+            if (mounted) _showMessage('阅读进度已保存');
+          }),
+        );
+      case ReaderTapZoneAction.toggleNarration:
+        if (!AudioPlaybackScope.togglePlayback(context, widget.bookId)) {
+          unawaited(_openListening());
+        }
+      case ReaderTapZoneAction.previousParagraph:
+        unawaited(_readerNarrationParagraph(-1));
+      case ReaderTapZoneAction.nextParagraph:
+        unawaited(_readerNarrationParagraph(1));
     }
   }
 
@@ -432,6 +502,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
           _chapterLayout?.displayOffsetForSource(source) ?? _textOffset;
     }
     _preferencesDirty = true;
+    final titleFontChanged =
+        preferences.style.text('titleFont') !=
+        _preferences.style.text('titleFont');
     final fontChanged = preferences.fontPath != _preferences.fontPath;
     final intervalChanged =
         preferences.einkRefreshInterval != _preferences.einkRefreshInterval;
@@ -454,9 +527,19 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _syncSystemBars();
     _syncVolumeKeyEnabled();
     unawaited(
-      _device.keepScreenOn(_autoRead.isActive || _preferences.keepScreenOn),
+      _device.keepScreenOn(
+        _autoRead.isActive ||
+            _menuSettings.integer(
+                  'keep_light',
+                  _preferences.keepScreenOn ? -1 : 0,
+                ) !=
+                0,
+      ),
     );
     if (fontChanged) unawaited(_loadFont(preferences.fontPath));
+    if (titleFontChanged) {
+      unawaited(_loadTitleFont(preferences.style.text('titleFont')));
+    }
     if (_controlsVisible) unawaited(_loadVideoMatch());
   }
 
@@ -503,6 +586,23 @@ extension _ReaderPagePreferences on _ReaderPageState {
             ? () => unawaited(_openListening())
             : null,
         initialSection: section,
+        onPresets: () => unawaited(
+          showReaderPresetsSheet(
+            context,
+            bookId: widget.bookId,
+            preferences: _preferences,
+            onChanged: _previewPreferences,
+          ),
+        ),
+        onAdvanced: () => unawaited(
+          showReaderAdvancedStyleSheet(
+            context,
+            preferences: _preferences,
+            onChanged: _previewPreferences,
+            onPickImage: _pickBackgroundImage,
+            onPickFont: _pickFont,
+          ),
+        ),
         onPreviewChanged: _setSettingsPreview,
         onMarks: AppUiScope.isClassic(context)
             ? null
@@ -581,75 +681,36 @@ extension _ReaderPagePreferences on _ReaderPageState {
     unawaited(_savePreferences());
   }
 
-  Future<void> _showDirectory() async {
+  Future<void> _showCache() async {
     _pauseAutoTurn();
-    if (AppUiScope.isClassic(context)) return _showClassicBookPanel();
     _readerPanelOpen = true;
     _setControlsVisible(false);
-    Set<String> cachedIds = {};
+    final preset = _effectivePreset;
     try {
-      cachedIds = await _diskCache.cachedChapterIds(widget.bookId);
-    } catch (_) {}
-    var aiStatuses = const <AiChapterCheckStatus>[];
-    try {
-      final controller = AiReadingController.instance;
-      if (controller.isReady) {
-        aiStatuses = await controller.chapterStatuses(widget.bookId);
-      }
-    } catch (_) {
-      // AI storage may still be opening (or unavailable in a test); the
-      // directory is still usable and live statuses keep updating.
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        builder: (context) => ChapterCacheSheet(
+          book: _cachedBook,
+          readingOrder: _chapters,
+          currentIndex: _index,
+          cache: _diskCache,
+          loader: _fetchChapter,
+          onContentAvailable: _onChapterContentAvailable,
+          shell: ChapterCacheShell.reader,
+          readerPreset: preset,
+        ),
+      );
+    } finally {
+      _readerPanelOpen = false;
+      _tocCachedIdsFuture = null;
+      if (mounted) _setState(() {});
     }
-    if (!mounted) return;
-    final preset = _effectivePreset;
-    final selected = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (context) => ReaderDirectorySheet(
-        chapters: widget.chapters,
-        currentIndex: _index,
-        cachedIds: cachedIds,
-        bookId: widget.bookId,
-        aiStatuses: aiStatuses,
-        aiController: AiReadingController.instance,
-        preset: preset,
-      ),
-    );
-    // 墨水屏：目录关闭后刷一次（选了章节时切章本身也会刷一次，不叠加也无妨）。
-    _maybeEinkRefresh();
-    if (selected != null && mounted) await _jumpToChapter(selected);
-  }
-
-  Future<void> _showCache() {
-    _pauseAutoTurn();
-    _readerPanelOpen = true;
-    _setControlsVisible(false);
-    final preset = _effectivePreset;
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (context) => ChapterCacheSheet(
-        book: _cachedBook,
-        currentIndex: _index,
-        cache: _diskCache,
-        loader: _fetchChapter,
-        onContentAvailable: _onChapterContentAvailable,
-        shell: ChapterCacheShell.reader,
-        readerPreset: preset,
-      ),
-    );
   }
 }

@@ -428,31 +428,6 @@ class AiDisplayComposition {
     return List.unmodifiable(result);
   }
 
-  AiCompositionResult unavailable({
-    required ChapterContent content,
-    required AiChapterSnapshot snapshot,
-    required TextReplacementSnapshot customSnapshot,
-    required AiCompositionConfig config,
-    String? error,
-  }) {
-    return AiCompositionResult(
-      replacement: TextReplacementResult(
-        source: content,
-        content: content,
-        snapshotRevision: customSnapshot.revision,
-      ),
-      snapshot: snapshot,
-      displayRevision: _revision(
-        config.effectiveMode,
-        null,
-        null,
-        customSnapshot.revision,
-        config.temporaryOriginal,
-      ),
-      error: error,
-    );
-  }
-
   static AiEditSpan? _spanFor(AiRawEdit raw, List<AiEditSpan> spans) {
     for (final span in spans) {
       if (span.original == raw.original &&

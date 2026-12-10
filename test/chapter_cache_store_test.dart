@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -90,6 +91,59 @@ void main() {
     expect((await reopened.books()).single.stats.byteCount, 12);
     expect(reopened.textEncodes, 0);
   });
+
+  test(
+    'offline illustration bytes follow saved images across reopen and clear',
+    () async {
+      const bookIds = ['a', 'shuqi:123'];
+      const url = 'https://images.example.test/chapter.png';
+      final store = ChapterCacheStore();
+      expect(await store.offlineIllustrationBytes(bookIds), isEmpty);
+      for (final id in bookIds) {
+        await store.write(
+          bookId: id,
+          chapterId: '1',
+          title: '第一章',
+          text: '中文正文',
+          pinned: true,
+        );
+      }
+      await store.saveOfflineIllustration('a', '1', url, Uint8List(7));
+      await store.saveOfflineIllustration(
+        'a',
+        '1',
+        'https://images.example.test/another.png',
+        Uint8List(11),
+      );
+      await store.saveOfflineIllustration('shuqi:123', '1', url, Uint8List(19));
+      await Hive.close();
+
+      final reopened = ChapterCacheStore();
+      expect(await reopened.offlineIllustrationBytes(bookIds), {
+        'a': 18,
+        'shuqi:123': 19,
+      });
+      expect(Hive.isBoxOpen('chapter_cache_v1'), isFalse);
+      expect((await reopened.stats(bookId: 'a')).byteCount, 12);
+
+      await reopened.saveOfflineIllustration(
+        'a',
+        '1',
+        '$url?x-expires=99&x-signature=rotated',
+        Uint8List(13),
+      );
+      expect(await reopened.offlineIllustrationBytes(bookIds), {
+        'a': 24,
+        'shuqi:123': 19,
+      });
+      await reopened.clear(bookId: 'a');
+      expect(await reopened.offlineIllustrationBytes(bookIds), {
+        'shuqi:123': 19,
+      });
+      await reopened.clear();
+      expect(await reopened.offlineIllustrationBytes(bookIds), isEmpty);
+    },
+  );
 
   test('evicts least recently read text and enforces the byte limit', () async {
     final store = ChapterCacheStore(maxEntries: 2, maxBytes: 12);

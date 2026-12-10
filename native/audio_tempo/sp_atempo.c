@@ -825,11 +825,6 @@ int sp_atempo_set_tempo(struct sp_atempo *atempo, double tempo)
     return 0;
 }
 
-double sp_atempo_get_tempo(const struct sp_atempo *atempo)
-{
-    return atempo ? atempo->tempo : 1.0;
-}
-
 int sp_atempo_process(struct sp_atempo *atempo,
                       const void *src,
                       size_t src_bytes,

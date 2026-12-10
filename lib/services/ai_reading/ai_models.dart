@@ -127,6 +127,9 @@ enum AiRunKind {
   trial,
   promptOptimize,
   probe,
+  readerCharacters,
+  readerScene,
+  readerReadAloud,
   recovered;
 
   static AiRunKind parse(Object? value) => switch (value) {
@@ -135,6 +138,9 @@ enum AiRunKind {
     'trial' => AiRunKind.trial,
     'promptOptimize' => AiRunKind.promptOptimize,
     'probe' => AiRunKind.probe,
+    'readerCharacters' => AiRunKind.readerCharacters,
+    'readerScene' => AiRunKind.readerScene,
+    'readerReadAloud' => AiRunKind.readerReadAloud,
     'recovered' => AiRunKind.recovered,
     _ => AiRunKind.formalFirst,
   };
@@ -272,18 +278,6 @@ class AiRawEdit {
     'category': category,
     'reason': reason,
   };
-
-  AiRawEdit copyWith({
-    String? original,
-    String? replacement,
-    String? category,
-    String? reason,
-  }) => AiRawEdit(
-    original: original ?? this.original,
-    replacement: replacement ?? this.replacement,
-    category: category ?? this.category,
-    reason: reason ?? this.reason,
-  );
 }
 
 /// A validated, located edit. Source coordinates are half-open UTF-16 offsets
@@ -323,8 +317,6 @@ class AiEditSpan {
   /// rather than returned by the current model run.
   final bool approved;
 
-  int get sourceLength => sourceEnd - sourceStart;
-  int get displayLength => displayEnd - displayStart;
   bool get isDeletion => replacement.isEmpty;
 
   Map<String, dynamic> toJson() => {
@@ -341,33 +333,6 @@ class AiEditSpan {
     'reason': reason,
     if (approved) 'approved': true,
   };
-
-  static AiEditSpan? fromJson(Object? raw) {
-    final map = _mapOrNull(raw);
-    if (map == null) return null;
-    final sourceStart = _intOrNull(map['sourceStart']);
-    final sourceEnd = _intOrNull(map['sourceEnd']);
-    final original = map['original'];
-    final replacement = map['replacement'];
-    if (sourceStart == null || sourceEnd == null || sourceEnd < sourceStart) {
-      return null;
-    }
-    if (original is! String || replacement is! String) return null;
-    return AiEditSpan(
-      editIndex: _intOrNull(map['editIndex']) ?? 0,
-      blockIndex: _intOrNull(map['blockIndex']) ?? 0,
-      paragraphIndex: _intOrNull(map['paragraphIndex']) ?? 0,
-      sourceStart: sourceStart,
-      sourceEnd: sourceEnd,
-      displayStart: _intOrNull(map['displayStart']) ?? sourceStart,
-      displayEnd: _intOrNull(map['displayEnd']) ?? sourceEnd,
-      original: original,
-      replacement: replacement,
-      category: map['category'] is String ? map['category'] as String : '其他',
-      reason: map['reason'] is String ? map['reason'] as String : '',
-      approved: map['approved'] == true,
-    );
-  }
 
   AiEditSpan copyWith({int? displayStart, int? displayEnd, bool? approved}) =>
       AiEditSpan(
@@ -417,8 +382,6 @@ class AiChapterSnapshot {
   /// hash unexpectedly collides.
   final String paragraphBoundaryFingerprint;
 
-  int get paragraphCount => paragraphs.length;
-
   int? paragraphIndexAt(int offset, {bool endBias = false}) {
     if (paragraphs.isEmpty) return null;
     final target = offset.clamp(0, requestText.length);
@@ -438,9 +401,6 @@ class AiChapterSnapshot {
   int paragraphStart(int index) => paragraphStarts[index];
   int paragraphEnd(int index) =>
       paragraphStarts[index] + paragraphs[index].length;
-
-  int localOffset(int paragraphIndex, int absoluteOffset) =>
-      absoluteOffset - paragraphStarts[paragraphIndex];
 }
 
 @immutable
@@ -877,13 +837,6 @@ class AiGlobalSettings {
 }
 
 @immutable
-class AiEffectiveValue<T> {
-  const AiEffectiveValue(this.value, this.source);
-  final T value;
-  final String source;
-}
-
-@immutable
 class AiEffectiveSettings {
   const AiEffectiveSettings({
     required this.global,
@@ -947,8 +900,6 @@ class AiSourceAnchor {
   final String sourceText;
   final String contextBefore;
   final String contextAfter;
-
-  int get length => sourceEnd - sourceStart;
 
   Map<String, dynamic> toJson() => {
     'sourceStart': sourceStart,
@@ -1960,12 +1911,6 @@ class AiRateProfile {
   final String? providerId;
   final String? modelId;
 
-  bool matches(String provider, String model) {
-    if (providerId != null && providerId != provider) return false;
-    if (modelId != null && modelId != model) return false;
-    return true;
-  }
-
   AiRateSnapshot snapshot() => AiRateSnapshot(
     currency: currency,
     inputPerMillionMicros: inputPerMillionMicros,
@@ -2688,6 +2633,3 @@ DateTime? _date(Object? value) {
   if (millis == null || millis <= 0) return null;
   return DateTime.fromMillisecondsSinceEpoch(millis);
 }
-
-/// Hive/JSON-safe encoding of bytes without a base64 prefix surprise.
-String encodeBase64Bytes(Uint8List bytes) => base64Encode(bytes);

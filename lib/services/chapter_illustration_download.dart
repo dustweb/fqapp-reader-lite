@@ -10,8 +10,10 @@ import 'wic_heif_decoder.dart';
 
 Future<Uint8List> downloadChapterIllustration(
   http.Client client,
-  String url,
-) async {
+  String url, {
+  Duration timeout = const Duration(seconds: 30),
+  Duration chunkTimeout = const Duration(seconds: 30),
+}) async {
   final uri = Uri.tryParse(url);
   if (uri == null ||
       (uri.scheme != 'http' && uri.scheme != 'https') ||
@@ -20,18 +22,51 @@ Future<Uint8List> downloadChapterIllustration(
     throw const FormatException('插图地址无效');
   }
   final abort = Completer<void>();
-  final timeout = Timer(const Duration(seconds: 30), abort.complete);
+  final deadline = Timer(timeout, () {
+    if (!abort.isCompleted) abort.complete();
+  });
   const limit = ChapterOfflineImages.maxImageBytes;
   try {
-    final response = await client.send(
+    final pending = client.send(
       http.AbortableRequest('GET', uri, abortTrigger: abort.future),
     );
+    final http.StreamedResponse response;
+    try {
+      response = await pending.timeout(
+        timeout,
+        onTimeout: () {
+          if (!abort.isCompleted) abort.complete();
+          // Drain/cancel late responses from clients that ignore abortTrigger
+          // or stalled during TCP connect before abortTrigger was attached.
+          unawaited(
+            pending.then(
+              (lateResponse) => lateResponse.stream.listen((_) {}).cancel(),
+              onError: (_, _) {},
+            ),
+          );
+          throw TimeoutException('插图下载超时', timeout);
+        },
+      );
+    } on http.RequestAbortedException {
+      if (abort.isCompleted) {
+        throw TimeoutException('插图下载超时', timeout);
+      }
+      rethrow;
+    }
     if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
       await response.stream.listen((_) {}).cancel();
       throw const FormatException('插图下载失败或超过大小上限');
     }
     final data = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
+    final chunks = response.stream.timeout(
+      chunkTimeout,
+      onTimeout: (sink) {
+        sink.addError(TimeoutException('插图传输超时', chunkTimeout));
+        sink.close();
+        if (!abort.isCompleted) abort.complete();
+      },
+    );
+    await for (final chunk in chunks) {
       if (data.length + chunk.length > limit) {
         throw const FormatException('插图超过大小上限');
       }
@@ -39,7 +74,7 @@ Future<Uint8List> downloadChapterIllustration(
     }
     return data.takeBytes();
   } finally {
-    timeout.cancel();
+    deadline.cancel();
     if (!abort.isCompleted) abort.complete();
   }
 }
