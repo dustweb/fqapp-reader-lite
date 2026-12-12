@@ -221,7 +221,9 @@ class _HomeRankCellState extends State<HomeRankCell> {
                   height: 20,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: palette.eink ? palette.ink : HomePalette.accent,
+                    color: palette.eink
+                        ? palette.ink
+                        : HomePalette.accentOf(context),
                   ),
                 ),
               ),

@@ -201,7 +201,7 @@ class ReaderControls extends StatelessWidget {
                           key: const ValueKey('reader-liquid-dock'),
                           radius: 24,
                           thickness: 16,
-                          tintColor: preset.panelColor,
+                          tintColor: preset.paletteOf(context).panelColor,
                           padding: const EdgeInsets.symmetric(
                             horizontal: DockLayout.horizontalInset,
                           ),

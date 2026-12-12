@@ -63,6 +63,9 @@ void main() {
 
     await tester.tap(find.byKey(more));
     await _flush(tester);
+    expect(find.byKey(const ValueKey('capsule-more-engine')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('capsule-more-tts-settings')));
+    await _flush(tester);
     expect(find.byType(SystemTtsSettingsPage), findsOneWidget);
     expect(find.text('选择播放引擎'), findsNothing);
   });

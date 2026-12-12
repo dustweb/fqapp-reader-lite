@@ -184,7 +184,10 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         trailing: selected
-                            ? const Icon(Icons.check, color: HomePalette.accent)
+                            ? Icon(
+                                Icons.check,
+                                color: HomePalette.accentOf(context),
+                              )
                             : null,
                         onTap: () => Navigator.of(context).pop(chapter),
                       );

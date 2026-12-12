@@ -169,7 +169,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     final count = _readerPageCount ?? 1;
     return Row(
       children: [
-        Text('本章', style: TextStyle(color: preset.mutedTextColor)),
+        Text(
+          '本章',
+          style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
+        ),
         Expanded(
           child: Slider(
             value: _pageIndex.clamp(0, count - 1).toDouble(),
@@ -183,7 +186,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
         ),
         Text(
           '${_pageIndex + 1}/$count',
-          style: TextStyle(color: preset.mutedTextColor),
+          style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
         ),
       ],
     );

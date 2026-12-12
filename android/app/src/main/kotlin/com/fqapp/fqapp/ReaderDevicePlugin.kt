@@ -49,6 +49,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
     private var pendingFont: MethodChannel.Result? = null
     private var pendingImage: MethodChannel.Result? = null
+    private var pendingImageMaxBytes = 64L * 1024 * 1024
     private val mainHandler = Handler(Looper.getMainLooper())
     private val filesExecutor = Executors.newSingleThreadExecutor()
 
@@ -196,7 +197,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             return
         }
         if (call.method == "pickImage") {
-            pickImage(result)
+            pickImage(call, result)
             return
         }
         if (call.method == "keepScreenOn") {
@@ -342,13 +343,15 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         }
     }
 
-    private fun pickImage(result: MethodChannel.Result) {
+    private fun pickImage(call: MethodCall, result: MethodChannel.Result) {
         val activity = binding?.activity
         if (activity == null || pendingFont != null || pendingImage != null) {
             result.error("IMAGE_PICKER_BUSY", "请先关闭已打开的文件选择器", null)
             return
         }
         pendingImage = result
+        pendingImageMaxBytes = (call.argument<Number>("maxBytes")?.toLong()
+            ?: (64L * 1024 * 1024)).coerceIn(1L, 64L * 1024 * 1024)
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
@@ -395,8 +398,9 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             result.success(null)
             return true
         }
+        val maxBytes = pendingImageMaxBytes
         filesExecutor.execute {
-            val imported = runCatching { importImage(uri) }
+            val imported = runCatching { importImage(uri, maxBytes) }
             mainHandler.post {
                 if (pendingImage === result) {
                     pendingImage = null
@@ -412,7 +416,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         return true
     }
 
-    private fun importImage(uri: Uri): Map<String, Any> {
+    private fun importImage(uri: Uri, maxBytes: Long): Map<String, Any> {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0)?.take(180) else null
@@ -425,7 +429,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 val count = input.read(buffer)
                 if (count < 0) break
                 total += count
-                require(total <= 64 * 1024 * 1024) { "请选择小于 64 MB 的图片" }
+                require(total <= maxBytes) { "图片超过允许大小，请选择较小的图片" }
                 output.write(buffer, 0, count)
             }
             output.toByteArray()

@@ -75,7 +75,7 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
           radius: 18,
           thickness: 16,
           shadowStrength: 0,
-          tintColor: preset.panelColor,
+          tintColor: preset.paletteOf(context).panelColor,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -87,12 +87,18 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
                 child: Divider(
                   height: 0.8,
                   thickness: 0.8,
-                  color: preset.textColor.withValues(alpha: 0.12),
+                  color: preset
+                      .paletteOf(context)
+                      .textColor
+                      .withValues(alpha: 0.12),
                 ),
               ),
               Text(
                 '自动翻页速度',
-                style: TextStyle(color: preset.textColor, fontSize: 14),
+                style: TextStyle(
+                  color: preset.paletteOf(context).textColor,
+                  fontSize: 14,
+                ),
               ),
               _speedRow(context),
               _pageModeDock(),
@@ -112,19 +118,25 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
             '自动翻页',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: preset.textColor, fontSize: 17),
+            style: TextStyle(
+              color: preset.paletteOf(context).textColor,
+              fontSize: 17,
+            ),
           ),
         ),
         Semantics(
           button: true,
           label: '停止自动翻页',
           child: Material(
-            color: preset.panelColor.withValues(alpha: 0.76),
+            color: preset.paletteOf(context).panelColor.withValues(alpha: 0.76),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(15),
               side: BorderSide(
                 width: 0.8,
-                color: preset.accentColor.withValues(alpha: 0.72),
+                color: preset
+                    .paletteOf(context)
+                    .accentColor
+                    .withValues(alpha: 0.72),
               ),
             ),
             child: InkWell(
@@ -139,13 +151,13 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
                     Icon(
                       LucideIcons.square,
                       size: 13,
-                      color: preset.accentColor,
+                      color: preset.paletteOf(context).accentColor,
                     ),
                     const SizedBox(width: 5),
                     Text(
                       '停止',
                       style: TextStyle(
-                        color: preset.accentColor,
+                        color: preset.paletteOf(context).accentColor,
                         fontSize: 13,
                         fontWeight: FontWeight.w500,
                       ),
@@ -162,7 +174,10 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
 
   Widget _speedRow(BuildContext context) {
     final preset = widget.preset;
-    final labelStyle = TextStyle(color: preset.accentColor, fontSize: 12);
+    final labelStyle = TextStyle(
+      color: preset.paletteOf(context).accentColor,
+      fontSize: 12,
+    );
     return Row(
       children: [
         Text('慢', style: labelStyle),
@@ -178,10 +193,10 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
               max: (readerAutoReadSpeedLevels.length - 1).toDouble(),
               divisions: readerAutoReadSpeedLevels.length - 1,
               compact: true,
-              accentColor: preset.accentColor,
-              trackColor: preset.borderColor,
-              thumbColor: preset.panelColor,
-              tint: preset.panelColor,
+              accentColor: preset.paletteOf(context).accentColor,
+              trackColor: preset.paletteOf(context).borderColor,
+              thumbColor: preset.paletteOf(context).panelColor,
+              tint: preset.paletteOf(context).panelColor,
               semanticFormatter: (position) => '${position.round() + 1}档',
               onChanged: _speedChanged,
               onChangeStart: (_) => _dragging = true,
@@ -200,7 +215,7 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: preset.fieldColor,
+        color: preset.paletteOf(context).fieldColor,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
@@ -248,7 +263,9 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
               alignment: Alignment.center,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
-                color: selected ? preset.accentColor : Colors.transparent,
+                color: selected
+                    ? preset.paletteOf(context).accentColor
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Text(
@@ -258,9 +275,9 @@ class _ReaderAutoReadSheetState extends State<ReaderAutoReadSheet> {
                 style: TextStyle(
                   color: selected
                       ? preset.isDark
-                            ? preset.backgroundColor
+                            ? preset.paletteOf(context).backgroundColor
                             : Colors.white
-                      : preset.textColor,
+                      : preset.paletteOf(context).textColor,
                   fontSize: 13,
                   fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                 ),

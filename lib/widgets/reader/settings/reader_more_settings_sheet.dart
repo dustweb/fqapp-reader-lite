@@ -388,15 +388,18 @@ class _ReaderMoreSettingsSheetState
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: active
-                    ? preset.textColor
-                    : preset.textColor.withValues(alpha: 0.25),
+                    ? preset.paletteOf(context).textColor
+                    : preset
+                          .paletteOf(context)
+                          .textColor
+                          .withValues(alpha: 0.25),
                 width: active ? 2 : 1,
               ),
             ),
             child: Text(
               label,
               style: TextStyle(
-                color: preset.textColor,
+                color: preset.paletteOf(context).textColor,
                 fontSize: 13,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w400,
               ),
@@ -425,8 +428,8 @@ class _ReaderMoreSettingsSheetState
       final active = selected == argb;
       final color = argb == null
           ? Color.alphaBlend(
-              preset.textColor.withValues(alpha: 0.10),
-              preset.panelColor,
+              preset.paletteOf(context).textColor.withValues(alpha: 0.10),
+              preset.paletteOf(context).panelColor,
             )
           : Color(argb);
       final swatch = Container(
@@ -438,13 +441,17 @@ class _ReaderMoreSettingsSheetState
           shape: BoxShape.circle,
           border: Border.all(
             color: active
-                ? preset.textColor
-                : preset.textColor.withValues(alpha: 0.25),
+                ? preset.paletteOf(context).textColor
+                : preset.paletteOf(context).textColor.withValues(alpha: 0.25),
             width: active ? 2 : 1,
           ),
         ),
         child: argb == null
-            ? Icon(Icons.auto_awesome, size: 13, color: preset.textColor)
+            ? Icon(
+                Icons.auto_awesome,
+                size: 13,
+                color: preset.paletteOf(context).textColor,
+              )
             : null,
       );
       final target = InkWell(

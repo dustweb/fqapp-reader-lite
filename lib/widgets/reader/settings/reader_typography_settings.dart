@@ -622,7 +622,7 @@ class ReaderTypographySettings extends StatelessWidget {
         child: TextButton(
           key: const ValueKey('reader-restore-defaults'),
           style: TextButton.styleFrom(
-            backgroundColor: preset.fieldColor,
+            backgroundColor: preset.paletteOf(context).fieldColor,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             minimumSize: Size(compact ? 48 : 0, compact ? 48 : 32),
             shape: RoundedRectangleBorder(

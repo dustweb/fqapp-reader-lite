@@ -67,7 +67,7 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
     final mutedColor =
         reader?.muted ?? (cleanPlayer != null ? Colors.white70 : palette.muted);
     final eink = reader?.isEink ?? (cleanPlayer != null ? false : palette.eink);
-    final accent = palette.eink ? palette.ink : HomePalette.accent;
+    final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
       child: Container(

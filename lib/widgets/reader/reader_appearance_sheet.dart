@@ -583,7 +583,10 @@ class _ReaderAppearanceSheetState
     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
     child: Text(
       widget.einkOverride ? '全局墨水屏模式已开启，背景跟随全局设置' : '全局 OLED 纯黑已开启，背景跟随全局设置',
-      style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
+      style: TextStyle(
+        color: preset.paletteOf(context).mutedTextColor,
+        fontSize: 12,
+      ),
     ),
   );
 
@@ -622,7 +625,9 @@ class _ReaderAppearanceSheetState
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(
-              color: selected ? preset.accentColor : Colors.transparent,
+              color: selected
+                  ? preset.paletteOf(context).accentColor
+                  : Colors.transparent,
               width: 1.3,
             ),
           ),
@@ -630,7 +635,10 @@ class _ReaderAppearanceSheetState
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: choice.backgroundColor,
-              border: Border.all(color: preset.borderColor, width: 0.5),
+              border: Border.all(
+                color: preset.paletteOf(context).borderColor,
+                width: 0.5,
+              ),
             ),
             alignment: Alignment.center,
             child: Text(
@@ -679,9 +687,11 @@ class _ReaderAppearanceSheetState
           alignment: Alignment.center,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: preset.fieldColor,
+            color: preset.paletteOf(context).fieldColor,
             border: Border.all(
-              color: selected ? preset.accentColor : preset.borderColor,
+              color: selected
+                  ? preset.paletteOf(context).accentColor
+                  : preset.paletteOf(context).borderColor,
               width: selected ? 1.3 : 0.5,
             ),
           ),
@@ -834,7 +844,7 @@ class _ReaderAppearanceSheetState
         ? Icon(
             LucideIcons.chevron_right,
             size: 16,
-            color: preset.mutedTextColor,
+            color: preset.paletteOf(context).mutedTextColor,
           )
         : null;
     return TextButton(
@@ -1586,13 +1596,13 @@ class _ClassicFontSizeStepper extends StatelessWidget {
               constraints: const BoxConstraints(minHeight: 36),
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: preset.fieldColor,
+                color: preset.paletteOf(context).fieldColor,
                 borderRadius: BorderRadius.circular(90),
               ),
               child: Text(
                 glyph,
                 style: TextStyle(
-                  color: preset.textColor,
+                  color: preset.paletteOf(context).textColor,
                   fontSize: fontSize,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1618,7 +1628,10 @@ class _ClassicFontSizeStepper extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Text(
               ReaderPreferences.snapFontSize(value).round().toString(),
-              style: TextStyle(color: preset.accentColor, fontSize: 13),
+              style: TextStyle(
+                color: preset.paletteOf(context).accentColor,
+                fontSize: 13,
+              ),
             ),
           ),
           end(

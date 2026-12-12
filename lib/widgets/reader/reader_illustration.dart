@@ -48,6 +48,11 @@ class ReaderIllustration extends StatefulWidget {
 
   /// Overrides the ordinary image cache for isolated tests.
   final PosterCache? cacheManager;
+
+  /// Optional cleanup hook run when the user retries a retryable failure while
+  /// [providerFactory] supplies the image (e.g. dropping a corrupt offline
+  /// copy so the parent falls back to the network provider).
+  final Future<void> Function()? onRetryProviderFailure;
   final bool allowFullscreen;
 
   /// 默认在 Windows 上为地址路径以 .heic 或 .heif 结尾的插图启用 WIC 解码。
@@ -79,6 +84,7 @@ class ReaderIllustration extends StatefulWidget {
     this.providerFactory,
     this.bookId,
     this.cacheManager,
+    this.onRetryProviderFailure,
     this.allowFullscreen = true,
     this.allowHeifBridge = true,
     this.maxDecodeWidth,
@@ -424,15 +430,19 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
       // Injected providers own their own source; the original code left their
       // cache alone and so does this.
       await Future.wait<void>([
-        if (_permanentFailure == null && widget.providerFactory == null)
-          if (_usesHeifBridge)
-            PosterCache.instance.removeFile(url)
-          else if (_usesOrdinaryCache) ...[
-            // The ordinary provider checks the sized entry first, then the
-            // original. Both keys belong to the cache passed to the provider.
-            _ordinaryCache.removeFile(url),
-            _ordinaryCache.removeFile(_ordinaryResizedKey),
-          ],
+        if (_permanentFailure == null) ...[
+          if (widget.providerFactory == null) ...[
+            if (_usesHeifBridge)
+              PosterCache.instance.removeFile(url)
+            else if (_usesOrdinaryCache) ...[
+              // The ordinary provider checks the sized entry first, then the
+              // original. Both keys belong to the cache passed to the provider.
+              _ordinaryCache.removeFile(url),
+              _ordinaryCache.removeFile(_ordinaryResizedKey),
+            ],
+          ] else if (widget.onRetryProviderFailure != null)
+            widget.onRetryProviderFailure!(),
+        ],
         _provider.evict(configuration: configuration),
       ]);
     } catch (_) {
@@ -451,6 +461,13 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
     if (sameAttempt) _restartLoadTimer();
   }
 
+  bool get _providerUsesHeifBridge {
+    final current = _provider;
+    if (current is HeifIllustrationProvider) return true;
+    return current is EinkImageProvider &&
+        current.inner is HeifIllustrationProvider;
+  }
+
   Future<void> _copyDiagnostics({required bool timedOut, Object? error}) async {
     if (_copying || _retrying) return;
     final usesBridge = _usesHeifBridge;
@@ -463,7 +480,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
         error: error,
         timedOut: timedOut,
         attempt: _attempt + 1,
-        heifBridge: usesBridge,
+        heifBridge: usesBridge || _providerUsesHeifBridge,
         cache: usesBridge
             ? PosterCache.instance
             : usesOrdinaryCache
@@ -495,6 +512,7 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
           bookId: _resourceBookId,
           cacheManager: widget.cacheManager,
           allowHeifBridge: widget.allowHeifBridge,
+          onRetryProviderFailure: widget.onRetryProviderFailure,
           allowSave: widget.allowSave,
           viewerTitle: widget.viewerTitle,
           imageSaver: widget.imageSaver,
@@ -611,6 +629,7 @@ class _IllustrationFullscreenPage extends StatefulWidget {
     required this.bookId,
     required this.cacheManager,
     required this.allowHeifBridge,
+    required this.onRetryProviderFailure,
     required this.allowSave,
     required this.viewerTitle,
     required this.imageSaver,
@@ -621,6 +640,7 @@ class _IllustrationFullscreenPage extends StatefulWidget {
   final String? bookId;
   final PosterCache? cacheManager;
   final bool allowHeifBridge;
+  final Future<void> Function()? onRetryProviderFailure;
   final bool allowSave;
   final String viewerTitle;
   final CommentImageSaver? imageSaver;
@@ -633,6 +653,14 @@ class _IllustrationFullscreenPage extends StatefulWidget {
 class _IllustrationFullscreenPageState
     extends State<_IllustrationFullscreenPage> {
   bool _saving = false;
+  late ReaderImageProviderFactory? _providerFactory = widget.providerFactory;
+
+  Future<void> _retryProviderFailure() async {
+    final callback = widget.onRetryProviderFailure;
+    if (callback == null) return;
+    await callback();
+    if (mounted) setState(() => _providerFactory = null);
+  }
 
   CommentImageSaver get _effectiveSaver =>
       widget.imageSaver ??
@@ -715,11 +743,16 @@ class _IllustrationFullscreenPageState
           child: SizedBox.expand(
             child: ReaderIllustration(
               image: widget.image,
-              providerFactory: widget.providerFactory,
+              providerFactory: _providerFactory,
               bookId: widget.bookId,
               cacheManager: widget.cacheManager,
               allowFullscreen: false,
               allowHeifBridge: widget.allowHeifBridge,
+              onRetryProviderFailure:
+                  _providerFactory == null ||
+                      widget.onRetryProviderFailure == null
+                  ? null
+                  : _retryProviderFailure,
               allowSave: widget.allowSave,
               viewerTitle: widget.viewerTitle,
               imageSaver: widget.imageSaver,

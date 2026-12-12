@@ -41,6 +41,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/app_style_tokens.dart';
+import '../../services/app_theme.dart';
+import '../../services/theme_package.dart';
 import '../app_ui/app_ui_scope.dart';
 
 import 'src/app_text.dart';
@@ -1430,7 +1432,15 @@ class _LiveAppStyleTokens extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final base = Theme.of(context);
-    final tokens = AppUiScope.presentationOf(context).tokens;
+    final target = AppUiScope.presentationOf(context).tokens;
+    final package = AppUiScope.maybeOf(context)?.notifier?.selectedPackage;
+    final radius =
+        package?.radius ?? base.extension<AppStyleTokens>()?.panelRadius;
+    final tokens =
+        !einkModeNotifier.value &&
+            (package != null || base.extension<ThemeColors>() != null)
+        ? target.copyWith(panelRadius: radius)
+        : target;
     return Theme(
       data: base.copyWith(extensions: _withLiveTokens(base, tokens)),
       child: child,

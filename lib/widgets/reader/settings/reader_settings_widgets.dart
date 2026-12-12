@@ -173,7 +173,10 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
           width: 36,
           height: 4,
           decoration: BoxDecoration(
-            color: preset.mutedTextColor.withValues(alpha: 0.25),
+            color: preset
+                .paletteOf(context)
+                .mutedTextColor
+                .withValues(alpha: 0.25),
             borderRadius: BorderRadius.circular(2),
           ),
         ),
@@ -185,7 +188,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                 child: Text(
                   title,
                   style: TextStyle(
-                    color: preset.textColor,
+                    color: preset.paletteOf(context).textColor,
                     fontSize: classic ? 19 : 18,
                     fontWeight: FontWeight.w600,
                   ),
@@ -199,7 +202,11 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                     onClose?.call();
                     Navigator.pop(context);
                   },
-                  icon: Icon(LucideIcons.x, size: 20, color: preset.textColor),
+                  icon: Icon(
+                    LucideIcons.x,
+                    size: 20,
+                    color: preset.paletteOf(context).textColor,
+                  ),
                 )
               else
                 GlassIconButton(
@@ -259,7 +266,10 @@ class ReaderSettingsRow extends StatelessWidget {
     if (ReaderSettingsFormLayout.isCompact(context)) {
       final label = Text(
         this.label,
-        style: TextStyle(color: preset.textColor, fontSize: 14),
+        style: TextStyle(
+          color: preset.paletteOf(context).textColor,
+          fontSize: 14,
+        ),
       );
       return Padding(
         padding: EdgeInsets.symmetric(
@@ -313,7 +323,10 @@ class ReaderSettingsRow extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: TextStyle(color: preset.textColor, fontSize: 13),
+                  style: TextStyle(
+                    color: preset.paletteOf(context).textColor,
+                    fontSize: 13,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 child,
@@ -327,7 +340,10 @@ class ReaderSettingsRow extends StatelessWidget {
                 width: labelWidth.clamp(0.0, constraints.maxWidth * 0.35),
                 child: Text(
                   label,
-                  style: TextStyle(color: preset.textColor, fontSize: 13),
+                  style: TextStyle(
+                    color: preset.paletteOf(context).textColor,
+                    fontSize: 13,
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -362,10 +378,10 @@ class ReaderSettingsChip extends StatelessWidget {
       textAlign: TextAlign.center,
       style: TextStyle(
         color: selected
-            ? preset.accentColor
+            ? preset.paletteOf(context).accentColor
             : compact
-            ? preset.textColor
-            : preset.mutedTextColor,
+            ? preset.paletteOf(context).textColor
+            : preset.paletteOf(context).mutedTextColor,
         fontSize: compact ? 13 : 12,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
@@ -375,7 +391,7 @@ class ReaderSettingsChip extends StatelessWidget {
         context,
         selected: selected,
         onPressed: onTap,
-        tint: preset.panelColor,
+        tint: preset.paletteOf(context).panelColor,
         child: label,
       );
     }
@@ -396,11 +412,16 @@ class ReaderSettingsChip extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: selected
-                        ? preset.accentColor.withValues(alpha: 0.14)
-                        : preset.fieldColor,
+                        ? preset
+                              .paletteOf(context)
+                              .accentColor
+                              .withValues(alpha: 0.14)
+                        : preset.paletteOf(context).fieldColor,
                     borderRadius: BorderRadius.circular(10),
                     border: selected
-                        ? Border.all(color: preset.accentColor)
+                        ? Border.all(
+                            color: preset.paletteOf(context).accentColor,
+                          )
                         : null,
                   ),
                   child: Padding(
@@ -427,8 +448,8 @@ class ReaderSettingsChip extends StatelessWidget {
       button: true,
       child: Material(
         color: selected
-            ? preset.accentColor.withValues(alpha: 0.14)
-            : preset.fieldColor,
+            ? preset.paletteOf(context).accentColor.withValues(alpha: 0.14)
+            : preset.paletteOf(context).fieldColor,
         borderRadius: BorderRadius.circular(90),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -554,7 +575,7 @@ class ReaderSettingsSwitchRow extends StatelessWidget {
                   child: Text(
                     label,
                     style: TextStyle(
-                      color: preset.textColor,
+                      color: preset.paletteOf(context).textColor,
                       fontSize: compact ? 14 : 13,
                     ),
                   ),
@@ -571,34 +592,39 @@ class ReaderSettingsSwitchRow extends StatelessWidget {
                           thumbColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
                                 ? (preset.isDark
-                                      ? preset.backgroundColor
+                                      ? preset
+                                            .paletteOf(context)
+                                            .backgroundColor
                                       : Colors.white)
-                                : preset.mutedTextColor,
+                                : preset.paletteOf(context).mutedTextColor,
                           ),
                           trackColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
-                                ? preset.accentColor
-                                : preset.fieldColor,
+                                ? preset.paletteOf(context).accentColor
+                                : preset.paletteOf(context).fieldColor,
                           ),
                           trackOutlineColor: WidgetStateProperty.resolveWith(
                             (states) => states.contains(WidgetState.selected)
                                 ? Colors.transparent
-                                : preset.borderColor,
+                                : preset.paletteOf(context).borderColor,
                           ),
                           overlayColor: WidgetStatePropertyAll(
-                            preset.accentColor.withValues(alpha: 0.12),
+                            preset
+                                .paletteOf(context)
+                                .accentColor
+                                .withValues(alpha: 0.12),
                           ),
                         )
                       : GlassControls.toggle(
                           context,
                           value: value,
                           onChanged: update,
-                          accentColor: preset.accentColor,
-                          trackColor: preset.borderColor,
+                          accentColor: preset.paletteOf(context).accentColor,
+                          trackColor: preset.paletteOf(context).borderColor,
                           thumbColor: preset.isDark
-                              ? preset.textColor
+                              ? preset.paletteOf(context).textColor
                               : Colors.white,
-                          tint: preset.panelColor,
+                          tint: preset.paletteOf(context).panelColor,
                           plainFallback: true,
                         ),
                 ),
@@ -639,7 +665,7 @@ class ReaderSettingsStepper extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 168),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: preset.fieldColor,
+            color: preset.paletteOf(context).fieldColor,
             borderRadius: BorderRadius.circular(90),
           ),
           child: Row(
@@ -660,7 +686,7 @@ class ReaderSettingsStepper extends StatelessWidget {
                     value,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      color: preset.accentColor,
+                      color: preset.paletteOf(context).accentColor,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()],
@@ -715,14 +741,18 @@ class ReaderSettingsNavRow extends StatelessWidget {
           child: Row(
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 18, color: preset.mutedTextColor),
+                Icon(
+                  icon,
+                  size: 18,
+                  color: preset.paletteOf(context).mutedTextColor,
+                ),
                 const SizedBox(width: 8),
               ],
               Expanded(
                 child: Text(
                   label,
                   style: TextStyle(
-                    color: preset.textColor,
+                    color: preset.paletteOf(context).textColor,
                     fontSize: compact ? 14 : 13,
                   ),
                 ),
@@ -730,7 +760,7 @@ class ReaderSettingsNavRow extends StatelessWidget {
               Icon(
                 LucideIcons.chevron_right,
                 size: 18,
-                color: preset.mutedTextColor,
+                color: preset.paletteOf(context).mutedTextColor,
               ),
             ],
           ),
@@ -762,7 +792,7 @@ class ReaderSettingsSectionHeader extends StatelessWidget {
       child: Text(
         title,
         style: TextStyle(
-          color: preset.mutedTextColor,
+          color: preset.paletteOf(context).mutedTextColor,
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),

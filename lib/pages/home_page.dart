@@ -11,6 +11,7 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
+import '../services/theme_package.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/desktop_platform.dart';
@@ -38,6 +39,7 @@ import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/theme_backdrop.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
 import 'category_page.dart';
@@ -400,140 +402,142 @@ class _HomePageState extends ConsumerState<HomePage> {
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Scaffold(
       backgroundColor: palette.canvas,
-      body: Align(
-        alignment: Alignment.topCenter,
-        // 阅读宽度：手机/平板压 840（一屏三到五列，再宽眼睛就散）。
-        //
-        // 桌面不吃固定 1440：2560 的窗口里只占一半多，两侧各空 560dp。
-        // 宽度交给窗口后，列数由 homeShelfColumns 按「一格 190dp，钳 6–9 列」
-        // 反推（见 `widgets/home/home_shelf.dart`）：默认六列、全屏九列，
-        // 窗口再宽只把卡片放大，不会往格子里塞更多小封面。
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth:
-                isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840
-                ? double.infinity
-                : 840,
-          ),
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              children: [
-                if (isWindowsDesktop && DesktopShellScope.hasFrameOf(context))
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: palette.canvas,
-                      border: Border(bottom: BorderSide(color: palette.line)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: homeGutter),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: ValueListenableBuilder<double>(
-                              valueListenable: _tabProgress,
-                              builder: (context, progress, _) => HomeTabBar(
-                                selectedIndex: _displayTabIndex(state),
-                                onSelect: _selectTab,
-                                categories: categories,
-                                progress: progress,
-                                showBottomBorder: false,
+      body: ThemeBackdrop(
+        child: Align(
+          alignment: Alignment.topCenter,
+          // 阅读宽度：手机/平板压 840（一屏三到五列，再宽眼睛就散）。
+          //
+          // 桌面不吃固定 1440：2560 的窗口里只占一半多，两侧各空 560dp。
+          // 宽度交给窗口后，列数由 homeShelfColumns 按「一格 190dp，钳 6–9 列」
+          // 反推（见 `widgets/home/home_shelf.dart`）：默认六列、全屏九列，
+          // 窗口再宽只把卡片放大，不会往格子里塞更多小封面。
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth:
+                  isWindowsDesktop || MediaQuery.sizeOf(context).width >= 840
+                  ? double.infinity
+                  : 840,
+            ),
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  if (isWindowsDesktop && DesktopShellScope.hasFrameOf(context))
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: palette.canvas,
+                        border: Border(bottom: BorderSide(color: palette.line)),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: homeGutter),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: ValueListenableBuilder<double>(
+                                valueListenable: _tabProgress,
+                                builder: (context, progress, _) => HomeTabBar(
+                                  selectedIndex: _displayTabIndex(state),
+                                  onSelect: _selectTab,
+                                  categories: categories,
+                                  progress: progress,
+                                  showBottomBorder: false,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          const HomeThemeButton(),
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            key: const Key('home_category_button'),
-                            onPressed: _openCategory,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: palette.ink,
-                              backgroundColor: palette.surface,
-                              side: BorderSide(color: palette.line),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
+                            const SizedBox(width: 8),
+                            const HomeThemeButton(),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              key: const Key('home_category_button'),
+                              onPressed: _openCategory,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: palette.ink,
+                                backgroundColor: palette.surface,
+                                side: BorderSide(color: palette.line),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                minimumSize: const Size(0, 32),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
                               ),
-                              minimumSize: const Size(0, 32),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
+                              icon: Icon(
+                                LucideIcons.layout_grid,
+                                size: 15,
+                                color: palette.ink,
+                              ),
+                              label: const Text(
+                                '分类',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                ),
                               ),
                             ),
-                            icon: Icon(
-                              LucideIcons.layout_grid,
-                              size: 15,
-                              color: palette.ink,
-                            ),
-                            label: const Text(
-                              '分类',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
+                      ),
+                    )
+                  else ...[
+                    if (AppStyleTokens.of(context).isClassic)
+                      HomeHero(
+                        onSearch: _openSearch,
+                        onCategory: _openCategory,
+                        cueLoader: widget.cueLoader,
+                      )
+                    else
+                      HomeMasthead(
+                        onSearch: _openSearch,
+                        onCategory: _openCategory,
+                      ),
+                    ValueListenableBuilder<double>(
+                      valueListenable: _tabProgress,
+                      builder: (context, progress, _) => HomeTabBar(
+                        selectedIndex: _displayTabIndex(state),
+                        onSelect: _selectTab,
+                        categories: categories,
+                        progress: progress,
                       ),
                     ),
-                  )
-                else ...[
-                  if (AppStyleTokens.of(context).isClassic)
-                    HomeHero(
-                      onSearch: _openSearch,
-                      onCategory: _openCategory,
-                      cueLoader: widget.cueLoader,
-                    )
-                  else
-                    HomeMasthead(
-                      onSearch: _openSearch,
-                      onCategory: _openCategory,
-                    ),
-                  ValueListenableBuilder<double>(
-                    valueListenable: _tabProgress,
-                    builder: (context, progress, _) => HomeTabBar(
-                      selectedIndex: _displayTabIndex(state),
-                      onSelect: _selectTab,
-                      categories: categories,
-                      progress: progress,
+                  ],
+                  Expanded(
+                    // Headers stay outside both the horizontal transform and
+                    // the vertical viewport, including loading/error states.
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final gridWidth = constraints.maxWidth - homeGutter * 2;
+                        // 短页要能自己续上：没有滚动事件时，也让页面在布局后
+                        // 检查一次是否已经到底。
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _onScroll();
+                        });
+                        return ClipRect(
+                          child: TabSwipeArea.pages(
+                            index: _displayTabIndex(state),
+                            count: categories.length,
+                            onSelect: _selectTab,
+                            // The header lives outside the swipe area, so it
+                            // cannot see the drag offset; this is how the
+                            // underline learns to follow the finger.
+                            onProgress: (value) {
+                              if (_tabProgress.value != value) {
+                                _tabProgress.value = value;
+                              }
+                            },
+                            pageBuilder: (context, target) => _buildTabPage(
+                              _liteTabs[target],
+                              gridWidth,
+                              textScale,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ],
-                Expanded(
-                  // Headers stay outside both the horizontal transform and
-                  // the vertical viewport, including loading/error states.
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final gridWidth = constraints.maxWidth - homeGutter * 2;
-                      // 短页要能自己续上：没有滚动事件时，也让页面在布局后
-                      // 检查一次是否已经到底。
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _onScroll();
-                      });
-                      return ClipRect(
-                        child: TabSwipeArea.pages(
-                          index: _displayTabIndex(state),
-                          count: categories.length,
-                          onSelect: _selectTab,
-                          // The header lives outside the swipe area, so it
-                          // cannot see the drag offset; this is how the
-                          // underline learns to follow the finger.
-                          onProgress: (value) {
-                            if (_tabProgress.value != value) {
-                              _tabProgress.value = value;
-                            }
-                          },
-                          pageBuilder: (context, target) => _buildTabPage(
-                            _liteTabs[target],
-                            gridWidth,
-                            textScale,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -598,9 +602,16 @@ class _HomePageState extends ConsumerState<HomePage> {
         ? _tabBodies[target] ??= [SliverToBoxAdapter(child: _skeleton())]
         : _bodyFor(target, saved, gridWidth, textScale);
     return ColoredBox(
-      color: palette.canvas,
+      color:
+          Theme.of(context)
+                  .extension<ThemePresentation>()
+                  ?.background(Theme.of(context).brightness)
+                  .path !=
+              null
+          ? Colors.transparent
+          : palette.canvas,
       child: RefreshIndicator(
-        color: HomePalette.accent,
+        color: HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         onRefresh: _refresh,
         child: CustomScrollView(

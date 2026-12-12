@@ -40,7 +40,7 @@ class ReaderFloatingColors {
     final base = followsApp
         ? app.primary
         : seed == 0
-        ? preset.accentColor
+        ? preset.paletteOf(context).accentColor
         : Color(seed);
     final variant = followsApp
         ? settings.text('readFloatingGlobalColorStyle.v1')
@@ -60,7 +60,9 @@ class ReaderFloatingColors {
         .clamp(0, 100);
     final enhance = ((strength - 50) / 50).clamp(0.0, 1.0);
     final baseProgress = (strength / 50).clamp(0.0, 1.0);
-    final neutral = followsApp ? app.surfaceContainerHigh : preset.panelColor;
+    final neutral = followsApp
+        ? app.surfaceContainerHigh
+        : preset.paletteOf(context).panelColor;
     final top = Color.lerp(neutral, base, .22 * enhance)!;
     final baseTint = preset.isDark ? .1 : .13;
     final bottom = Color.lerp(

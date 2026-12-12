@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -22,6 +23,7 @@ Future<String> illustrationDiagnostics({
       ? '等待首帧超时'
       : switch (error) {
           ReaderImageFailure() => 'HEIF 解码',
+          TimeoutException() => '下载超时',
           HttpExceptionWithStatus(:final statusCode) => '下载（HTTP $statusCode）',
           ClientException() || SocketException() || HttpException() => '下载',
           FileSystemException() => '读取图片文件',

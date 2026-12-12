@@ -134,7 +134,9 @@ class _ClassicLayoutSegments extends StatelessWidget {
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: layout == current
-                            ? HomePalette.accent.withValues(alpha: .15)
+                            ? HomePalette.accentOf(
+                                context,
+                              ).withValues(alpha: .15)
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(9),
                       ),
@@ -142,7 +144,7 @@ class _ClassicLayoutSegments extends StatelessWidget {
                         layout.menuIcon,
                         size: 17,
                         color: layout == current
-                            ? HomePalette.accent
+                            ? HomePalette.accentOf(context)
                             : palette.muted,
                       ),
                     ),
@@ -311,7 +313,7 @@ class _ClassicGroupChip extends StatelessWidget {
               Icon(
                 LucideIcons.folder,
                 size: ShelfTokens.iconInline,
-                color: accent ? HomePalette.accent : palette.muted,
+                color: accent ? HomePalette.accentOf(context) : palette.muted,
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -322,7 +324,7 @@ class _ClassicGroupChip extends StatelessWidget {
                   style: TextStyle(
                     fontSize: ShelfTokens.subtitle,
                     fontWeight: FontWeight.w500,
-                    color: accent ? HomePalette.accent : palette.ink,
+                    color: accent ? HomePalette.accentOf(context) : palette.ink,
                   ),
                 ),
               ),
@@ -331,7 +333,7 @@ class _ClassicGroupChip extends StatelessWidget {
                 Icon(
                   LucideIcons.chevron_down,
                   size: 13,
-                  color: accent ? HomePalette.accent : palette.muted,
+                  color: accent ? HomePalette.accentOf(context) : palette.muted,
                 ),
               ],
             ],
@@ -365,14 +367,16 @@ class _ClassicToolbarPill extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       style: TextButton.styleFrom(
         backgroundColor: palette.soft,
-        foregroundColor: accent ? HomePalette.accent : palette.ink,
+        foregroundColor: accent ? HomePalette.accentOf(context) : palette.ink,
         minimumSize: const Size(_classicTouchTarget, 0),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.padded,
         shape: const StadiumBorder(),
         side: palette.eink || active
-            ? BorderSide(color: accent ? HomePalette.accent : palette.line)
+            ? BorderSide(
+                color: accent ? HomePalette.accentOf(context) : palette.line,
+              )
             : BorderSide.none,
       ),
       child: child,
@@ -481,7 +485,7 @@ class _ClassicEmptyNotice extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.eink
                       ? palette.ink
-                      : HomePalette.accent,
+                      : HomePalette.accentOf(context),
                   foregroundColor: palette.eink ? palette.canvas : Colors.white,
                   padding: EdgeInsets.symmetric(
                     horizontal: largeText ? 20 : 24,

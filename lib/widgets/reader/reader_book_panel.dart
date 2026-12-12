@@ -52,7 +52,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
       data: preset.theme(Theme.of(context)),
       child: Material(
         key: const ValueKey('reader-book-panel'),
-        color: preset.panelColor,
+        color: preset.paletteOf(context).panelColor,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         clipBehavior: Clip.antiAlias,
         child: SafeArea(
@@ -88,9 +88,10 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                             width: 36,
                             height: 4,
                             decoration: BoxDecoration(
-                              color: preset.mutedTextColor.withValues(
-                                alpha: .22,
-                              ),
+                              color: preset
+                                  .paletteOf(context)
+                                  .mutedTextColor
+                                  .withValues(alpha: .22),
                               borderRadius: BorderRadius.circular(2),
                             ),
                           ),
@@ -112,14 +113,18 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                                       child: widget.book.cover.isEmpty
                                           ? Icon(
                                               LucideIcons.book_open,
-                                              color: preset.mutedTextColor,
+                                              color: preset
+                                                  .paletteOf(context)
+                                                  .mutedTextColor,
                                             )
                                           : Image.network(
                                               widget.book.cover,
                                               fit: BoxFit.cover,
                                               errorBuilder: (_, _, _) => Icon(
                                                 LucideIcons.book_open,
-                                                color: preset.mutedTextColor,
+                                                color: preset
+                                                    .paletteOf(context)
+                                                    .mutedTextColor,
                                               ),
                                             ),
                                     ),
@@ -154,7 +159,9 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  color: preset.textColor,
+                                                  color: preset
+                                                      .paletteOf(context)
+                                                      .textColor,
                                                   fontSize: 17,
                                                   fontWeight: FontWeight.w600,
                                                 ),
@@ -324,8 +331,10 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                                   style: TextButton.styleFrom(
                                     minimumSize: const Size(48, 48),
                                     foregroundColor: index == _tab
-                                        ? preset.textColor
-                                        : preset.mutedTextColor,
+                                        ? preset.paletteOf(context).textColor
+                                        : preset
+                                              .paletteOf(context)
+                                              .mutedTextColor,
                                   ),
                                   onPressed: () {
                                     FocusScope.of(context).unfocus();
@@ -418,7 +427,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
       key: key,
       onPressed: action,
       style: TextButton.styleFrom(
-        foregroundColor: widget.preset.textColor,
+        foregroundColor: widget.preset.paletteOf(context).textColor,
         minimumSize: const Size(48, 64),
       ),
       child: Column(
@@ -445,7 +454,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
       padding: const EdgeInsets.all(16),
       children: [
         if (snapshot.connectionState != ConnectionState.done)
-          LinearProgressIndicator(color: preset.accentColor),
+          LinearProgressIndicator(color: preset.paletteOf(context).accentColor),
         if (snapshot.hasError)
           Row(
             children: [
@@ -463,7 +472,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
           style: TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w600,
-            color: preset.textColor,
+            color: preset.paletteOf(context).textColor,
           ),
         ),
         if (tags.isNotEmpty)
@@ -479,7 +488,7 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                 for (final tag in tags)
                   Chip(
                     label: Text(tag, style: const TextStyle(fontSize: 12)),
-                    backgroundColor: preset.fieldColor,
+                    backgroundColor: preset.paletteOf(context).fieldColor,
                     side: BorderSide.none,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
@@ -489,7 +498,11 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
         const SizedBox(height: 12),
         Text(
           text.isEmpty ? '暂无简介' : text,
-          style: TextStyle(fontSize: 16, height: 1.7, color: preset.textColor),
+          style: TextStyle(
+            fontSize: 16,
+            height: 1.7,
+            color: preset.paletteOf(context).textColor,
+          ),
         ),
       ],
     );

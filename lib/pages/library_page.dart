@@ -1,5 +1,6 @@
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
+import '../widgets/theme_backdrop.dart';
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -18,6 +19,7 @@ import '../models/shuqi_book.dart';
 import '../services/app_log.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme.dart';
+import '../services/theme_package.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
@@ -762,7 +764,7 @@ class _LibraryPageState extends State<LibraryPage>
           ? Scaffold(
               backgroundColor: HomePalette.of(context).canvas,
               bottomNavigationBar: _editing ? _editBottomBar(context) : null,
-              body: archiveContent,
+              body: ThemeBackdrop(child: archiveContent),
             )
           : WenkuPage(
               header: _header(context),

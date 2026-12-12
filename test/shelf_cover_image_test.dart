@@ -9,7 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/poster_cache.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_archive.dart' show einkCoverFilter;
 import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
@@ -26,7 +28,8 @@ MediaItem _item({String cover = '', String title = '封面书'}) => MediaItem(
   kind: 'book',
 );
 
-Widget _host(Widget child) => MaterialApp(
+Widget _host(Widget child, {ThemeData? theme}) => MaterialApp(
+  theme: theme,
   home: Scaffold(
     body: Center(child: SizedBox(width: 200, height: 280, child: child)),
   ),
@@ -259,6 +262,48 @@ void main() {
     );
     final clip = tester.widget<ClipRRect>(find.byType(ClipRRect).first);
     expect(clip.borderRadius, BorderRadius.circular(10));
+  });
+
+  testWidgets('theme package applies oval cover clipping and title overlay', (
+    tester,
+  ) async {
+    final file = File('${temp.path}/cover.png')
+      ..writeAsBytesSync(base64Decode(_onePixelPng));
+    const colors = ThemeColors(
+      accent: Color(0xff365f99),
+      background: Color(0xffedf2f8),
+      card: Color(0xfffafdff),
+      text: Color(0xff20324b),
+      muted: Color(0xff526782),
+    );
+    final package = ThemePackage(
+      id: 'custom.cover-style',
+      name: '封面样式',
+      baseStyle: AppThemeStyle.archive,
+      light: colors,
+      dark: colors,
+      radius: 12,
+      extensions: {
+        'presentation': const ThemePresentation(
+          covers: ThemeCoverSpec(shape: 'oval', overlay: true),
+        ).toJson(),
+      },
+    );
+    await tester.pumpWidget(
+      _host(
+        ShelfCoverImage(
+          item: _item(cover: file.path),
+          width: 120,
+          height: 160,
+          radius: 8,
+        ),
+        theme: AppTheme.createTheme(Brightness.light, package: package),
+      ),
+    );
+
+    expect(find.byType(ClipOval), findsOneWidget);
+    expect(find.byKey(const ValueKey('theme-cover-overlay')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('precacheShelfCover 对本地封面立即返回', (tester) async {

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_ui/app_ui_scope.dart';
 import 'home_design.dart';
 
 /// 底部弹层的统一基座：拖拽柄 + 标题 + Lucide 关闭 + 可滚动内容。
@@ -48,9 +49,17 @@ class HomeSheetFrame extends StatelessWidget {
   final bool showHandle;
   final Key? scrollKey;
 
+  static double effectiveRadius(BuildContext context, HomePalette palette) =>
+      palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
+      ? 8.0
+      : radius;
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final topRadius = effectiveRadius(context, palette);
     // 键盘 + 手势条：内容不压在输入法或系统导航条下面。
     final bottomInset =
         MediaQuery.viewInsetsOf(context).bottom +
@@ -65,9 +74,13 @@ class HomeSheetFrame extends StatelessWidget {
       ),
       decoration: BoxDecoration(
         color: homeSheetColor(palette),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(radius)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
         // 只描上缘：弹层底边贴着屏幕，画一圈会在手势条上方多一条线。
-        border: Border(top: homeSheetShape(palette, top: radius).side),
+        border: Border(
+          top: palette.isMinimal && !palette.eink
+              ? BorderSide(color: palette.line, width: 0.6)
+              : homeSheetShape(palette, top: topRadius).side,
+        ),
       ),
       child: Material(
         type: MaterialType.transparency,
@@ -149,13 +162,14 @@ Future<T?> showHomeSheet<T>({
   Key? scrollKey,
 }) {
   final palette = HomePalette.of(context);
+  final topRadius = HomeSheetFrame.effectiveRadius(context, palette);
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: homeSheetColor(palette),
     clipBehavior: Clip.antiAlias,
-    shape: homeSheetShape(palette, top: HomeSheetFrame.radius),
+    shape: homeSheetShape(palette, top: topRadius),
     builder: (sheetContext) => HomeSheetFrame(
       title: title,
       closeTooltip: closeTooltip ?? '关闭',

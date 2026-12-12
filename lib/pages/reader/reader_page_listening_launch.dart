@@ -510,9 +510,15 @@ class _ListeningSourceSheet extends StatelessWidget {
     required String subtitle,
     required int value,
   }) => ListTile(
-    leading: Icon(icon, color: preset.mutedTextColor),
-    title: Text(title, style: TextStyle(color: preset.textColor)),
-    subtitle: Text(subtitle, style: TextStyle(color: preset.mutedTextColor)),
+    leading: Icon(icon, color: preset.paletteOf(context).mutedTextColor),
+    title: Text(
+      title,
+      style: TextStyle(color: preset.paletteOf(context).textColor),
+    ),
+    subtitle: Text(
+      subtitle,
+      style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
+    ),
     onTap: () => Navigator.pop(context, value),
   );
 }

@@ -38,6 +38,7 @@ import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_classic_more_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
 import 'package:fqapp/widgets/reader/reader_floating_rail.dart';
+import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_toast.dart';
@@ -488,7 +489,7 @@ void main() {
       expect(find.text('夜间'), findsNothing);
       expect(find.text('查找'), findsNothing);
 
-      expect(find.byKey(const ValueKey('reader-listen-entry')), findsNothing);
+      expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
       // 经典分支不画玻璃坞与边缘模糊。
       expect(find.byKey(const ValueKey('reader-liquid-dock')), findsNothing);
       expect(find.byType(ReaderEdgeBlur), findsNothing);
@@ -1591,72 +1592,28 @@ void main() {
     );
     expect(ListeningSession.instance.playing, isTrue);
     expect(apiPaths.where((path) => path.endsWith('/video-match')), isEmpty);
-    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsNothing);
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('reader-classic-playback-layer')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.byKey(const ValueKey('reader-classic-speed-layer')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey('reader-classic-sleep-slider')),
       findsNothing,
-      reason: '系统 TTS 没有现成睡眠定时，不新增引擎能力',
     );
-    expect(
-      tester
-          .widget<IconButton>(
-            find.byKey(const ValueKey('reader-classic-next-sentence')),
-          )
-          .onPressed,
-      isNull,
-    );
-    expect(
-      tester
-          .widget<Slider>(
-            find.byKey(const ValueKey('reader-classic-listen-seek')),
-          )
-          .onChanged,
-      isNull,
-    );
-
-    await tester.drag(
-      find.byKey(const ValueKey('reader-classic-rate-slider')),
-      const Offset(70, 0),
-    );
-    await pumpReaderAndSettle(tester);
-    final preferences = await SharedPreferences.getInstance();
-    final rate = preferences.getDouble('system_tts_rate')!;
-    expect(rate, greaterThan(1));
-    expect(
-      nativeCalls.where((call) => call.method == 'setRate').last.arguments,
-      {'rate': rate},
-    );
-    await tester.tap(find.byKey(const ValueKey('reader-classic-rate-minus')));
-    await pumpReaderAndSettle(tester);
-    expect(preferences.getDouble('system_tts_rate'), closeTo(rate - .1, .001));
-
-    await tester.tap(find.byKey(const ValueKey('reader-classic-toggle')));
+    expect(find.byKey(const ValueKey('reader-menu-open')), findsOneWidget);
+    expect(find.byKey(const ValueKey('reader-menu-more')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('reader-menu-toggle')));
     await pumpReaderAndSettle(tester);
     expect(ListeningSession.instance.playing, isFalse);
-    expect(
-      find.byKey(const ValueKey('reader-classic-speed-layer')),
-      findsOneWidget,
-      reason: '暂停保留朗读面板',
-    );
-    await tester.tap(find.byKey(const ValueKey('reader-classic-toggle')));
-    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-menu-toggle')));
+    await tester.pump(const Duration(milliseconds: 200));
     expect(ListeningSession.instance.playing, isTrue);
-    await tester.tap(find.byKey(const ValueKey('reader-classic-stop')));
+    await tester.tap(find.byKey(const ValueKey('reader-menu-close')));
     await pumpReaderAndSettle(tester);
     expect(ListeningSession.instance.bookId, isNull);
     expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('reader-classic-speed-layer')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1673,6 +1630,7 @@ void main() {
       },
     );
     await _openControls(tester);
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
     final idleHeight = tester
         .getSize(find.byKey(const ValueKey('reader-classic-controls-panel')))
         .height;
@@ -1708,61 +1666,34 @@ void main() {
     }
     player.emitDuration(const Duration(seconds: 60));
     player.emitPosition(const Duration(seconds: 12));
-    await pumpReaderAndSettle(tester);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsNothing);
     final panel = find.byKey(const ValueKey('reader-classic-controls-panel'));
-    expect(tester.getSize(panel).height, greaterThan(idleHeight));
-    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsNothing);
-    expect(
-      find.byKey(const ValueKey('reader-classic-speed-layer')),
-      findsOneWidget,
-    );
-    await tester.tap(
-      find.byKey(const ValueKey('reader-classic-next-sentence')),
-    );
-    await pumpReaderAndSettle(tester);
-    expect(player.calls, contains('seek:20000ms'));
-    await tester.tap(
-      find.byKey(const ValueKey('reader-classic-previous-sentence')),
-    );
-    await pumpReaderAndSettle(tester);
-    expect(player.calls, contains('seek:10000ms'));
-    await tester.drag(
-      find.byKey(const ValueKey('reader-classic-listen-seek')),
-      const Offset(60, 0),
-    );
-    await pumpReaderAndSettle(tester);
-    expect(player.position, greaterThan(const Duration(seconds: 10)));
-    await tester.tap(find.byKey(const ValueKey('reader-classic-rate-plus')));
-    await pumpReaderAndSettle(tester);
-    expect(player.calls, contains('rate:1.1'));
-    expect(history.entry?['rate'], 1.1);
-    await tester.drag(
-      find.byKey(const ValueKey('reader-classic-rate-slider')),
-      const Offset(50, 0),
-    );
-    await pumpReaderAndSettle(tester);
-    expect(history.entry?['rate'], player.rate);
-    expect(player.rate, greaterThan(1.1));
-    await tester.drag(
-      find.byKey(const ValueKey('reader-classic-sleep-slider')),
-      const Offset(60, 0),
-    );
-    await pumpReaderAndSettle(tester);
-    expect(
-      tester
-          .widget<Slider>(
-            find.byKey(const ValueKey('reader-classic-sleep-slider')),
-          )
-          .value,
-      greaterThan(0),
-    );
-    await tester.tap(find.byKey(const ValueKey('reader-classic-stop')));
-    await pumpReaderAndSettle(tester);
+    expect(tester.getSize(panel).height, closeTo(idleHeight, 0.5));
     expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('reader-classic-playback-layer')),
       findsNothing,
     );
+    final capsule = find.byKey(const ValueKey('reader-menu-open'));
+    expect(capsule, findsOneWidget);
+    // 收起菜单时左下角胶囊仍然可见且不被遮挡。
+    await tester.tapAt(const Offset(195, 220));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(capsule, findsOneWidget);
+    // 播放/暂停与关闭走胶囊原生按钮。
+    await tester.tap(find.byKey(const ValueKey('reader-menu-toggle')));
+    await pumpReaderAndSettle(tester);
+    expect(player.playing, isFalse);
+    await tester.tap(find.byKey(const ValueKey('reader-menu-close')));
+    await pumpReaderAndSettle(tester);
+    await _openControls(tester);
+    expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-classic-playback-layer')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1854,6 +1785,12 @@ void main() {
       );
       final video = find.byType(ReaderVideoButton);
       expect(video, findsOneWidget);
+      final listen = find.byType(ReaderListenButton);
+      expect(listen, findsOneWidget);
+      final videoRect = tester.getRect(video);
+      final listenRect = tester.getRect(listen);
+      expect(listenRect.right, closeTo(videoRect.right, 0.5));
+      expect(listenRect.top - videoRect.bottom, closeTo(11, 0.5));
       await tester.tap(video);
 
       if (canPlay) {

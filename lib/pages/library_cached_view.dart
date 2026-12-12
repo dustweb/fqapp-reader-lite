@@ -206,6 +206,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                     historyStore: widget.readerStore,
                     downloadStore: widget.library.audio,
                     voicesLoader: () async => const [],
+                    sourceLoaderToneId: entry.toneId,
                     sourceLoader: (id, {toneId}) async {
                       final chapter = await widget.library.audio.chapter(
                         id,

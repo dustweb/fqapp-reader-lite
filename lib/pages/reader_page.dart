@@ -1,4 +1,5 @@
 import '../widgets/tablet_layout.dart';
+
 import 'package:flutter/gestures.dart';
 
 import '../services/desktop_platform.dart';
@@ -37,6 +38,8 @@ import '../widgets/reader/reader_listen_button.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
 import '../services/app_theme.dart';
+import '../services/theme_package.dart';
+import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';

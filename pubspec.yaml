@@ -58,7 +58,8 @@ dependencies:
   connectivity_plus: ^7.3.1
   image: ^4.12.0
   flutter_svg: ^2.3.0
-  media_kit: 1.2.6
+  media_kit:
+    path: third_party/media_kit
   media_kit_video: 2.0.1
   # 按平台显式声明 libmpv；umbrella 包会额外带入 Android 播放库（APK 多出 ~11 MB）。
   media_kit_libs_windows_video: 1.0.11
@@ -105,6 +106,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/plugins/
     - assets/reader/chinese/
     - assets/licenses/sync_storage.txt
     - assets/config/config.json
@@ -179,3 +181,7 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+dependency_overrides:
+  media_kit:
+    path: third_party/media_kit

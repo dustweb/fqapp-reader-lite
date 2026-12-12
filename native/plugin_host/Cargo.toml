@@ -1,0 +1,29 @@
+[package]
+name = "fq_plugin_host"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "fq_plugin_host"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "plugin_verify"
+path = "src/bin/plugin_verify.rs"
+
+[dependencies]
+wasmi = "0.40"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 9.0.5 is the minimum fixing all three ZIP advisories; keep AES disabled.
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

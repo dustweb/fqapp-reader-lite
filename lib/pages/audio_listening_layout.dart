@@ -20,16 +20,6 @@ extension _AudioListeningLayout on _AudioPageState {
             AudioTopBar(
               onCollapse: () => Navigator.maybePop(context),
               onMore: _showMore,
-              center: AudioModeSwitch(
-                realSelected: realAudio,
-                onSelectTts: !c._switchingVersion && c._ttsTones.isNotEmpty
-                    ? () => _onToneSelected(c._ttsTones.first)
-                    : null,
-                onSelectNarrator:
-                    !c._switchingVersion && c._narratorTones.isNotEmpty
-                    ? () => _onToneSelected(c._narratorTones.first)
-                    : null,
-              ),
               theme: theme,
             ),
             Expanded(
@@ -118,9 +108,15 @@ extension _AudioListeningLayout on _AudioPageState {
             _listeningReadAlong(realAudio: realAudio),
             const SizedBox(height: 16),
             AudioVoiceRow(
-              modeLabel: realAudio ? '真人讲书' : '智能朗读',
+              modeLabel: '声音',
               voiceLabel: c._switchingVersion
                   ? '正在切换…'
+                  : c._voiceDiscoveryState == VoiceDiscoveryState.loading &&
+                        (realAudio ? _narratorLabel : _currentToneLabel).isEmpty
+                  ? '正在加载声音…'
+                  : c._voiceDiscoveryState == VoiceDiscoveryState.failed &&
+                        (realAudio ? _narratorLabel : _currentToneLabel).isEmpty
+                  ? '声音加载失败，点击重试'
                   : realAudio
                   ? _narratorLabel
                   : _currentToneLabel,

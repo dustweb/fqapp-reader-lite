@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/category_front.dart';
 import 'package:fqapp/pages/category_page.dart';
-import 'package:fqapp/services/app_theme.dart' show einkModeNotifier;
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
 
@@ -36,12 +38,19 @@ void main() {
     },
   });
 
-  Future<void> pump(WidgetTester tester, CategoryFront f) async {
+  Future<void> pump(
+    WidgetTester tester,
+    CategoryFront f, {
+    ThemeData? theme,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(
-      MaterialApp(home: CategoryPage(loader: ({int tab = 1}) async => f)),
+      MaterialApp(
+        theme: theme,
+        home: CategoryPage(loader: ({int tab = 1}) async => f),
+      ),
     );
     await tester.pumpAndSettle();
   }
@@ -81,6 +90,49 @@ void main() {
     expect(rects[2].left - rects[1].right, closeTo(7, 0.5));
     // 官方 chip 定高 30dp（上6下4 边距在 Padding 上，不含在 rect 内）。
     expect(rects[0].height, 30);
+  });
+
+  testWidgets('custom package colors category chips on a classic base', (
+    tester,
+  ) async {
+    const package = ThemePackage(
+      id: 'custom.category',
+      name: '海雾',
+      baseStyle: AppThemeStyle.classic,
+      light: ThemeColors(
+        accent: Color(0xff245d72),
+        background: Color(0xffe8f3f6),
+        card: Color(0xfff8fcfd),
+        text: Color(0xff173744),
+        muted: Color(0xff52717c),
+      ),
+      dark: ThemeColors(
+        accent: Color(0xff8fc9dc),
+        background: Color(0xff14262d),
+        card: Color(0xff203942),
+        text: Color(0xffe3f2f6),
+        muted: Color(0xffa5c1ca),
+      ),
+      radius: 16,
+    );
+    await pump(
+      tester,
+      front(),
+      theme: AppTheme.createTheme(Brightness.light, package: package),
+    );
+
+    final chipFinder = find.byKey(const ValueKey('category_tile_1_都市')).first;
+    final chip = tester.widget<Container>(chipFinder);
+    final decoration = chip.decoration! as BoxDecoration;
+    expect(decoration.color, package.light.card);
+    final border = decoration.border! as Border;
+    expect(
+      border.top.color,
+      Color.alphaBlend(
+        package.light.text.withValues(alpha: .16),
+        package.light.card,
+      ),
+    );
   });
 
   testWidgets('a desktop-width viewport adds columns instead of stretching', (

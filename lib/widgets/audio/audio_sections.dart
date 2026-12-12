@@ -896,12 +896,14 @@ class _AudioSubtitleListState extends State<AudioSubtitleList> {
               key: _rowKeys.putIfAbsent(index, GlobalKey.new),
               decoration: BoxDecoration(
                 color: active
-                    ? HomePalette.accent.withValues(alpha: 0.10)
+                    ? HomePalette.accentOf(context).withValues(alpha: 0.10)
                     : Colors.transparent,
                 border: Border(
                   left: BorderSide(
                     width: 3,
-                    color: active ? HomePalette.accent : Colors.transparent,
+                    color: active
+                        ? HomePalette.accentOf(context)
+                        : Colors.transparent,
                   ),
                 ),
               ),
@@ -1384,7 +1386,6 @@ class AudioVoiceRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                Text('声音', style: TextStyle(color: theme.muted, fontSize: 12)),
                 const SizedBox(width: 2),
                 Icon(LucideIcons.chevron_right, size: 14, color: theme.muted),
               ],

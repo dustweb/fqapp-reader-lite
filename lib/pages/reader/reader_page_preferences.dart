@@ -57,12 +57,34 @@ extension _ReaderPagePreferences on _ReaderPageState {
   /// 原预设。
   ReaderThemePreset get _effectivePreset {
     if (einkModeNotifier.value) return ReaderThemePreset.eink;
+    if (ThemeColors.of(context) != null) {
+      return Theme.of(context).brightness == Brightness.dark
+          ? ReaderThemePreset.dark
+          : ReaderThemePreset.light;
+    }
     if (oledActive()) return ReaderThemePreset.dark;
     return _preferences.themePreset;
   }
 
-  Color get _effectiveBackgroundColor =>
-      _displayPreferences.effectiveBackgroundColor;
+  Color get _effectiveBackgroundColor => einkModeNotifier.value
+      ? Colors.white
+      : ThemeColors.of(context)?.background ??
+            _displayPreferences.effectiveBackgroundColor;
+
+  /// The full reader background owns the image; foreground surfaces must let
+  /// it show through. Keep the opaque palette color for chrome and page backs.
+  Color get _contentBackgroundColor {
+    final theme = Theme.of(context);
+    final image = theme
+        .extension<ThemePresentation>()
+        ?.background(theme.brightness)
+        .path;
+    return !_effectivePreset.isEink &&
+            ThemeColors.of(context) != null &&
+            image != null
+        ? Colors.transparent
+        : _effectiveBackgroundColor;
+  }
 
   /// 排版用的偏好：墨水屏模式下把预设换成 eink，正文/标题才是 #000000。
   ///
@@ -86,13 +108,35 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
     // OLED：正文 / 标题颜色同样要走夜间，否则排版层会继续用保存预设的浅色
     // 纸面正文色，在纯黑底上既刺眼又和背景对不上。
-    if (oledActive()) {
+    final colors = ThemeColors.of(context);
+    if (colors == null && oledActive()) {
       return _preferences.copyWith(
         themePreset: ReaderThemePreset.dark,
         useCustomImage: false,
       );
     }
-    return _preferences;
+    if (colors == null) return _preferences;
+    // A global custom theme owns the reader's five phase-one color tokens too.
+    // Keep the saved reader paper untouched, so leaving the custom theme
+    // restores the user's reader preset and any later reader-only settings.
+    final values = <String, Object?>{
+      'bgType': 0,
+      'bgStr': colors.background.toARGB32(),
+      'bgTypeNight': 0,
+      'bgStrNight': colors.background.toARGB32(),
+      'textColor': colors.text.toARGB32(),
+      'textColorNight': colors.text.toARGB32(),
+      'textAccentColor': colors.accent.toARGB32(),
+      'textAccentColorNight': colors.accent.toARGB32(),
+      'titleColor': colors.text.toARGB32(),
+      'titleColorNight': colors.text.toARGB32(),
+    };
+    return _preferences.copyWith(
+      themePreset: _effectivePreset,
+      style: _preferences.style.update(values),
+      customBackgroundColor: colors.background.toARGB32(),
+      useCustomImage: false,
+    );
   }
 
   /// 原生层（MainActivity.dispatchKeyEvent）拦截到音量键后回调：仅在阅读页

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 import 'detail_chapter_row.dart';
 
@@ -10,28 +11,38 @@ Future<Chapter?> showDetailDirectory(
   required List<Chapter> chapters,
   required String chapterUnit,
   int? currentIndex,
-}) => showModalBottomSheet<Chapter>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  // 与听书页同一规则：深色 / OLED 弹层取 surface + 发丝边，否则 barrier
-  // 在纯黑画布上叠不出变暗，弹层和详情页连成一片。
-  backgroundColor: homeSheetColor(HomePalette.of(context)),
-  barrierColor: Colors.black.withValues(alpha: 0.42),
-  clipBehavior: Clip.antiAlias,
-  shape: homeSheetShape(HomePalette.of(context), top: 28),
-  sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-      ? AnimationStyle.noAnimation
-      : const AnimationStyle(
-          duration: Duration(milliseconds: 320),
-          reverseDuration: Duration(milliseconds: 240),
-        ),
-  builder: (context) => DetailDirectorySheet(
-    chapters: chapters,
-    chapterUnit: chapterUnit,
-    currentIndex: currentIndex,
-  ),
-);
+}) {
+  final palette = HomePalette.of(context);
+  final topRadius = palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
+      ? 8.0
+      : palette.isMinimal
+      ? 22.0
+      : 28.0;
+  return showModalBottomSheet<Chapter>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    // 与听书页同一规则：深色 / OLED 弹层取 surface + 发丝边，否则 barrier
+    // 在纯黑画布上叠不出变暗，弹层和详情页连成一片。
+    backgroundColor: homeSheetColor(palette),
+    barrierColor: Colors.black.withValues(alpha: 0.42),
+    clipBehavior: Clip.antiAlias,
+    shape: homeSheetShape(palette, top: topRadius),
+    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: Duration(milliseconds: 320),
+            reverseDuration: Duration(milliseconds: 240),
+          ),
+    builder: (context) => DetailDirectorySheet(
+      chapters: chapters,
+      chapterUnit: chapterUnit,
+      currentIndex: currentIndex,
+    ),
+  );
+}
 
 class DetailDirectorySheet extends StatefulWidget {
   final List<Chapter> chapters;
@@ -169,10 +180,15 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                         hintText: '搜索章节名称或序号',
                         hintStyle: TextStyle(color: palette.muted),
                         filled: true,
-                        fillColor: palette.soft,
+                        fillColor:
+                            palette.isMinimal ||
+                                (palette.isArchive &&
+                                    AppUiScope.isAvailable(context))
+                            ? palette.surface
+                            : palette.soft,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 14,
-                          vertical: 16,
+                          vertical: 14,
                         ),
                         prefixIcon: Icon(
                           LucideIcons.search,
@@ -191,12 +207,48 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                                 ),
                               ),
                         border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(15),
-                          borderSide: BorderSide.none,
+                          borderRadius: BorderRadius.circular(
+                            palette.isArchive && AppUiScope.isAvailable(context)
+                                ? 4
+                                : 16,
+                          ),
+                          borderSide:
+                              palette.isMinimal ||
+                                  (palette.isArchive &&
+                                      AppUiScope.isAvailable(context))
+                              ? BorderSide(
+                                  color: palette.line,
+                                  width: palette.eink ? 1 : 0.6,
+                                )
+                              : BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(
+                            palette.isArchive && AppUiScope.isAvailable(context)
+                                ? 4
+                                : 16,
+                          ),
+                          borderSide:
+                              palette.isMinimal ||
+                                  (palette.isArchive &&
+                                      AppUiScope.isAvailable(context))
+                              ? BorderSide(
+                                  color: palette.line,
+                                  width: palette.eink ? 1 : 0.6,
+                                )
+                              : BorderSide.none,
                         ),
                         focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(15),
-                          borderSide: BorderSide(color: palette.accentText),
+                          borderRadius: BorderRadius.circular(
+                            palette.isArchive && AppUiScope.isAvailable(context)
+                                ? 4
+                                : 16,
+                          ),
+                          borderSide: BorderSide(
+                            color: palette.isArchive
+                                ? palette.ink
+                                : palette.accentText,
+                          ),
                         ),
                       ),
                     ),

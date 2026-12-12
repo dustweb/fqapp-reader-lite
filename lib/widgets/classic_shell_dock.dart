@@ -303,6 +303,8 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final oled = oledActive();
     final surfaceColor = eink
         ? Colors.white
+        : palette.custom != null && !widget.overVideo
+        ? palette.surface.withValues(alpha: .92)
         : oled
         ? const Color(0xFF0C0C0E)
         : glassDark
@@ -310,12 +312,16 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
         : Colors.white.withValues(alpha: .82);
     final borderColor = eink
         ? Colors.black
+        : palette.custom != null && !widget.overVideo
+        ? palette.line
         : glassDark
         ? Colors.white.withValues(alpha: .16)
         : Colors.white.withValues(alpha: .75);
     final indicatorColor = eink
         ? Colors.black
-        : HomePalette.accent.withValues(alpha: glassDark ? .20 : .12);
+        : HomePalette.accentOf(
+            context,
+          ).withValues(alpha: glassDark ? .20 : .12);
     final borderRadius = BorderRadius.circular(_dockRadius);
     final navBar = SizedBox(
       key: const ValueKey('classic-navigation-bar'),
@@ -428,9 +434,9 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                             offset: const Offset(0, 8),
                           ),
                           BoxShadow(
-                            color: HomePalette.accent.withValues(
-                              alpha: glassDark ? .06 : .03,
-                            ),
+                            color: HomePalette.accentOf(
+                              context,
+                            ).withValues(alpha: glassDark ? .06 : .03),
                             blurRadius: 14,
                             offset: const Offset(0, 2),
                           ),
@@ -488,11 +494,13 @@ class _ClassicDockDestination extends StatelessWidget {
   Widget build(BuildContext context) {
     final unselectedColor = eink
         ? Colors.black
+        : palette.custom != null
+        ? palette.muted
         : glassDark
         ? Colors.white.withValues(alpha: .65)
         : palette.muted;
     final iconColor = selected
-        ? (eink ? Colors.white : HomePalette.accent)
+        ? (eink ? Colors.white : HomePalette.accentOf(context))
         : unselectedColor;
     // 高亮背景包住文字：eink 黑底上的选中文字随图标一起反白；亮色 /
     // 玻璃暗色沿用原选中文字色。
@@ -500,7 +508,7 @@ class _ClassicDockDestination extends StatelessWidget {
         ? (eink
               ? Colors.white
               : glassDark
-              ? HomePalette.accent
+              ? HomePalette.accentOf(context)
               : palette.accentText)
         : unselectedColor;
     return Semantics(

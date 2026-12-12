@@ -257,7 +257,7 @@ class _ClassicMineHeatmapState extends State<ClassicMineHeatmap> {
     final level = future ? 0 : readingHeatLevel(widget.stats.minutesOn(date));
     // 墨水屏的 line 是纯黑，空格子若照用会比读过的格子还深：改成白底黑边，
     // 读过的格子用黑色深浅分级。
-    final heat = palette.eink ? Colors.black : HomePalette.accent;
+    final heat = palette.eink ? Colors.black : HomePalette.accentOf(context);
     final color = switch (level) {
       1 => heat.withValues(alpha: 0.18),
       2 => heat.withValues(alpha: 0.4),

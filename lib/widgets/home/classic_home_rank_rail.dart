@@ -109,13 +109,13 @@ class ClassicHomeRankRail extends StatelessWidget {
         if (loading)
           SizedBox(
             height: railHeight,
-            child: const Center(
+            child: Center(
               child: SizedBox(
                 width: 20,
                 height: 20,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: HomePalette.accent,
+                  color: HomePalette.accentOf(context),
                 ),
               ),
             ),

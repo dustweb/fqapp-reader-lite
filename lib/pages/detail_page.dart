@@ -1487,7 +1487,7 @@ class _DetailPageState extends State<DetailPage> {
         constraints: const BoxConstraints(maxWidth: 1240),
         child: RefreshIndicator(
           onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accent,
+          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
           backgroundColor: palette.surface,
           child: SingleChildScrollView(
             key: Key(
@@ -1651,7 +1651,7 @@ class _DetailPageState extends State<DetailPage> {
         : _content(palette, panelMinHeight: panelMinHeight);
     Widget mainScroll() => RefreshIndicator(
       onRefresh: _load,
-      color: palette.eink ? palette.ink : HomePalette.accent,
+      color: palette.eink ? palette.ink : HomePalette.accentOf(context),
       backgroundColor: palette.surface,
       child: SingleChildScrollView(
         controller: _scroll,
@@ -1663,7 +1663,7 @@ class _DetailPageState extends State<DetailPage> {
     if (size.width < 1000) {
       return RefreshIndicator(
         onRefresh: _load,
-        color: palette.eink ? palette.ink : HomePalette.accent,
+        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
         backgroundColor: palette.surface,
         child: SingleChildScrollView(
           key: const Key('desktop-detail-compact'),

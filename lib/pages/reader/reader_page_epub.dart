@@ -427,7 +427,9 @@ extension _ReaderPageEpub on _ReaderPageState {
         if (window == null) {
           _epubPreparedWindow = null;
           return Center(
-            child: CircularProgressIndicator(color: preset.accentColor),
+            child: CircularProgressIndicator(
+              color: preset.paletteOf(context).accentColor,
+            ),
           );
         }
         final coherent = matching != null && !hold && !_loading;
@@ -549,7 +551,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                     left: 0,
                     right: 0,
                     child: Material(
-                      color: preset.panelColor,
+                      color: preset.paletteOf(context).panelColor,
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Column(

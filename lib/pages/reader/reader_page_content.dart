@@ -37,7 +37,8 @@ extension _ReaderPageContent on _ReaderPageState {
                 ReaderBookmarkRibbon(
                   key: const ValueKey('reader-bookmark-saved-ribbon'),
                   color:
-                      chapterTurn.bookmarkColor ?? preset.selectionAccentColor,
+                      chapterTurn.bookmarkColor ??
+                      preset.paletteOf(context).selectionAccentColor,
                   textInset: chapterTurn.spec.horizontalPadding,
                 ),
             ],
@@ -51,9 +52,11 @@ extension _ReaderPageContent on _ReaderPageState {
         onTap: _toggleControls,
         child: _loading
             ? Center(
-                child: CircularProgressIndicator(color: preset.accentColor),
+                child: CircularProgressIndicator(
+                  color: preset.paletteOf(context).accentColor,
+                ),
               )
-            : _errorView(textColor: preset.textColor),
+            : _errorView(textColor: preset.paletteOf(context).textColor),
       );
     }
     if (_replacement?.bodyIsEmpty(_chapter.title) == true) {
@@ -163,7 +166,7 @@ extension _ReaderPageContent on _ReaderPageState {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        ColoredBox(color: _effectiveBackgroundColor),
+                        ColoredBox(color: _contentBackgroundColor),
                         _paged
                             ? ReaderPagedView(
                                 key: _pagedKey,
@@ -181,7 +184,9 @@ extension _ReaderPageContent on _ReaderPageState {
                                 autoReadNextPage:
                                     _autoReadNextLayout?.pages.firstOrNull,
                                 autoReadNextSpec: _autoReadNextLayout?.spec,
-                                autoReadAccentColor: preset.accentColor,
+                                autoReadAccentColor: preset
+                                    .paletteOf(context)
+                                    .accentColor,
                                 pageBackgroundBuilder: _buildPageBackground,
                                 // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
                                 // turnStyle == none 时章节边界动画也随之跳过。
@@ -197,7 +202,9 @@ extension _ReaderPageContent on _ReaderPageState {
                                 bookmarkedPages: AppUiScope.isClassic(context)
                                     ? _bookmarkedPagesFor(layout)
                                     : const {},
-                                bookmarkColor: preset.selectionAccentColor,
+                                bookmarkColor: preset
+                                    .paletteOf(context)
+                                    .selectionAccentColor,
                                 endPage: _index == _chapters.length - 1
                                     ? _buildChapterEndPage(preset)
                                     : null,

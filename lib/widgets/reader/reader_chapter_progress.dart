@@ -67,7 +67,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
               builder: (context, value, _) => LiquidGlass(
                 key: const ValueKey('reader-progress-drag-hint'),
                 radius: 24,
-                tintColor: widget.preset.panelColor,
+                tintColor: widget.preset.paletteOf(context).panelColor,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
                   vertical: 10,
@@ -77,7 +77,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: widget.preset.textColor,
+                    color: widget.preset.paletteOf(context).textColor,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -99,7 +99,7 @@ class _ReaderChapterProgressState extends State<ReaderChapterProgress> {
       child: LiquidGlass(
         key: const ValueKey('reader-progress-capsule'),
         radius: 24,
-        tintColor: widget.preset.panelColor,
+        tintColor: widget.preset.paletteOf(context).panelColor,
         padding: const EdgeInsets.symmetric(horizontal: 6),
         child: Row(
           children: [

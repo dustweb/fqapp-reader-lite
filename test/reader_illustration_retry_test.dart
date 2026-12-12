@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -288,6 +289,112 @@ void main() {
       expect(failingReport, contains('阶段：等待首帧超时'));
       expect(failingReport, contains('地址后缀提示：未知'));
       expect(failingReport, contains('原图缓存：无法检查'));
+    },
+  );
+
+  testWidgets(
+    'retry opens a fresh HTTP request after PosterCacheFileService times out',
+    (tester) async {
+      final savedOverrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = savedOverrides);
+
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      String? copied;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      });
+      final root = Directory.systemTemp.createTempSync('fqapp_reader_timeout_');
+      messenger.setMockMethodCallHandler(pathProvider, (_) async => root.path);
+      addTearDown(() async {
+        messenger.setMockMethodCallHandler(pathProvider, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+        await root.delete(recursive: true);
+      });
+
+      final stalled = Completer<void>();
+      var requests = 0;
+      final server = (await tester.runAsync(
+        () => HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+      ))!;
+      addTearDown(() async {
+        if (!stalled.isCompleted) stalled.complete();
+        await server.close(force: true);
+      });
+      server.listen((request) async {
+        requests++;
+        if (requests == 1) {
+          await stalled.future;
+          return;
+        }
+        request.response.statusCode = HttpStatus.ok;
+        request.response.headers.contentType = ContentType('image', 'png');
+        request.response.add(_healthyPng);
+        await request.response.close();
+      });
+
+      final cache = await tester.runAsync(() async {
+        return PosterCache.withConfig(
+          Config(
+            'test_timeout_retry',
+            repo: JsonCacheInfoRepository(path: '${root.path}/index.json'),
+            fileService: PosterCacheFileService(
+              responseTimeout: const Duration(milliseconds: 300),
+              chunkTimeout: const Duration(milliseconds: 300),
+            ),
+          ),
+        );
+      });
+      expect(cache, isNotNull);
+
+      final url = 'http://127.0.0.1:${server.port}/slow.png';
+      try {
+        await tester.runAsync(
+          () => tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 300,
+                  height: 300,
+                  child: ReaderIllustration(
+                    image: ChapterImage(url: url),
+                    cacheManager: cache,
+                    maxDecodeWidth: 128,
+                    maxDecodeHeight: 256,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final retry = find.text('重试插图');
+        await _waitFor(tester, () => retry.evaluate().isNotEmpty);
+        expect(requests, 1);
+
+        await tester.runAsync(() => tester.tap(find.text('复制诊断')));
+        await _waitFor(tester, () => find.text('已复制诊断').evaluate().isNotEmpty);
+        expect(copied, contains('阶段：下载超时'));
+
+        await tester.runAsync(() => tester.tap(retry));
+        await _waitFor(
+          tester,
+          () => tester
+              .widgetList<RawImage>(find.byType(RawImage))
+              .any((raw) => raw.image != null),
+        );
+        expect(requests, 2);
+        expect(retry, findsNothing);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(
+          () => cache!.dispose().timeout(const Duration(seconds: 10)),
+        );
+      }
     },
   );
 }

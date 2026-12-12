@@ -352,7 +352,7 @@ class _FluentNavItemState extends State<_FluentNavItem> {
   @override
   Widget build(BuildContext context) {
     final palette = widget.palette;
-    final accent = palette.eink ? palette.ink : HomePalette.accent;
+    final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
     final bg = widget.selected
         ? palette.surface
         : (_hovered ? palette.soft : Colors.transparent);

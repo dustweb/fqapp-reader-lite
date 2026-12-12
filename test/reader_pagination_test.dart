@@ -616,8 +616,11 @@ void main() {
       await _loadPreviewFont(tester);
       await pumpReaderWidget(tester, _app());
       await pumpReaderAndSettle(tester);
+      expect(_pager(tester).layout.pages.length, greaterThan(1));
+      expect(_pager(tester).pageIndex, 0);
       await _capture(tester, 'paged-reading');
       await _tapSide(tester, 1);
+      expect(_pager(tester).pageIndex, 1);
       await _capture(tester, 'paged-second');
       await _openAppearance(tester);
       expect(find.text('翻页'), findsOneWidget);
@@ -627,7 +630,7 @@ void main() {
     } finally {
       debugDisableShadows = oldShadows;
     }
-  }, skip: _previewFont.isEmpty);
+  });
 }
 
 final _surface = find.byKey(const ValueKey('reader-page-surface'));

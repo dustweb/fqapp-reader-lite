@@ -82,7 +82,7 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
                         decoration: BoxDecoration(
                           color: palette.isMinimal
                               ? palette.ink
-                              : HomePalette.accent,
+                              : HomePalette.accentOf(context),
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
@@ -460,7 +460,9 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
         TextButton(
           key: const Key('shelf-edit-done'),
           onPressed: _exitEdit,
-          style: TextButton.styleFrom(foregroundColor: HomePalette.accent),
+          style: TextButton.styleFrom(
+            foregroundColor: HomePalette.accentOf(context),
+          ),
           child: const Text(
             '完成',
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),

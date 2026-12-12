@@ -122,7 +122,7 @@ extension _DetailPageClassic on _DetailPageState {
         style: const TextStyle(letterSpacing: 0),
         child: RefreshIndicator(
           onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accent,
+          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
           backgroundColor: palette.surface,
           child: CustomScrollView(
             key: const Key('detail_scroll'),

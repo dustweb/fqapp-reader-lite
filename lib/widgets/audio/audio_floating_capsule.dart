@@ -145,6 +145,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
                 historyStore: request.historyStore,
                 playerFactory: request.playerFactory,
                 sourceLoader: request.sourceLoader,
+                sourceLoaderToneId: request.sourceLoaderToneId,
+                sourcePreferences: request.sourcePreferences,
                 voicesLoader: request.voicesLoader,
                 extrasLoader: request.extrasLoader,
                 subtitleLoader: request.subtitleLoader,
@@ -187,9 +189,13 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   void _toast(String message) {
     final context = widget.navigatorKey.currentContext;
     if (context == null) return;
-    ScaffoldMessenger.maybeOf(
-      context,
-    )?.showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 112),
+      ),
+    );
   }
 
   Future<void> _showReaderVoices(BuildContext context, String bookId) async {
@@ -222,20 +228,62 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   ) async {
     final playing = (session._player?.playing ?? false) && session._wantPlay;
     if (playing) {
-      await _showReaderVoices(context, session._bookId);
+      final action = await showHomeSheet<String>(
+        context: context,
+        title: '朗读选项',
+        children: [
+          ListTile(
+            key: const ValueKey('capsule-more-voices'),
+            leading: const Icon(LucideIcons.audio_lines),
+            title: const Text('切换音色'),
+            onTap: () => Navigator.pop(context, 'voices'),
+          ),
+          ListTile(
+            key: const ValueKey('capsule-more-engine'),
+            leading: const Icon(LucideIcons.headphones),
+            title: const Text('切换播放引擎'),
+            onTap: () => Navigator.pop(context, 'engine'),
+          ),
+        ],
+      );
+      if (!mounted || !context.mounted) return;
+      if (action == 'voices') {
+        await _showReaderVoices(context, session._bookId);
+      } else if (action == 'engine') {
+        await _showListenEngineSheet(context);
+      }
       return;
     }
     await _showListenEngineSheet(context);
   }
 
-  /// 系统朗读的三点：和作品音频同一条规矩——暂停/没在播先选引擎。
-  ///
-  /// 系统朗读没有音色可选，以前三点无条件跳朗读设置页，把「换引擎」藏进
-  /// 了设置里：暂停时用户多半是想换一套来源重听，结果点开只看到语速。
-  /// 朗读中才给设置页（语速、引擎参数），暂停时给「选择播放引擎」。
+  /// 系统朗读的三点：播放中可进朗读设置或直接切引擎，暂停时直接选引擎。
   Future<void> _showTtsMore(BuildContext context, SystemTtsPlayback tts) async {
     if (tts.wantPlay && !tts.closed) {
-      _openTtsSettings(context);
+      final action = await showHomeSheet<String>(
+        context: context,
+        title: '朗读选项',
+        children: [
+          ListTile(
+            key: const ValueKey('capsule-more-tts-settings'),
+            leading: const Icon(LucideIcons.sliders_horizontal),
+            title: const Text('朗读设置'),
+            onTap: () => Navigator.pop(context, 'settings'),
+          ),
+          ListTile(
+            key: const ValueKey('capsule-more-engine'),
+            leading: const Icon(LucideIcons.headphones),
+            title: const Text('切换播放引擎'),
+            onTap: () => Navigator.pop(context, 'engine'),
+          ),
+        ],
+      );
+      if (!mounted || !context.mounted) return;
+      if (action == 'settings') {
+        _openTtsSettings(context);
+      } else if (action == 'engine') {
+        await _showListenEngineSheet(context);
+      }
       return;
     }
     await _showListenEngineSheet(context);
@@ -320,15 +368,15 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     VoidCallback? onOpenBook,
   }) {
     final routes = _routes;
-    if (routes == null) return const SizedBox.shrink();
+    if (routes == null && !inReaderMenu) return const SizedBox.shrink();
     return ListenableBuilder(
-      listenable: Listenable.merge([routes, _tick]),
+      listenable: routes == null ? _tick : Listenable.merge([routes, _tick]),
       builder: (context, _) {
         final session = _session;
         final tts = _tts;
         final recent = _recent;
         // The reader's menu/route owns visibility; popup sheets cover it.
-        final visible = inReaderMenu || routes.visible;
+        final visible = inReaderMenu || (routes?.visible ?? false);
         Widget? player;
         if (session != null && !session._closed) {
           final error = session._error != null;
@@ -354,7 +402,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             // Buffering still pauses; an error retries like the page's button.
             canToggle: error || session._ready,
             visible: visible,
-            bottomInset: routes.bottomInset,
+            bottomInset: routes?.bottomInset ?? 0,
             onOpen: () => _openAudio(session),
             onToggle: () => unawaited(
               error
@@ -381,7 +429,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             loading: tts.loading,
             canToggle: true,
             visible: visible,
-            bottomInset: routes.bottomInset,
+            bottomInset: routes?.bottomInset ?? 0,
             onOpen: () => _openTts(tts, onOpenBook: onOpenBook),
             onToggle: () => unawaited(tts.toggle()),
             // 播放中给朗读设置（语速等），暂停时给「选择播放引擎」。
@@ -404,8 +452,8 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             loading: _resuming,
             canToggle: !_resuming,
             // The reader can borrow the home shell's recoverable idle player.
-            visible: visible && (inReaderMenu || routes.atRoot),
-            bottomInset: routes.bottomInset,
+            visible: visible && (inReaderMenu || (routes?.atRoot ?? false)),
+            bottomInset: routes?.bottomInset ?? 0,
             onOpen: () => unawaited(_resumeRecent(recent, open: true)),
             onToggle: () => unawaited(_resumeRecent(recent, open: false)),
             // 没有会话＝没在播：三点给「选择播放引擎」，不摆音色。

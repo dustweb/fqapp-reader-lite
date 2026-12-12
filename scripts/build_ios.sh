@@ -19,6 +19,7 @@ build_channel="${FQAPP_BUILD_CHANNEL:-local}"
 build_sha="${FQAPP_BUILD_SHA:-$revision}"
 
 if [[ "$target" == "all" || "$target" == "device" ]]; then
+  node scripts/build_plugin_host.cjs --ios-device --out="$ROOT/ios/Frameworks/iphoneos/libfq_plugin_host.a"
   flutter build ios --release --no-codesign --no-pub \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
     --dart-define="FQAPP_BUILD_SHA=$build_sha"
@@ -28,7 +29,7 @@ if [[ "$target" == "all" || "$target" == "device" ]]; then
   if codesign -d "$app" 2>/dev/null; then
     echo 'Expected an unsigned device application' >&2; exit 1
   fi
-  for symbol in frb_get_rust_content_hash frb_init_frb_dart_api_dl fq_desktop_media_open; do
+  for symbol in frb_get_rust_content_hash frb_init_frb_dart_api_dl fq_desktop_media_open fq_plugin_inspect_zip fq_plugin_load fq_plugin_invoke; do
     xcrun nm -gU "$executable" | awk '{print $NF}' | grep -Fx "_$symbol"
   done
   mkdir -p dist
@@ -43,9 +44,18 @@ if [[ "$target" == "all" || "$target" == "device" ]]; then
 fi
 
 if [[ "$target" == "all" || "$target" == "simulator" ]]; then
+  node scripts/build_plugin_host.cjs --ios-simulator --out="$ROOT/ios/Frameworks/iphonesimulator/libfq_plugin_host.a"
   # The simulator runs the full application with a CI-only startup diagnostic.
   flutter build ios --simulator --debug --no-codesign --no-pub \
     --dart-define=FQAPP_IOS_SMOKE=true \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
     --dart-define="FQAPP_BUILD_SHA=$build_sha"
+  sim_app="$ROOT/build/ios/iphonesimulator/Runner.app"
+  sim_bins=("$sim_app/Runner")
+  if [[ -f "$sim_app/Runner.debug.dylib" ]]; then
+    sim_bins+=("$sim_app/Runner.debug.dylib")
+  fi
+  for symbol in fq_plugin_inspect_zip fq_plugin_load fq_plugin_invoke; do
+    xcrun nm -gU "${sim_bins[@]}" | awk '{print $NF}' | grep -Fx "_$symbol"
+  done
 fi

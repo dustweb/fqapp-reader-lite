@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 
 import '../../services/app_style_tokens.dart';
+import '../theme_backdrop.dart';
 
 import 'src/app_haptics.dart';
 import 'src/app_text.dart';
@@ -111,7 +112,7 @@ class Atmosphere extends StatelessWidget {
               : [theme.scaffoldBackgroundColor, theme.scaffoldBackgroundColor],
         ),
       ),
-      child: grouped,
+      child: ThemeBackdrop(child: grouped),
     );
   }
 }

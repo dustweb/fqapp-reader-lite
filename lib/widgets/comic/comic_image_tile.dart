@@ -98,6 +98,12 @@ class _ComicImageTileState extends State<ComicImageTile> {
     return einkModeNotifier.value ? EinkImageProvider(base) : base;
   }
 
+  // Image passes width/height = double.infinity, so Flutter resolves with
+  // Size.infinite; matching it shares one ImageCache entry and evicts
+  // EinkImageKey cleanly in e-ink mode.
+  ImageConfiguration _imageConfiguration() =>
+      createLocalImageConfiguration(context, size: Size.infinite);
+
   void _resolve() {
     final attempt = ++_attempt;
     _retrying = false;
@@ -123,7 +129,7 @@ class _ComicImageTileState extends State<ComicImageTile> {
         });
       },
     );
-    _stream = _provider!.resolve(createLocalImageConfiguration(context));
+    _stream = _provider!.resolve(_imageConfiguration());
     _stream!.addListener(_listener!);
   }
 
@@ -139,10 +145,11 @@ class _ComicImageTileState extends State<ComicImageTile> {
     if (_retrying) return;
     final attempt = _attempt;
     final provider = _provider;
+    final configuration = _imageConfiguration();
     setState(() => _retrying = true);
     try {
       // 内存图片缓存没有落盘层：只清内存缓存就足以强制重新拉取。
-      await provider?.evict();
+      await provider?.evict(configuration: configuration);
     } catch (_) {
       // A cache cleanup failure should not suppress an explicit network retry.
     }

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_style_tokens.dart';
 import 'app_theme_style.dart';
+import 'theme_package.dart';
 
 /// Persisted theme-mode preference key: 'theme_mode' = 'light'|'dark'|'system'.
 /// 墨水屏是第四种外观，单独存 [einkModeKey]。
@@ -262,6 +263,33 @@ class AppTheme {
   }
 
   static ThemeData createTheme(
+    Brightness brightness, {
+    bool einkMode = false,
+    bool oledMode = false,
+    AppThemeStyle style = AppThemeStyle.archive,
+    ThemePackage? package,
+  }) {
+    final base = _createBaseTheme(
+      brightness,
+      einkMode: einkMode,
+      oledMode: oledMode,
+      style: package?.baseStyle ?? style,
+    );
+    if (einkMode || package == null) return base;
+    final themed = package
+        .colors(brightness)
+        .apply(base, radius: package.radius);
+    final presentation = package.presentation(brightness);
+    final typography = presentation.typography.apply(themed);
+    return typography.copyWith(
+      extensions: [
+        ...typography.extensions.values.where((e) => e is! ThemePresentation),
+        presentation,
+      ],
+    );
+  }
+
+  static ThemeData _createBaseTheme(
     Brightness brightness, {
     bool einkMode = false,
     bool oledMode = false,

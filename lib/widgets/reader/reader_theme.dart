@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/theme_package.dart';
+import '../../services/app_style_tokens.dart';
 import '../../services/reader_preferences.dart';
 
 /// 阅读页右下角两颗动作钮（看 / 听）的直径。
@@ -11,7 +13,42 @@ import '../../services/reader_preferences.dart';
 /// 不再被按钮抢走；「看」展开成提示条时的宽高也按这个比例一起缩。
 const double kReaderActionSize = 42;
 
+/// Resolves the global package without changing the saved reader preset.
+class ReaderThemePalette {
+  const ReaderThemePalette(this.preset, this.colors);
+  final ReaderThemePreset preset;
+  final ThemeColors? colors;
+  Color get backgroundColor => colors?.background ?? preset.backgroundColor;
+  Color get textColor => colors?.text ?? preset.textColor;
+  Color get mutedTextColor => colors?.muted ?? preset.mutedTextColor;
+  Color get accentColor => colors?.accent ?? preset.accentColor;
+  Color get panelColor => colors?.card ?? preset.panelColor;
+  Color get fieldColor => colors == null
+      ? preset.fieldColor
+      : Color.alphaBlend(textColor.withValues(alpha: .05), panelColor);
+  Color get borderColor => colors?.line ?? preset.borderColor;
+  Color get sheetColor => colors?.card ?? preset.sheetColor;
+  Color get selectionAccentColor =>
+      colors?.accent ?? preset.selectionAccentColor;
+  Color get selectionWashColor => selectionAccentColor.withValues(alpha: .16);
+  Color get selectionHandleColor =>
+      colors?.accent ?? preset.selectionHandleColor;
+  Color get selectionUnderlineColor => selectionHandleColor;
+  Color get narrationHighlightColor => colors == null
+      ? preset.narrationHighlightColor
+      : Color.alphaBlend(textColor.withValues(alpha: .10), backgroundColor);
+  Color get dialogueHighlightColor => colors == null
+      ? preset.dialogueHighlightColor
+      : Color.alphaBlend(accentColor.withValues(alpha: .12), backgroundColor);
+  Color get paraCommentMentionColor => accentColor;
+  Color get paraCommentTextColor => textColor;
+}
+
 extension ReaderThemeColors on ReaderThemePreset {
+  ReaderThemePalette paletteOf(BuildContext context) => ReaderThemePalette(
+    this,
+    isEink || einkModeNotifier.value ? null : ThemeColors.of(context),
+  );
   bool get isDark => this == ReaderThemePreset.dark;
 
   /// #15/#9 墨水屏：纯黑白，不走任何色调推导，墨水屏量化时不产生灰阶。
@@ -159,7 +196,16 @@ extension ReaderThemeColors on ReaderThemePreset {
     final key = (this, isOled);
     final cached = _themeCache[key];
     if (cached != null && identical(cached.$1, base)) return cached.$2;
-    final built = _buildTheme(base);
+    final original = _buildTheme(base);
+    final colors = isEink || einkModeNotifier.value
+        ? null
+        : base.extension<ThemeColors>();
+    final built =
+        colors?.apply(
+          original,
+          radius: base.extension<AppStyleTokens>()?.panelRadius,
+        ) ??
+        original;
     _themeCache[key] = (base, built);
     return built;
   }

@@ -842,6 +842,16 @@ void main() {
     );
     expect(await file.readAsBytes(), bytes);
     expect(await channel.invokeMethod<Uint8List>('openBackup'), bytes);
+    await expectLater(
+      channel.invokeMethod<Uint8List>('openBackup', {'maxBytes': 1}),
+      throwsA(
+        isA<PlatformException>().having(
+          (error) => error.code,
+          'code',
+          'file_size',
+        ),
+      ),
+    );
     cancelled = true;
     expect(
       await channel.invokeMethod<bool>('saveBackup', {

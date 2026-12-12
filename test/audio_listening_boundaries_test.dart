@@ -66,6 +66,9 @@ void main() {
           player: player,
           surfaceSize: const Size(1280, 800),
         );
+        expect(find.text('章节目录'), findsOneWidget);
+        expect(find.text('同步字幕'), findsOneWidget);
+        expect(find.byType(TabBar), findsOneWidget);
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
         );

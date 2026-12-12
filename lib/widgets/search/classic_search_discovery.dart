@@ -7,6 +7,7 @@ import '../../models/search_discovery.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import 'search_discovery.dart' show splitSearchHighlight;
+import '../settings/settings_widgets.dart';
 
 // 经典搜索页的发现区：联想词、热搜榜、搜索历史。
 //
@@ -32,6 +33,63 @@ class ClassicSearchSuggestionList extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     if (suggestions.isEmpty) return const SizedBox.shrink();
+    if (palette.isMinimal) {
+      return ListView(
+        key: const Key('search_suggestions'),
+        padding: EdgeInsets.fromLTRB(
+          homeGutter,
+          8,
+          homeGutter,
+          24 + MediaQuery.paddingOf(context).bottom,
+        ),
+        children: [
+          SurfacePanel(
+            ink: true,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < suggestions.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      indent: 44,
+                      endIndent: 16,
+                      color: palette.line,
+                    ),
+                  InkWell(
+                    key: ValueKey('search_suggestion_${suggestions[i].text}'),
+                    onTap: () => onSelect(suggestions[i].text),
+                    splashColor: palette.accentText.withValues(alpha: 0.08),
+                    child: SizedBox(
+                      height: 48,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.search,
+                              size: 16,
+                              color: palette.muted,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _SuggestionText(
+                                suggestion: suggestions[i],
+                                palette: palette,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     return ListView.separated(
       key: const Key('search_suggestions'),
       padding: const EdgeInsets.only(top: 4),
@@ -180,7 +238,7 @@ class _HotRow extends StatelessWidget {
               child: Text(
                 '$rank',
                 style: TextStyle(
-                  color: top ? HomePalette.accent : palette.muted,
+                  color: top ? HomePalette.accentOf(context) : palette.muted,
                   fontSize: top ? 14 : 12.5,
                   height: 1.1,
                   fontWeight: top ? FontWeight.w800 : FontWeight.w500,
@@ -285,6 +343,72 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    if (palette.isMinimal) {
+      return ListView(
+        padding: EdgeInsets.only(
+          bottom: 24 + MediaQuery.paddingOf(context).bottom,
+        ),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        children: [
+          ?leading,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 0),
+            child: SurfacePanel(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        '搜索历史',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: palette.ink,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (history.isNotEmpty)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onClearHistory,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              '清空',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: palette.muted,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _historyBody(context),
+                ],
+              ),
+            ),
+          ),
+          if (filter.isEmpty && hot.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 12, homeGutter, 0),
+              child: SurfacePanel(
+                ink: true,
+                padding: const EdgeInsets.only(bottom: 8),
+                child: ClassicHotSearchBoard(hot: hot, onSelect: onSearch),
+              ),
+            ),
+        ],
+      );
+    }
     return ListView(
       padding: EdgeInsets.only(
         bottom: 24 + MediaQuery.paddingOf(context).bottom,
@@ -373,12 +497,13 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
   /// 比原版更宽松，手指更容易点中删除。
   Widget _historyChip(BuildContext context, String query) {
     final palette = HomePalette.of(context);
+    final chipRadius = palette.isMinimal ? 10.0 : 999.0;
     return Container(
       key: ValueKey('search_history_$query'),
       height: 36,
       decoration: BoxDecoration(
         color: palette.soft,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(chipRadius),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -387,8 +512,8 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 220),
             child: InkWell(
               onTap: () => onSearch(query),
-              borderRadius: const BorderRadius.horizontal(
-                left: Radius.circular(999),
+              borderRadius: BorderRadius.horizontal(
+                left: Radius.circular(chipRadius),
               ),
               child: Padding(
                 padding: const EdgeInsets.only(left: 14),

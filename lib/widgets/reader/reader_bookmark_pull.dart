@@ -238,14 +238,18 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
     final safeRight = MediaQuery.paddingOf(context).right;
     final armed = _distance >= _threshold;
     final surfaceColor =
-        widget.backgroundColor ?? widget.preset.backgroundColor;
+        widget.backgroundColor ??
+        widget.preset.paletteOf(context).backgroundColor;
     final backing =
         widget.backgroundColor ??
         (widget.preset.isEink
             ? Colors.white
             : Color.alphaBlend(
-                widget.preset.textColor.withValues(alpha: 0.10),
-                widget.preset.backgroundColor,
+                widget.preset
+                    .paletteOf(context)
+                    .textColor
+                    .withValues(alpha: 0.10),
+                widget.preset.paletteOf(context).backgroundColor,
               ));
     final savedRibbon = widget.isBookmarked && widget.showSavedRibbon;
     return Listener(
@@ -280,7 +284,7 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
                                   ? LucideIcons.arrow_up
                                   : LucideIcons.arrow_down,
                               size: 14,
-                              color: widget.preset.textColor,
+                              color: widget.preset.paletteOf(context).textColor,
                             ),
                             const SizedBox(width: 8),
                             Flexible(
@@ -289,7 +293,9 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
                                     ? (armed ? '松手删除书签' : '下拉删除书签')
                                     : (armed ? '松手添加书签' : '下拉添加书签'),
                                 style: TextStyle(
-                                  color: widget.preset.textColor,
+                                  color: widget.preset
+                                      .paletteOf(context)
+                                      .textColor,
                                   fontSize: 13,
                                 ),
                               ),
@@ -311,7 +317,9 @@ class _ReaderBookmarkPullState extends State<ReaderBookmarkPull>
                           ? 'reader-bookmark-saved-ribbon'
                           : 'reader-bookmark-pull-ribbon',
                     ),
-                    color: widget.preset.selectionAccentColor,
+                    color: widget.preset
+                        .paletteOf(context)
+                        .selectionAccentColor,
                     height: savedRibbon ? 72 + offset : offset,
                     textInset: widget.ribbonTextInset,
                     semanticLabel: savedRibbon

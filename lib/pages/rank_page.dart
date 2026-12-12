@@ -354,8 +354,8 @@ class _RankPageState extends State<RankPage> {
 
   Widget _body() {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: HomePalette.accent),
+      return Center(
+        child: CircularProgressIndicator(color: HomePalette.accentOf(context)),
       );
     }
     if (_error != null) {
@@ -429,8 +429,19 @@ class _RankPageState extends State<RankPage> {
                       return DecoratedBox(
                         decoration: BoxDecoration(
                           color: palette.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: palette.line),
+                          borderRadius: BorderRadius.circular(
+                            palette.custom != null
+                                ? HomePalette.panelRadiusOf(context)
+                                : palette.isArchive
+                                ? 4
+                                : palette.isMinimal
+                                ? 16
+                                : 12,
+                          ),
+                          border: Border.all(
+                            color: palette.line,
+                            width: palette.eink ? 1 : 0.6,
+                          ),
                         ),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -451,7 +462,7 @@ class _RankPageState extends State<RankPage> {
             key: const Key('rank_list'),
             padding: EdgeInsets.fromLTRB(
               homeGutter,
-              4,
+              palette.isMinimal ? 8 : 4,
               homeGutter,
               // 没有流尾时由列表自己吃掉底部安全区；有流尾时交给流尾。
               hasFooter ? 0 : 24 + MediaQuery.paddingOf(context).bottom,
@@ -461,9 +472,31 @@ class _RankPageState extends State<RankPage> {
               if (index >= entries.length) {
                 return _footer();
               }
-              return _RankRow(
+              final row = _RankRow(
                 entry: entries[index],
                 onTap: () => _openEntry(entries[index]),
+              );
+              if (!palette.isMinimal) return row;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(
+                      palette.custom != null
+                          ? HomePalette.panelRadiusOf(context)
+                          : 16,
+                    ),
+                    border: Border.all(
+                      color: palette.line,
+                      width: palette.eink ? 1 : 0.6,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: row,
+                  ),
+                ),
               );
             },
           );
@@ -533,7 +566,13 @@ class _RankRow extends StatelessWidget {
             ),
             const SizedBox(width: 6),
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(
+                palette.isArchive
+                    ? 4
+                    : palette.isMinimal
+                    ? 10
+                    : 12,
+              ),
               child: SizedBox(
                 width: 56,
                 height: 78,

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
 
@@ -55,7 +56,36 @@ void main() {
       find.byWidgetPredicate((w) => w is SettingsRow && w.title == '主题风格'),
     );
     expect(row.subtitle, isNull);
-    expect((row.trailing! as Text).data, '档案主题');
+    expect(
+      find.descendant(
+        of: find.byWidget(row.trailing!),
+        matching: find.text('档案主题'),
+      ),
+      findsOneWidget,
+    );
+    final colors = ThemeColors.fromTheme(
+      AppTheme.createTheme(Brightness.light),
+    );
+    final package = ThemePackage(
+      id: 'settings.custom',
+      name: '山间来信',
+      baseStyle: AppThemeStyle.archive,
+      light: colors,
+      dark: colors,
+      radius: 16,
+    );
+    expect(
+      await tester.runAsync(
+        () => AppThemeStyleStore.instance.savePackage(package, select: true),
+      ),
+      isTrue,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('山间来信'), findsOneWidget);
+    await tester.runAsync(() async {
+      await AppThemeStyleStore.instance.select(AppThemeStyle.archive);
+      await AppThemeStyleStore.instance.deletePackage(package.id);
+    });
   });
 
   testWidgets('经典外观设置用同样的右侧值并移除重复概述', (tester) async {
@@ -67,7 +97,13 @@ void main() {
       find.byWidgetPredicate((w) => w is SettingsRow && w.title == '主题风格'),
     );
     expect(row.subtitle, isNull);
-    expect((row.trailing! as Text).data, '经典主题');
+    expect(
+      find.descendant(
+        of: find.byWidget(row.trailing!),
+        matching: find.text('经典主题'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Windows 双栏也在右侧显示当前主题', (tester) async {
@@ -92,7 +128,7 @@ void main() {
       expect(rowFinder, findsOneWidget);
       expect(
         tester.widget<SettingsLinkRow>(rowFinder).subtitle,
-        '经典主题、档案主题、极简主题、书斋主题',
+        '内置主题、自定义配色与主题库',
       );
       expect(
         find.descendant(of: rowFinder, matching: find.text('档案主题')),

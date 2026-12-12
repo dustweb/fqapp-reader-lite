@@ -2,6 +2,8 @@
 // 真机和模拟器的 arm64 指令集相同,Mach-O 平台不同,不能共用静态库。
 FQAPI_CORE_LIBRARY[sdk=iphoneos*] = $(SRCROOT)/Frameworks/iphoneos/libfqapi_core.a
 FQAPI_CORE_LIBRARY[sdk=iphonesimulator*] = $(SRCROOT)/Frameworks/iphonesimulator/libfqapi_core.a
+FQ_PLUGIN_HOST_LIBRARY[sdk=iphoneos*] = $(SRCROOT)/Frameworks/iphoneos/libfq_plugin_host.a
+FQ_PLUGIN_HOST_LIBRARY[sdk=iphonesimulator*] = $(SRCROOT)/Frameworks/iphonesimulator/libfq_plugin_host.a
 
 // 这里不要覆盖 ARCHS:Flutter 构建 iOS 时会自己传 ARCHS=${activeArch} 和
 // ONLY_ACTIVE_ARCH,静态库天然只按当前设备架构链接。若写成
@@ -11,6 +13,6 @@ FQAPI_CORE_LIBRARY[sdk=iphonesimulator*] = $(SRCROOT)/Frameworks/iphonesimulator
 // 「No Xcode build settings have been found」。
 
 // FRB 和媒体入口通过 process()/dlsym 查找,保留并导出静态库符号。
-OTHER_LDFLAGS = $(inherited) -force_load $(FQAPI_CORE_LIBRARY) -framework Security -framework CoreFoundation -Wl,-export_dynamic -liconv -lz
+OTHER_LDFLAGS = $(inherited) -force_load $(FQAPI_CORE_LIBRARY) -force_load $(FQ_PLUGIN_HOST_LIBRARY) -framework Security -framework CoreFoundation -Wl,-export_dynamic -liconv -lz
 DEAD_CODE_STRIPPING = NO
 STRIP_INSTALLED_PRODUCT = NO

@@ -508,8 +508,10 @@ void main() {
       await _flush(tester);
       await tester.pumpAndSettle();
       expect(session.requests, ['1:2', '1:3']);
-      expect(session.players.first.disposed, true);
-      expect(session.players.last.position, const Duration(seconds: 45));
+      expect(session.players.first.disposed, false);
+      // The saved position belongs to tone 2. Without a text/time mapping,
+      // switching to tone 3 honestly falls back to the target chapter start.
+      expect(session.players.last.position, Duration.zero);
       expect(session.players.last.isPlaying, false);
       expect(session.players.last.rate, 1.5);
       // An unplayed replacement voice must not replace a playable saved one.
@@ -519,6 +521,10 @@ void main() {
       await tester.tap(find.byTooltip('播放'));
       await _flush(tester);
       expect(session.store.entry?['toneId'], '3');
+      expect(session.players.first.disposed, false);
+      session.players.last.emitPosition(const Duration(milliseconds: 45001));
+      await _flush(tester);
+      expect(session.players.first.disposed, true);
     },
   );
 
@@ -586,6 +592,50 @@ void main() {
   );
 
   testWidgets(
+    'voice discovery retries in the open sheet while playback stays available',
+    (tester) async {
+      final discovered = Completer<AudioExtras>();
+      var calls = 0;
+      final session = _Session(
+        extras: (_) {
+          calls++;
+          if (calls == 1) throw StateError('tones unavailable');
+          return discovered.future;
+        },
+      );
+      await _mount(tester, session);
+      final player = session.players.single;
+      await tester.ensureVisible(find.byKey(const Key('audio-voice')));
+      await tester.tap(find.byKey(const Key('audio-voice')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('voice_discovery_failed')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_empty')), findsNothing);
+      expect(player.isPlaying, isTrue);
+      await tester.tap(find.byKey(const Key('voice_discovery_retry')));
+      await tester.pump();
+      expect(find.byKey(const Key('voice_discovery_loading')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_failed')), findsNothing);
+      discovered.complete(
+        const AudioExtras(
+          tones: AudioToneSet(
+            ttsTones: [AudioTone(id: '96', title: '恢复的声音')],
+          ),
+        ),
+      );
+      await _flush(tester);
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(find.byKey(const Key('voice_option_96')), findsOneWidget);
+      expect(find.byKey(const Key('voice_discovery_loading')), findsNothing);
+      expect(find.byKey(const Key('voice_discovery_failed')), findsNothing);
+      expect(find.text('真人讲书'), findsNothing);
+      expect(session.players.single, same(player));
+      expect(player.isPlaying, isTrue);
+      expect(session.requests, ['1:0']);
+    },
+  );
+
+  testWidgets(
     'the same book without the fixed-tone flag still lists its voices',
     (tester) async {
       final session = _Session(
@@ -603,11 +653,11 @@ void main() {
     },
   );
 
-  testWidgets('an audio book opens on 真人讲书 with its narrator voice', (
+  testWidgets('the unified voice entry shows its narrator voice', (
     tester,
   ) async {
-    // A fixed recording's voice card describes its narrator; intelligent
-    // reading, if available, belongs to a separate associated novel.
+    // A fixed recording keeps the selected narrator as the voice label while
+    // presenting the same unified voice entry as an intelligent book.
     final session = _Session(
       extras: (_) async => const AudioExtras(
         tones: AudioToneSet(
@@ -618,7 +668,13 @@ void main() {
       ),
     );
     await _mount(tester, session);
-    expect(find.text('真人讲书'), findsWidgets);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('audio-voice')),
+        matching: find.text('声音'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('主播：老恒'), findsOneWidget);
     expect(find.text('暂无可选音色'), findsNothing);
   });

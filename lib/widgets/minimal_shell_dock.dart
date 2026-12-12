@@ -54,7 +54,7 @@ class MinimalShellDock extends StatelessWidget {
     final selectedColor = eink
         ? Colors.black
         : darkSurface
-        ? HomePalette.accent
+        ? HomePalette.accentOf(context)
         : palette.accentText;
 
     return DecoratedBox(

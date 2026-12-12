@@ -38,6 +38,11 @@ cmp "$source_root/pubspec.lock" "$root/pubspec.lock"
 (cd "$source_root" && FQAPP_SOURCE_REVISION="$revision" bash packaging/arch/build_release.sh)
 bundle="$source_root/build/linux/x64/release/bundle"
 [[ $(cat "$bundle/source-commit.txt") == "$revision" ]]
+if command -v cargo >/dev/null 2>&1; then
+  node "$source_root/scripts/build_plugin_host.cjs" --linux --out="$bundle/lib"
+  test -s "$bundle/lib/libfq_plugin_host.so"
+  python -c 'import ctypes, sys; lib = ctypes.CDLL(sys.argv[1]); assert hasattr(lib, "fq_plugin_inspect_zip"); print("Loaded libfq_plugin_host.so OK")' "$bundle/lib/libfq_plugin_host.so"
+fi
 python "$source_root/packaging/arch/prepare_bundle.py" "$bundle" > "$output/elf-report.txt"
 desktop-file-validate "$source_root/packaging/arch/com.fqapp.fqapp.desktop"
 mkdir "$bundle/licenses"

@@ -1805,61 +1805,71 @@ class _SearchPageState extends State<SearchPage> {
   ///
   /// 输入仍然走同一个 [_ctrl] 与 [_onQueryChanged]：IME 组合输入、联想
   /// 防抖、清空回发现区都与档案主题一致。
-  Widget _classicSearchField(HomePalette palette) => Container(
-    key: const ValueKey('expanded-search-bar'),
-    height: HomeHero.searchBarHeight,
-    margin: const EdgeInsets.only(right: homeGutter),
-    decoration: BoxDecoration(
-      color: palette.searchBar,
-      borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
-    ),
-    child: TextField(
-      key: const Key('search-input'),
-      controller: _ctrl,
-      focusNode: _searchFocus,
-      textInputAction: TextInputAction.search,
-      textAlignVertical: TextAlignVertical.center,
-      style: TextStyle(fontSize: 14, color: palette.ink),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
-        hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-        suffixIconConstraints: const BoxConstraints(
-          minWidth: HomeHero.searchBarHeight,
-          maxHeight: HomeHero.searchBarHeight,
-        ),
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _ctrl,
-          builder: (context, value, _) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (value.text.isNotEmpty)
+  Widget _classicSearchField(HomePalette palette) {
+    final minimal = palette.isMinimal;
+    final height = minimal ? 44.0 : HomeHero.searchBarHeight;
+    final radius = minimal ? 16.0 : HomeHero.searchBarRadius;
+    return Container(
+      key: const ValueKey('expanded-search-bar'),
+      height: height,
+      margin: const EdgeInsets.only(right: homeGutter),
+      decoration: BoxDecoration(
+        color: palette.searchBar,
+        borderRadius: BorderRadius.circular(radius),
+        border: minimal
+            ? Border.all(color: palette.line, width: palette.eink ? 1 : 0.6)
+            : null,
+      ),
+      child: TextField(
+        key: const Key('search-input'),
+        controller: _ctrl,
+        focusNode: _searchFocus,
+        textInputAction: TextInputAction.search,
+        textAlignVertical: TextAlignVertical.center,
+        style: TextStyle(fontSize: 14, color: palette.ink),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
+          hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          suffixIconConstraints: BoxConstraints(
+            minWidth: height,
+            maxHeight: height,
+          ),
+          suffixIcon: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _ctrl,
+            builder: (context, value, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (value.text.isNotEmpty)
+                  IconButton(
+                    tooltip: '清空',
+                    icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
+                    onPressed: _clearSearchInput,
+                  ),
                 IconButton(
-                  tooltip: '清空',
-                  icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
-                  onPressed: _clearSearchInput,
+                  tooltip: '搜索',
+                  icon: Icon(
+                    LucideIcons.search,
+                    size: 17,
+                    color: minimal
+                        ? palette.muted
+                        : HomePalette.accentOf(context),
+                  ),
+                  onPressed: () => _search(_ctrl.text),
                 ),
-              IconButton(
-                tooltip: '搜索',
-                icon: const Icon(
-                  LucideIcons.search,
-                  size: 17,
-                  color: HomePalette.accent,
-                ),
-                onPressed: () => _search(_ctrl.text),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+        onChanged: _onQueryChanged,
+        onSubmitted: _search,
       ),
-      onChanged: _onQueryChanged,
-      onSubmitted: _search,
-    ),
-  );
+    );
+  }
 
   Widget _classicContent(BuildContext context, _SearchFeed feed) {
     if (_showSuggestions) {

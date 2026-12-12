@@ -277,7 +277,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                     key: const ValueKey('reader-find-status'),
                     style: TextStyle(
                       fontSize: 12,
-                      color: preset.mutedTextColor,
+                      color: preset.paletteOf(context).mutedTextColor,
                     ),
                   ),
                 ),
@@ -285,14 +285,14 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                   TextButton(
                     onPressed: _search,
                     style: TextButton.styleFrom(
-                      foregroundColor: preset.accentColor,
+                      foregroundColor: preset.paletteOf(context).accentColor,
                     ),
                     child: const Text('重试'),
                   ),
               ],
             ),
           ),
-          Divider(height: 1, color: preset.borderColor),
+          Divider(height: 1, color: preset.paletteOf(context).borderColor),
           Expanded(child: _classicResults(preset)),
         ],
       ),
@@ -303,12 +303,18 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
     if (_searching || _failed) return const SizedBox.shrink();
     if (_query.text.trim().isEmpty) {
       return Center(
-        child: Text('输入要找的文字', style: TextStyle(color: preset.mutedTextColor)),
+        child: Text(
+          '输入要找的文字',
+          style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
+        ),
       );
     }
     if (_result.matches.isEmpty) {
       return Center(
-        child: Text('本章没有匹配文字', style: TextStyle(color: preset.mutedTextColor)),
+        child: Text(
+          '本章没有匹配文字',
+          style: TextStyle(color: preset.paletteOf(context).mutedTextColor),
+        ),
       );
     }
     return ListView.builder(
@@ -335,21 +341,26 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
           controller: _query,
           autofocus: true,
           textInputAction: TextInputAction.search,
-          style: TextStyle(color: preset.textColor, fontSize: 14),
+          style: TextStyle(
+            color: preset.paletteOf(context).textColor,
+            fontSize: 14,
+          ),
           onSubmitted: (_) => _search(),
           decoration: InputDecoration(
             hintText: '查找当前章节文字',
-            hintStyle: TextStyle(color: preset.mutedTextColor),
+            hintStyle: TextStyle(
+              color: preset.paletteOf(context).mutedTextColor,
+            ),
             prefixIcon: Icon(
               LucideIcons.search,
               size: 20,
-              color: preset.mutedTextColor,
+              color: preset.paletteOf(context).mutedTextColor,
             ),
             suffixIcon: value.text.isEmpty
                 ? null
                 : IconButton(
                     tooltip: '清空',
-                    color: preset.mutedTextColor,
+                    color: preset.paletteOf(context).mutedTextColor,
                     onPressed: () {
                       _query.clear();
                       _edited();
@@ -357,7 +368,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                     icon: const Icon(LucideIcons.x),
                   ),
             filled: true,
-            fillColor: preset.fieldColor,
+            fillColor: preset.paletteOf(context).fieldColor,
             isDense: true,
             contentPadding: const EdgeInsets.symmetric(
               horizontal: 12,
@@ -366,7 +377,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
               borderSide: preset.isEink
-                  ? BorderSide(color: preset.borderColor)
+                  ? BorderSide(color: preset.paletteOf(context).borderColor)
                   : BorderSide.none,
             ),
           ),
@@ -401,7 +412,10 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
           children: [
             Text(
               '第 ${match.paragraph + 1} 段 · 第 ${index + 1} 处',
-              style: TextStyle(fontSize: 11, color: preset.mutedTextColor),
+              style: TextStyle(
+                fontSize: 11,
+                color: preset.paletteOf(context).mutedTextColor,
+              ),
             ),
             const SizedBox(height: 4),
             Text.rich(
@@ -409,7 +423,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                 style: TextStyle(
                   fontSize: 14,
                   height: 1.45,
-                  color: preset.textColor,
+                  color: preset.paletteOf(context).textColor,
                 ),
                 children: [
                   TextSpan(
@@ -420,7 +434,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
                   TextSpan(
                     text: text.substring(localStart, localEnd),
                     style: TextStyle(
-                      color: preset.accentColor,
+                      color: preset.paletteOf(context).accentColor,
                       fontWeight: FontWeight.w700,
                     ),
                   ),

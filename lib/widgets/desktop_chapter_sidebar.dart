@@ -99,7 +99,8 @@ class _DesktopChapterSidebarState extends State<DesktopChapterSidebar> {
     final ink = widget.textColor ?? palette.ink;
     final muted = widget.mutedColor ?? palette.muted;
     final accent =
-        widget.accentColor ?? (effectiveEink ? ink : HomePalette.accent);
+        widget.accentColor ??
+        (effectiveEink ? ink : HomePalette.accentOf(context));
     final customContent = widget.content;
     if (customContent != null) {
       return SizedBox(

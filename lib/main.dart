@@ -39,6 +39,7 @@ import 'pages/library_page.dart';
 import 'pages/mine_page.dart';
 import 'pages/theme_page.dart';
 import 'services/app_log.dart';
+import 'services/logging/application_exit_info.dart';
 import 'services/frame_stats.dart';
 import 'services/shell_visibility.dart';
 import 'services/app_theme.dart';
@@ -156,6 +157,11 @@ Future<void> _prepareRuntime() async {
   // [main] 的 runZonedGuarded 捕获；文件持久化异步开启，失败只退回内存模式。
   AppLog.instance.install();
   unawaited(AppLog.instance.startPersistence());
+  unawaited(
+    ApplicationExitDiagnostics().collect().then(
+      AppLog.instance.restoreExitHistory,
+    ),
+  );
   // 帧耗时采样（debug/profile）：真机上唯一能拿到 UI/raster 拆分的手段。
   // release 里 install() 直接返回，不产生任何开销。
   FrameStats.install();
@@ -592,6 +598,7 @@ class _FqAppState extends State<FqApp> {
     einkMode: eink,
     oledMode: oled,
     style: style,
+    package: _styleStore.selectedPackage,
   );
 }
 

@@ -76,12 +76,13 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   late String _authorId = _accountId(widget.authorId);
   final ScrollController _scroll = ScrollController();
 
-  Color get _textColor =>
-      widget.preset.isDark ? widget.preset.textColor : const Color(0xFF111111);
+  Color get _textColor => widget.preset.isDark
+      ? widget.preset.paletteOf(context).textColor
+      : const Color(0xFF111111);
 
   // 次要文字跟随阅读主题（官方 x4 色表）；写死 #999999 在羊皮纸/护眼绿/
   // 墨水屏上都偏灰，深色下又不够暗。
-  Color get _mutedColor => widget.preset.mutedTextColor;
+  Color get _mutedColor => widget.preset.paletteOf(context).mutedTextColor;
 
   bool get _nearEnd => _scroll.hasClients && _scroll.position.extentAfter < 400;
 
@@ -307,7 +308,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       // 空态用阅读页自己的段评气泡素材（不再引外部图片），配色跟主题。
       return _EmptyIdeas(
         mutedColor: _mutedColor,
-        accentColor: widget.preset.accentColor,
+        accentColor: widget.preset.paletteOf(context).accentColor,
       );
     }
     return NotificationListener<ScrollNotification>(
@@ -333,9 +334,11 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
                 _authorId != '0' &&
                 _accountId(comments[index].userId) == _authorId,
             // 官方发布条配置里的 textColor 与 mentionColor：正文与 @提及随主题走。
-            textColor: widget.preset.paraCommentTextColor,
+            textColor: widget.preset.paletteOf(context).paraCommentTextColor,
             mutedColor: _mutedColor,
-            mentionColor: widget.preset.paraCommentMentionColor,
+            mentionColor: widget.preset
+                .paletteOf(context)
+                .paraCommentMentionColor,
             replyLoader: widget.replyLoader,
             pagedReplyLoader: widget.pagedReplyLoader,
           );
@@ -729,12 +732,12 @@ class _CommentRowState extends State<_CommentRow>
                       ),
                     ),
                     if (widget.byBookAuthor)
-                      const Padding(
+                      Padding(
                         padding: EdgeInsets.only(left: 5),
                         child: Text(
                           '作者',
                           style: TextStyle(
-                            color: HomePalette.accent,
+                            color: HomePalette.accentOf(context),
                             fontSize: 11,
                           ),
                         ),

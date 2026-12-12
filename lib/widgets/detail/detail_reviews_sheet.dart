@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/book_comment.dart';
 import '../../services/api_client.dart';
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 import '../home/home_feed_states.dart';
 import '../home/home_stream_footer.dart';
@@ -18,30 +19,40 @@ Future<void> showDetailReviewsSheet(
   required BookCommentPage initialComments,
   ReviewReplyLoader? replyLoader,
   Future<BookCommentPage> Function(int offset)? loader,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  // 深色 / OLED 弹层取 surface + 发丝边：barrier 在纯黑画布上叠不出
-  // 变暗，弹层会和详情页连成一片。
-  backgroundColor: homeSheetColor(HomePalette.of(context)),
-  barrierColor: Colors.black.withValues(alpha: 0.45),
-  clipBehavior: Clip.antiAlias,
-  shape: homeSheetShape(HomePalette.of(context), top: 24),
-  sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
-      ? AnimationStyle.noAnimation
-      : const AnimationStyle(
-          duration: Duration(milliseconds: 300),
-          reverseDuration: Duration(milliseconds: 220),
-        ),
-  builder: (context) => DetailReviewsSheet(
-    bookId: bookId,
-    title: title,
-    initialComments: initialComments,
-    replyLoader: replyLoader,
-    loader: loader,
-  ),
-);
+}) {
+  final palette = HomePalette.of(context);
+  final topRadius = palette.custom != null
+      ? HomePalette.panelRadiusOf(context)
+      : palette.isArchive && AppUiScope.isAvailable(context)
+      ? 8.0
+      : palette.isMinimal
+      ? 22.0
+      : 24.0;
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    // 深色 / OLED 弹层取 surface + 发丝边：barrier 在纯黑画布上叠不出
+    // 变暗，弹层会和详情页连成一片。
+    backgroundColor: homeSheetColor(palette),
+    barrierColor: Colors.black.withValues(alpha: 0.45),
+    clipBehavior: Clip.antiAlias,
+    shape: homeSheetShape(palette, top: topRadius),
+    sheetAnimationStyle: MediaQuery.disableAnimationsOf(context)
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: Duration(milliseconds: 300),
+            reverseDuration: Duration(milliseconds: 220),
+          ),
+    builder: (context) => DetailReviewsSheet(
+      bookId: bookId,
+      title: title,
+      initialComments: initialComments,
+      replyLoader: replyLoader,
+      loader: loader,
+    ),
+  );
+}
 
 class DetailReviewsSheet extends StatefulWidget {
   final String bookId;

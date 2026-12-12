@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/audio_source_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -148,4 +149,87 @@ void main() {
       'builtIn',
     ]);
   });
+
+  test(
+    'work source survives reload through novel and recording aliases',
+    () async {
+      final preferences = AudioSourcePreferences();
+      await preferences.remember(
+        const AudioSourceChoice(
+          workId: '7180279419959774247',
+          kind: AudioSourceKind.narrator,
+          bookId: '7239243941252598845',
+          toneId: '0',
+          title: '录音',
+        ),
+        aliases: ['another-recording'],
+      );
+      // A fresh store reads the persisted choice; no playback/history is needed.
+      final reopened = AudioSourcePreferences();
+      for (final id in [
+        '7180279419959774247',
+        '7239243941252598845',
+        'another-recording',
+      ]) {
+        final choice = await reopened.load(id);
+        expect(choice?.bookId, '7239243941252598845');
+        expect(choice?.kind, AudioSourceKind.narrator);
+        expect(choice?.toneId, '0');
+      }
+    },
+  );
+
+  test(
+    'concurrent choices retain independent works and forget only one work',
+    () async {
+      final preferences = AudioSourcePreferences();
+      await Future.wait([
+        preferences.remember(
+          const AudioSourceChoice(
+            workId: 'novel-a',
+            kind: AudioSourceKind.intelligent,
+            bookId: 'novel-a',
+            toneId: '115',
+          ),
+          aliases: ['recording-a'],
+        ),
+        preferences.remember(
+          const AudioSourceChoice(
+            workId: 'novel-b',
+            kind: AudioSourceKind.narrator,
+            bookId: 'recording-b',
+            toneId: '0',
+          ),
+        ),
+      ]);
+      expect((await preferences.load('recording-a'))?.toneId, '115');
+      expect((await preferences.load('novel-b'))?.bookId, 'recording-b');
+      await preferences.forget('recording-a');
+      expect(await preferences.load('novel-a'), isNull);
+      expect(await preferences.load('recording-a'), isNull);
+      expect((await preferences.load('novel-b'))?.bookId, 'recording-b');
+    },
+  );
+
+  test(
+    'malformed choices fall back without inventing a narrator tone',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AudioSourcePreferences.storageKey:
+            '{"aliases":{"n":"n"},"choices":{"n":{"workId":"n",'
+            '"kind":"narrator","bookId":"recording","toneId":"recording"}}}',
+      });
+      final preferences = AudioSourcePreferences();
+      expect(await preferences.load('n'), isNull);
+      await preferences.remember(
+        const AudioSourceChoice(
+          workId: 'n',
+          kind: AudioSourceKind.intelligent,
+          bookId: 'n',
+          toneId: '64',
+        ),
+      );
+      expect((await preferences.load('n'))?.toneId, '64');
+    },
+  );
 }

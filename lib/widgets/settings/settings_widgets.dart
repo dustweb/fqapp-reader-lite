@@ -1,7 +1,10 @@
 import '../tablet_layout.dart';
+import '../theme_backdrop.dart';
+import '../../services/app_style_tokens.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_ui/app_ui_scope.dart';
 import '../home/home_back_button.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
@@ -105,7 +108,9 @@ class SettingsScaffold extends StatelessWidget {
       ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
-      body: TabletLayout.centered(context, maxWidth: 780, child: body),
+      body: ThemeBackdrop(
+        child: TabletLayout.centered(context, maxWidth: 780, child: body),
+      ),
     );
   }
 }
@@ -129,15 +134,16 @@ class SurfacePanel extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = EdgeInsets.zero,
-    this.radius = SettingsGroupCard.radius,
+    this.radius,
     this.ink = false,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
 
-  /// Corner radius; the shared token by default.
-  final double radius;
+  /// Corner radius; defaults to 4dp in live archive presentation and
+  /// [SettingsGroupCard.radius] otherwise.
+  final double? radius;
 
   /// Host `InkWell` ink and clip it to the shape.
   final bool ink;
@@ -145,12 +151,16 @@ class SurfacePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final archiveSurface = palette.isArchive && AppUiScope.isAvailable(context);
+    final effectiveRadius = palette.custom != null
+        ? AppStyleTokens.of(context).panelRadius
+        : radius ?? (archiveSurface ? 4.0 : SettingsGroupCard.radius);
     final body = Padding(padding: padding, child: child);
     if (!ink) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: palette.surface,
-          borderRadius: BorderRadius.circular(radius),
+          borderRadius: BorderRadius.circular(effectiveRadius),
           border: Border.all(color: palette.line, width: 0.6),
         ),
         child: body,
@@ -160,7 +170,7 @@ class SurfacePanel extends StatelessWidget {
       color: palette.surface,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(effectiveRadius),
         side: BorderSide(color: palette.line, width: 0.6),
       ),
       child: body,
@@ -193,8 +203,10 @@ class SettingsGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final effectiveIndent =
-        indent ?? (palette.isMinimal ? 48.0 : dividerIndent);
+    final flatIcons =
+        palette.isMinimal ||
+        (palette.isArchive && AppUiScope.isAvailable(context));
+    final effectiveIndent = indent ?? (flatIcons ? 48.0 : dividerIndent);
     return SurfacePanel(
       ink: true,
       child: Column(
@@ -255,22 +267,24 @@ class SettingsRow extends StatelessWidget {
     final palette = HomePalette.of(context);
     final polished = SettingsPresentation.of(context);
     final minimal = palette.isMinimal;
+    final flatArchive = palette.isArchive && AppUiScope.isAvailable(context);
+    final flatStyle = minimal || flatArchive;
     final trailing = this.trailing ?? _defaultTrailing(palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
         minHeight: subtitle == null
-            ? (minimal ? minHeight : (polished ? 56 : minHeight))
+            ? (flatStyle ? minHeight : (polished ? 56 : minHeight))
             : minHeightWithSubtitle,
       ),
       child: Padding(
         padding: EdgeInsets.symmetric(
           horizontal: 16,
-          vertical: minimal ? (subtitle == null ? 14 : 12) : 8,
+          vertical: flatStyle ? (subtitle == null ? 14 : 12) : 8,
         ),
         child: Row(
           children: [
             if (icon != null) ...[
-              _icon(palette, polished),
+              _icon(palette, polished, flatStyle),
               const SizedBox(width: 12),
             ],
             Expanded(
@@ -283,12 +297,12 @@ class SettingsRow extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 15,
                       height: 1.3,
-                      fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,
+                      fontWeight: flatStyle ? FontWeight.w500 : FontWeight.w600,
                       color: enabled ? palette.ink : palette.muted,
                     ),
                   ),
                   if (subtitle != null) ...[
-                    SizedBox(height: minimal ? 2 : 4),
+                    SizedBox(height: flatStyle ? 2 : 4),
                     Text(
                       subtitle!,
                       style: TextStyle(
@@ -307,7 +321,7 @@ class SettingsRow extends StatelessWidget {
       ),
     );
     if (onTap == null || !enabled) return content;
-    if (minimal || polished) {
+    if (flatStyle || polished) {
       return Semantics(
         button: true,
         label: subtitle == null ? title : '$title，$subtitle',
@@ -315,7 +329,7 @@ class SettingsRow extends StatelessWidget {
           color: Colors.transparent,
           child: InkWell(
             onTap: onTap,
-            borderRadius: minimal
+            borderRadius: flatStyle
                 ? BorderRadius.zero
                 : BorderRadius.circular(8),
             splashColor: palette.accentText.withValues(alpha: .08),
@@ -332,14 +346,14 @@ class SettingsRow extends StatelessWidget {
     );
   }
 
-  Widget _icon(HomePalette palette, bool polished) {
-    final icon = (polished || palette.isMinimal)
+  Widget _icon(HomePalette palette, bool polished, bool flatStyle) {
+    final icon = (polished || flatStyle)
         ? settingsPresentationIcon(title, this.icon!)
         : this.icon!;
-    if (!iconTile || palette.isMinimal) {
+    if (!iconTile || flatStyle) {
       return Icon(
         icon,
-        size: (polished || palette.isMinimal) ? 20 : 19,
+        size: (polished || flatStyle) ? 20 : 19,
         color: palette.muted,
       );
     }

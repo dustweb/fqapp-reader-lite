@@ -1,4 +1,5 @@
 import '../widgets/tablet_layout.dart';
+import '../widgets/theme_backdrop.dart';
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -186,120 +187,122 @@ class _MinePageState extends State<MinePage> {
                     const SizedBox(width: 4),
                   ],
                 ),
-          body: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 960;
-              final desktopTopBar = inDesktopFrame
-                  ? Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Row(
-                        children: [
-                          Text(
-                            '我的',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w700,
-                              color: palette.ink,
-                            ),
-                          ),
-                          const Spacer(),
-                          IconButton(
-                            key: const ValueKey('classic-mine-settings'),
-                            tooltip: '应用设置',
-                            icon: Icon(
-                              LucideIcons.settings,
-                              size: 20,
-                              color: palette.ink,
-                            ),
-                            onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) => const SettingsPage(),
+          body: ThemeBackdrop(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 960;
+                final desktopTopBar = inDesktopFrame
+                    ? Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: Row(
+                          children: [
+                            Text(
+                              '我的',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                                color: palette.ink,
                               ),
                             ),
+                            const Spacer(),
+                            IconButton(
+                              key: const ValueKey('classic-mine-settings'),
+                              tooltip: '应用设置',
+                              icon: Icon(
+                                LucideIcons.settings,
+                                size: 20,
+                                color: palette.ink,
+                              ),
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const SettingsPage(),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink();
+                if (wide) {
+                  return ListView(
+                    key: const PageStorageKey('my-page-classic'),
+                    padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                    children: [
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1180),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              desktopTopBar,
+                              Row(
+                                key: const Key('windows-mine-two-column'),
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    flex: 6,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        ClassicMineSummary(
+                                          stats: _stats,
+                                          today: today,
+                                        ),
+                                        ClassicMineHeatmap(
+                                          stats: _stats,
+                                          today: today,
+                                        ),
+                                        ClassicMineTopBooks(
+                                          rank: rank,
+                                          onOpen: _openEntry,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 24),
+                                  const Expanded(
+                                    flex: 4,
+                                    child: ClassicMineEntries(),
+                                  ),
+                                ],
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    )
-                  : const SizedBox.shrink();
-              if (wide) {
+                    ],
+                  );
+                }
                 return ListView(
                   key: const PageStorageKey('my-page-classic'),
-                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    inDesktopFrame ? 16 : 0,
+                    16,
+                    homeBottomClearance(context),
+                  ),
                   children: [
                     Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1180),
+                        constraints: const BoxConstraints(maxWidth: 760),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             desktopTopBar,
-                            Row(
-                              key: const Key('windows-mine-two-column'),
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Expanded(
-                                  flex: 6,
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      ClassicMineSummary(
-                                        stats: _stats,
-                                        today: today,
-                                      ),
-                                      ClassicMineHeatmap(
-                                        stats: _stats,
-                                        today: today,
-                                      ),
-                                      ClassicMineTopBooks(
-                                        rank: rank,
-                                        onOpen: _openEntry,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 24),
-                                const Expanded(
-                                  flex: 4,
-                                  child: ClassicMineEntries(),
-                                ),
-                              ],
-                            ),
+                            ClassicMineSummary(stats: _stats, today: today),
+                            ClassicMineHeatmap(stats: _stats, today: today),
+                            ClassicMineTopBooks(rank: rank, onOpen: _openEntry),
+                            const ClassicMineEntries(),
                           ],
                         ),
                       ),
                     ),
                   ],
                 );
-              }
-              return ListView(
-                key: const PageStorageKey('my-page-classic'),
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  inDesktopFrame ? 16 : 0,
-                  16,
-                  homeBottomClearance(context),
-                ),
-                children: [
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 760),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          desktopTopBar,
-                          ClassicMineSummary(stats: _stats, today: today),
-                          ClassicMineHeatmap(stats: _stats, today: today),
-                          ClassicMineTopBooks(rank: rank, onOpen: _openEntry),
-                          const ClassicMineEntries(),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            },
+              },
+            ),
           ),
         );
       }
@@ -324,28 +327,30 @@ class _MinePageState extends State<MinePage> {
             const SizedBox(width: 4),
           ],
         ),
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            // 600dp 起按平板处理,更窄才启用手机顺序。
-            final phone = constraints.maxWidth < 600;
-            return ListView(
-              key: const PageStorageKey('my-page-classic'),
-              padding: EdgeInsets.only(bottom: homeBottomClearance(context)),
-              children: [
-                ClassicMineSummary(stats: _stats, today: today),
-                if (phone) const ClassicMinePrimaryTools(),
-                ClassicMineHeatmap(stats: _stats, today: today),
-                ClassicMineTopBooks(
-                  rank: rank,
-                  onOpen: _openEntry,
-                  previewCount: phone
-                      ? 3
-                      : ClassicMineTopBooks.defaultPreviewCount,
-                ),
-                ClassicMineEntries(showTools: !phone),
-              ],
-            );
-          },
+        body: ThemeBackdrop(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 600dp 起按平板处理,更窄才启用手机顺序。
+              final phone = constraints.maxWidth < 600;
+              return ListView(
+                key: const PageStorageKey('my-page-classic'),
+                padding: EdgeInsets.only(bottom: homeBottomClearance(context)),
+                children: [
+                  ClassicMineSummary(stats: _stats, today: today),
+                  if (phone) const ClassicMinePrimaryTools(),
+                  ClassicMineHeatmap(stats: _stats, today: today),
+                  ClassicMineTopBooks(
+                    rank: rank,
+                    onOpen: _openEntry,
+                    previewCount: phone
+                        ? 3
+                        : ClassicMineTopBooks.defaultPreviewCount,
+                  ),
+                  ClassicMineEntries(showTools: !phone),
+                ],
+              );
+            },
+          ),
         ),
       );
     }
@@ -439,7 +444,7 @@ class _MinePageState extends State<MinePage> {
       if (inDesktopFrame) {
         return Scaffold(
           backgroundColor: palette.canvas,
-          body: buildDesktopBody(),
+          body: ThemeBackdrop(child: buildDesktopBody()),
         );
       }
       return WenkuPage(

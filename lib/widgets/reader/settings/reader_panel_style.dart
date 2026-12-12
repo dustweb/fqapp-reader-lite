@@ -4,6 +4,7 @@ import '../../../services/app_style_tokens.dart';
 import '../../../services/app_theme.dart';
 import '../../../services/app_theme_style.dart';
 import '../../../services/reader_preferences.dart';
+import '../../../services/theme_package.dart';
 import '../../app_ui/app_ui_scope.dart';
 import '../../wenku/wenku_ui.dart';
 import '../reader_theme.dart';
@@ -11,12 +12,13 @@ import '../reader_theme.dart';
 /// App surfaces and geometry, with the reader's independent paper palette.
 /// The e-ink path stays strictly black and white, including card outlines.
 class ReaderPanelStyle {
-  ReaderPanelStyle._(this.tokens, this.preset, this.appTheme);
+  ReaderPanelStyle._(this.tokens, this.preset, this.appTheme, this.colors);
 
   static final _themes = <(AppThemeStyle, bool, bool, bool), ThemeData>{};
 
   factory ReaderPanelStyle.of(BuildContext context, ReaderThemePreset preset) {
     final tokens = AppUiScope.presentationOf(context).tokens;
+    final colors = preset.isEink ? null : ThemeColors.of(context);
     final key = (tokens.style, preset.isDark, preset.isEink, preset.isOled);
     final appTheme = _themes.putIfAbsent(
       key,
@@ -27,18 +29,32 @@ class ReaderPanelStyle {
         oledMode: preset.isOled,
       ),
     );
-    return ReaderPanelStyle._(tokens, preset, appTheme);
+    return ReaderPanelStyle._(
+      colors == null
+          ? tokens
+          : tokens.copyWith(
+              panelRadius: AppStyleTokens.of(context).panelRadius,
+            ),
+      preset,
+      colors?.apply(appTheme, radius: AppStyleTokens.of(context).panelRadius) ??
+          appTheme,
+      colors,
+    );
   }
 
   final AppStyleTokens tokens;
   final ReaderThemePreset preset;
   final ThemeData appTheme;
+  final ThemeColors? colors;
 
   static const gutter = 16.0;
   static const rowPadding = EdgeInsets.symmetric(horizontal: 16);
 
   Color _paper(Color color, double alpha) =>
-      preset == ReaderThemePreset.light || preset.isDark || preset.isEink
+      colors != null ||
+          preset == ReaderThemePreset.light ||
+          preset.isDark ||
+          preset.isEink
       ? color
       : Color.alphaBlend(
           preset.backgroundColor.withValues(alpha: alpha),
@@ -47,7 +63,7 @@ class ReaderPanelStyle {
 
   Color get background => _paper(appTheme.scaffoldBackgroundColor, .42);
   Color get surface => _paper(
-    tokens.isArchive && !preset.isEink && !preset.isDark
+    colors == null && tokens.isArchive && !preset.isEink && !preset.isDark
         ? ArchiveDesign.surface
         : appTheme.colorScheme.surface,
     .18,
@@ -55,7 +71,9 @@ class ReaderPanelStyle {
   Color get field => preset.isEink
       ? Colors.white
       : Color.alphaBlend(
-          preset.textColor.withValues(alpha: preset.isDark ? .055 : .025),
+          (colors?.text ?? preset.textColor).withValues(
+            alpha: preset.isDark ? .055 : .025,
+          ),
           surface,
         );
   Color get line =>
@@ -70,7 +88,9 @@ class ReaderPanelStyle {
             colors: [Color.lerp(surface, background, .5)!, background],
           )
         : null,
-    borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+    borderRadius: BorderRadius.vertical(
+      top: Radius.circular(colors == null ? 22 : tokens.panelRadius),
+    ),
     border: transparent
         ? null
         : Border(top: BorderSide(color: line, width: .6)),
@@ -109,7 +129,10 @@ class ReaderPanelStyle {
         border: border,
         enabledBorder: border,
         focusedBorder: border.copyWith(
-          borderSide: BorderSide(color: preset.accentColor, width: 1.2),
+          borderSide: BorderSide(
+            color: colors?.accent ?? preset.accentColor,
+            width: 1.2,
+          ),
         ),
       ),
       dropdownMenuTheme: reader.dropdownMenuTheme.copyWith(

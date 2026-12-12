@@ -139,7 +139,10 @@ class _ReaderClassicListeningControlsState
             Text(
               '语速 ${rate.toStringAsFixed(1)}×',
               key: const ValueKey('reader-classic-rate-value'),
-              style: TextStyle(color: widget.preset.textColor, fontSize: 12),
+              style: TextStyle(
+                color: widget.preset.paletteOf(context).textColor,
+                fontSize: 12,
+              ),
             ),
             if (playback.onSleepMinutes != null)
               Row(
@@ -148,7 +151,7 @@ class _ReaderClassicListeningControlsState
                   Icon(
                     LucideIcons.timer,
                     size: 20,
-                    color: widget.preset.textColor,
+                    color: widget.preset.paletteOf(context).textColor,
                   ),
                   Expanded(
                     child: SizedBox(
@@ -172,7 +175,7 @@ class _ReaderClassicListeningControlsState
                         ? '定时关闭'
                         : '${playback.sleepMinutes} 分钟',
                     style: TextStyle(
-                      color: widget.preset.textColor,
+                      color: widget.preset.paletteOf(context).textColor,
                       fontSize: 12,
                     ),
                   ),
@@ -198,8 +201,8 @@ class _ReaderClassicListeningControlsState
     onPressed: onTap,
     icon: Icon(icon, size: 24),
     style: IconButton.styleFrom(
-      foregroundColor: widget.preset.textColor,
-      disabledForegroundColor: widget.preset.mutedTextColor,
+      foregroundColor: widget.preset.paletteOf(context).textColor,
+      disabledForegroundColor: widget.preset.paletteOf(context).mutedTextColor,
       minimumSize: const Size(40, 40),
       padding: const EdgeInsets.all(8),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,

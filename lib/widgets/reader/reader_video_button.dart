@@ -237,7 +237,10 @@ class _ReaderVideoButtonState extends State<ReaderVideoButton>
                       dimension: kReaderActionSize,
                       child: Center(
                         // 与「听」同一个上界：42 圆里字号 ≤ 42/√2 ≈ 29。
-                        child: Text('看', style: TextStyle(fontSize: 28)),
+                        child: Text(
+                          '看',
+                          style: TextStyle(color: Colors.black, fontSize: 28),
+                        ),
                       ),
                     )
                   : Image.asset(

@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../services/app_theme.dart';
 import '../services/app_style_tokens.dart';
 import '../services/frame_stats.dart';
+import '../services/theme_package.dart';
 import 'classic_shell_dock.dart';
 import 'minimal_shell_dock.dart';
+import 'theme_package_dock.dart';
 import 'wenku/src/easy_glass.dart';
 import 'wenku/wenku_ui.dart';
 
@@ -72,6 +74,17 @@ class ShellDock extends StatelessWidget {
   }
 
   Widget _buildShell(BuildContext context) {
+    final presentation = Theme.of(context).extension<ThemePresentation>();
+    if (presentation != null && !einkModeNotifier.value) {
+      return ThemePackageDock(
+        spec: presentation.dock,
+        navigation: presentation.navigation,
+        selectedIndex: selectedIndex,
+        onSelected: onSelected,
+        showDrama: showDrama,
+        overVideo: overVideo,
+      );
+    }
     final tokens = AppStyleTokens.of(context);
     if (tokens.isMinimal) {
       return MinimalShellDock(

@@ -185,7 +185,8 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     await _tts?.pause();
     final session = _session;
     if (session == null || session._closed) return;
-    if (identical(player, session._player)) {
+    if (identical(player, session._player) ||
+        identical(player, session._stagedSelection?.player)) {
       await NativePlayer.pauseOthers(player);
     } else {
       await session._pauseForOtherMedia();
@@ -289,7 +290,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     if (index == session._index && session._subtitles.isNotEmpty) {
       return Future.value(session._subtitles);
     }
-    final key = '${session._toneId}|$audioChapterId';
+    final key = '${session._bookId}|${session._toneId}|$audioChapterId';
     final cached = _timelineCache[key];
     if (cached != null) return Future.value(cached);
     final pending = _timelinePending[key];
@@ -349,36 +350,21 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         // 别名书（真人讲书的原著）：阅读页传的是原著 id，会话记的是音频
         // 专辑 id。命中别名时只复用，不关闭重开。
         final aliased = current._bookId != request.bookId;
-        if ((!request.resumeSession || request.startPosition != null) &&
+        if ((!request.resumeSession ||
+                request.startPosition != null ||
+                request.startParagraph != null ||
+                request.startFraction != null) &&
             request.chapters.isNotEmpty) {
-          final chapter =
-              request.chapters[request.startIndex.clamp(
-                0,
-                request.chapters.length - 1,
-              )];
-          final audioChapterId = _audioChapterIdFor(chapter.itemId);
-          if (audioChapterId != null) {
-            final index = current._chapters.indexWhere(
-              (c) => c.itemId == audioChapterId,
-            );
-            if (index >= 0) {
-              unawaited(
-                current._openChapter(
-                  index,
-                  position: request.startPosition,
-                  paragraph: request.startParagraph,
-                  fraction: request.startFraction,
-                  toneId: request.initialToneId,
-                  restoreHistory: true,
-                  autoplay: request.autoplay,
-                ),
+          final applied = await current._applyExplicitSourceRequest(request);
+          if (applied) return current;
+          if (aliased) {
+            if (mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                const SnackBar(content: Text('当前声音无法定位这一段，请从听书页选择章节')),
               );
-              return current;
             }
+            return current;
           }
-          // 别名章节映射不到当前音频集：保持当前播放，拿原著 id 新建会话
-          // 只会得到一个不存在的音频书。
-          if (aliased) return current;
           // A refreshed directory can remove an old chapter. Start the exact
           // requested directory instead of silently retaining another chapter.
         } else {

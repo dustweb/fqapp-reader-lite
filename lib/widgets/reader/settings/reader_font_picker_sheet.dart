@@ -138,7 +138,10 @@ class _ReaderFontPickerSheetState extends State<_ReaderFontPickerSheet> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
             child: Text(
               '当前字体：${widget.currentName}',
-              style: TextStyle(color: preset.mutedTextColor, fontSize: 12),
+              style: TextStyle(
+                color: preset.paletteOf(context).mutedTextColor,
+                fontSize: 12,
+              ),
             ),
           ),
         if (_error != null)

@@ -39,6 +39,13 @@ void _applySleepTimerChoice(
       c._sleepRemaining = null;
       c._wantPlay = false;
     });
+    c._stagedSelection?.paused();
+    final candidate = c._stagedSelection?.player;
+    if (candidate != null &&
+        !identical(candidate, c._player) &&
+        candidate.isCreated) {
+      unawaited(candidate.pause());
+    }
     c._publishMoreState();
     final player = c._player;
     if (player != null && player.isCreated) {
@@ -241,6 +248,10 @@ void _handleChapterCompleted(
   int generation,
 ) {
   if (c._closed || c._completed) return;
+  if (c._stagedSelection != null && !c._stagedSelection!.installed) {
+    if (c._sleepAtChapterEnd) unawaited(c._pauseForOtherMedia());
+    return;
+  }
   AppLog.d(
     'audio',
     'event=completed generation=$generation '

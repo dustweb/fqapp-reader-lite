@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/theme_package.dart';
 import '../../services/app_theme_style.dart';
 import '../../services/app_style_tokens.dart';
 import 'src/performance_preferences.dart';
@@ -465,12 +466,39 @@ class _WenkuScopeState extends State<WenkuScope>
       disableAnimations: disableAnimations,
       highContrast: highContrast,
     );
-    final theme = WenkuTheme.create(
+    final baseTheme = WenkuTheme.create(
       outer.brightness,
       eink: eink,
       oled: oled,
       highContrast: highContrast,
       style: AppStyleTokens.of(context).style,
+    );
+    final colors = eink ? null : outer.extension<ThemeColors>();
+    final themed =
+        colors?.apply(
+          baseTheme,
+          radius: AppStyleTokens.of(context).panelRadius,
+        ) ??
+        baseTheme;
+    final presentation = outer.extension<ThemePresentation>();
+    final withTypography = presentation?.typography.apply(themed) ?? themed;
+    final theme = withTypography.copyWith(
+      extensions: [
+        ...withTypography.extensions.values,
+        if (!eink && presentation != null) presentation,
+        if (colors != null)
+          WenkuTonalColors(
+            pageStart: colors.background,
+            pageEnd: colors.background,
+            milk: colors.card,
+            darkMilk: colors.text,
+            glassSurface: colors.card,
+            active: colors.accent,
+            track: colors.line,
+            thumb: colors.onAccent,
+            action: colors.accent,
+          ),
+      ],
     );
     return MediaQuery(
       data: effectiveMedia,

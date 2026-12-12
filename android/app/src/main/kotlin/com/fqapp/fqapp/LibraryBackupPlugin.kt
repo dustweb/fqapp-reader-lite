@@ -114,9 +114,12 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
                 putExtra(Intent.EXTRA_TITLE, name)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } else {
-                // Some providers report JSON as plain text or octet-stream.
+                // Some providers report JSON as plain text or octet-stream, and
+                // external Legado theme packages are distributed as ZIP files.
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                    "application/json", "text/json", "text/plain", "application/octet-stream",
+                    "application/json", "text/json", "text/plain",
+                    "application/zip", "application/x-zip-compressed",
+                    "application/octet-stream",
                 ))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

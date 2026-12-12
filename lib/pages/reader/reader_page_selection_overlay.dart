@@ -18,14 +18,18 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     // 这里改成显式色不透明化、自动时直接用正文色（墨水屏即黑线）。
     final narration = switch ((narrationUnderline, custom)) {
       (true, final int? c) =>
-        c == null ? preset.textColor : Color(c).withValues(alpha: 1),
+        c == null
+            ? preset.paletteOf(context).textColor
+            : Color(c).withValues(alpha: 1),
       (false, final int? c) =>
-        c == null ? preset.narrationHighlightColor : Color(c),
+        c == null
+            ? preset.paletteOf(context).narrationHighlightColor
+            : Color(c),
     };
     final dialogueUnderline = _preferences.dialogueUnderlineFor(preset);
     final dialogueColor = dialogueUnderline
-        ? preset.accentColor
-        : preset.dialogueHighlightColor;
+        ? preset.paletteOf(context).accentColor
+        : preset.paletteOf(context).dialogueHighlightColor;
     final dialogueRanges = _preferences.dialogueHighlight
         ? layout.dialogueRangesByBlock
         : const <int, List<(int, int)>>{};
@@ -41,9 +45,9 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     }
     final scope = ReaderSelectionScope(
       geometry: ReaderSelectionGeometry(),
-      washColor: preset.selectionWashColor,
-      handleColor: preset.selectionHandleColor,
-      underlineColor: preset.selectionUnderlineColor,
+      washColor: preset.paletteOf(context).selectionWashColor,
+      handleColor: preset.paletteOf(context).selectionHandleColor,
+      underlineColor: preset.paletteOf(context).selectionUnderlineColor,
       narrationColor: narration,
       narrationUnderline: narrationUnderline,
       dialogueRangesByBlock: dialogueRanges,
@@ -253,14 +257,17 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     final endBucket = _chapterEndParagraph();
     final commentCount = _ideas.total;
     return ColoredBox(
-      color: _effectiveBackgroundColor,
+      color: _contentBackgroundColor,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
               '本章完',
-              style: TextStyle(color: preset.mutedTextColor, fontSize: 13),
+              style: TextStyle(
+                color: preset.paletteOf(context).mutedTextColor,
+                fontSize: 13,
+              ),
             ),
             const SizedBox(height: 20),
             if (commentCount > 0 && endBucket != null)

@@ -75,16 +75,16 @@ class ReaderConfigurableTips extends StatelessWidget {
     if (!enabled && !hasImage && !showPlayer) return const SizedBox.shrink();
     final color = readerRuleColor(
       style.values['tipColor'],
-      preset.mutedTextColor,
+      preset.paletteOf(context).mutedTextColor,
     );
     final resolvedColor = style.integer('tipColor') == 0
-        ? preset.mutedTextColor
+        ? preset.paletteOf(context).mutedTextColor
         : color;
     final dividerValue = style.integer('tipDividerColor', -1);
     final divider = dividerValue == -1
-        ? preset.borderColor
+        ? preset.paletteOf(context).borderColor
         : dividerValue == 0
-        ? preset.textColor
+        ? preset.paletteOf(context).textColor
         : Color(dividerValue);
     final prefix = header ? 'tipHeader' : 'tipFooter';
     final slots = [
@@ -122,7 +122,7 @@ class ReaderConfigurableTips extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          color: preset.mutedTextColor,
+                          color: preset.paletteOf(context).mutedTextColor,
                           fontSize: 11,
                         ),
                       ),

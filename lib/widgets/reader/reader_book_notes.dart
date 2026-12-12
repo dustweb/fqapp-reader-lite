@@ -289,11 +289,14 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                         selected: _filter == filter,
                         materialTapTargetSize: MaterialTapTargetSize.padded,
                         // 标签保持正文对比度，选中态由强调底色和勾选标记区分。
-                        selectedColor: preset.accentColor.withValues(
-                          alpha: .12,
+                        selectedColor: preset
+                            .paletteOf(context)
+                            .accentColor
+                            .withValues(alpha: .12),
+                        backgroundColor: preset.paletteOf(context).fieldColor,
+                        labelStyle: TextStyle(
+                          color: preset.paletteOf(context).textColor,
                         ),
-                        backgroundColor: preset.fieldColor,
-                        labelStyle: TextStyle(color: preset.textColor),
                         onSelected: (_) => setState(() => _filter = filter),
                       ),
                   ],
@@ -340,7 +343,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                     _NotesFilter.underlines => '本书还没有划线',
                   },
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: preset.textColor),
+                  style: TextStyle(color: preset.paletteOf(context).textColor),
                 ),
               ),
             ),
@@ -363,7 +366,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                         Text(
                           title,
                           style: TextStyle(
-                            color: preset.textColor,
+                            color: preset.paletteOf(context).textColor,
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
                           ),
@@ -372,7 +375,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                           Text(
                             volume,
                             style: TextStyle(
-                              color: preset.textColor,
+                              color: preset.paletteOf(context).textColor,
                               fontSize: 12,
                             ),
                           ),
@@ -401,7 +404,10 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(message, style: TextStyle(color: widget.preset.textColor)),
+          Text(
+            message,
+            style: TextStyle(color: widget.preset.paletteOf(context).textColor),
+          ),
           TextButton(
             key: ValueKey(key),
             onPressed: onPressed,
@@ -419,10 +425,10 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
       padding: const EdgeInsets.only(bottom: 12),
       child: Material(
         key: ValueKey('reader-book-notes-card-${note.identity}'),
-        color: preset.fieldColor,
+        color: preset.paletteOf(context).fieldColor,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: preset.borderColor),
+          side: BorderSide(color: preset.paletteOf(context).borderColor),
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -447,7 +453,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                               Text(
                                 note.type,
                                 style: TextStyle(
-                                  color: preset.textColor,
+                                  color: preset.paletteOf(context).textColor,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -455,7 +461,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                               Text(
                                 _dateLabel(note.time),
                                 style: TextStyle(
-                                  color: preset.textColor,
+                                  color: preset.paletteOf(context).textColor,
                                   fontSize: 12,
                                 ),
                               ),
@@ -467,7 +473,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                             maxLines: 5,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: preset.textColor,
+                              color: preset.paletteOf(context).textColor,
                               fontSize: 15,
                               height: 1.5,
                             ),
@@ -484,7 +490,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                     minWidth: 48,
                     minHeight: 48,
                   ),
-                  color: preset.textColor,
+                  color: preset.paletteOf(context).textColor,
                   icon: const Icon(Icons.delete_outline, size: 20),
                   onPressed: _deleting
                       ? null
@@ -503,7 +509,9 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                   children: [
                     Text(
                       '删除这条${note.type}？此操作不可撤销。',
-                      style: TextStyle(color: preset.textColor),
+                      style: TextStyle(
+                        color: preset.paletteOf(context).textColor,
+                      ),
                     ),
                     Wrap(
                       spacing: 8,

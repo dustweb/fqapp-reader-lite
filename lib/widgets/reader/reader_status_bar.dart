@@ -53,7 +53,7 @@ class ReaderStatusBar extends StatelessWidget {
         '${status.time.minute.toString().padLeft(2, '0')}';
     final size = compact ? 13.0 : 11.0;
     final textStyle = TextStyle(
-      color: preset.mutedTextColor,
+      color: preset.paletteOf(context).mutedTextColor,
       fontSize: size,
       height: 1.3,
     );
@@ -160,14 +160,14 @@ class ReaderStatusBar extends StatelessWidget {
                 child: Icon(
                   CupertinoIcons.bolt_fill,
                   size: 11,
-                  color: preset.mutedTextColor,
+                  color: preset.paletteOf(context).mutedTextColor,
                 ),
               ),
             const SizedBox(width: 5),
             Icon(
               CupertinoIcons.battery_100,
               size: 15,
-              color: preset.mutedTextColor,
+              color: preset.paletteOf(context).mutedTextColor,
             ),
             const SizedBox(width: 4),
             Text(

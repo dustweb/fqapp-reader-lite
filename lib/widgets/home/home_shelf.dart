@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_style_tokens.dart';
 import '../../services/desktop_platform.dart';
+import '../../services/theme_package.dart';
 
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -36,7 +37,12 @@ const double homeSectionGap = 20;
 double homeBottomClearance(BuildContext context) =>
     isWindowsDesktop || TabletLayout.activeOf(context)
     ? MediaQuery.paddingOf(context).bottom + 24
-    : 64 + 8 + MediaQuery.paddingOf(context).bottom + 24;
+    : 64 +
+          8 +
+          MediaQuery.paddingOf(context).bottom +
+          24 +
+          (Theme.of(context).extension<ThemePresentation>()?.dock.bottomInset ??
+              0);
 
 /// 宽屏（≥900dp）上一格卡片的目标宽度：列数由它反推，不再按断点给固定列数。
 ///

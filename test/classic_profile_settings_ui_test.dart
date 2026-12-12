@@ -63,6 +63,7 @@ void main() {
       '同步设置',
       '网络设置',
       '核心库',
+      '书源插件',
       '关于',
     ]);
     expect(rows.every((row) => row.subtitle == row.category.subtitle), isTrue);

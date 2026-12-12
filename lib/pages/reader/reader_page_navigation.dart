@@ -277,7 +277,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       useRootNavigator: true,
       useSafeArea: true,
       isScrollControlled: true,
-      backgroundColor: preset.panelColor,
+      backgroundColor: preset.paletteOf(context).panelColor,
       constraints: const BoxConstraints(maxWidth: 560),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),

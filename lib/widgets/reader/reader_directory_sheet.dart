@@ -20,6 +20,7 @@ import '../../services/reader_bookmark_store.dart';
 import '../../services/reader_chapter_order.dart';
 import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/app_style_tokens.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../services/text_replacement_store.dart';
 import '../app_ui/app_ui_scope.dart';
@@ -1761,6 +1762,7 @@ class _TocPalette {
     required this.line,
     required this.eink,
     required this.dark,
+    this.packageRadius,
   });
 
   final AppThemeStyle style;
@@ -1775,7 +1777,8 @@ class _TocPalette {
   final bool dark;
 
   bool get isArchive => style == AppThemeStyle.archive;
-  double get cardRadius => isArchive ? 4 : 20;
+  final double? packageRadius;
+  double get cardRadius => packageRadius ?? (isArchive ? 4 : 20);
   double get controlRadius => switch (style) {
     AppThemeStyle.minimal => 12,
     AppThemeStyle.classic => 20,
@@ -1802,6 +1805,22 @@ class _TocPalette {
         dark: false,
       );
     }
+    final custom = preset.paletteOf(context).colors;
+    if (custom != null) {
+      return _TocPalette(
+        style: appStyle,
+        packageRadius: AppStyleTokens.of(context).panelRadius,
+        canvas: custom.background,
+        surface: custom.card,
+        soft: Color.alphaBlend(custom.text.withValues(alpha: .05), custom.card),
+        ink: custom.text,
+        muted: custom.muted,
+        accent: custom.accent,
+        line: custom.line,
+        eink: false,
+        dark: isDark,
+      );
+    }
     // 标准浅色 / 标准夜间（含 OLED）直接联动当前应用主题色板；
     // 特色护眼纸色（青绿 / 纸张 / 雾蓝）保留纸色同时继承三套应用主题的结构与圆角。
     if (preset == ReaderThemePreset.light || preset == ReaderThemePreset.dark) {
@@ -1826,18 +1845,21 @@ class _TocPalette {
     }
     return _TocPalette(
       style: appStyle,
-      canvas: preset.backgroundColor,
-      surface: preset.panelColor,
+      canvas: preset.paletteOf(context).backgroundColor,
+      surface: preset.paletteOf(context).panelColor,
       soft: Color.alphaBlend(
-        preset.textColor.withValues(alpha: isDark ? 0.10 : 0.06),
-        preset.backgroundColor,
+        preset
+            .paletteOf(context)
+            .textColor
+            .withValues(alpha: isDark ? 0.10 : 0.06),
+        preset.paletteOf(context).backgroundColor,
       ),
-      ink: preset.textColor,
-      muted: preset.mutedTextColor,
+      ink: preset.paletteOf(context).textColor,
+      muted: preset.paletteOf(context).mutedTextColor,
       accent: appStyle == AppThemeStyle.archive
-          ? preset.textColor
-          : preset.accentColor,
-      line: preset.textColor.withValues(alpha: 0.10),
+          ? preset.paletteOf(context).textColor
+          : preset.paletteOf(context).accentColor,
+      line: preset.paletteOf(context).textColor.withValues(alpha: 0.10),
       eink: false,
       dark: isDark,
     );

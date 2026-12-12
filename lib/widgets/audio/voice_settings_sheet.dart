@@ -4,6 +4,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../home/home_design.dart';
 import '../home/home_sheet.dart';
 
+enum VoiceDiscoveryState { loading, failed, ready }
+
 /// One selectable entry in the 声音设置 sheet.
 class VoiceOption {
   const VoiceOption({
@@ -34,6 +36,8 @@ class VoiceSettingsSheet extends StatelessWidget {
   final List<VoiceOption> narrators;
   final List<VoiceOption> online;
   final ValueChanged<VoiceOption> onSelect;
+  final VoiceDiscoveryState discoveryState;
+  final VoidCallback? onRetry;
 
   /// 顶部的灰色说明，只在特定入口（阅读页胶囊）传；听书页不传。
   final String? notice;
@@ -44,6 +48,8 @@ class VoiceSettingsSheet extends StatelessWidget {
     this.narrators = const [],
     this.online = const [],
     required this.onSelect,
+    this.discoveryState = VoiceDiscoveryState.ready,
+    this.onRetry,
     this.notice,
   });
 
@@ -57,6 +63,49 @@ class VoiceSettingsSheet extends StatelessWidget {
       title: '声音设置',
       contentPadding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       children: [
+        if (discoveryState == VoiceDiscoveryState.loading)
+          Padding(
+            key: const Key('voice_discovery_loading'),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 10),
+                Text('正在加载声音…', style: TextStyle(color: palette.muted)),
+              ],
+            ),
+          ),
+        if (discoveryState == VoiceDiscoveryState.failed)
+          Padding(
+            key: const Key('voice_discovery_failed'),
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '声音加载失败，暂时无法确认全部可用声音',
+                    style: TextStyle(color: palette.muted, fontSize: 13),
+                  ),
+                ),
+                TextButton(
+                  key: const Key('voice_discovery_retry'),
+                  onPressed: onRetry,
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+        if (discoveryState == VoiceDiscoveryState.ready &&
+            narrators.isEmpty &&
+            online.isEmpty)
+          Padding(
+            key: const Key('voice_discovery_empty'),
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text('暂无可选声音', style: TextStyle(color: palette.muted)),
+          ),
         // 只在阅读页胶囊进来时出现：把「切真人讲书会停止跟随」说在前面。
         // 水平内边距交给 HomeSheetFrame 的 contentPadding（已是 16）。
         if (noticeText != null)
@@ -143,25 +192,33 @@ class _NarratorRow extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: selected
-              ? HomePalette.accent.withValues(alpha: 0.10)
+              ? HomePalette.accentOf(context).withValues(alpha: 0.10)
               : palette.soft,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
-                ? HomePalette.accent.withValues(alpha: 0.55)
+                ? HomePalette.accentOf(context).withValues(alpha: 0.55)
                 : Colors.transparent,
           ),
         ),
         alignment: Alignment.centerLeft,
-        child: Text(
-          voice.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: selected ? palette.accentText : palette.ink,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                voice.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? palette.accentText : palette.ink,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (selected)
+              Icon(LucideIcons.check, size: 16, color: palette.accentText),
+          ],
         ),
       ),
     );
@@ -237,12 +294,12 @@ class _VoiceCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: selected
-              ? HomePalette.accent.withValues(alpha: 0.10)
+              ? HomePalette.accentOf(context).withValues(alpha: 0.10)
               : palette.soft,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
-                ? HomePalette.accent.withValues(alpha: 0.55)
+                ? HomePalette.accentOf(context).withValues(alpha: 0.55)
                 : Colors.transparent,
           ),
         ),
@@ -314,7 +371,9 @@ class _VoiceCard extends StatelessWidget {
                     vertical: 1,
                   ),
                   decoration: BoxDecoration(
-                    color: HomePalette.accent.withValues(alpha: 0.12),
+                    color: HomePalette.accentOf(
+                      context,
+                    ).withValues(alpha: 0.12),
                     borderRadius: const BorderRadius.only(
                       topRight: Radius.circular(8),
                       bottomLeft: Radius.circular(6),
