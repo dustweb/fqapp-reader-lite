@@ -168,7 +168,7 @@ prepend:
 
 ## 致谢与许可
 
-感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。
+感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。ZIP 书源插件体系的形态设计源自 [@CoCo-1114](https://github.com/CoCo-1114) 的方案与参考实现（#648），在此致谢。
 
 App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。
 

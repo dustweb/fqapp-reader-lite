@@ -35,6 +35,42 @@ typedef _FreeStringDart = void Function(Pointer<Utf8> ptr);
 typedef _SetCoreProxyNative = Int32 Function(Pointer<Utf8> baseUrl);
 typedef _SetCoreProxyDart = int Function(Pointer<Utf8> baseUrl);
 
+typedef _SetStorageRootNative = Int32 Function(Pointer<Utf8> rootDir);
+typedef _SetStorageRootDart = int Function(Pointer<Utf8> rootDir);
+
+typedef _ClearPrivateDataNative =
+    Int32 Function(Pointer<Utf8> pluginId, Pointer<Utf8> publisherKey);
+typedef _ClearPrivateDataDart =
+    int Function(Pointer<Utf8> pluginId, Pointer<Utf8> publisherKey);
+
+typedef _KvSetNative =
+    Int32 Function(
+      Pointer<Utf8> pluginId,
+      Pointer<Utf8> publisherKey,
+      Pointer<Utf8> key,
+      Pointer<Utf8> value,
+    );
+typedef _KvSetDart =
+    int Function(
+      Pointer<Utf8> pluginId,
+      Pointer<Utf8> publisherKey,
+      Pointer<Utf8> key,
+      Pointer<Utf8> value,
+    );
+
+typedef _KvGetNative =
+    Pointer<Utf8> Function(
+      Pointer<Utf8> pluginId,
+      Pointer<Utf8> publisherKey,
+      Pointer<Utf8> key,
+    );
+typedef _KvGetDart =
+    Pointer<Utf8> Function(
+      Pointer<Utf8> pluginId,
+      Pointer<Utf8> publisherKey,
+      Pointer<Utf8> key,
+    );
+
 /// Dart FFI binding to the native `wasmi` plugin host (`fq_plugin_host`).
 class PluginHostFfi {
   PluginHostFfi._(DynamicLibrary lib)
@@ -57,7 +93,47 @@ class PluginHostFfi {
       _setCoreProxy = lib
           .lookupFunction<_SetCoreProxyNative, _SetCoreProxyDart>(
             'fq_plugin_set_core_proxy',
-          );
+          ),
+      _setStorageRoot = _lookupSetStorageRoot(lib),
+      _clearPrivateData = _lookupClearPrivateData(lib),
+      _kvSet = _lookupKvSet(lib),
+      _kvGet = _lookupKvGet(lib);
+
+  static _SetStorageRootDart? _lookupSetStorageRoot(DynamicLibrary lib) {
+    try {
+      return lib.lookupFunction<_SetStorageRootNative, _SetStorageRootDart>(
+        'fq_plugin_set_storage_root',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static _ClearPrivateDataDart? _lookupClearPrivateData(DynamicLibrary lib) {
+    try {
+      return lib.lookupFunction<_ClearPrivateDataNative, _ClearPrivateDataDart>(
+        'fq_plugin_clear_private_data',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static _KvSetDart? _lookupKvSet(DynamicLibrary lib) {
+    try {
+      return lib.lookupFunction<_KvSetNative, _KvSetDart>('fq_plugin_kv_set');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static _KvGetDart? _lookupKvGet(DynamicLibrary lib) {
+    try {
+      return lib.lookupFunction<_KvGetNative, _KvGetDart>('fq_plugin_kv_get');
+    } catch (_) {
+      return null;
+    }
+  }
 
   final _InspectDart _inspect;
   final _LoadDart _load;
@@ -66,6 +142,10 @@ class PluginHostFfi {
   final _LogsDart _getLogs;
   final _FreeStringDart _freeString;
   final _SetCoreProxyDart _setCoreProxy;
+  final _SetStorageRootDart? _setStorageRoot;
+  final _ClearPrivateDataDart? _clearPrivateData;
+  final _KvSetDart? _kvSet;
+  final _KvGetDart? _kvGet;
 
   static PluginHostFfi? _instance;
 
@@ -155,6 +235,64 @@ class PluginHostFfi {
       _setCoreProxy(pUrl);
     } finally {
       malloc.free(pUrl);
+    }
+  }
+
+  void setStorageRoot(String rootDir) {
+    final fn = _setStorageRoot;
+    if (fn == null) return;
+    final pDir = rootDir.toNativeUtf8();
+    try {
+      fn(pDir);
+    } finally {
+      malloc.free(pDir);
+    }
+  }
+
+  bool clearPrivateData(String pluginId, String publisherKey) {
+    final fn = _clearPrivateData;
+    if (fn == null) return false;
+    final pId = pluginId.toNativeUtf8();
+    final pPub = publisherKey.toNativeUtf8();
+    try {
+      return fn(pId, pPub) == 0;
+    } finally {
+      malloc.free(pId);
+      malloc.free(pPub);
+    }
+  }
+
+  bool kvSet(String pluginId, String publisherKey, String key, String value) {
+    final fn = _kvSet;
+    if (fn == null) return false;
+    final pId = pluginId.toNativeUtf8();
+    final pPub = publisherKey.toNativeUtf8();
+    final pKey = key.toNativeUtf8();
+    final pVal = value.toNativeUtf8();
+    try {
+      return fn(pId, pPub, pKey, pVal) == 0;
+    } finally {
+      malloc.free(pId);
+      malloc.free(pPub);
+      malloc.free(pKey);
+      malloc.free(pVal);
+    }
+  }
+
+  Map<String, dynamic> kvGet(String pluginId, String publisherKey, String key) {
+    final fn = _kvGet;
+    if (fn == null) {
+      return {'ok': false, 'error': 'kvGet not supported by native host'};
+    }
+    final pId = pluginId.toNativeUtf8();
+    final pPub = publisherKey.toNativeUtf8();
+    final pKey = key.toNativeUtf8();
+    try {
+      return _consumeJson(fn(pId, pPub, pKey));
+    } finally {
+      malloc.free(pId);
+      malloc.free(pPub);
+      malloc.free(pKey);
     }
   }
 

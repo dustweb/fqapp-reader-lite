@@ -34,7 +34,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-          git fetch --no-tags https://github.com/ch6vip/fqapp.git master
+          git fetch --no-tags https://github.com/ch6vip/novel-sound.git master
           upstream_full_sha=$(git rev-parse FETCH_HEAD)
           upstream_sha=$(git rev-parse --short=12 FETCH_HEAD)
           tracking_file='.github/reader-lite-upstream.sha'
@@ -70,7 +70,8 @@ jobs:
             if [[ -n "$recorded_sha" ]]; then
               # Once an upstream revision was squashed, apply only the new commits.
               git diff --binary "$recorded_sha" FETCH_HEAD -- . ':(exclude).github/workflows/**' > "$RUNNER_TEMP/upstream.patch"
-              if ! git apply --3way --index "$RUNNER_TEMP/upstream.patch"; then
+              if [[ -s "$RUNNER_TEMP/upstream.patch" ]] && ! git apply --3way --index "$RUNNER_TEMP/upstream.patch"; then
+                git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
                 git reset --hard HEAD
                 echo '::error::Upstream changes conflict with the lite version; review is required.'
                 exit 1
@@ -78,6 +79,7 @@ jobs:
             else
               # A squash commit avoids pushing upstream workflow-modifying commits.
               if ! git merge --squash FETCH_HEAD; then
+                git diff --name-only --diff-filter=U | tee -a "$GITHUB_STEP_SUMMARY"
                 git reset --hard HEAD
                 echo '::error::Upstream changes conflict with the lite version; review is required.'
                 exit 1

@@ -1344,7 +1344,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         ),
                       const Divider(height: 20),
                       Text(
-                        '启动器图标（偏好记录）',
+                        '启动器图标',
                         style: Theme.of(context).textTheme.titleSmall,
                       ),
                       const SizedBox(height: 6),
@@ -1367,7 +1367,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '桌面/当前未配置动态别名的平台仅保存偏好并随主题包导出，不更改桌面图标。',
+                        'Android 与 iOS 保存并使用主题后自动切换桌面图标；桌面端仅保存偏好并随主题包导出。',
                         style: TextStyle(
                           fontSize: 12,
                           color: Theme.of(context).colorScheme.onSurfaceVariant,

@@ -68,6 +68,51 @@ class LegadoThemeImporter {
   static bool looksLikeZip(Uint8List bytes) =>
       bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B;
 
+  /// Parses a standalone Legado / legado_NG JSON file (not wrapped in a ZIP),
+  /// such as community `theme.json` links (`themeName`, `accentColor`,
+  /// `backgroundColor`, `bottomBackground`, `primaryColor`, `isNightTheme`)
+  /// or a JSON array of Legado theme objects. Returns `null` if [decoded] is
+  /// not a recognized Legado theme JSON payload.
+  static LegadoThemeImportDraft? tryParseStandaloneJson(
+    Object? decoded, {
+    AppThemeStyle fallbackBaseStyle = AppThemeStyle.classic,
+  }) {
+    Map<String, dynamic>? root;
+    if (decoded is Map<String, dynamic>) {
+      root = decoded;
+    } else if (decoded is List) {
+      for (final item in decoded) {
+        if (item is Map<String, dynamic>) {
+          root = item;
+          break;
+        }
+      }
+    }
+    if (root == null) return null;
+    if (root['format'] == 'fqapp-theme') return null;
+
+    if (root['formatVersion'] == 1 && root['config'] is Map<String, dynamic>) {
+      return _parsePortableManifest('', root, const {}, fallbackBaseStyle);
+    }
+    if (root.containsKey('cPrimary') ||
+        root.containsKey('cNPrimary') ||
+        root.containsKey('paletteStyle')) {
+      return _parseLegacyApplicationTheme(
+        '',
+        root,
+        const {},
+        fallbackBaseStyle,
+      );
+    }
+    if (root.containsKey('themeName') ||
+        root.containsKey('accentColor') ||
+        root.containsKey('backgroundColor') ||
+        root.containsKey('primaryColor')) {
+      return _parseRimvoidTheme('', root, const {}, fallbackBaseStyle);
+    }
+    return null;
+  }
+
   static LegadoThemeImportDraft parseZip(
     Uint8List bytes, {
     AppThemeStyle fallbackBaseStyle = AppThemeStyle.classic,

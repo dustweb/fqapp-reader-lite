@@ -15,6 +15,7 @@ import WebKit
     IosFilesBridge.register(messenger: messenger)
     SystemTtsBridge.register(messenger: messenger)
     AudioSessionBridge.register(messenger: messenger)
+    LauncherIconBridge.register(messenger: messenger)
   }
 }
 
@@ -926,6 +927,50 @@ final class AudioSessionBridge: NSObject {
     func onCancel(withArguments arguments: Any?) -> FlutterError? {
       AudioSessionBridge.sink = nil
       return nil
+    }
+  }
+}
+
+/// iOS 备用应用图标桥：配合 Asset Catalog 中的 AppIconArchive / AppIconStudy /
+/// AppIconMinimal 切换桌面图标。
+final class LauncherIconBridge {
+  private static let keyToAlternate: [String: String?] = [
+    "default": nil,
+    "archive": "AppIconArchive",
+    "study": "AppIconStudy",
+    "minimal": "AppIconMinimal",
+  ]
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "fqapp/launcher_icon", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      DispatchQueue.main.async {
+        let app = UIApplication.shared
+        switch call.method {
+        case "isSupported":
+          result(app.supportsAlternateIcons)
+        case "getIcon":
+          let current = app.alternateIconName
+          let matched = keyToAlternate.first { $0.value == current }?.key ?? "default"
+          result(matched)
+        case "setIcon":
+          guard app.supportsAlternateIcons else {
+            result(false)
+            return
+          }
+          let requested = (call.arguments as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "default"
+          let targetName = keyToAlternate[requested] ?? nil
+          if app.alternateIconName == targetName {
+            result(true)
+            return
+          }
+          app.setAlternateIconName(targetName) { error in
+            result(error == nil)
+          }
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
   }
 }

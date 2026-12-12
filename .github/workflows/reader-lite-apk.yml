@@ -55,8 +55,8 @@ jobs:
         run: flutter analyze --no-pub
       - name: Test reading and paragraph comments
         run: flutter test --no-pub test/reader_ideas_test.dart
-      - name: Test plugin store and plugin management
-        run: flutter test --no-pub test/plugin_store_test.dart test/plugin_manager_test.dart
+      - name: Test plugin store, novel reader and source switching
+        run: flutter test --no-pub test/plugin_*_test.dart
       - name: Stage upstream Android core binaries
         run: node scripts/prepare_core.cjs --stage-android
       - name: Build and stage the Android plugin runtime

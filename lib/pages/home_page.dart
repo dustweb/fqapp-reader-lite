@@ -21,6 +21,10 @@ import '../services/shell_visibility.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
 import '../services/library_store.dart';
+import '../services/plugin_manager.dart';
+import '../widgets/book_source_switcher.dart';
+import 'plugin_novel_pages.dart';
+import 'plugin_source_pages.dart';
 import '../widgets/home/classic_home_feed_states.dart';
 import '../widgets/home/classic_home_skeleton.dart';
 import '../widgets/home/classic_home_stream_footer.dart';
@@ -97,14 +101,6 @@ class HomePage extends ConsumerStatefulWidget {
 }
 
 class _HomePageState extends ConsumerState<HomePage> {
-  // Keep the provider's original IDs so the audio feed and cached pages stay aligned.
-  static const _liteTabs = <int>[0, 1, 5];
-  static const _liteCategories = <HomeCategory>[
-    HomeCategory('推荐'),
-    HomeCategory('小说'),
-    HomeCategory('听书'),
-  ];
-
   final Map<int, ScrollController> _tabScrolls = {};
   final Map<int, HomeState> _tabStates = {};
   ScrollPosition? _externalPosition;
@@ -215,6 +211,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _onLocalDataChanged,
     );
     unawaited(HomeContinuePreferences.instance.load());
+    unawaited(PluginManager.instance.init());
     shellVisibleTab.addListener(_onShellVisibility);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) ref.read(homeProvider.notifier).load();
@@ -226,7 +223,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     _blocksBody = null;
     _onLocalDataChanged();
     final index = ref.read(homeProvider).tabIndex;
-    if (!_liteTabs.contains(index)) {
+    if (index < homeCategories.length &&
+        !_isLiteTab(homeCategories[index].label)) {
       _selectTab(0);
     }
   }
@@ -335,8 +333,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   void _selectTab(int index) {
-    if (index < 0 || index >= _liteTabs.length) return;
-    index = _liteTabs[index];
     if (index == ref.read(homeProvider).tabIndex) return;
     FrameStats.mark('selectTab $index');
     // 上一个分类的续页轮询不该跟着新分类继续跑。
@@ -386,10 +382,15 @@ class _HomePageState extends ConsumerState<HomePage> {
     return owner == state.tabIndex ? cells : const [];
   }
 
-  int _displayTabIndex(HomeState state) {
-    final index = _liteTabs.indexOf(state.tabIndex);
-    return index < 0 ? 0 : index;
-  }
+  // Filter the visible tabs only. Keep the provider IDs for swipes and cache.
+  bool _isLiteTab(String label) => const {'推荐', '小说', '听书'}.contains(label);
+
+  /// 顶栏分类：固定用本地七分类（推荐/小说/短剧/漫剧/漫画/听书/短篇）。
+  ///
+  /// 2026-10-24 用户决定回退服务端 11 项方案——服务端表没有「短剧/漫剧」，
+  /// 跨媒介入口只能本地给；点击身份由 `homeProvider` 的 `usesLocalTabs`
+  /// 本地表驱动，与这里的下标一一对应。
+  List<HomeCategory> _categoriesOf(HomeState state) => homeCategories;
 
   @override
   Widget build(BuildContext context) {
@@ -397,7 +398,20 @@ class _HomePageState extends ConsumerState<HomePage> {
     _tabStates[state.tabIndex] = state;
     _scheduleExternalSync();
     final palette = HomePalette.of(context);
-    const categories = _liteCategories;
+    final allCategories = _categoriesOf(state);
+    final visibleTabs = [
+      for (var i = 0; i < allCategories.length; i++)
+        if (_isLiteTab(allCategories[i].label)) i,
+    ];
+    final categories = [for (final index in visibleTabs) allCategories[index]];
+    final selected = visibleTabs
+        .indexOf(state.tabIndex)
+        .clamp(0, visibleTabs.length - 1);
+    void selectVisible(int index) {
+      if (index >= 0 && index < visibleTabs.length) {
+        _selectTab(visibleTabs[index]);
+      }
+    }
 
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Scaffold(
@@ -436,14 +450,16 @@ class _HomePageState extends ConsumerState<HomePage> {
                               child: ValueListenableBuilder<double>(
                                 valueListenable: _tabProgress,
                                 builder: (context, progress, _) => HomeTabBar(
-                                  selectedIndex: _displayTabIndex(state),
-                                  onSelect: _selectTab,
+                                  selectedIndex: selected,
+                                  onSelect: selectVisible,
                                   categories: categories,
                                   progress: progress,
                                   showBottomBorder: false,
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            const BookSourceSwitcherChip(),
                             const SizedBox(width: 8),
                             const HomeThemeButton(),
                             const SizedBox(width: 8),
@@ -492,46 +508,72 @@ class _HomePageState extends ConsumerState<HomePage> {
                         onSearch: _openSearch,
                         onCategory: _openCategory,
                       ),
-                    ValueListenableBuilder<double>(
-                      valueListenable: _tabProgress,
-                      builder: (context, progress, _) => HomeTabBar(
-                        selectedIndex: _displayTabIndex(state),
-                        onSelect: _selectTab,
-                        categories: categories,
-                        progress: progress,
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: BookSourceSwitcherChip(),
                       ),
+                    ),
+                    ListenableBuilder(
+                      listenable: PluginManager.instance,
+                      builder: (context, _) {
+                        if (PluginManager.instance.activePlugin != null) {
+                          return const SizedBox.shrink();
+                        }
+                        return ValueListenableBuilder<double>(
+                          valueListenable: _tabProgress,
+                          builder: (context, progress, _) => HomeTabBar(
+                            selectedIndex: selected,
+                            onSelect: selectVisible,
+                            categories: categories,
+                            progress: progress,
+                          ),
+                        );
+                      },
                     ),
                   ],
                   Expanded(
                     // Headers stay outside both the horizontal transform and
                     // the vertical viewport, including loading/error states.
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final gridWidth = constraints.maxWidth - homeGutter * 2;
-                        // 短页要能自己续上：没有滚动事件时，也让页面在布局后
-                        // 检查一次是否已经到底。
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (mounted) _onScroll();
-                        });
-                        return ClipRect(
-                          child: TabSwipeArea.pages(
-                            index: _displayTabIndex(state),
-                            count: categories.length,
-                            onSelect: _selectTab,
-                            // The header lives outside the swipe area, so it
-                            // cannot see the drag offset; this is how the
-                            // underline learns to follow the finger.
-                            onProgress: (value) {
-                              if (_tabProgress.value != value) {
-                                _tabProgress.value = value;
-                              }
-                            },
-                            pageBuilder: (context, target) => _buildTabPage(
-                              _liteTabs[target],
-                              gridWidth,
-                              textScale,
-                            ),
-                          ),
+                    child: ListenableBuilder(
+                      listenable: PluginManager.instance,
+                      builder: (context, _) {
+                        final activePlugin =
+                            PluginManager.instance.activePlugin;
+                        if (activePlugin != null) {
+                          return PluginSourceHomeBody(plugin: activePlugin);
+                        }
+                        return LayoutBuilder(
+                          builder: (context, constraints) {
+                            final gridWidth =
+                                constraints.maxWidth - homeGutter * 2;
+                            // 短页要能自己续上：没有滚动事件时，也让页面在布局后
+                            // 检查一次是否已经到底。
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) _onScroll();
+                            });
+                            return ClipRect(
+                              child: TabSwipeArea.pages(
+                                index: selected,
+                                count: categories.length,
+                                onSelect: selectVisible,
+                                // The header lives outside the swipe area, so it
+                                // cannot see the drag offset; this is how the
+                                // underline learns to follow the finger.
+                                onProgress: (value) {
+                                  if (_tabProgress.value != value) {
+                                    _tabProgress.value = value;
+                                  }
+                                },
+                                pageBuilder: (context, target) => _buildTabPage(
+                                  visibleTabs[target],
+                                  gridWidth,
+                                  textScale,
+                                ),
+                              ),
+                            );
+                          },
                         );
                       },
                     ),
@@ -980,6 +1022,18 @@ class _HomePageState extends ConsumerState<HomePage> {
       SliverToBoxAdapter(child: SizedBox(height: homeBottomClearance(context)));
 
   void _openSearch() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => active.supportsSearch
+              ? PluginNovelSearchPage(plugin: active)
+              : PluginSourceSearchDegradedPage(plugin: active),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       SearchRoute.open<void>(context, builder: (_) => const SearchPage()),
@@ -990,6 +1044,16 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// `turnToCategoryTab` → `//category` 路由（`BookCategoryActivity` →
   /// `KmpCategoryFragment`）；这里打开同结构的分类页。
   void _openCategory() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PluginSourceCategoryPage(plugin: active),
+        ),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const CategoryPage()),
@@ -1002,6 +1066,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// Note: 榜单目录与 rank_id 的来源 — 见
   /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
   void _openRanks() {
+    final active = PluginManager.instance.activePlugin;
+    if (active != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PluginSourceRankPage(plugin: active)),
+      );
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const RankPage()),

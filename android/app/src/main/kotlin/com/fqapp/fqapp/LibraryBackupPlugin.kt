@@ -104,21 +104,26 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
             }
             supplied.filterIsInstance<String>()
         } else null
+        val requestedName = call.argument<String>("name")
+        val savingZip = exporting || (saving && requestedName != null && requestedName.matches(ZIP_NAME))
         val intent = Intent(if (saving) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (exporting) "application/zip" else if (saving) "application/json" else "*/*"
+            type = if (savingZip) "application/zip" else if (saving) "application/json" else "*/*"
             if (saving) {
-                val name = call.argument<String>("name")
-                    ?.takeIf { it.matches(if (exporting) ZIP_NAME else Regex("[a-zA-Z0-9_.-]{1,100}\\.json")) }
+                val name = requestedName
+                    ?.takeIf { it.matches(if (savingZip) ZIP_NAME else Regex("[a-zA-Z0-9_.-]{1,100}\\.json")) }
                     ?: if (exporting) "fqapp-fanqie-capture.zip" else "fqapp-backup.json"
                 putExtra(Intent.EXTRA_TITLE, name)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             } else {
-                // Some providers report JSON as plain text or octet-stream, and
-                // external Legado theme packages are distributed as ZIP files.
+                // Some providers report JSON as plain text or octet-stream,
+                // external Legado theme packages are ZIP files, and bundled
+                // theme fonts are TTF/OTF binaries.
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
                     "application/json", "text/json", "text/plain",
                     "application/zip", "application/x-zip-compressed",
+                    "font/ttf", "font/otf", "font/sfnt",
+                    "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt",
                     "application/octet-stream",
                 ))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

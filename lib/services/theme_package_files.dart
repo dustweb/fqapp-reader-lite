@@ -252,12 +252,38 @@ class ThemePackageFiles {
     if (LegadoThemeImporter.looksLikeZip(bytes)) {
       return _decodeLegadoZip(bytes, fallbackBaseStyle: fallbackBaseStyle);
     }
-    late Map<String, dynamic> envelope;
+    late Object? decoded;
     try {
-      envelope = _jsonObject(jsonDecode(utf8.decode(bytes)));
+      decoded = jsonDecode(utf8.decode(bytes));
     } on FormatException {
       throw const FormatException('主题文件不是有效的 JSON 或 ZIP 主题包');
     }
+    final standalone = LegadoThemeImporter.tryParseStandaloneJson(
+      decoded,
+      fallbackBaseStyle: fallbackBaseStyle,
+    );
+    if (standalone != null) {
+      final extensions = standalone.presentation.mergeExtensions({
+        'legado_import': standalone.metadataExtension,
+        if (!standalone.metadata.isEmpty)
+          'metadata': standalone.metadata.toJson(),
+        if (standalone.seed != null) 'seed': standalone.seed!.toJson(),
+      });
+      return ThemeImportOutcome(
+        package: ThemePackage(
+          id: 'custom.${_randomId()}',
+          name: _formatImportedName(standalone.name),
+          baseStyle: standalone.baseStyle,
+          light: standalone.light,
+          dark: standalone.dark,
+          radius: standalone.radius,
+          extensions: extensions,
+        ),
+        sourceFormat: standalone.sourceFormat,
+        ignoredCategories: standalone.ignoredCategories,
+      );
+    }
+    final envelope = _jsonObject(decoded);
     if (envelope['format'] != 'fqapp-theme' || envelope['version'] != 1) {
       throw const FormatException('不支持此主题文件格式或版本');
     }

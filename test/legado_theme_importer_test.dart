@@ -566,4 +566,77 @@ void main() {
       );
     },
   );
+
+  test(
+    'imports standalone community Legado theme.json files (WeRead & Houmo day/night)',
+    () async {
+      final samples = <Map<String, dynamic>>[
+        {
+          'accentColor': '#ff3897f1',
+          'backgroundColor': '#fff4f5f7',
+          'bottomBackground': '#ffffffff',
+          'isNightTheme': false,
+          'primaryColor': '#fff4f5f7',
+          'themeName': '微信阅读 - 日间',
+        },
+        {
+          'accentColor': '#ff3897f1',
+          'backgroundColor': '#ff000000',
+          'bottomBackground': '#ff1a1a1a',
+          'isNightTheme': true,
+          'primaryColor': '#ff000000',
+          'themeName': '微信阅读 - 夜间',
+        },
+        {
+          'accentColor': '#ff404048',
+          'backgroundColor': '#fff9f2e8',
+          'bottomBackground': '#fff9f2e8',
+          'isNightTheme': false,
+          'primaryColor': '#fff9f2e8',
+          'themeName': '厚墨 - 日间',
+        },
+        {
+          'accentColor': '#ff00bbca',
+          'backgroundColor': '#ff333949',
+          'bottomBackground': '#ff333949',
+          'isNightTheme': true,
+          'primaryColor': '#ff333949',
+          'themeName': '厚墨 - 夜间',
+        },
+      ];
+
+      for (final sample in samples) {
+        final bytes = Uint8List.fromList(utf8.encode(jsonEncode(sample)));
+        final outcome = await files.decodePackageWithReport(bytes);
+        expect(outcome.sourceFormat, 'rimvoid-legado-v1');
+        expect(outcome.ignoredCategories, isEmpty);
+
+        final pkg = outcome.package;
+        expect(pkg.name, '${sample['themeName']} 副本');
+        final isNight = sample['isNightTheme'] == true;
+        final activeSide = isNight ? pkg.dark : pkg.light;
+        final expectedAccent = Color(
+          int.parse(
+            (sample['accentColor'] as String).replaceFirst('#', ''),
+            radix: 16,
+          ),
+        );
+        final expectedBg = Color(
+          int.parse(
+            (sample['backgroundColor'] as String).replaceFirst('#', ''),
+            radix: 16,
+          ),
+        );
+        final expectedCard = Color(
+          int.parse(
+            (sample['bottomBackground'] as String).replaceFirst('#', ''),
+            radix: 16,
+          ),
+        );
+        expect(activeSide.accent, expectedAccent);
+        expect(activeSide.background, expectedBg);
+        expect(activeSide.card, expectedCard);
+      }
+    },
+  );
 }
