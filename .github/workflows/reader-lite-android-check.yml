@@ -10,6 +10,7 @@ on:
       - assets/**
       - pubspec.yaml
       - pubspec.lock
+      - scripts/reader_lite_build.sh
       - scripts/prepare_core.cjs
       - scripts/build_plugin_host.cjs
       - scripts/check_native_alignment.cjs
@@ -37,6 +38,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+            pubspec.lock
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
@@ -60,4 +66,4 @@ jobs:
           node scripts/build_plugin_host.cjs --android --abis=arm64-v8a,armeabi-v7a
           node scripts/check_native_alignment.cjs android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libfq_plugin_host.so
       - name: Compile unsigned APK for validation only
-        run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi
+        run: bash scripts/reader_lite_build.sh

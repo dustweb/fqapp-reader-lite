@@ -31,6 +31,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+            pubspec.lock
       - name: Restore and verify the persistent release key
         env:
           READER_LITE_SIGNING_JSON: ${{ secrets.READER_LITE_SIGNING_JSON }}
@@ -65,7 +70,7 @@ jobs:
           node scripts/build_plugin_host.cjs --android --abis=arm64-v8a,armeabi-v7a
           node scripts/check_native_alignment.cjs android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libfq_plugin_host.so
       - name: Build signed APKs
-        run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi --build-number "$((100000 + GITHUB_RUN_NUMBER))"
+        run: bash scripts/reader_lite_build.sh --build-number "$((100000 + GITHUB_RUN_NUMBER))"
       - name: Verify APK signatures and packaged plugin libraries
         run: |
           set -euo pipefail
