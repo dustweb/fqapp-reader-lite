@@ -40,6 +40,11 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      - name: Install Rust for the plugin runtime
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+          targets: aarch64-linux-android, armv7-linux-androideabi
       - name: Install Android components
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -50,15 +55,26 @@ jobs:
         run: flutter analyze --no-pub
       - name: Test reading and paragraph comments
         run: flutter test --no-pub test/reader_ideas_test.dart
+      - name: Test plugin store and plugin management
+        run: flutter test --no-pub test/plugin_store_test.dart test/plugin_manager_test.dart
       - name: Stage upstream Android core binaries
         run: node scripts/prepare_core.cjs --stage-android
+      - name: Build and stage the Android plugin runtime
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          node scripts/build_plugin_host.cjs --android --abis=arm64-v8a,armeabi-v7a
+          node scripts/check_native_alignment.cjs android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libfq_plugin_host.so
       - name: Build signed APKs
         run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi --build-number "$((100000 + GITHUB_RUN_NUMBER))"
-      - name: Verify APK signatures
+      - name: Verify APK signatures and packaged plugin libraries
         run: |
           set -euo pipefail
           expected=$(printf '%s' "$EXPECTED_SIGNER_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
-          for apk in build/app/outputs/flutter-apk/app-{arm64-v8a,armeabi-v7a}-release.apk; do
+          for abi in arm64-v8a armeabi-v7a; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            library="$RUNNER_TEMP/libfq_plugin_host-$abi.so"
+            unzip -p "$apk" "lib/$abi/libfq_plugin_host.so" > "$library"
+            node scripts/check_native_alignment.cjs "$library"
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk" > "$apk.signer.txt"
             actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$apk.signer.txt" | tr '[:upper:]' '[:lower:]')
             [ -n "$actual" ] && [ "$actual" = "$expected" ] || { echo '::error::APK signature verification failed.'; exit 1; }

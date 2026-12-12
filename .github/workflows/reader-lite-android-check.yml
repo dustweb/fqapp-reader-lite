@@ -11,6 +11,9 @@ on:
       - pubspec.yaml
       - pubspec.lock
       - scripts/prepare_core.cjs
+      - scripts/build_plugin_host.cjs
+      - scripts/check_native_alignment.cjs
+      - .github/workflows/reader-lite-android-check.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,6 +42,11 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      - name: Install Rust for the plugin runtime
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.99.1'
+          targets: aarch64-linux-android, armv7-linux-androideabi
       - name: Install Android components
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -46,5 +54,10 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - name: Stage upstream Android core binaries
         run: node scripts/prepare_core.cjs --stage-android
+      - name: Build and stage the Android plugin runtime
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          node scripts/build_plugin_host.cjs --android --abis=arm64-v8a,armeabi-v7a
+          node scripts/check_native_alignment.cjs android/app/src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libfq_plugin_host.so
       - name: Compile unsigned APK for validation only
         run: flutter build apk --release --target-platform android-arm,android-arm64 --split-per-abi
