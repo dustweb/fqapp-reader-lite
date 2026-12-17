@@ -6,19 +6,18 @@ extension _ReaderBookPanel on _ReaderPageState {
       ImportedBookStore.isLocalBookId(_shelfEntry.id);
 
   bool get _canOpenReaderDetails =>
-      !_readerBookIsImported &&
-      (_shelfEntry.source == 'fanqie' || isShuqiItem(_shelfEntry));
+      !_readerBookIsImported && (_usesCore || isShuqiItem(_shelfEntry));
 
-  // AuthorPage uses the Fanqie author API; other sources have no matching route.
-  bool get _canOpenReaderAuthor =>
-      !_readerBookIsImported && _shelfEntry.source == 'fanqie';
+  bool get _usesCore => PluginManager.instance.usesCore(_shelfEntry.source);
+
+  bool get _canOpenReaderAuthor => !_readerBookIsImported && _usesCore;
 
   Future<BookDetail> _loadReaderBookDetail() async {
     final supplied = widget.bookDetail;
     if (supplied != null) return supplied;
     final loader = widget.bookDetailLoader;
     if (_readerBookIsImported ||
-        (loader == null && (widget.localOnly || isShuqiItem(_shelfEntry)))) {
+        (loader == null && (widget.localOnly || !_usesCore))) {
       final book = _shelfEntry;
       return BookDetail(
         bookId: book.id,
@@ -35,7 +34,7 @@ extension _ReaderBookPanel on _ReaderPageState {
     try {
       return await (_readerBookDetailFuture ??= loader != null
           ? loader()
-          : ApiClient().bookDetail(widget.bookId));
+          : ApiClient.instance.bookDetail(_shelfEntry.id));
     } catch (_) {
       _readerBookDetailFuture = null;
       rethrow;
@@ -80,7 +79,12 @@ extension _ReaderBookPanel on _ReaderPageState {
           if (block == null) return false;
           final current =
               _joinedKey.currentState?.position?.scroll ??
-              (_scrollController.hasClients ? _scrollController.offset : 0.0);
+              (_scrollController.hasClients
+                  ? (_preferences.textLayoutMode ==
+                            ReaderTextLayoutMode.vertical
+                        ? -_scrollController.offset
+                        : _scrollController.offset)
+                  : 0.0);
           final local = offset - block.start;
           ReaderTextLine? line;
           for (final candidate in block.lines) {
@@ -88,7 +92,11 @@ extension _ReaderBookPanel on _ReaderPageState {
             line = candidate;
           }
           final top =
-              layout.spec.verticalPadding + block.top + (line?.top ?? 0);
+              (layout.spec.isVertical
+                  ? layout.spec.paddingRight
+                  : layout.spec.verticalPadding) +
+              block.top +
+              (line?.top ?? 0);
           final bottom = top + (line?.height ?? block.height);
           return bottom > current &&
               top < current + layout.spec.viewport.height;

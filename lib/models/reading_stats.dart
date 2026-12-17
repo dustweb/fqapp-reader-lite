@@ -16,6 +16,94 @@ class ReadingRankItem {
   String get title => entry['title']?.toString() ?? '未知';
 }
 
+/// Explicit sort choices for the existing reading-history ranking.
+enum ReadingRankSort {
+  duration('duration', '阅读时长'),
+  recent('recent', '最近阅读'),
+  title('title', '书名');
+
+  const ReadingRankSort(this.value, this.label);
+
+  final String value;
+  final String label;
+
+  /// Invalid or old values fall back to the existing duration ranking.
+  static ReadingRankSort fromValue(String? value) => switch (value) {
+    'recent' => recent,
+    'title' => title,
+    'duration' => duration,
+    _ => duration,
+  };
+}
+
+/// Applies a literal, case-insensitive text filter and an explicit sort to
+/// existing rank entries. It never combines entries or changes their source,
+/// identity, duration, or history map.
+List<ReadingRankItem> filterAndSortReadingRank(
+  Iterable<ReadingRankItem> rank, {
+  String query = '',
+  ReadingRankSort sort = ReadingRankSort.duration,
+}) {
+  final needle = query.trim().toLowerCase();
+  final indexed = <({int index, ReadingRankItem item})>[];
+  var index = 0;
+  for (final item in rank) {
+    if (needle.isEmpty || _rankSearchText(item).contains(needle)) {
+      indexed.add((index: index, item: item));
+    }
+    index++;
+  }
+
+  indexed.sort((a, b) {
+    final primary = switch (sort) {
+      ReadingRankSort.duration => b.item.minutes.compareTo(a.item.minutes),
+      ReadingRankSort.recent => _lastReadMillis(
+        b.item,
+      ).compareTo(_lastReadMillis(a.item)),
+      ReadingRankSort.title => a.item.title.toLowerCase().compareTo(
+        b.item.title.toLowerCase(),
+      ),
+    };
+    if (primary != 0) return primary;
+
+    // Keep deterministic, useful secondary order while preserving the
+    // original relative order for exact ties (including same-title sources).
+    final byDuration = b.item.minutes.compareTo(a.item.minutes);
+    if (byDuration != 0) return byDuration;
+    final byRecent = _lastReadMillis(b.item).compareTo(_lastReadMillis(a.item));
+    if (byRecent != 0) return byRecent;
+    final byTitle = a.item.title.toLowerCase().compareTo(
+      b.item.title.toLowerCase(),
+    );
+    if (byTitle != 0) return byTitle;
+    return a.index.compareTo(b.index);
+  });
+
+  return indexed.map((item) => item.item).toList(growable: false);
+}
+
+String _rankSearchText(ReadingRankItem item) {
+  final entry = item.entry;
+  final source = historySource(entry);
+  final sourceLabel = switch (source) {
+    'fanqie' => '番茄',
+    'shuqi' => '书旗',
+    _ => '',
+  };
+  return [
+    item.title,
+    entry['author']?.toString() ?? '',
+    source,
+    sourceLabel,
+  ].join('\n').toLowerCase();
+}
+
+int _lastReadMillis(ReadingRankItem item) {
+  final value = item.entry['time'];
+  if (value is num) return value.toInt();
+  return int.tryParse(value?.toString().trim() ?? '') ?? 0;
+}
+
 /// Aggregates the local reading history and the measured read-time map into
 /// what 我的 shows. Pure: callers pass store snapshots and a clock.
 class ReadingStats {

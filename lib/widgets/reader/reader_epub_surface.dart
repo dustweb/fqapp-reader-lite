@@ -191,6 +191,7 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
       'indent': p.paragraphIndentCount,
       'justify': p.justifyText,
       'color': _color(p.effectiveTextColor),
+      'forceColor': p.hasCustomTextColor,
       'accentColor': _color(p.effectiveAccentColor),
       'background': _color(p.effectiveBackgroundColor),
       'paddingLeft': p.paddingLeft,

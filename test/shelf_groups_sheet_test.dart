@@ -185,6 +185,20 @@ void main() {
     );
     await openSheet(tester);
     expect(find.text('移至分类'), findsOneWidget);
+    expect(find.textContaining('✓'), findsNothing);
+    final unfiledRow = find.byKey(
+      const ValueKey('shelf-assign-option-_unfiled'),
+    );
+    final unfiledLabel = tester.getRect(
+      find.descendant(of: unfiledRow, matching: find.text('未分类')),
+    );
+    final unfiledCheck = tester.getRect(
+      find.descendant(
+        of: unfiledRow,
+        matching: find.byIcon(CupertinoIcons.check_mark),
+      ),
+    );
+    expect(unfiledCheck.left, greaterThan(unfiledLabel.right));
 
     await tester.tap(find.text('想读'));
     await settleSheet(tester);

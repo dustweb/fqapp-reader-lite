@@ -29,6 +29,32 @@ final _book = MediaItem(
 void main() {
   setUp(() => setSingleChapterPrefs({'reader_page_mode': 'scroll'}));
 
+  testWidgets('旧官方书续读保留原缓存和历史键，目录使用上游作品 ID', (tester) async {
+    const source = 'org.fqapp.novel_official';
+    final item = _book.copyWith(source: source);
+    final readerId = '$source:book:${item.id}';
+    final cache = await _cache(readerId: readerId);
+    final history = _history();
+    history.entry!.addAll({
+      'id': readerId,
+      'source': source,
+      'contentId': item.id,
+    });
+    String? requestedId;
+    await _open(tester, cache, history, (bookId) async {
+      requestedId = bookId;
+      return _chapters;
+    }, item: item);
+    expect(requestedId, item.id);
+    expect(_reader(tester).bookId, readerId);
+    expect(_reader(tester).shelfItem?.source, source);
+    expect(_reader(tester).localOnly, isFalse);
+    expect(find.textContaining('第二章的正文'), findsWidgets);
+    expect((await cache.savedCatalogue(readerId))!.chapters, hasLength(3));
+    expect(await cache.savedCatalogue(item.id), isNull);
+    expect(history.entry!['id'], readerId);
+  });
+
   for (final mode in ['scroll', 'slide', 'curl']) {
     testWidgets('$mode 缓存立即续读，慢目录到达后可进入新增章节', (tester) async {
       setSingleChapterPrefs({'reader_page_mode': mode});
@@ -109,18 +135,18 @@ MemoryReaderStore _history() => MemoryReaderStore(
   },
 );
 
-Future<MemoryChapterCache> _cache() async {
+Future<MemoryChapterCache> _cache({String? readerId}) async {
   final cache = MemoryChapterCache();
   await cache.saveBook(
     CachedBook(
-      id: _book.id,
+      id: readerId ?? _book.id,
       title: _book.title,
       chapters: _chapters.take(2).toList(),
     ),
   );
   for (final chapter in _chapters) {
     await cache.write(
-      bookId: _book.id,
+      bookId: readerId ?? _book.id,
       chapterId: chapter.itemId,
       title: chapter.title,
       text: '${chapter.title}的正文。' * 100,
@@ -133,8 +159,9 @@ Future<void> _open(
   WidgetTester tester,
   MemoryChapterCache cache,
   MemoryReaderStore history,
-  BookDirectoryLoader loader,
-) async {
+  BookDirectoryLoader loader, {
+  MediaItem? item,
+}) async {
   addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
   await pumpReaderWidget(
     tester,
@@ -143,7 +170,7 @@ Future<void> _open(
         builder: (context) => TextButton(
           onPressed: () => openRecentBook(
             context,
-            _book,
+            item ?? _book,
             cache: cache,
             readerStore: history,
             directoryLoader: loader,

@@ -23,7 +23,7 @@ ReaderContentBlock _measureCode(
     text: span,
     textDirection: TextDirection.ltr,
     textScaler: spec.textScaler,
-    locale: const Locale('zh', 'CN'),
+    locale: AppLocaleService.instance.effectiveLocale,
   )..layout(minWidth: spec.width, maxWidth: spec.width);
   try {
     final metrics = painter.computeLineMetrics();
@@ -80,7 +80,7 @@ List<double> _tableRowHeights(ChapterTableBlock table, ReaderLayoutSpec spec) {
           ),
           textDirection: TextDirection.ltr,
           textScaler: spec.textScaler,
-          locale: const Locale('zh', 'CN'),
+          locale: AppLocaleService.instance.effectiveLocale,
         )..layout(maxWidth: width);
         final measured = painter.height + 17;
         painter.dispose();
@@ -194,7 +194,7 @@ class _ReaderTableState extends State<_ReaderTable> {
               ),
               textScaler: spec.textScaler,
               textDirection: TextDirection.ltr,
-              locale: const Locale('zh', 'CN'),
+              locale: AppLocaleService.instance.effectiveLocale,
             ),
           ),
         ),

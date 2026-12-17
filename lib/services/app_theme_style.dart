@@ -247,6 +247,62 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     return saved;
   }
 
+  /// Reloads active theme style and package library from [prefs] (for restore
+  /// or snapshot rollback) and notifies listeners immediately.
+  Future<void> reloadFromPreferences(SharedPreferences prefs) async {
+    await _writes;
+    ++_revision;
+    final stored = prefs.get(storageKey);
+    var nextStyle = stored == null
+        ? _missingStyle
+        : AppThemeStyle.fromStorage(stored);
+    var nextThemes = <ThemePackage>[];
+    String? nextSelectedId;
+    var hasLibrary = false;
+    final snapshot = prefs.get(libraryKey);
+    if (snapshot is String) {
+      try {
+        final decoded = jsonDecode(snapshot);
+        if (decoded is Map &&
+            decoded['version'] == 1 &&
+            decoded['themes'] is List) {
+          final ids = <String>{};
+          nextThemes = (decoded['themes'] as List)
+              .map(ThemePackage.fromJson)
+              .whereType<ThemePackage>()
+              .where((theme) => ids.add(theme.id))
+              .toList();
+          hasLibrary = true;
+          nextSelectedId = decoded['selectedId'] is String
+              ? decoded['selectedId'] as String
+              : null;
+          ThemePackage? selected;
+          for (final theme in nextThemes) {
+            if (theme.id == nextSelectedId) {
+              selected = theme;
+              break;
+            }
+          }
+          if (selected == null) nextSelectedId = null;
+          nextStyle =
+              selected?.baseStyle ??
+              AppThemeStyle.fromStorage(decoded['style'] ?? stored);
+        }
+      } on FormatException {
+        // Keep defaults on malformed JSON.
+      }
+    }
+    _themes = nextThemes;
+    _selectedId = nextSelectedId;
+    _hasLibraryState = hasLibrary;
+    _loaded = true;
+    final styleChanged = value != nextStyle;
+    value = nextStyle;
+    _ensureSelectedFontLoaded();
+    _syncSelectedLauncherIcon();
+    if (!styleChanged) notifyListeners();
+  }
+
   Future<bool> _save() {
     // Never replace an unread library after a transient startup read failure.
     if (!_loaded) return Future<bool>.value(false);

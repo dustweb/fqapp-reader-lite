@@ -1,11 +1,9 @@
-import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
 import '../app_ui/content_anchor.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
-import '../settings/settings_widgets.dart';
 import 'detail_chapter_row.dart';
 import 'detail_states.dart';
 import 'detail_style.dart';
@@ -44,7 +42,9 @@ class ClassicDetailDirectorySection extends StatelessWidget {
   final String? readTimeLabel;
 
   final String? error;
+  final String emptyMessage;
   final VoidCallback onOpenAll;
+  final Widget? downloadAction;
   final VoidCallback onRetry;
   final ValueChanged<Chapter> onOpenChapter;
 
@@ -58,9 +58,11 @@ class ClassicDetailDirectorySection extends StatelessWidget {
     this.chapterCount = 0,
     this.readTimeLabel,
     required this.onOpenAll,
+    this.downloadAction,
     required this.onRetry,
     required this.onOpenChapter,
     this.error,
+    this.emptyMessage = '暂无目录',
   });
 
   /// The distinct catalogue entry: its own 48dp target, never squeezed by the
@@ -70,25 +72,22 @@ class ClassicDetailDirectorySection extends StatelessWidget {
     final enabled = preview.isNotEmpty;
     final labelText = catalogueComplete ? '全部目录' : '查看现有章节';
     final semanticLabel = catalogueComplete ? '查看全部章节' : labelText;
-    final color = enabled
-        ? palette.muted
-        : palette.muted.withValues(alpha: 0.5);
     final label = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 48),
-      child: Center(
+      child: Align(
         widthFactor: 1,
+        alignment: Alignment.topLeft,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                labelText,
-                style: TextStyle(color: color, fontSize: 12.5, height: 1.3),
-              ),
-              const SizedBox(width: 2),
-              Icon(LucideIcons.chevron_right, size: 15, color: color),
-            ],
+          padding: const EdgeInsets.only(left: 8, right: 8, top: 2),
+          child: Text(
+            '$labelText ›',
+            style: TextStyle(
+              color: enabled
+                  ? palette.muted
+                  : palette.muted.withValues(alpha: 0.5),
+              fontSize: 12,
+              height: 1.5,
+            ),
           ),
         ),
       ),
@@ -133,46 +132,41 @@ class ClassicDetailDirectorySection extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final progress = _progress();
-    final action = _action(palette);
-    final heading = Row(
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
+    final action = downloadAction == null
+        ? _action(palette)
+        : Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [downloadAction!, _action(palette)],
+          );
+    final heading = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           '目录',
           style: TextStyle(
             fontSize: 15,
-            height: 1.3,
-            fontWeight: FontWeight.w600,
+            height: 1.5,
+            fontWeight: FontWeight.w700,
             color: palette.ink,
           ),
         ),
         if (statusLabel.isNotEmpty) ...[
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              statusLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: palette.muted, fontSize: 12, height: 1.3),
-            ),
+          const SizedBox(height: 2),
+          Text(
+            statusLabel,
+            style: TextStyle(color: palette.muted, fontSize: 12, height: 1.5),
           ),
         ],
       ],
     );
     final stackedHeader = MediaQuery.textScalerOf(context).scale(15) > 30;
     final rows = error != null
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-            child: DetailInlineError(message: error!, onRetry: onRetry),
-          )
+        ? DetailInlineError(message: error!, onRetry: onRetry)
         : preview.isEmpty
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
-            child: Text(
-              '暂无目录',
-              style: TextStyle(color: palette.muted, fontSize: 13),
-            ),
+        ? Text(
+            emptyMessage,
+            style: TextStyle(color: palette.muted, fontSize: 13),
           )
         : Column(
             key: const Key('detail_preview_chapters'),
@@ -193,61 +187,57 @@ class ClassicDetailDirectorySection extends StatelessWidget {
                     current: i == currentIndex,
                     read: currentIndex != null && i < currentIndex!,
                     divider: i < preview.length - 1,
-                    cardStyle: true,
                     onTap: () => onOpenChapter(preview[i]),
                   ),
                 ),
             ],
           );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-      child: SurfacePanel(
-        ink: true,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 10, 4),
-              child: stackedHeader
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        heading,
-                        Align(alignment: Alignment.centerRight, child: action),
-                      ],
-                    )
-                  : Row(
-                      children: [
-                        Expanded(child: heading),
-                        const SizedBox(width: 8),
-                        action,
-                      ],
-                    ),
-            ),
-            if (progress != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Column(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Title pinned to the row top: the 48dp action makes the row taller
+        // than the heading, and the classic/archive anchor measures the
+        // section's leading edge, so the text keeps its homeSectionGap lead-in.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            homeGutter,
+            homeSectionGap,
+            homeGutter,
+            0,
+          ),
+          child: stackedHeader
+              ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _ProgressLine(palette: palette, progress: progress),
-                    const SizedBox(height: 6),
-                    _ProgressBar(palette: palette, percent: progress.percent),
+                    heading,
+                    Align(alignment: Alignment.centerRight, child: action),
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: heading),
+                    const SizedBox(width: 12),
+                    action,
                   ],
                 ),
-              ),
-            if (preview.isNotEmpty)
-              Divider(
-                height: 1,
-                indent: 16,
-                endIndent: 16,
-                color: palette.line,
-              ),
-            rows,
-            if (preview.isNotEmpty) const SizedBox(height: 4),
-          ],
         ),
-      ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (progress != null) ...[
+                _ProgressLine(palette: palette, progress: progress),
+                const SizedBox(height: 6),
+                _ProgressBar(palette: palette, percent: progress.percent),
+                const SizedBox(height: 4),
+              ],
+              rows,
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

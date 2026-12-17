@@ -47,7 +47,7 @@ class _ThemePageState extends State<ThemePage> {
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(Icons.code_outlined),
                   title: Text('自有格式 (.json)'),
-                  subtitle: Text('完整保留全部颜色层级、扩展与日夜背景'),
+                  subtitle: Text('完整保留全部颜色层级、扩展、图片资源与自定义字体'),
                 ),
               ),
               SimpleDialogOption(
@@ -73,7 +73,7 @@ class _ThemePageState extends State<ThemePage> {
               content: Text(
                 format == 'legado'
                     ? '已导出 legado_NG 兼容主题包 (.zip)。'
-                    : '主题包已导出，包含日夜背景图片。',
+                    : '主题包已导出，包含图片与自定义字体资源。',
               ),
             ),
           );
@@ -149,10 +149,10 @@ class _ThemePageState extends State<ThemePage> {
 
   Future<void> _discardImages(ThemePackage package) async {
     final presentation = package.presentation(Brightness.light);
-    await _files.discardDraftBackgrounds([
-      presentation.dayBackground.path,
-      presentation.nightBackground.path,
-    ], retainedPackages: _store.themes);
+    await _files.discardDraftBackgrounds(
+      presentation.allAssetPaths,
+      retainedPackages: _store.themes,
+    );
   }
 
   @override

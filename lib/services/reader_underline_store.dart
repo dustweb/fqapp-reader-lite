@@ -19,6 +19,12 @@ class ReaderUnderline {
   final String text;
   final int createdAt;
 
+  /// Optional ARGB color override. Null follows the active reader theme.
+  final int? color;
+
+  /// A user-authored note attached to this manual underline.
+  final String note;
+
   const ReaderUnderline({
     required this.bookId,
     required this.chapterId,
@@ -26,6 +32,8 @@ class ReaderUnderline {
     required this.text,
     this.paraIndex,
     this.createdAt = 0,
+    this.color,
+    this.note = '',
   });
 
   /// See [paragraphUnderlineId].
@@ -46,6 +54,8 @@ class ReaderUnderline {
     'blockIndex': blockIndex,
     'text': text,
     'createdAt': createdAt,
+    if (color != null) 'color': color,
+    if (note.isNotEmpty) 'note': note,
   };
 
   static ReaderUnderline? fromMap(dynamic raw) {
@@ -65,6 +75,8 @@ class ReaderUnderline {
     }
     final paraIndex = raw['paraIndex'];
     final createdAt = raw['createdAt'];
+    final color = raw['color'];
+    final note = raw['note'];
     return ReaderUnderline(
       bookId: bookId,
       chapterId: chapterId,
@@ -72,6 +84,10 @@ class ReaderUnderline {
       text: text,
       paraIndex: paraIndex is num ? paraIndex.toInt() : null,
       createdAt: createdAt is num && createdAt.isFinite ? createdAt.toInt() : 0,
+      color: color is num && color.isFinite && color >= 0 && color <= 0xffffffff
+          ? color.toInt()
+          : null,
+      note: note is String ? note : '',
     );
   }
 }
@@ -103,6 +119,12 @@ class ReaderRangeUnderline {
   final String text;
   final int createdAt;
 
+  /// Optional ARGB color override. Null follows the active reader theme.
+  final int? color;
+
+  /// A user-authored note attached to this manual underline.
+  final String note;
+
   /// Display-only marks (AI edits) can use a dotted stroke. User underlines
   /// always stay solid and are persisted without this flag.
   final bool dashed;
@@ -121,6 +143,8 @@ class ReaderRangeUnderline {
     required this.end,
     required this.text,
     this.createdAt = 0,
+    this.color,
+    this.note = '',
     this.dashed = false,
     this.deletion = false,
     this.payload,
@@ -150,6 +174,8 @@ class ReaderRangeUnderline {
     'end': end,
     'text': text,
     'createdAt': createdAt,
+    if (color != null) 'color': color,
+    if (note.isNotEmpty) 'note': note,
   };
 
   static ReaderRangeUnderline? fromMap(dynamic raw) {
@@ -171,6 +197,8 @@ class ReaderRangeUnderline {
       return null;
     }
     final createdAt = raw['createdAt'];
+    final color = raw['color'];
+    final note = raw['note'];
     return ReaderRangeUnderline(
       bookId: bookId,
       chapterId: chapterId,
@@ -178,6 +206,10 @@ class ReaderRangeUnderline {
       end: end.toInt(),
       text: text,
       createdAt: createdAt is num && createdAt.isFinite ? createdAt.toInt() : 0,
+      color: color is num && color.isFinite && color >= 0 && color <= 0xffffffff
+          ? color.toInt()
+          : null,
+      note: note is String ? note : '',
     );
   }
 }
@@ -419,6 +451,44 @@ class ReaderUnderlineStore {
     out.sort((a, b) => a.start.compareTo(b.start));
     return out;
   }, onUnavailable: const []);
+
+  Future<void> replaceAllForRollback({
+    required Iterable<ReaderUnderline> paragraphs,
+    required Iterable<ReaderRangeUnderline> selections,
+  }) => _serialize(
+    (box) async {
+      await box.clear();
+      final writes = <String, dynamic>{
+        for (final p in paragraphs) p.key: p.toMap(),
+        for (final s in selections) s.key: s.toMap(),
+      };
+      if (writes.isNotEmpty) await box.putAll(writes);
+      await box.flush();
+      changes.value++;
+    },
+    onUnavailable: null,
+    failWhenUnavailable: true,
+  );
+
+  Future<void> updateParagraph(ReaderUnderline underline) => _serialize(
+    (box) async {
+      if (!box.containsKey(underline.key)) return;
+      await box.put(underline.key, underline.toMap());
+      changes.value++;
+    },
+    onUnavailable: null,
+    failWhenUnavailable: true,
+  );
+
+  Future<void> updateRange(ReaderRangeUnderline underline) => _serialize(
+    (box) async {
+      if (!box.containsKey(underline.key)) return;
+      await box.put(underline.key, underline.toMap());
+      changes.value++;
+    },
+    onUnavailable: null,
+    failWhenUnavailable: true,
+  );
 
   Future<void> remove(String key) => _serialize(
     (box) async {

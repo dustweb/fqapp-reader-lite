@@ -19,6 +19,7 @@ IconData classicSettingsIcon(String title, IconData fallback) =>
       'OLED 纯黑' => LucideIcons.moon,
       '播放页布局' => LucideIcons.panels_top_left,
       '正文替换' => LucideIcons.replace,
+      '本地 TXT 目录规则' => LucideIcons.list_tree,
       '系统朗读' => LucideIcons.mic,
       '备份与导入' => LucideIcons.database,
       '导出备份' => LucideIcons.hard_drive_download,
@@ -44,6 +45,8 @@ IconData classicSettingsIcon(String title, IconData fallback) =>
       '听书变速引擎' => LucideIcons.gauge,
       '开启应用时默认静音' => LucideIcons.volume_x,
       '视频解码器' => LucideIcons.video,
+      '启动默认页' => LucideIcons.house,
+      '启动时自动打开上次阅读' => LucideIcons.book_open_check,
       '清空历史' => LucideIcons.trash,
       _ => fallback,
     };

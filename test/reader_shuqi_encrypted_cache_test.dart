@@ -396,6 +396,12 @@ class _RealIoChapterCacheStore extends ChapterCacheStore {
       ioZone.run(() => super.saveBook(book));
 
   @override
+  Future<bool> saveBookIfCurrent(
+    CachedBook book, {
+    required ChapterCacheWriteToken token,
+  }) => ioZone.run(() => super.saveBookIfCurrent(book, token: token));
+
+  @override
   Future<void> write({
     required String bookId,
     required String chapterId,
@@ -404,6 +410,25 @@ class _RealIoChapterCacheStore extends ChapterCacheStore {
     bool pinned = false,
   }) => ioZone.run(
     () => super.write(
+      bookId: bookId,
+      chapterId: chapterId,
+      title: title,
+      text: text,
+      pinned: pinned,
+    ),
+  );
+
+  @override
+  Future<bool> writeIfCurrent({
+    required ChapterCacheWriteToken token,
+    required String bookId,
+    required String chapterId,
+    required String title,
+    required String text,
+    bool pinned = false,
+  }) => ioZone.run(
+    () => super.writeIfCurrent(
+      token: token,
       bookId: bookId,
       chapterId: chapterId,
       title: title,

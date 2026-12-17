@@ -133,6 +133,18 @@ Future<void> _longPressParagraph(WidgetTester tester, int paraIndex) async {
   await pumpReaderAndSettle(tester);
 }
 
+Future<void> _tapUnderlineAction(WidgetTester tester, {Finder? action}) async {
+  await tester.tap(
+    action ?? find.byKey(const ValueKey('reader-action-underline')),
+  );
+  await pumpReaderAndSettle(tester);
+  final save = find.byKey(const ValueKey('reader-underline-save'));
+  if (save.evaluate().isNotEmpty) {
+    await tester.tap(save);
+    await pumpReaderAndSettle(tester);
+  }
+}
+
 /// Drags the end handle into the next paragraph with two slop-crossing
 /// steps — a single small move never leaves the pan slop, so the selection
 /// would not update at all.
@@ -215,8 +227,7 @@ void main() {
     await tester.longPressAt(Offset(rect.left + 45, rect.top + 12));
     await pumpReaderAndSettle(tester);
     expect(find.text('删除划线'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
     expect(store.entries, isEmpty);
   });
 
@@ -265,8 +276,7 @@ void main() {
     final undo = find.byKey(const ValueKey('reader-action-underline'));
     // The restored displayed range happens to cover the whole transformed paragraph.
     expect(find.text('取消划线'), findsOneWidget);
-    await tester.tap(undo);
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester, action: undo);
     expect(store.entries, isEmpty);
   });
 
@@ -476,10 +486,21 @@ void main() {
     await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
     await pumpReaderAndSettle(tester);
+    await tester.tap(
+      find.byKey(ValueKey('reader-underline-color-${0xff8e24aa}')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-underline-note')),
+      '人物关系线索',
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+    await pumpReaderAndSettle(tester);
 
     final ranges = await savedRanges();
     expect(ranges, hasLength(1));
     expect(ranges.single.text.length, greaterThan('“对不起......”'.length));
+    expect(ranges.single.color, 0xff8e24aa);
+    expect(ranges.single.note, '人物关系线索');
     // The action consumed the selection: handles are gone.
     expect(
       find.byKey(const ValueKey('reader-selection-handle-start')),
@@ -491,8 +512,7 @@ void main() {
     await _dragEndHandleIntoNextParagraph(tester);
     await pumpReaderAndSettle(tester);
     expect(find.text('删除划线'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
     expect(await savedRanges(), isEmpty);
     // The paragraph record space stays untouched by range operations.
     expect(store.entries, isEmpty);
@@ -582,8 +602,7 @@ void main() {
     await pumpReaderAndSettle(tester);
 
     await _longPressParagraph(tester, 0);
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
 
     final saved = ReaderUnderline.fromMap(store.entries.values.single)!;
     expect(saved.paraIndex, isNull);
@@ -593,9 +612,71 @@ void main() {
     // The ordinal is the identity here, so the menu must show the undo state.
     await _longPressParagraph(tester, 0);
     expect(find.text('取消划线'), findsOneWidget);
+    await _tapUnderlineAction(tester);
+    expect(store.entries, isEmpty);
+  });
+
+  testWidgets('manual paragraph underlines save the chosen color and note', (
+    tester,
+  ) async {
+    final store = _MemoryUnderlines();
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpReaderWidget(tester, _app(store));
+    await pumpReaderAndSettle(tester);
+
+    await _longPressParagraph(tester, 0);
     await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
     await pumpReaderAndSettle(tester);
+    await tester.tap(
+      find.byKey(ValueKey('reader-underline-color-${0xff1e88e5}')),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-underline-note')),
+      '记住这段伏笔',
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+    await pumpReaderAndSettle(tester);
+
+    final saved = ReaderUnderline.fromMap(store.entries.values.single)!;
+    expect(saved.color, 0xff1e88e5);
+    expect(saved.note, '记住这段伏笔');
+  });
+
+  testWidgets('paragraph editor rejects a changed body before saving', (
+    tester,
+  ) async {
+    final store = _MemoryUnderlines();
+    final replacements = TextReplacementStore();
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpReaderWidget(tester, _app(store, replacementStore: replacements));
+    await pumpReaderAndSettle(tester);
+    await _longPressParagraph(tester, 0);
+    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
+    await pumpReaderAndSettle(tester);
+
+    // A replacement change rebuilds the reader while the style editor remains
+    // open, just as a content update can arrive behind a modal dialog.
+    await completeReaderIo(
+      tester,
+      () => replacements.save(
+        enabled: true,
+        rules: [
+          const TextReplacementRule(
+            id: 'change-while-editing',
+            pattern: '对不起',
+            replacement: '正文已经更新为另一种排版',
+          ),
+        ],
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+    await pumpReaderAndSettle(tester);
+
     expect(store.entries, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('long-pressing a paragraph offers 复制 / 从本段听 / 划线', (
@@ -688,8 +769,7 @@ void main() {
     await pumpReaderAndSettle(tester);
 
     await _longPressParagraph(tester, 0);
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
 
     expect(store.entries, hasLength(1));
     final saved = ReaderUnderline.fromMap(store.entries.values.single)!;
@@ -707,8 +787,7 @@ void main() {
     // The sheet now offers to undo it.
     await _longPressParagraph(tester, 0);
     expect(find.text('取消划线'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
     expect(store.entries, isEmpty);
     expect(find.text('已取消划线'), findsOneWidget);
   });
@@ -1006,8 +1085,7 @@ void main() {
     expect(find.text('取消划线'), findsOneWidget);
     expect(find.text('划线'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
-    await pumpReaderAndSettle(tester);
+    await _tapUnderlineAction(tester);
     // The range record is gone and no paragraph record was created or left.
     expect(store.entries, isEmpty);
   });

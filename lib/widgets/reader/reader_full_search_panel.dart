@@ -6,9 +6,24 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/media_item.dart';
 import '../../services/reader_full_search.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/reader_search_options.dart';
 import 'reader_theme.dart';
 
 enum _SearchOrder { combined, mentions, chapter }
+
+class ReaderFullSearchPanelSelection {
+  const ReaderFullSearchPanelSelection({
+    required this.query,
+    required this.options,
+    required this.hits,
+    required this.selectedIndex,
+  });
+
+  final String query;
+  final ReaderSearchOptions options;
+  final List<ReaderFullSearchHit> hits;
+  final int selectedIndex;
+}
 
 /// Classic reader's full-book search. The controller keeps only bounded
 /// excerpts; chapters are loaded sequentially through the reader's cache API.
@@ -20,6 +35,7 @@ class ReaderFullSearchPanel extends StatefulWidget {
     this.loadChapterForSearch,
     required this.preset,
     this.initialQuery = '',
+    this.initialOptions = const ReaderSearchOptions(),
   });
 
   final List<Chapter> chapters;
@@ -27,6 +43,7 @@ class ReaderFullSearchPanel extends StatefulWidget {
   final ReaderFullSearchCancellableLoader? loadChapterForSearch;
   final ReaderThemePreset preset;
   final String initialQuery;
+  final ReaderSearchOptions initialOptions;
 
   @override
   State<ReaderFullSearchPanel> createState() => _ReaderFullSearchPanelState();
@@ -45,6 +62,8 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   );
   Timer? _debounce;
   _SearchOrder _order = _SearchOrder.combined;
+  ReaderSearchOptions _options = const ReaderSearchOptions();
+  String? _queryError;
   String _lastQuery = '';
   bool _lastComposing = false;
 
@@ -54,6 +73,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   @override
   void initState() {
     super.initState();
+    _options = widget.initialOptions;
     _query.addListener(_edited);
     _search.addListener(_updated);
     if (widget.initialQuery.isNotEmpty) _query.text = widget.initialQuery;
@@ -82,12 +102,23 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
   void _submit() {
     _debounce?.cancel();
     if (_composing) return;
-    unawaited(_search.search(_query.text));
+    try {
+      if (_query.text.trim().isNotEmpty) {
+        compileReaderSearchPattern(_query.text.trim(), _options);
+      }
+      _queryError = null;
+      unawaited(_search.search(_query.text, searchOptions: _options));
+    } on FormatException catch (error) {
+      _queryError = error.message;
+      unawaited(_search.search(''));
+      if (mounted) setState(() {});
+    }
   }
 
   String get _status {
     final state = _search.state;
     if (_composing) return '完成输入后搜索';
+    if (_queryError != null) return '正则表达式无效：$_queryError';
     if (_query.text.trim().isEmpty) return '搜索全书正文，点击结果跳转原文';
     if (_query.text.trim().length > 120) return '搜索文字请控制在 120 字以内';
     if (state.query.isEmpty) return '准备搜索…';
@@ -238,6 +269,16 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
                   ),
                 ),
                 Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: ReaderSearchOptionControls(
+                    value: _options,
+                    onChanged: (value) {
+                      setState(() => _options = value);
+                      _submit();
+                    },
+                  ),
+                ),
+                Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 8, 4),
                   child: Row(
                     children: [
@@ -350,6 +391,18 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
     return '未找到相关内容，换个关键词试试';
   }
 
+  ReaderFullSearchPanelSelection _selectionFor(ReaderFullSearchHit selected) {
+    final hits = List<ReaderFullSearchHit>.unmodifiable(
+      _search.state.groups.expand((group) => group.hits),
+    );
+    return ReaderFullSearchPanelSelection(
+      query: _query.text.trim(),
+      options: _options,
+      hits: hits,
+      selectedIndex: hits.indexOf(selected),
+    );
+  }
+
   Widget _result(BuildContext context, ReaderFullSearchHit hit, int index) {
     final preset = widget.preset;
     return Padding(
@@ -360,7 +413,7 @@ class _ReaderFullSearchPanelState extends State<ReaderFullSearchPanel> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           key: ValueKey('reader-full-search-result-${hit.chapterIndex}-$index'),
-          onTap: () => Navigator.of(context).pop(hit),
+          onTap: () => Navigator.of(context).pop(_selectionFor(hit)),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 56),
             child: Padding(

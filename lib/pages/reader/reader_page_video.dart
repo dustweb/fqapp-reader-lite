@@ -11,6 +11,7 @@ extension _ReaderPageVideo on _ReaderPageState {
     if (!DramaFeaturePreferences.instance.enabled.value ||
         !supportsVideoPlayback ||
         widget.localOnly ||
+        !_usesCore ||
         _chapters.isEmpty ||
         !_preferencesReady ||
         !_preferences.showVideoButton ||
@@ -28,7 +29,7 @@ extension _ReaderPageVideo on _ReaderPageState {
     try {
       final match = await ApiClient.instance.withCancellation(
         request,
-        () => ApiClient.instance.readerVideoMatch(widget.bookId),
+        () => ApiClient.instance.readerVideoMatch(_shelfEntry.id),
       );
       if (mounted && !request.isCancelled) {
         _setState(() => _videoMatch = match);
@@ -97,7 +98,7 @@ extension _ReaderPageVideo on _ReaderPageState {
       }
       String? message;
       if (sync) {
-        final maxIndex = widget.chapters.indexWhere(
+        final maxIndex = _sourceChapters.indexWhere(
           (chapter) => chapter.itemId == match.lastMatchedChapterId,
         );
         message = mappedIndex >= 0
@@ -105,7 +106,7 @@ extension _ReaderPageVideo on _ReaderPageState {
             : resumeIndex == null
             ? '暂无本章剧情，将从首集播放'
             : maxIndex >= 0 &&
-                  widget.chapters.indexWhere((c) => c.itemId == chapterId) >
+                  _sourceChapters.indexWhere((c) => c.itemId == chapterId) >
                       maxIndex
             ? '暂无后续章节剧情，已定位上次在看'
             : '暂无本章剧情，已定位上次在看';

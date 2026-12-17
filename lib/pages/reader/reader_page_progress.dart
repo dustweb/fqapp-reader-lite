@@ -59,7 +59,11 @@ extension _ReaderPageProgress on _ReaderPageState {
       final joinedPosition = _joinedKey.currentState?.position;
       final scroll = _joined
           ? (joinedPosition?.index == _index ? joinedPosition?.scroll : null)
-          : (_scrollController.hasClients ? _scrollController.offset : null);
+          : (_scrollController.hasClients
+                ? (_preferences.textLayoutMode == ReaderTextLayoutMode.vertical
+                      ? -_scrollController.offset
+                      : _scrollController.offset)
+                : null);
       if (scroll != null) {
         heightChangeRemainder =
             scroll - previous.scrollForTextOffset(_textOffset);
@@ -82,6 +86,12 @@ extension _ReaderPageProgress on _ReaderPageState {
                 ? _ideas.bubbleVariants
                 : const {},
             underlinedParagraphs: _underlines,
+            paragraphUnderlineColors: {
+              for (final entry in _paragraphUnderlineColors.entries)
+                entry.key: Color(entry.value),
+            },
+            defaultParagraphUnderlineColor:
+                _effectivePreset.selectionUnderlineColor,
             bubbleBuilder: bubblesVisible
                 ? (paraIndex, count, variant) => _buildParagraphBubble(
                     paraIndex,
@@ -178,16 +188,13 @@ extension _ReaderPageProgress on _ReaderPageState {
       _captureScrollProgress(updateTextOffset: !_settingsPreviewActive);
       return;
     }
-    // 墨水屏滚动模式：按滚动距离累积，每滚够约 3 屏刷一次。
-    if (einkModeNotifier.value && _scrollController.hasClients) {
-      final offset = _scrollController.offset;
-      _einkScrollDistance += (offset - _einkLastScrollOffset).abs();
-      _einkLastScrollOffset = offset;
-      final viewport = _scrollController.position.viewportDimension;
-      if (viewport > 0 && _einkScrollDistance >= viewport * 3) {
-        _einkScrollDistance = 0;
-        unawaited(EinkRefreshService.instance.requestRefresh());
-      }
+    if (_einkEpdActive && _scrollController.hasClients) {
+      final position = _scrollController.position;
+      _recordEinkScroll(
+        (position.pixels - _einkLastScrollOffset).abs(),
+        position.viewportDimension,
+      );
+      _einkLastScrollOffset = position.pixels;
     }
     _captureScrollProgress(updateTextOffset: true);
     unawaited(_maybeAiPrefetch());
@@ -230,10 +237,12 @@ extension _ReaderPageProgress on _ReaderPageState {
     if (!_scrollController.hasClients) return;
     _lastPosition = _joined
         ? _joinedKey.currentState?.position?.scroll ?? _lastPosition
+        : _preferences.textLayoutMode == ReaderTextLayoutMode.vertical
+        ? -_scrollController.offset
         : _scrollController.offset;
     _lastMaxScroll = _joined
         ? layout?.maxScroll ?? 0
-        : _scrollController.position.maxScrollExtent;
+        : layout?.maxScroll ?? _scrollController.position.maxScrollExtent;
     if (updateTextOffset && layout != null) {
       _textOffset = layout.textOffsetAtScroll(_lastPosition);
     }
@@ -287,26 +296,104 @@ extension _ReaderPageProgress on _ReaderPageState {
     _recordEinkPageTurn();
   }
 
+  bool get _einkTheme =>
+      einkModeNotifier.value ||
+      _preferences.themePreset == ReaderThemePreset.eink;
+
+  bool get _einkEpdActive =>
+      _preferencesReady && _routeCurrent && _deviceActive && _einkTheme;
+
+  EinkRefreshMode get _effectiveEinkRefreshMode {
+    final caps = EinkRefreshService.instance.cachedCapabilities;
+    if (caps == null) return EinkRefreshMode.system;
+    return caps.resolveEffectiveMode(_preferences.einkRefreshMode);
+  }
+
+  void _syncEinkRefreshMode() {
+    if (!_einkEpdActive) {
+      _releaseEinkRefreshMode();
+      return;
+    }
+    final desired = _preferences.einkRefreshMode;
+    if (_requestedEinkRefreshMode == desired) return;
+    _requestedEinkRefreshMode = desired;
+    _einkScrollSettleTimer?.cancel();
+    _einkScrollDistance = 0;
+    _einkLastScrollOffset = _scrollController.hasClients
+        ? _scrollController.offset
+        : 0;
+    unawaited(EinkRefreshService.instance.setMode(desired));
+  }
+
+  void _releaseEinkRefreshMode() {
+    _einkScrollSettleTimer?.cancel();
+    if (_requestedEinkRefreshMode == null) return;
+    _requestedEinkRefreshMode = null;
+    unawaited(EinkRefreshService.instance.restore());
+  }
+
+  void _recordEinkScroll(double delta, double viewport) {
+    if (_einkScrollTurnsInFlight > 0) return;
+    final mode = _effectiveEinkRefreshMode;
+    if (mode != EinkRefreshMode.full) {
+      if (mode == EinkRefreshMode.system && !einkModeNotifier.value) return;
+      _einkScrollDistance += delta;
+      if (viewport <= 0 || _einkScrollDistance < viewport * 3) return;
+      if (mode == EinkRefreshMode.system) {
+        _einkScrollDistance = 0;
+        unawaited(EinkRefreshService.instance.requestRefresh());
+        return;
+      }
+    }
+    _einkScrollSettleTimer?.cancel();
+    _einkScrollSettleTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted || !_einkEpdActive || _paged) return;
+      _einkScrollDistance = 0;
+      unawaited(EinkRefreshService.instance.refreshIfSupported());
+    });
+  }
+
+  void _refreshEinkContent() {
+    if (_effectiveEinkRefreshMode == EinkRefreshMode.system) {
+      if (einkModeNotifier.value) {
+        unawaited(EinkRefreshService.instance.requestRefresh());
+      }
+      return;
+    }
+    _einkScrollSettleTimer?.cancel();
+    if (_einkRefreshScheduled) return;
+    _einkRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _einkRefreshScheduled = false;
+      if (!mounted || !_einkEpdActive) return;
+      unawaited(EinkRefreshService.instance.refreshIfSupported());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   /// 墨水屏：弹窗/菜单关闭后刷一次，清掉弹窗残影。非墨水屏不做事。
   ///
   /// 只走厂商全刷接口，绝不走软件白闪回退：关闭弹窗并不改变正文，盖白帧会
-  /// 把正文整页闪没（#172）。非海信设备留给下一次真正的内容变化（切章、
+  /// 把正文整页闪没（#172）。无厂商接口设备留给下一次真正的内容变化（切章、
   /// 翻页、滚够三屏）去清残影。
   void _maybeEinkRefresh() {
-    if (!einkModeNotifier.value) return;
+    if (!_einkTheme || !_deviceActive) return;
     unawaited(EinkRefreshService.instance.refreshIfSupported());
   }
 
-  /// 墨水屏整屏刷新：翻够 [_preferences.einkRefreshInterval] 页触发一次海信 EPD
-  /// 全刷压残影。全局墨水屏未开或间隔为 0 时直接跳过，计数不累加。
+  /// 墨水屏翻页刷新调度：
+  /// - 全刷清残影和快刷：按「整屏刷新」间隔调用厂商全刷，0 表示关闭翻页全刷；
+  /// - 跟随系统：沿用原有行为（全局墨水屏下翻够 N 页触发全刷/软件白闪）。
   void _recordEinkPageTurn() {
-    if (!einkModeNotifier.value) return;
+    if (!_einkEpdActive) return;
+    final mode = _effectiveEinkRefreshMode;
+    if (mode == EinkRefreshMode.system && !einkModeNotifier.value) return;
     final interval = _preferences.einkRefreshInterval;
     if (interval <= 0) return;
     _einkPageCounter++;
     if (_einkPageCounter >= interval) {
       _einkPageCounter = 0;
-      unawaited(EinkRefreshService.instance.requestRefresh());
+      _refreshEinkContent();
     }
   }
 
@@ -330,6 +417,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         !_paged ||
         _autoReadCommitting ||
         einkModeNotifier.value ||
+        (_preferences.pageTurnStyle.usesPageShader &&
+            _preferences.themePreset == ReaderThemePreset.eink) ||
         _preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
       return null;
     }
@@ -343,13 +432,17 @@ extension _ReaderPageProgress on _ReaderPageState {
           AppUiScope.isClassic(context) &&
           _bookmarkedPagesFor(layout).contains(_pageIndex),
       bookmarkColor: _effectivePreset.selectionAccentColor,
+      rippleOriginY: _pagedKey.currentState?.rippleOriginY ?? 0.5,
+      queuedDirections: _preferences.pageTurnStyle.usesPageShader
+          ? _pagedKey.currentState?.pendingTurnDirections ?? <int>[]
+          : <int>[],
     );
   }
 
   /// The boundary slide finished: drop the overlay so the rebuilt pagination
   /// shows through. The chapter switch itself was already committed.
-  void _onChapterTurnCompleted() {
-    if (!mounted || _chapterTurnRequest == null) return;
+  void _onChapterTurnCompleted(ReaderChapterTurn turn) {
+    if (!mounted || !identical(_chapterTurnRequest, turn)) return;
     _setState(() => _chapterTurnRequest = null);
   }
 
@@ -438,12 +531,15 @@ extension _ReaderPageProgress on _ReaderPageState {
       index: index,
     );
     final shuqiId = shuqiBookIdFromReaderId(widget.bookId);
+    final item = widget.shelfItem;
+    final source = item?.source ?? (shuqiId != null ? shuqiSourceId : 'fanqie');
+    final contentId = shuqiId ?? item?.id ?? widget.bookId;
     final entry = {
       'id': widget.bookId,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,
-      if (shuqiId != null) ...{'contentId': shuqiId, 'source': shuqiSourceId},
+      if (source != 'fanqie') ...{'contentId': contentId, 'source': source},
       'chapterId': chapterId,
       'episode': index,
       // 总章数：书架靠「第 N/M 章」区分「读到末尾」与「全书读完」
@@ -484,17 +580,24 @@ extension _ReaderPageProgress on _ReaderPageState {
           : 0.0;
       return ((index ?? _index) + fraction) / _chapters.length;
     }
-    final fraction =
-        (maxScroll ??
-                (_scrollController.hasClients
-                    ? _scrollController.position.maxScrollExtent
-                    : 0)) >
-            0
+    final vertical =
+        _preferences.textLayoutMode == ReaderTextLayoutMode.vertical;
+    final denominator =
+        maxScroll ??
+        (_scrollController.hasClients
+            ? (vertical
+                  ? (_chapterLayout?.maxScroll ??
+                        _scrollController.position.maxScrollExtent)
+                  : _scrollController.position.maxScrollExtent)
+            : 0);
+    final fraction = denominator > 0
         ? (position ??
                   (_scrollController.hasClients
-                      ? _scrollController.offset
+                      ? (vertical
+                            ? -_scrollController.offset
+                            : _scrollController.offset)
                       : 0)) /
-              (maxScroll ?? _scrollController.position.maxScrollExtent)
+              denominator
         : 0.0;
     return ((index ?? _index) + fraction.clamp(0.0, 1.0)) / _chapters.length;
   }
@@ -598,7 +701,9 @@ extension _ReaderPageProgress on _ReaderPageState {
     int index, {
     bool followListening = false,
     int? navigationGeneration,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return;
     if (!followListening) {
       if (!_autoReadCommitting) _pauseAutoTurn();
       _pauseListenFollow();
@@ -632,7 +737,8 @@ extension _ReaderPageProgress on _ReaderPageState {
       await _persistProgress();
       if (!mounted ||
           (navigationGeneration != null &&
-              navigationGeneration != _readerNavigationGeneration)) {
+              navigationGeneration != _readerNavigationGeneration) ||
+          isCurrent?.call() == false) {
         return;
       }
       _setState(() => _index = index);
@@ -651,8 +757,32 @@ extension _ReaderPageProgress on _ReaderPageState {
       if (_autoRead.isActive) _resetAutoRead();
       _autoReadManualTurns++;
     }
+    final fullScrollTurn =
+        !_paged &&
+        _einkEpdActive &&
+        _effectiveEinkRefreshMode == EinkRefreshMode.full;
+    if (fullScrollTurn) {
+      _einkScrollSettleTimer?.cancel();
+      _einkScrollTurnsInFlight++;
+    }
     try {
-      if (_loading || !_progressReady || _changingChapter) return;
+      if (_loading || !_progressReady || _changingChapter) {
+        final turn = _chapterTurnRequest;
+        if (!automatic &&
+            _paged &&
+            !einkModeNotifier.value &&
+            _preferences.pageTurnStyle.usesPageShader) {
+          if (turn != null && turn.queuedDirections.length < 3) {
+            turn.queuedDirections.add(direction.sign);
+          } else if (turn == null &&
+              (_pagedKey.currentState?.awaitingChapter ?? false)) {
+            // Progress is saved before the chapter snapshot exists. The old
+            // pager still owns accepted input until that snapshot is taken.
+            await _pagedKey.currentState?.turnPage(direction);
+          }
+        }
+        return;
+      }
       if (_nativeEpub) {
         if (!automatic) _takeOverListening();
         final position = _epubPosition;
@@ -675,6 +805,11 @@ extension _ReaderPageProgress on _ReaderPageState {
         await (direction < 0
             ? _epubController.previousPage()
             : _epubController.nextPage());
+        if (fullScrollTurn &&
+            mounted &&
+            _epubPosition?.scroll != position?.scroll) {
+          _recordEinkPageTurn();
+        }
         return;
       }
       if (_paged) {
@@ -682,22 +817,35 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       // 滚动模式的离散翻页（音量键/点按边缘/自动翻页）记一次，连续拖拽不计入。
-      _recordEinkPageTurn();
+      if (!automatic) {
+        _closeSelectionBar(clearSelection: true);
+        _clearLocationHighlight();
+      }
       if (!_scrollController.hasClients) return;
       final position = _scrollController.position;
       const boundaryTolerance = 2.0;
+      final vertical =
+          _preferences.textLayoutMode == ReaderTextLayoutMode.vertical;
       if (direction < 0 &&
-          position.pixels <= position.minScrollExtent + boundaryTolerance) {
+          (vertical
+              ? position.pixels >= position.maxScrollExtent - boundaryTolerance
+              : position.pixels <=
+                    position.minScrollExtent + boundaryTolerance)) {
         await _prev(startAtEnd: true, fromGesture: !automatic);
         return;
       }
       if (direction > 0 &&
-          position.pixels >= position.maxScrollExtent - boundaryTolerance) {
+          (vertical
+              ? position.pixels <= position.minScrollExtent + boundaryTolerance
+              : position.pixels >=
+                    position.maxScrollExtent - boundaryTolerance)) {
         await _next(fromGesture: !automatic);
         return;
       }
 
-      final delta = position.viewportDimension * 0.86 * direction;
+      if (!fullScrollTurn) _recordEinkPageTurn();
+      final delta =
+          position.viewportDimension * 0.86 * direction * (vertical ? -1 : 1);
       final target = (position.pixels + delta).clamp(
         position.minScrollExtent,
         position.maxScrollExtent,
@@ -711,7 +859,9 @@ extension _ReaderPageProgress on _ReaderPageState {
           curve: Curves.easeOutCubic,
         );
       }
+      if (fullScrollTurn && mounted) _recordEinkPageTurn();
     } finally {
+      if (fullScrollTurn) _einkScrollTurnsInFlight--;
       if (!automatic) {
         _autoReadManualTurns--;
         _scheduleAutoReadGestureResume();

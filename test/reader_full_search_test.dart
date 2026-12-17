@@ -6,6 +6,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_full_search.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_search_options.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 
@@ -23,6 +24,26 @@ TextReplacementResult _text(String text) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('full-book regex and case options use the display text', () async {
+    final controller = ReaderFullSearchController(
+      chapters: [_chapter('regex')],
+      loadChapter: (_) async => _text('Aa aa AAA'),
+    );
+    addTearDown(controller.dispose);
+    await controller.search(
+      r'a+',
+      searchOptions: const ReaderSearchOptions(
+        regularExpression: true,
+        caseSensitive: true,
+      ),
+    );
+    expect(controller.state.matchCount, 2);
+    expect(controller.state.groups.single.hits.map((hit) => hit.matchedText), [
+      'a',
+      'aa',
+    ]);
+  });
 
   test(
     'search locates code and table text without shifting following prose',

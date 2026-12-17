@@ -103,6 +103,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
   final Map<String, _MutableTask> _tasks = {};
   final Map<String, _AudioRun> _runs = {};
   final Map<String, _AudioRun> _active = {};
+  final Set<String> _deletingBooks = {};
+  bool _clearingAll = false;
   bool _pumping = false;
 
   void updateConnectivity({required bool online, bool metered = false}) {
@@ -116,6 +118,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
   }) async {
     if (chapters.isEmpty) return;
     if (book.bookId.isEmpty) throw ArgumentError('Empty book id');
+    final containerKey = taskId(book.bookId, book.toneId);
+    if (_clearingAll || _deletingBooks.contains(containerKey)) {
+      throw StateError('该音频缓存正在清理');
+    }
     for (final chapter in chapters) {
       DownloadKey(DownloadKind.audio, chapter.itemId, book.toneId);
     }
@@ -333,6 +339,74 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     // in the background; _pump keeps a re-enqueued task waiting until the
     // reservation is gone.
     return Future<void>.value();
+  }
+
+  /// Discards one audio chapter and waits until its owned files/record settle.
+  /// Cache inventory deletion uses this before removing the parent book/tone.
+  Future<void> discardAndWait(String itemId, {String toneId = ''}) async {
+    var resolvedTone = toneId;
+    if (resolvedTone.isEmpty) {
+      for (final task in _tasks.values) {
+        if (task.snapshot.itemId == itemId) {
+          resolvedTone = task.snapshot.toneId;
+          break;
+        }
+      }
+    }
+    await discard(itemId, toneId: resolvedTone);
+    await _waitDeletion(taskId(itemId, resolvedTone));
+  }
+
+  /// Fences new tasks for one book and tone while existing work and files are
+  /// removed. [removeStore] runs before the fence is released.
+  Future<void> removeBookAndWait({
+    required String bookId,
+    required String toneId,
+    required Iterable<String> itemIds,
+    required Future<void> Function() removeStore,
+  }) async {
+    final containerKey = taskId(bookId, toneId);
+    if (_clearingAll || !_deletingBooks.add(containerKey)) {
+      throw StateError('该音频缓存正在清理');
+    }
+    try {
+      final ids = <String>{
+        ...itemIds,
+        for (final task in _tasks.values)
+          if (task.snapshot.bookId == bookId && task.snapshot.toneId == toneId)
+            task.snapshot.itemId,
+      };
+      for (final itemId in ids) {
+        await discardAndWait(itemId, toneId: toneId);
+      }
+      await removeStore();
+    } finally {
+      _deletingBooks.remove(containerKey);
+    }
+  }
+
+  /// Reserves the downloader while the complete audio owner is cleared.
+  Future<void> clearAllAndWait({
+    required Future<void> Function() removeStore,
+  }) async {
+    if (_clearingAll || _deletingBooks.isNotEmpty) {
+      throw StateError('音频缓存正在清理');
+    }
+    _clearingAll = true;
+    try {
+      final idsByTone = <String, Set<String>>{};
+      for (final task in _tasks.values) {
+        (idsByTone[task.snapshot.toneId] ??= {}).add(task.snapshot.itemId);
+      }
+      for (final toneEntry in idsByTone.entries) {
+        for (final itemId in toneEntry.value) {
+          await discardAndWait(itemId, toneId: toneEntry.key);
+        }
+      }
+      await removeStore();
+    } finally {
+      _clearingAll = false;
+    }
   }
 
   Future<void> _deleteIdle(String key, _AudioRun run) async {

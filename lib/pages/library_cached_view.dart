@@ -15,6 +15,7 @@ import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/wenku/src/dock_layout.dart';
 import 'audio_page.dart';
 import 'cached_book_reader.dart';
+import 'comic_reader_page.dart';
 import 'player_page.dart';
 
 class LibraryCachedView extends StatefulWidget {
@@ -44,6 +45,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   bool _refreshing = false;
   bool _pending = false;
   bool _opening = false;
+  bool _clearing = false;
   final Set<String> _deleting = {};
 
   @override
@@ -127,13 +129,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   }
 
   Future<void> _delete(CachedContent entry) async {
-    if (_deleting.contains(entry.key)) return;
+    if (_clearing || _deleting.contains(entry.key)) return;
     final confirmed = await showSettingsConfirmDialog(
       context: context,
       title: '删除《${entry.item.title}》的缓存',
       message: entry.item.kind == 'book'
-          ? '只清理缓存正文与目录，阅读历史和排版设置会保留。'
-          : '已下载的 ${entry.progress}会从设备删除，联网后可重新缓存。${entry.toneId == null ? '' : '只删除当前音色的音频，章节正文缓存不受影响。'}',
+          ? '只清理缓存正文、插图和目录。${entry.pinned ? '其中包含你手动固定下载的章节，也会一并删除。' : ''}阅读历史、书架和导入原书会保留。'
+          : '已下载的 ${entry.progress}会从设备删除，联网后可重新缓存。${entry.downloading ? '相关下载任务会先停止。' : ''}${entry.toneId == null ? '' : '只删除当前音色的音频，章节正文缓存不受影响。'}',
       confirmLabel: '删除',
       destructive: true,
     );
@@ -146,6 +148,50 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       _message('清理失败，请重试');
     } finally {
       if (mounted) setState(() => _deleting.remove(entry.key));
+    }
+  }
+
+  Future<void> _clearSelectedKind() async {
+    final kind = _kind;
+    if (kind == null || _clearing) return;
+    final label = ShelfKindFilter.labels[kind] ?? '此类';
+    final confirmed = await showSettingsConfirmDialog(
+      context: context,
+      title: '清空$label缓存',
+      message: '删除当前类别的缓存文件与缓存目录；固定下载也会删除，相关进行中的任务会停止。书架、阅读进度和导入原书会保留。',
+      confirmLabel: '清空',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _clearing = true);
+    try {
+      await widget.library.clearKind(kind);
+      await _reload();
+    } catch (_) {
+      _message('清理失败，请重试');
+    } finally {
+      if (mounted) setState(() => _clearing = false);
+    }
+  }
+
+  Future<void> _clearAll() async {
+    if (_clearing) return;
+    final confirmed = await showSettingsConfirmDialog(
+      context: context,
+      title: '清空全部离线缓存',
+      message: '删除小说、听书、短剧、漫剧和漫画缓存，包括固定下载；相关进行中的任务会停止。书架、阅读进度和导入原书会保留。',
+      confirmLabel: '全部清空',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _clearing = true);
+    try {
+      await widget.library.clearAll();
+      await _reload();
+    } catch (_) {
+      _message('清理失败，请重试');
+    } finally {
+      if (mounted) setState(() => _clearing = false);
     }
   }
 
@@ -164,7 +210,34 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       }
       final entry = matches.first;
       final item = entry.item;
-      if (item.kind == 'book') {
+      if (item.kind == 'manga') {
+        if (entry.cachedIds.isEmpty) {
+          _message('尚无完整缓存章节，请联网后重新下载');
+          return;
+        }
+        final startIndex = entry.chapters.indexWhere(
+          (chapter) => entry.cachedIds.contains(chapter.itemId),
+        );
+        if (startIndex < 0) {
+          _message('缓存目录已失效，请联网后重新下载');
+          return;
+        }
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => ComicReaderPage(
+              bookId: item.id,
+              title: item.title,
+              cover: item.cover,
+              chapters: entry.chapters,
+              startIndex: startIndex,
+              shelfItem: item,
+              downloads: widget.library.comics,
+              offlineOnly: true,
+            ),
+          ),
+        );
+      } else if (item.kind == 'book') {
         final opened = await openCachedBook(
           context,
           book: CachedBook(
@@ -293,6 +366,37 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 ),
               ),
             ),
+            SliverToBoxAdapter(
+              child: Padding(
+                key: const ValueKey('library-cached-summary'),
+                padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+                child: Text(
+                  '全部缓存 · ${snapshot.entries.length} 项 · ${formatCacheBytes(snapshot.bytes)}',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    if (_kind != null)
+                      OutlinedButton.icon(
+                        onPressed: _clearing ? null : _clearSelectedKind,
+                        icon: const Icon(Icons.delete_outline),
+                        label: Text('清空${ShelfKindFilter.labels[_kind]}'),
+                      ),
+                    TextButton.icon(
+                      onPressed: _clearing ? null : _clearAll,
+                      icon: const Icon(Icons.delete_sweep_outlined),
+                      label: const Text('清空全部缓存'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             if (_kind != null && entries.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -316,9 +420,18 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-                      child: Text(
-                        group.value,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            group.value,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            '${snapshot.entries.where((entry) => entry.item.kind == group.key).length} 项 · ${formatCacheBytes(snapshot.entries.where((entry) => entry.item.kind == group.key).fold<int>(0, (sum, entry) => sum + entry.bytes))}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -353,14 +466,16 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     ),
     title: Text(entry.item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
     subtitle: Text(
-      '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}',
+      '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}',
     ),
-    onTap: () => _open(entry),
+    onTap: _clearing ? null : () => _open(entry),
     trailing: IconButton(
       key: ValueKey('delete-cached-${entry.key}'),
       tooltip: '删除缓存',
       icon: const Icon(Icons.delete_outline),
-      onPressed: _deleting.contains(entry.key) ? null : () => _delete(entry),
+      onPressed: _clearing || _deleting.contains(entry.key)
+          ? null
+          : () => _delete(entry),
     ),
   );
 }

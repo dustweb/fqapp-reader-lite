@@ -7,6 +7,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
   Future<void> _loadIdeas(Chapter chapter, int generation) async {
     if (widget.localOnly) return;
     final loader = widget.ideasLoader;
+    if (loader == null && !_usesCore) {
+      return;
+    }
     if (loader == null && widget.chapterCache != null) {
       // An injected cache means the caller drives its own data; do not reach
       // for the network behind its back.
@@ -221,7 +224,7 @@ extension _ReaderPageIdeas on _ReaderPageState {
   ) async {
     final version = chapter.version.isNotEmpty ? chapter.version : ideaVersion;
     return ApiClient.instance.paragraphComments(
-      widget.bookId,
+      _shelfEntry.id,
       chapter.itemId,
       itemVersion: version,
       paraIndex: paragraph.paraIndex,
@@ -245,9 +248,9 @@ extension _ReaderPageIdeas on _ReaderPageState {
         widget.chapterCache != null) {
       return null;
     }
-    if (widget.bookId.isEmpty) return null;
+    if (!_usesCore || _shelfEntry.id.isEmpty) return null;
     return (comment, cursor) => ApiClient.instance.paragraphCommentReplies(
-      widget.bookId,
+      _shelfEntry.id,
       chapter.itemId,
       comment,
       count: _preferences.commentReplyBatchCount,

@@ -96,16 +96,20 @@ class ParsedReaderEpubPublication {
     required this.sourceHash,
     required Map<String, Uint8List> resources,
     required List<ParsedReaderEpubSection> sections,
+    List<ReaderEpubNavigationNode> navigation = const [],
   }) : resources = Map.unmodifiable(resources),
-       sections = List.unmodifiable(sections);
+       sections = List.unmodifiable(sections),
+       navigation = List.unmodifiable(navigation);
   final String sourceHash;
   final Map<String, Uint8List> resources;
   final List<ParsedReaderEpubSection> sections;
+  final List<ReaderEpubNavigationNode> navigation;
 
   Map<String, Object?> toTransfer() => {
     'sourceHash': sourceHash,
     'resources': resources,
     'sections': sections.map((section) => section.toTransfer()).toList(),
+    'navigation': navigation.map((entry) => entry.toJson()).toList(),
   };
   factory ParsedReaderEpubPublication.fromTransfer(Map data) =>
       ParsedReaderEpubPublication(
@@ -114,6 +118,50 @@ class ParsedReaderEpubPublication {
         sections: [
           for (final section in data['sections'] as List)
             ParsedReaderEpubSection.fromTransfer(section as Map),
+        ],
+        navigation: [
+          if (data['navigation'] is List)
+            for (final entry in data['navigation'] as List)
+              ReaderEpubNavigationNode.fromJson(entry as Map),
+        ],
+      );
+}
+
+/// A publisher-supplied navigation entry. The EPUB spine remains the source of
+/// chapter identity and order; these nodes only point into those sections.
+@immutable
+class ReaderEpubNavigationNode {
+  const ReaderEpubNavigationNode({
+    required this.label,
+    required this.children,
+    this.sectionIndex,
+    this.chapterId,
+    this.fragment,
+  });
+
+  final String label;
+  final int? sectionIndex;
+  final String? chapterId;
+  final String? fragment;
+  final List<ReaderEpubNavigationNode> children;
+
+  Map<String, Object?> toJson() => {
+    'label': label,
+    if (sectionIndex != null) 'sectionIndex': sectionIndex,
+    if (chapterId != null) 'chapterId': chapterId,
+    if (fragment != null) 'fragment': fragment,
+    'children': children.map((entry) => entry.toJson()).toList(),
+  };
+
+  factory ReaderEpubNavigationNode.fromJson(Map data) =>
+      ReaderEpubNavigationNode(
+        label: data['label'] as String,
+        sectionIndex: data['sectionIndex'] as int?,
+        chapterId: data['chapterId'] as String?,
+        fragment: data['fragment'] as String?,
+        children: [
+          for (final entry in (data['children'] as List? ?? const []))
+            ReaderEpubNavigationNode.fromJson(entry as Map),
         ],
       );
 }
@@ -126,6 +174,7 @@ class ReaderEpubDocument {
     required this.directory,
     required this.sourceHash,
     required this.sections,
+    this.navigation = const [],
   });
   final String bookId, title;
 
@@ -133,6 +182,7 @@ class ReaderEpubDocument {
   final String directory;
   final String sourceHash;
   final List<ReaderEpubSection> sections;
+  final List<ReaderEpubNavigationNode> navigation;
 
   Future<String> readSection(String chapterId) async {
     final section = sections.where((s) => s.chapterId == chapterId).firstOrNull;
@@ -154,6 +204,7 @@ class ReaderEpubDocument {
     'directory': directory,
     'sourceHash': sourceHash,
     'sections': sections.map((section) => section.toJson()).toList(),
+    'navigation': navigation.map((entry) => entry.toJson()).toList(),
   };
 }
 
@@ -230,12 +281,35 @@ class ReaderEpubDocumentStore {
                 ).exists();
           }
           if (complete && sections.isNotEmpty) {
+            final storedNavigation = data['navigation'];
+            List<ReaderEpubNavigationNode>? parsedNavigation;
+            if (storedNavigation is List) {
+              try {
+                parsedNavigation = [
+                  for (final entry in storedNavigation)
+                    ReaderEpubNavigationNode.fromJson(entry as Map),
+                ];
+              } catch (_) {
+                // Ignore a damaged navigation extension and rebuild it from
+                // the original source below.
+              }
+            }
+            // Older derived manifests predate publisher navigation. Parse it
+            // from the source without changing chapters or their coordinates.
+            final navigation =
+                parsedNavigation ??
+                publication?.navigation ??
+                (await compute<Uint8List, ParsedReaderEpubPublication>(
+                  _parseStoredPublication,
+                  bytes,
+                )).navigation;
             return ReaderEpubDocument(
               bookId: bookId,
               title: title,
               directory: resources.path,
               sourceHash: sourceHash,
               sections: List.unmodifiable(sections),
+              navigation: _bindEpubNavigation(navigation, sections),
             );
           }
         }
@@ -303,6 +377,9 @@ class ReaderEpubDocumentStore {
           'sourceHash': sourceHash,
           'resources': parsed.resources.keys.toList()..sort(),
           'sections': sections.map((section) => section.toJson()).toList(),
+          'navigation': parsed.navigation
+              .map((entry) => entry.toJson())
+              .toList(),
         }),
         flush: true,
       );
@@ -323,12 +400,40 @@ class ReaderEpubDocumentStore {
       directory: resources.path,
       sourceHash: sourceHash,
       sections: List.unmodifiable(sections),
+      navigation: _bindEpubNavigation(parsed.navigation, sections),
     );
   }
 }
 
 ParsedReaderEpubPublication _parseStoredPublication(Uint8List bytes) =>
     parseImportedBookBytes(fileName: 'source.epub', bytes: bytes).epub!;
+
+List<ReaderEpubNavigationNode> _bindEpubNavigation(
+  List<ReaderEpubNavigationNode> navigation,
+  List<ReaderEpubSection> sections,
+) => List.unmodifiable([
+  for (final entry in navigation) _bindEpubNavigationNode(entry, sections),
+]);
+
+ReaderEpubNavigationNode _bindEpubNavigationNode(
+  ReaderEpubNavigationNode entry,
+  List<ReaderEpubSection> sections,
+) {
+  final index = entry.sectionIndex;
+  final section = index != null && index >= 0 && index < sections.length
+      ? sections[index]
+      : null;
+  return ReaderEpubNavigationNode(
+    label: entry.label,
+    sectionIndex: section == null ? null : index,
+    chapterId: section?.chapterId,
+    fragment: section == null ? null : entry.fragment,
+    children: List.unmodifiable([
+      for (final child in entry.children)
+        _bindEpubNavigationNode(child, sections),
+    ]),
+  );
+}
 
 String readerEpubSourceHash(List<int> bytes) =>
     sha256.convert(bytes).toString();
@@ -356,12 +461,17 @@ bool isReaderEpubResourcePath(String path) =>
         .any((p) => p.isEmpty || p == '.' || p == '..' || p.contains(':'));
 
 String resolveReaderEpubArchiveHref(String baseDirectory, String href) {
-  final uri = Uri.tryParse(href);
-  if (uri == null || uri.hasScheme || uri.hasAuthority) return '';
+  Uri uri;
+  try {
+    uri = Uri.parse(href);
+  } catch (_) {
+    return '';
+  }
+  if (uri.hasScheme || uri.hasAuthority) return '';
   String path;
   try {
     path = Uri.decodeComponent(href.split('#').first.split('?').first);
-  } on FormatException {
+  } catch (_) {
     return '';
   }
   if (path.isEmpty || path.contains('\\') || path.contains('\u0000')) return '';

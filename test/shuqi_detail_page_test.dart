@@ -141,6 +141,7 @@ void main() {
 
     final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
     expect(reader.localOnly, isTrue);
+    expect(reader.canRefreshChapter, isTrue);
     expect(
       reader.startIndex,
       1,

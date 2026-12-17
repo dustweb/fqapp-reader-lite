@@ -156,6 +156,39 @@ void main() {
       },
     );
 
+    test(
+      'Shuqi search binds only its request to the supplied cancellation',
+      () async {
+        final gate = Completer<void>();
+        final transport = _RecordingTransport()
+          ..gate = gate
+          ..respond = () => BackendResponse(
+            200,
+            utf8.encode('{"code":200,"data":{"data":[]}}'),
+            '',
+          );
+        final api = ApiClient(transport: transport);
+        final request = BackendRequest();
+
+        final shuqi = api.shuqiSearch('needle', request: request);
+        await Future<void>.delayed(Duration.zero);
+        final unrelated = api.detail('123');
+        await Future<void>.delayed(Duration.zero);
+
+        expect(transport.seen, hasLength(2));
+        expect(transport.seen[0], same(request));
+        expect(transport.seen[1], isNull);
+
+        request.cancel();
+        gate.complete();
+        await expectLater(shuqi, throwsA(isA<BackendRequestAborted>()));
+        expect(await unrelated, {
+          'code': 200,
+          'data': {'data': []},
+        });
+      },
+    );
+
     test('a superseding request cancels only the previous one', () async {
       final firstGate = Completer<void>();
       final transport = _RecordingTransport()

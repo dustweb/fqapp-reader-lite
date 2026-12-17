@@ -37,6 +37,7 @@
 -keep class com.fqapp.fqapp.ReaderDevicePlugin { *; }
 -keep class com.fqapp.fqapp.NativeVideoOutput { *; }
 -keep class com.fqapp.fqapp.ReaderBrightnessSession { *; }
+-keep class com.fqapp.fqapp.EinkRefreshPlugin { *; }
 
 # Issue #551: exported audio logs must identify WSOLA EOS checks without a mapping file.
 -keep class com.fqapp.fqapp.SpeechTempoProcessor { *; }

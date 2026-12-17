@@ -11,6 +11,7 @@ import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_full_search.dart';
+import 'package:fqapp/services/reader_search_options.dart';
 import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/reader/reader_full_search_panel.dart';
@@ -164,7 +165,17 @@ void main() {
         hit.sourceStart,
         _chapters[2].title.length + 1 + sourceText.indexOf('汉字'),
       );
-      Navigator.of(tester.element(find.byType(ReaderFullSearchPanel))).pop(hit);
+      final allHits = controller.state.groups
+          .expand((group) => group.hits)
+          .toList();
+      Navigator.of(tester.element(find.byType(ReaderFullSearchPanel))).pop(
+        ReaderFullSearchPanelSelection(
+          query: '漢字',
+          options: const ReaderSearchOptions(),
+          hits: allHits,
+          selectedIndex: 2,
+        ),
+      );
       await pumpReaderAndSettle(tester);
       final landed = tester.widget<ReaderPagedView>(
         find.byType(ReaderPagedView),
@@ -174,11 +185,48 @@ void main() {
       expect(block.text, displayText);
       expect(landed.selection?.start, block.start + hit.localStart);
       expect(landed.selection?.end, block.start + hit.localEnd);
+      expect(
+        find.byKey(const ValueKey('reader-search-previous')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('reader-search-next')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('reader-search-results')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('reader-search-close')), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      final highlighted = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      expect(highlighted.selection?.start, block.start + hit.localStart);
+      expect(highlighted.selection?.end, block.start + hit.localEnd);
       expect(find.text('正文已更新，请重新搜索'), findsNothing);
       expect(
         ChapterContent.fromCacheText(cache.content[id]!['2']!).legacyText,
         sourceText,
       );
+      await tester.tap(find.byKey(const ValueKey('reader-search-next')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('reader-search-next')),
+        findsOneWidget,
+        reason: 'The full-book session bar stays visible during chapter load',
+      );
+      await pumpReaderAndSettle(tester);
+      final nextChapter = tester.widget<ReaderPagedView>(
+        find.byType(ReaderPagedView),
+      );
+      expect(nextChapter.layout.blocks.first.text, _chapters[3].title);
+      expect(
+        nextChapter.selection?.start,
+        nextChapter.layout.blocks.last.start + allHits[3].localStart,
+      );
+      expect(
+        nextChapter.selection?.end,
+        nextChapter.layout.blocks.last.start + allHits[3].localEnd,
+      );
+      expect(find.byKey(const ValueKey('reader-search-next')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

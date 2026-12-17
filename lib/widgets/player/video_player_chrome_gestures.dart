@@ -38,12 +38,15 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
         !_splitActive) {
       return;
     }
-    if (!_ready ||
+    if (!_visible ||
+        !_ready ||
         _clearScreen ||
         _locked ||
         !_appActive ||
         !widget.playing ||
         _seeking ||
+        _dragSeekOrigin != null ||
+        _dragSeekActive ||
         _overlayOpen ||
         _panelOpen ||
         _boosting ||
@@ -212,13 +215,18 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
   }
 
   void _endDragSeek(DragEndDetails details) {
+    final hadDrag = _dragSeekOrigin != null || _dragSeekActive;
     final fraction = _dragSeekActive
         ? (_seekValue.value ?? _dragFraction(0))
         : null;
     _dragSeekOrigin = null;
     _dragSeekBasePosition = null;
-    if (fraction == null) return;
+    if (fraction == null) {
+      if (hadDrag) _scheduleHide();
+      return;
+    }
     _setState(() => _dragSeekActive = false);
+    _scheduleHide();
     unawaited(() async {
       final target = Duration(
         milliseconds: (widget.duration.inMilliseconds * fraction).round(),
@@ -229,6 +237,17 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
       if (mounted && !_seeking) _seekValue.value = null;
     }());
     if (widget.showSeekHint) widget.onSeekHintConsumed?.call();
+  }
+
+  void _cancelDragSeek() {
+    final hadDrag = _dragSeekOrigin != null || _dragSeekActive;
+    _dragSeekOrigin = null;
+    _dragSeekBasePosition = null;
+    if (_dragSeekActive) {
+      _setState(() => _dragSeekActive = false);
+    }
+    if (!_seeking) _seekValue.value = null;
+    if (hadDrag) _scheduleHide();
   }
 
   double _dragFraction(double dx) {

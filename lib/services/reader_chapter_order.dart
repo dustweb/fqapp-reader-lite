@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,7 +15,7 @@ class ReaderChapterOrder {
   final _listeners = <String, Set<Future<void> Function()>>{};
   bool _loaded = false;
   Future<void>? _loading;
-  Future<void> _writes = Future<void>.value();
+  Future<void>? _writes;
 
   Future<void> load() {
     if (_loaded) return Future<void>.value();
@@ -146,7 +148,7 @@ class ReaderChapterOrder {
   }
 
   Future<void> setReversed(String bookId, bool reversed) {
-    final operation = _writes.then((_) async {
+    Future<void> write() async {
       await load();
       final next = {..._reversed};
       reversed ? next.add(bookId) : next.remove(bookId);
@@ -171,8 +173,17 @@ class ReaderChapterOrder {
         }
       }
       if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
-    });
-    _writes = operation.then<void>((_) {}, onError: (Object _) {});
+    }
+
+    final pending = _writes;
+    final operation = pending == null ? write() : pending.then((_) => write());
+    final settled = operation.then<void>((_) {}, onError: (Object _) {});
+    _writes = settled;
+    unawaited(
+      settled.then((_) {
+        if (identical(_writes, settled)) _writes = null;
+      }),
+    );
     return operation;
   }
 }

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -82,6 +83,39 @@ void main() {
     expect(find.byType(PlayletQuickCatalogSheet), findsNothing);
   });
 
+  testWidgets('快速选集：完整目录显示批量下载入口并传递目录和当前集', (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    (List<Chapter>, int)? selection;
+    await _pumpQuickCatalogue(
+      tester,
+      item: _seriesItem(),
+      loader: (_, _) async => [
+        [
+          Chapter(itemId: 'ep0', title: '第一集', volumeName: '剧集'),
+          Chapter(itemId: 'ep1', title: '第二集', volumeName: '剧集'),
+        ],
+      ],
+      onEpisodeSelected: (_, _) {},
+      onBatchDownload: (result) {
+        selection = result;
+      },
+    );
+
+    expect(
+      find.byKey(const ValueKey('quick-catalog-batch-download')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('quick-catalog-batch-download')),
+    );
+    await tester.pump();
+
+    expect(selection?.$1.map((chapter) => chapter.itemId), ['ep0', 'ep1']);
+    expect(selection?.$2, 0);
+  });
+
   testWidgets('快速选集：目录为空时退回当前视频，不冒充第 1 集', (tester) async {
     final selected = <int>[];
     await _pumpQuickCatalogue(
@@ -143,6 +177,7 @@ Future<void> _pumpQuickCatalogue(
   required Future<List<List<Chapter>>> Function(String id, String tab) loader,
   required void Function(int episodeIndex, List<Chapter> allEpisodes)
   onEpisodeSelected,
+  ValueChanged<(List<Chapter>, int)>? onBatchDownload,
   MemoryReaderStore? history,
 }) async {
   await tester.pumpWidget(
@@ -158,6 +193,7 @@ Future<void> _pumpQuickCatalogue(
                 historyStore: history,
                 onEpisodeSelected: onEpisodeSelected,
                 onFullscreen: () {},
+                onBatchDownload: onBatchDownload,
               );
             },
             child: const Text('open'),

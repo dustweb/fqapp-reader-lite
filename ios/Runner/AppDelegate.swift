@@ -16,6 +16,7 @@ import WebKit
     SystemTtsBridge.register(messenger: messenger)
     AudioSessionBridge.register(messenger: messenger)
     LauncherIconBridge.register(messenger: messenger)
+    LegadoWebViewBridge.register(messenger: messenger)
   }
 }
 
@@ -59,6 +60,8 @@ final class SecureKeyBridge {
         default:
           result(FlutterMethodNotImplemented)
         }
+      } catch let error as KeychainError {
+        result(FlutterError(code: "KEYCHAIN", message: error.localizedDescription, details: Int(error.status)))
       } catch {
         result(FlutterError(code: "KEYCHAIN", message: error.localizedDescription, details: nil))
       }
@@ -437,6 +440,7 @@ final class SystemTtsBridge: NSObject, FlutterStreamHandler, AVSpeechSynthesizer
   private var utterances: [ObjectIdentifier: String] = [:]
   private var voice: AVSpeechSynthesisVoice?
   private var rate = AVSpeechUtteranceDefaultSpeechRate
+  private var pitch: Float = 1
   private var volume: Float = 1
 
   static func register(messenger: FlutterBinaryMessenger) {
@@ -464,9 +468,24 @@ final class SystemTtsBridge: NSObject, FlutterStreamHandler, AVSpeechSynthesizer
         return ["package": package, "label": "\(voice.name) (\(voice.language))"]
       }
       result(["defaultEngine": "ios", "engines": [["package": "ios", "label": "系统默认语音"]] + voices])
+    case "voices":
+      let list: [[String: Any]] = AVSpeechSynthesisVoice.speechVoices().map { v in
+        [
+          "name": v.identifier,
+          "locale": v.language,
+          "label": "\(v.name) (\(v.language))",
+          "network": false,
+          "quality": v.quality.rawValue
+        ]
+      }
+      result(list)
     case "initialize":
       stop()
-      if let engine = args["engine"] as? String, engine.hasPrefix("{"),
+      if let voiceId = args["voice"] as? String, !voiceId.isEmpty {
+        voice = AVSpeechSynthesisVoice.speechVoices().first {
+          $0.identifier == voiceId || $0.name == voiceId
+        } ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      } else if let engine = args["engine"] as? String, engine.hasPrefix("{"),
          let data = engine.data(using: .utf8),
          let selection = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
         voice = AVSpeechSynthesisVoice.speechVoices().first {
@@ -481,7 +500,50 @@ final class SystemTtsBridge: NSObject, FlutterStreamHandler, AVSpeechSynthesizer
       }
       let requestedRate = (args["rate"] as? NSNumber)?.floatValue ?? 1
       rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, requestedRate * 0.5))
+      let requestedPitch = (args["pitch"] as? NSNumber)?.floatValue ?? 1
+      pitch = min(2, max(0.5, requestedPitch))
       result(300)
+    case "setRate":
+      let requestedRate = (args["rate"] as? NSNumber)?.floatValue ?? 1
+      rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, requestedRate * 0.5))
+      result(nil)
+    case "setPitch":
+      let requestedPitch = (args["pitch"] as? NSNumber)?.floatValue ?? 1
+      pitch = min(2, max(0.5, requestedPitch))
+      result(nil)
+    case "setVoice":
+      if let voiceId = args["voice"] as? String, !voiceId.isEmpty {
+        voice = AVSpeechSynthesisVoice.speechVoices().first {
+          $0.identifier == voiceId || $0.name == voiceId
+        } ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      } else {
+        voice = AVSpeechSynthesisVoice(language: "zh-CN")
+      }
+      result(nil)
+    case "preview":
+      let text = (args["text"] as? String)?.isEmpty == false ? (args["text"] as! String) : "这是一段系统朗读试听，当前语速与音调已生效。"
+      let sampleVoice: AVSpeechSynthesisVoice?
+      if let voiceId = args["voice"] as? String, !voiceId.isEmpty {
+        sampleVoice = AVSpeechSynthesisVoice.speechVoices().first {
+          $0.identifier == voiceId || $0.name == voiceId
+        } ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      } else {
+        sampleVoice = voice ?? AVSpeechSynthesisVoice(language: "zh-CN")
+      }
+      guard let resolvedVoice = sampleVoice else {
+        result(FlutterError(code: "preview_failed", message: "系统语音不可用", details: nil))
+        return
+      }
+      stop()
+      let utterance = AVSpeechUtterance(string: text)
+      utterance.voice = resolvedVoice
+      let requestedRate = (args["rate"] as? NSNumber)?.floatValue ?? 1
+      utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate, max(AVSpeechUtteranceMinimumSpeechRate, requestedRate * 0.5))
+      let requestedPitch = (args["pitch"] as? NSNumber)?.floatValue ?? 1
+      utterance.pitchMultiplier = min(2, max(0.5, requestedPitch))
+      utterance.volume = volume
+      synthesizer.speak(utterance)
+      result(nil)
     case "speak":
       guard let text = args["text"] as? String, let id = args["id"] as? String,
             !text.isEmpty, !id.isEmpty, let voice else {
@@ -492,6 +554,7 @@ final class SystemTtsBridge: NSObject, FlutterStreamHandler, AVSpeechSynthesizer
       let utterance = AVSpeechUtterance(string: text)
       utterance.voice = voice
       utterance.rate = rate
+      utterance.pitchMultiplier = pitch
       utterance.volume = volume
       utterances[ObjectIdentifier(utterance)] = id
       synthesizer.speak(utterance)
@@ -972,5 +1035,237 @@ final class LauncherIconBridge {
         }
       }
     }
+  }
+}
+
+/// Interactive WKWebView host for Legado JSON book sources on iOS.
+/// Uses `WKWebsiteDataStore.nonPersistent()` per invocation so source cookies
+/// stay completely isolated from the host Fanqie login session.
+final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
+  private static let shared = LegadoWebViewBridge()
+  private static let protectedHosts = [
+    "fanqienovel.com",
+    "fqnovel.com",
+    "snssdk.com",
+    "bytedance.com",
+    "toutiao.com",
+    "douyin.com",
+  ]
+
+  private var pendingResult: FlutterResult?
+  private var presentedNav: UINavigationController?
+  private var activeWebView: WKWebView?
+  private var activeJs: String = ""
+  private var activeInteractive: Bool = false
+  private var activeSourceUrl: String = ""
+  private var captured: Bool = false
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "fqapp/legado_webview", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      DispatchQueue.main.async {
+        if call.method == "fetch" {
+          shared.startFetch(call: call, result: result)
+        } else if call.method == "cancel" {
+          shared.finishCancelled()
+          result(nil)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
+  }
+
+  private func isProtectedHost(_ urlStr: String) -> Bool {
+    guard let host = URL(string: urlStr)?.host?.lowercased(), !host.isEmpty else { return false }
+    return Self.protectedHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
+  }
+
+  private func startFetch(call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard pendingResult == nil else {
+      result(FlutterError(code: "BUSY", message: "另一个 Legado WebView 抓取窗口正在运行", details: nil))
+      return
+    }
+    guard let root = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .flatMap({ $0.windows })
+      .first(where: { $0.isKeyWindow })?.rootViewController
+    else {
+      result(FlutterError(code: "NO_ACTIVITY", message: "应用窗口不可用", details: nil))
+      return
+    }
+
+    let args = call.arguments as? [String: Any] ?? [:]
+    let urlStr = (args["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let html = args["html"] as? String ?? ""
+    let method = (args["method"] as? String ?? "GET").uppercased()
+    let body = args["body"] as? String ?? ""
+    let title = (args["title"] as? String ?? "Legado WebView").trimmingCharacters(in: .whitespacesAndNewlines)
+    let initialCookie = (args["initialCookie"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    activeJs = (args["js"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    activeInteractive = (args["interactive"] as? Bool) ?? false
+    activeSourceUrl = urlStr
+    captured = false
+    pendingResult = result
+
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    let webView = WKWebView(frame: .zero, configuration: config)
+    webView.navigationDelegate = self
+    activeWebView = webView
+
+    let vc = UIViewController()
+    vc.title = title.isEmpty ? "Legado WebView" : title
+    vc.view.backgroundColor = .systemBackground
+    webView.translatesAutoresizingMaskIntoConstraints = false
+    vc.view.addSubview(webView)
+    NSLayoutConstraint.activate([
+      webView.topAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.topAnchor),
+      webView.bottomAnchor.constraint(equalTo: vc.view.safeAreaLayoutGuide.bottomAnchor),
+      webView.leadingAnchor.constraint(equalTo: vc.view.leadingAnchor),
+      webView.trailingAnchor.constraint(equalTo: vc.view.trailingAnchor),
+    ])
+    vc.navigationItem.leftBarButtonItem = UIBarButtonItem(
+      title: "取消",
+      style: .plain,
+      target: self,
+      action: #selector(onCancelTap)
+    )
+    vc.navigationItem.rightBarButtonItem = UIBarButtonItem(
+      title: "提取页面",
+      style: .done,
+      target: self,
+      action: #selector(onCaptureTap)
+    )
+
+    let nav = UINavigationController(rootViewController: vc)
+    nav.modalPresentationStyle = .fullScreen
+    presentedNav = nav
+    root.present(nav, animated: true)
+
+    let loadBlock = {
+      if !html.isEmpty {
+        webView.loadHTMLString(html, baseURL: URL(string: urlStr))
+      } else if let target = URL(string: urlStr) {
+        var req = URLRequest(url: target)
+        req.httpMethod = method
+        if method == "POST" {
+          req.httpBody = body.data(using: .utf8)
+        }
+        webView.load(req)
+      }
+    }
+
+    if !initialCookie.isEmpty, let target = URL(string: urlStr), let host = target.host, !isProtectedHost(urlStr) {
+      let group = DispatchGroup()
+      for part in initialCookie.split(separator: ";") {
+        let kv = part.split(separator: "=", maxSplits: 1)
+        if kv.count == 2 {
+          let props: [HTTPCookiePropertyKey: Any] = [
+            .domain: host,
+            .path: "/",
+            .name: String(kv[0]).trimmingCharacters(in: .whitespaces),
+            .value: String(kv[1]).trimmingCharacters(in: .whitespaces),
+          ]
+          if let cookie = HTTPCookie(properties: props) {
+            group.enter()
+            config.websiteDataStore.httpCookieStore.setCookie(cookie) { group.leave() }
+          }
+        }
+      }
+      group.notify(queue: .main) { loadBlock() }
+    } else {
+      loadBlock()
+    }
+  }
+
+  @objc private func onCancelTap() {
+    finishCancelled()
+  }
+
+  @objc private func onCaptureTap() {
+    captureAndFinish()
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard !captured, pendingResult != nil, !activeInteractive else { return }
+    webView.evaluateJavaScript("document.title + ' ' + (document.documentElement ? document.documentElement.outerHTML.slice(0, 1200) : '')") { [weak self] val, _ in
+      guard let self = self else { return }
+      let text = (val as? String ?? "").lowercased()
+      let isChallenge = text.contains("just a moment") ||
+        text.contains("cf-turnstile") ||
+        text.contains("challenge-platform") ||
+        text.contains("人机验证") ||
+        text.contains("确认您是真人")
+      if !isChallenge {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+          if !self.captured && self.pendingResult != nil {
+            self.captureAndFinish()
+          }
+        }
+      }
+    }
+  }
+
+  private func captureAndFinish() {
+    guard !captured, let webView = activeWebView, pendingResult != nil else { return }
+    captured = true
+    let finalUrl = webView.url?.absoluteString ?? activeSourceUrl
+    webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") { [weak self] htmlVal, _ in
+      guard let self = self else { return }
+      let html = htmlVal as? String ?? ""
+      let finishWithJs: (String) -> Void = { jsRes in
+        if !self.isProtectedHost(finalUrl), let host = URL(string: finalUrl)?.host?.lowercased() {
+          webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            let header = cookies
+              .filter { host == $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() || host.hasSuffix("." + $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()) }
+              .map { "\($0.name)=\($0.value)" }
+              .joined(separator: "; ")
+            self.complete(payload: [
+              "url": finalUrl,
+              "html": html,
+              "cookie": header,
+              "jsResult": jsRes,
+              "overrideUrl": "",
+              "statusCode": 200,
+            ])
+          }
+        } else {
+          self.complete(payload: [
+            "url": finalUrl,
+            "html": html,
+            "cookie": "",
+            "jsResult": jsRes,
+            "overrideUrl": "",
+            "statusCode": 200,
+          ])
+        }
+      }
+      if !self.activeJs.isEmpty {
+        webView.evaluateJavaScript("(function(){ \(self.activeJs) })()") { res, _ in
+          finishWithJs(res.map { "\($0)" } ?? "")
+        }
+      } else {
+        finishWithJs("")
+      }
+    }
+  }
+
+  private func complete(payload: [String: Any]) {
+    let cb = pendingResult
+    pendingResult = nil
+    presentedNav?.dismiss(animated: true)
+    presentedNav = nil
+    activeWebView = nil
+    cb?(payload)
+  }
+
+  private func finishCancelled() {
+    let cb = pendingResult
+    pendingResult = nil
+    presentedNav?.dismiss(animated: true)
+    presentedNav = nil
+    activeWebView = nil
+    cb?(FlutterError(code: "CANCELLED", message: "用户取消了 WebView 抓取", details: nil))
   }
 }

@@ -1,4 +1,5 @@
 import '../../../services/drama_feature_preferences.dart';
+import '../../../services/eink_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -139,6 +140,8 @@ class _ReaderMoreSettingsSheetState
     }
   }
 
+  late final _einkCapabilities = EinkRefreshService.instance.capabilities;
+
   @override
   void didUpdateWidget(ReaderMoreSettingsSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -236,8 +239,20 @@ class _ReaderMoreSettingsSheetState
         ),
       ],
       if (_shows(ReaderBehaviorCategory.theme) &&
-          (widget.einkOverride || value.themePreset == ReaderThemePreset.eink))
+          (widget.einkOverride ||
+              value.themePreset == ReaderThemePreset.eink)) ...[
+        FutureBuilder<EinkCapabilities>(
+          future: _einkCapabilities,
+          initialData: EinkRefreshService.instance.cachedCapabilities,
+          builder: (context, snapshot) {
+            final caps = snapshot.data ?? EinkCapabilities.unsupported;
+            return caps.hasAnyCapability
+                ? _einkRefreshModeRow(caps)
+                : const SizedBox.shrink();
+          },
+        ),
         _einkRefreshRow(),
+      ],
       if (_shows(ReaderBehaviorCategory.listening)) ...[
         if (_compactForm) const ReaderSettingsDivider(),
         _listeningSection(),
@@ -535,6 +550,27 @@ class _ReaderMoreSettingsSheetState
       ],
     ),
   );
+
+  Widget _einkRefreshModeRow(EinkCapabilities caps) {
+    final modes = caps.supportedModes;
+    final effective = caps.resolveEffectiveMode(value.einkRefreshMode);
+    return ReaderSettingsRow(
+      label: '刷新模式',
+      child: ReaderSettingsChipRow(
+        key: const ValueKey('einkRefreshMode'),
+        children: [
+          for (final mode in modes)
+            ReaderSettingsChip(
+              key: ValueKey('einkRefreshMode-${mode.name}'),
+              label: mode.label,
+              selected: effective == mode,
+              onTap: () =>
+                  _apply((current) => current.copyWith(einkRefreshMode: mode)),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _einkRefreshRow() => ReaderSettingsRow(
     label: '整屏刷新',

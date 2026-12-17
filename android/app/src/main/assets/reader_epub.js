@@ -424,6 +424,7 @@
   }
   function readerStyles() {
     const o = options, f = o.features || {}, off = key => f.publisher === false || f[key] === false;
+    const overrideColor = off('color') || o.forceColor === true;
     releasePaintBody();
     restoreProjectedStyles();
     for (const [el, value] of original) if (el.isConnected) { if (value === null) el.removeAttribute('style'); else el.setAttribute('style', value); }
@@ -438,13 +439,14 @@
     set(body, 'min-height', `${viewportHeight()}px`); set(body, 'overflow-wrap', 'anywhere');
     if (off('font')) set(root, 'font-family', family);
     if (off('size')) set(root, 'font-size', `${number(o.fontSize, 20)}px`);
-    if (off('color')) set(root, 'color', o.color || '#222');
+    if (overrideColor) set(root, 'color', o.color || '#222');
+    else if (o.color) root.style.setProperty('color', String(o.color));
     if (off('paragraph')) set(root, 'line-height', number(o.lineHeight, 1.5));
     for (const el of [body, ...body.querySelectorAll('*')]) {
       if(el.closest('[data-fq-reader-runtime]'))continue;
       if (off('font')) { set(el, 'font-family', family); set(el, 'font-weight', number(o.fontWeight, 400)); set(el, 'font-style', 'normal'); }
       if (off('size')) set(el, 'font-size', `${number(o.fontSize, 20)}px`);
-      if (off('color')) set(el, 'color', o.color || '#222');
+      if (overrideColor) set(el, 'color', el.tagName === 'A' ? (o.accentColor || '#5577bb') : (o.color || '#222'));
       if (off('decoration')) { for (const key of ['background-image','box-shadow','text-shadow','border','text-decoration']) set(el, key, 'none'); set(el, 'background-color', 'transparent'); }
       if (off('paragraph') && /^(P|DIV|SECTION|ARTICLE|LI|BLOCKQUOTE|H[1-6])$/.test(el.tagName)) {
         set(el, 'margin-top', 0); set(el, 'margin-bottom', `${number(o.paragraphSpacingPx, number(o.paragraphSpacing, 12))}px`); set(el, 'padding', 0);
@@ -457,6 +459,10 @@
       set(el, 'color', o.titleColor || o.color || '#222'); set(el, 'line-height', number(o.titleLineHeight, o.lineHeight || 1.5)); set(el, 'text-align', o.titleAlign || 'start');
       set(el, 'margin-top', `${number(o.titleTop, 0)}px`); set(el, 'margin-bottom', `${number(o.titleBottom, 0)}px`); set(el, 'text-indent', 0); set(el, 'letter-spacing', `${number(o.titleLetterSpacing, number(o.letterSpacing, 0))}px`);
       if (o.titleHidden) set(el, 'display', 'none');
+    } else if (overrideColor) {
+      for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+        set(el, 'color', o.titleColor || o.color || '#222');
+      }
     }
     if (off('initial')) {
       css += 'body *::first-letter{initial-letter:normal!important;float:none!important;font-size:inherit!important;font-family:inherit!important;font-weight:inherit!important;line-height:inherit!important;color:inherit!important;margin:0!important;padding:0!important;background:none!important;vertical-align:baseline!important}';

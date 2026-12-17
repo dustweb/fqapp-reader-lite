@@ -1,72 +1,64 @@
 <p align="center">
-  <img src="assets/images/app_logo.webp" width="120" alt="什锦铺">
+<img src="assets/images/app_logo.webp" width="120" alt="什锦铺">
 </p>
 
 <h1 align="center">什锦铺</h1>
 
 <p align="center">
-  <strong>让阅读和追剧，简单一点。</strong><br>
-  小说 · 听书 · 短剧 · 漫剧 · 漫画
+<strong>让阅读和追剧，简单一点。</strong><br>
+小说 · 听书 · 短剧 · 漫剧 · 漫画
 </p>
 
 <p align="center">
-  <a href="https://github.com/ch6vip/novel-sound/releases/latest"><img src="https://img.shields.io/github/v/release/ch6vip/novel-sound?label=Release&color=E89B35" alt="最新版本"></a>
-  <img src="https://img.shields.io/badge/Android%20%7C%20Windows-087E8B" alt="支持 Android 和 Windows">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 开源协议"></a>
+<a href="https://github.com/ch6vip/novel-sound/releases/latest"><img src="https://img.shields.io/github/v/release/ch6vip/novel-sound?label=Release&color=E89B35" alt="最新版本"></a>
+<img src="https://img.shields.io/badge/Android%20%7C%20Windows%20%7C%20macOS-087E8B" alt="支持 Android、Windows 和 macOS">
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 开源协议"></a>
 </p>
 
 <p align="center">
-  <a href="#主要功能">主要功能</a> ·
-  <a href="#下载与安装">下载安装</a> ·
-  <a href="#常见问题">常见问题</a> ·
-  <a href="DEVELOPMENT.md">开发文档</a>
+<a href="#-介绍">介绍</a> ·
+<a href="#-特性">特性</a> ·
+<a href="#-常见问题">常见问题</a> ·
+<a href="DEVELOPMENT.md">开发文档</a> ·
+<a href="https://novel.tttq.de">官网</a>
 </p>
 
 ---
 
-什锦铺是一款支持 **安卓和 Windows** 的开源阅读与影音应用。在线看故事，也能导入自己的电子书，把喜欢的作品和进度留在书架里。
+## 📖 介绍
 
-## 主要功能
+**什锦铺**是一款免费开源的内容聚合客户端，小说、短剧、漫剧、听书、漫画一站搞定，无广告。
 
-### 📖 看小说，听故事
+在线看故事，也能导入自己的电子书；把喜欢的作品和进度留在书架里，下载后没网也能慢慢看。界面基于 Flutter，核心为进程内 Rust 库。
 
-- 在线阅读小说，也能导入 TXT / EPUB 电子书。
-- 字体、字号、翻页方式随心调，支持深色、纯黑和墨水屏模式。
-- 支持系统朗读和真人有声书，可调倍速、定时停止、后台播放。
+---
 
-### 🎬 追短剧，看漫画
+## ✨ 特性
 
-- 短剧、漫剧、漫画集中浏览，按作品名称或编号搜索。
-- 自动保存阅读和播放进度，下次打开接着看。
+* **五频道聚合：** 小说、听书、短剧、漫剧、漫画集中浏览与搜索，进度自动保存，下次打开接着看。
+* **阅读体验：** 字体、字号、行距、翻页方式随心调，支持深色、纯黑与墨水屏模式，段评、划线、书签、净化替换一应俱全。
+* **听书：** 真人有声书与系统朗读双引擎，可调倍速、定时停止，支持后台播放。
+* **书源扩展：** 兼容 legado（开源阅读）JSON 书源，可导入社区书源；支持 ZIP 书源插件，第三方插件警告后可装。
+* **主题自定义：** 自定义主题与社区主题包导入，浅色、深色、OLED、墨水屏四种外观。
+* **离线与同步：** 章节与剧集提前下载离线看；书架分组整理，本地备份导出恢复，WebDAV 多端同步。
+* **本地书：** 导入 TXT / EPUB 等本地电子书，与在线作品同架管理。
 
-### 📚 整理书架，离线慢慢看
+---
 
-- 收藏喜欢的作品，分组整理，导出备份后可在新设备恢复。
-- 提前下载内容，没网时继续阅读或播放。
+## 🛠️ 核心功能
 
-## 下载与安装
+1. **找作品：** 首页推荐、排行榜、分类浏览，或按作品名、作者名、编号搜索。
+2. **读与听：** 在线阅读、听书、追剧、看漫画，阅读与播放进度自动记录。
+3. **整理书架：** 收藏、分组、更新提醒，导入官方书架与历史（只读，不碰账号登录）。
+4. **离线慢慢看：** 批量下载章节与剧集，没网继续阅读或播放。
+5. **完全开源：** App 本体 GPL-3.0 开源，无广告，持续迭代。
 
-前往 [**下载最新版**](https://github.com/ch6vip/novel-sound/releases/latest) 获取安装包和更新说明。
+---
 
-| 平台 | 系统要求 | 下载 |
-| --- | --- | --- |
-| 安卓 | Android 7.0 及以上 | [推荐安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-arm64-v8a-release.apk) |
-| Windows | Windows 10 / 11，64 位 | [进入下载页](https://github.com/ch6vip/novel-sound/releases/latest) |
 
-- **安卓**：大多数手机选择推荐安装包；旧款 32 位设备使用[备用安装包](https://github.com/ch6vip/novel-sound/releases/latest/download/app-armeabi-v7a-release.apk)。
-- **Windows**：下载 Windows 压缩包，完整解压后打开 `fqapp.exe`，保留同目录的其他文件。更多用法见 [Windows 说明](WINDOWS.md)。
+---
 
-Linux / Arch 社区移植正在推进，见 [#308](https://github.com/ch6vip/novel-sound/issues/308)。目前没有正式的 Linux、iPhone 或 Mac 安装包。
-
-### 开始使用
-
-1. **找作品**：在首页浏览，或搜索作品名称、编号。
-2. **导入自己的书**：在书架菜单选择「导入图书」，打开 TXT / EPUB 文件。
-3. **下载小说**：在作品详情点「下载」，在「我的 → 离线缓存」管理已下载内容。
-
-看小说时点击屏幕中间，可以调整阅读设置。主题和听书选项在「我的 → 设置」；经典主题点击右上角齿轮。
-
-## 常见问题
+## ❓ 常见问题
 
 <details>
 <summary><b>没网也能用吗？</b></summary>
@@ -87,20 +79,16 @@ Linux / Arch 社区移植正在推进，见 [#308](https://github.com/ch6vip/nov
 <details>
 <summary><b>使用代理或广告过滤时提示设备注册连接失败，重试无效？</b></summary>
 
-首次使用在线内容时，应用需要通过 HTTPS 连接 `log.snssdk.com:443` 完成上游设备注册。部分广告过滤规则会把该域名归为日志服务并拒绝连接；在规则未改变时，重复点击重试仍会失败。该提示也可能由 DNS、连接或上游服务异常引起，不能仅凭 TLS 错误断定被拦截。
+首次使用在线内容时，应用需要通过 HTTPS 连接 `log.snssdk.com:443` 完成上游设备注册。部分广告过滤规则会把该域名归为日志服务并拒绝连接；在规则未改变时，重复点击重试仍会失败。
 
-无需关闭代理、TUN/VPN 或全部广告过滤。先在代理／DNS 过滤工具中查看该域名的请求记录；如果明确命中拒绝规则，仅为 **`log.snssdk.com`** 添加允许例外，优先于拒绝规则，并继续使用你选择的出口。不要放行整个 `snssdk.com` 域名族。
-
-对于 Clash / Mihomo，将精确域名规则插入现有 `rules` 列表并置于广告拒绝规则之前，策略选用你已有的适用出口。支持 `prepend` 规则扩展的客户端（如 Clash Verge Rev）也可按下例配置；**仅在你希望该域名直连时**使用 `DIRECT`：
+无需关闭代理、TUN/VPN 或全部广告过滤。在代理／DNS 过滤工具中仅为 **`log.snssdk.com`** 添加允许例外，优先于拒绝规则，并继续使用你选择的出口。不要放行整个 `snssdk.com` 域名族。对于 Clash / Mihomo，将精确域名规则插入现有 `rules` 列表并置于广告拒绝规则之前，策略选用你已有的适用出口；仅在你希望该域名直连时使用 `DIRECT`：
 
 ```yaml
 prepend:
-  - DOMAIN,log.snssdk.com,DIRECT
+- DOMAIN,log.snssdk.com,DIRECT
 ```
 
-若该域名需要经代理连接，把 `DIRECT` 换成你已有的代理策略组名称；请勿照抄他人的代理端口。保存并应用配置后，确认该规则位于广告拒绝规则之前，再回应用点击重试。DNS 层过滤也需要在对应工具中添加精确域名例外。
-
-应用按配置使用网络出口，不会自动改写过滤规则、绕过显式代理、忽略证书校验或把失败的 HTTPS 降为 HTTP。若允许后仍失败，请反馈应用版本、失败时间及脱敏后的域名／命中规则；不要公开代理订阅、凭据、完整签名 URL 或设备标识。已导入／缓存的内容仍可离线阅读。
+保存并应用配置后，回应用点击重试。已导入／缓存的内容仍可离线阅读。
 
 </details>
 
@@ -109,9 +97,9 @@ prepend:
 
 在「我的 → 备份与导入」导出备份文件，传到新设备后选择「从备份文件恢复」，预览并确认。
 
-也可以在「我的 → 备份与导入 → 多端同步」选择 WebDAV，填写 HTTPS 地址和凭据，选择目录并预览后保存。其他设备选择同一个目录。关闭自动同步后，可以在此页点「立即同步」。多端同步合并番茄收藏、阅读播放记录和已看剧集。坚果云等缺少强 ETag 的服务请选择「WebDAV 兼容模式」，并让所有设备使用同一模式和目录。
+也可以在「我的 → 备份与导入 → 多端同步」选择 WebDAV，填写 HTTPS 地址和凭据，选择目录并预览后保存，其他设备选择同一个目录。坚果云等缺少强 ETag 的服务请选择「WebDAV 兼容模式」，并让所有设备使用同一模式和目录。
 
-本地备份文件包含收藏、书架分组、已保存的阅读和播放进度、已看剧集、书签和划线。书签和划线随本地文件恢复，WebDAV 同步范围保持不变。导出前先退出阅读或暂停播放，让进度保存。本地电子书文件请单独保留，下载缓存、阅读时长和设置也不在备份内。
+本地备份文件包含收藏、书架分组、阅读和播放进度、已看剧集、书签和划线。本地电子书文件请单独保留，下载缓存、阅读时长和设置不在备份内。
 
 </details>
 
@@ -122,18 +110,26 @@ prepend:
 
 </details>
 
-## 参与与支持
+---
 
-使用中遇到问题，或有想要的功能，欢迎[提交反馈](https://github.com/ch6vip/novel-sound/issues)。想一起改进项目，可以查看[贡献指南](CONTRIBUTING.md)和[开发文档](DEVELOPMENT.md)。
+## 🔨 从源码构建
+
+App 本体为 Flutter 项目，核心以预编译二进制随仓分发，本地构建直接使用仓内成品库，不需要 Rust 工具链或私仓权限。构建步骤、平台说明与贡献方式见[开发文档](DEVELOPMENT.md)与[贡献指南](CONTRIBUTING.md)。
+
+---
+
+## 💬 交流
+
+使用中遇到问题，或有想要的功能，欢迎[提交反馈](https://github.com/ch6vip/novel-sound/issues)。
 
 ### 🤝 QQ 交流群
 
 欢迎加入 **什锦铺** 交流群，分享使用心得、交流问题。用 QQ 扫码，或搜索群号 **726870896** 加入。
 
 <p align="center">
-  <a href=".github/qq-group.jpg">
-    <img src=".github/qq-group.jpg" width="320" alt="QQ 交流群：什锦铺，群号 726870896">
-  </a>
+<a href=".github/qq-group.jpg">
+<img src=".github/qq-group.jpg" width="320" alt="QQ 交流群：什锦铺，群号 726870896">
+</a>
 </p>
 
 ### ❤️ 赞助
@@ -141,39 +137,71 @@ prepend:
 如果什锦铺让你的阅读和追剧更方便，欢迎点个 [⭐ Star](https://github.com/ch6vip/novel-sound/stargazers)。也可以通过[爱发电](https://afdian.com/a/ch6vip)、微信或支付宝请作者喝杯咖啡，支持后续更新。
 
 <p align="center">
-  <a href=".github/wechat.png">
-    <img src=".github/wechat.png" width="640" alt="赞助什锦铺：微信支付和支付宝收款码">
-  </a>
+<a href=".github/wechat.png">
+<img src=".github/wechat.png" width="640" alt="赞助什锦铺：微信支付和支付宝收款码">
+</a>
 </p>
 
 点击图片可查看原图，方便扫码。
+
+---
 
 ## 👥 贡献者
 
 感谢每一位参与改进什锦铺的朋友。
 
 <a href="https://github.com/ch6vip/novel-sound/graphs/contributors">
-  <img src=".github/contributors.svg" alt="贡献者">
+<img src=".github/contributors.svg" alt="贡献者">
 </a>
 
 ## Star History
 
 <a href="https://www.star-history.com/?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&theme=dark&legend=top-left">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
-    <img src="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left" alt="什锦铺 Star History">
-  </picture>
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&theme=dark&legend=top-left">
+<source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left">
+<img src="https://api.star-history.com/chart?repos=ch6vip%2Fnovel-sound&type=date&legend=top-left" alt="什锦铺 Star History">
+</picture>
 </a>
 
-## 致谢与许可
+---
 
-感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。ZIP 书源插件体系的形态设计源自 [@CoCo-1114](https://github.com/CoCo-1114) 的方案与参考实现（#648），在此致谢。
+## ❤️ 致谢
 
-App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。
+感谢 [Wenku8 界面项目](assets/licenses/wenku8/PORTING.md)与 [LINUX DO](https://linux.do/) 社区。ZIP 书源插件体系的形态设计源自 [@CoCo-1114](https://github.com/CoCo-1114) 的方案与参考实现（#648），在此致谢。legado 书源格式兼容参考开源阅读的公开格式规范实现。
 
-核心以预编译二进制随仓分发，源码不公开。九份成品库（含 iOS 真机与两种模拟器架构）直接存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。本地构建直接使用仓内成品，不需要 Rust 工具链或私仓权限；FRB 生成的 Dart 绑定仍是开源壳的一部分。iOS 未签名 IPA 与模拟器验证见 [IOS.md](IOS.md)。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。
+以及所有提交代码、反馈问题、参与测试的朋友。
 
-在线内容来自第三方，版权归各自权利人。本项目与内容提供方无隶属关系，不托管作品，不绕过付费或访问权限。
+---
 
-书架、进度和缓存保存在设备上。如开启 AI 校对或云端同步，相关内容会发送到你选择的服务，使用前请阅读应用内说明。
+## ⚠️ 免责声明
+
+> ****
+> 在下载、安装或使用本软件前，请您仔细阅读并理解本声明。您一旦下载、安装或使用本软件，即视为已阅读、理解并同意接受本声明的全部内容。
+
+### 一、软件性质
+
+1. 本软件是一款免费开源的内容聚合客户端，提供内容浏览、阅读排版、播放与数据管理等技术功能，不提供任何内容运营、存储、发布或传播服务。
+2. 在线内容来自第三方，版权归各自权利人所有。本项目与内容提供方无隶属关系，不托管作品，不绕过付费或访问权限；付费章节与会员权益请回官方应用查看。
+3. 用户自行导入的书源、插件与本地文件，其来源、合法性与适用性由用户自行判断并承担责任。
+
+### 二、用户行为
+
+1. 用户应遵守所在地法律法规、网络安全要求以及相关网站的服务协议与版权规范，不得利用本软件从事侵犯知识产权、非法传播、未授权数据获取或其他违法违规行为。
+2. 本软件不登录、不操作用户的第三方账号；书架与历史导入为只读操作。
+3. 第三方书源、插件与社区均由其各自维护者独立运营，与本项目开发者无隶属关系，开发者不对其内容承担审查义务。
+
+### 三、隐私与数据
+
+1. 书架、进度和缓存保存在用户设备上，本软件不设立用于提供内容服务的自有内容服务器，不主动收集、上传或存储用户的阅读内容与个人隐私数据。
+2. 如开启 AI 校对、WebDAV 同步等功能，相关内容会发送到用户自行选择的服务，使用前请阅读应用内说明。
+3. 部分网络、存储权限仅用于实现用户主动启用的下载、备份、同步等功能。
+
+### 四、知识产权
+
+1. 开发者尊重并保护知识产权权利人的合法权益，反对任何侵犯著作权、商标权或其他合法权益的行为。
+2. 权利人认为相关内容涉嫌侵权的，可依法向内容实际托管方主张权利，或向开发者提交包含身份证明、权属证明与具体说明的有效通知，开发者将在合理技术能力范围内配合处理。
+
+### 五、许可
+
+App 本体采用 [GPL-3.0](LICENSE) 开源协议，Copyright © 2026 ch6vip。核心以预编译二进制随仓分发，源码不公开；九份成品库（含 iOS 真机与两种模拟器架构）存放在 [prebuilt/core](prebuilt/core/)，文件名中的版本对应 App 版本。今后的代码贡献限于 App 壳与本仓公开的原生适配，见[贡献指南](CONTRIBUTING.md)。第三方组件仍按各自许可与署名分发。

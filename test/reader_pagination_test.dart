@@ -14,7 +14,9 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_status_bar.dart';
 
@@ -103,6 +105,112 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final style in ReaderPageTurnStyle.shaderStyles) {
+    testWidgets(
+      '${style.name}: saved e-ink suppresses shader under custom palette',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'reader_font_size': 24.0,
+          'reader_theme_preset': 'eink',
+          'reader_page_turn_style': style.name,
+        });
+        await _size(tester, const Size(390, 760));
+        final store = MemoryReaderStore();
+        await pumpReaderWidget(tester, _app(store: store, customPalette: true));
+        await pumpReaderAndSettle(tester);
+        expect(
+          _pager(tester).layout.spec.preferences.themePreset,
+          ReaderThemePreset.light,
+        );
+        expect(_pager(tester).turnStyle, ReaderPageTurnStyle.none);
+        expect(_pager(tester).instantSwipe, isTrue);
+        await _swipe(tester, 1);
+        expect(_pager(tester).pageIndex, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        final state = tester.state<ReaderPagedViewState>(
+          find.byType(ReaderPagedView),
+        );
+        state.followPage(_pager(tester).layout.pages.length - 1);
+        await pumpReaderAndSettle(tester);
+        await _tapSide(tester, 1);
+        expect(store.entry?['chapterId'], 'chapter-2');
+        expect(_pager(tester).chapterTurn, isNull);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        expect((await ReaderPreferences.load()).pageTurnStyle, style);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('${style.name}: rapid taps survive a chapter rebuild', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({
+        'reader_font_size': 24.0,
+        'reader_page_turn_style': style.name,
+      });
+      await tester.runAsync(() => ReaderPageRipple.preload(style));
+      await _size(tester, const Size(390, 760));
+      final store = MemoryReaderStore();
+      await pumpReaderWidget(tester, _app(store: store));
+      await pumpReaderAndSettle(tester);
+      final last = _pager(tester).layout.pages.length - 1;
+      var state = tester.state<ReaderPagedViewState>(
+        find.byType(ReaderPagedView),
+      );
+      state.followPage(last - 1);
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).pageIndex, last - 1);
+
+      Future<void> settle() async {
+        for (var frame = 0; frame < 180; frame++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 50));
+          final pager = find.byType(ReaderPagedView);
+          if (pager.evaluate().isNotEmpty &&
+              !tester.state<ReaderPagedViewState>(pager).isTurning) {
+            await tester.pump(const Duration(milliseconds: 600));
+            await pumpReaderAndSettle(tester);
+            return;
+          }
+        }
+        fail('queued chapter turns did not settle');
+      }
+
+      for (var tap = 0; tap < 3; tap++) {
+        unawaited(state.turnPage(1));
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-2');
+      expect(_pager(tester).pageIndex, 1);
+
+      state = tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView));
+      for (var tap = 0; tap < 3; tap++) {
+        unawaited(state.turnPage(-1));
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-1');
+      expect(_pager(tester).pageIndex, last - 1);
+
+      // Start directly on the boundary: later taps can arrive while the host
+      // is still saving progress, before it creates the chapter snapshot.
+      state = tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView));
+      state.followPage(last);
+      await pumpReaderAndSettle(tester);
+      final rect = tester.getRect(_surface);
+      final right = Offset(rect.left + rect.width * .9, rect.center.dy);
+      for (var tap = 0; tap < 3; tap++) {
+        await tester.tapAt(right);
+      }
+      await settle();
+      expect(store.entry?['chapterId'], 'chapter-2');
+      expect(_pager(tester).pageIndex, 2);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
     'swiping across chapters enters the next first or previous last page',
@@ -216,7 +324,9 @@ void main() {
       await pumpReaderAndSettle(tester);
       final saved = Map<String, dynamic>.of(store.entry!);
       await _swipe(tester, -1);
-      expect(find.textContaining('上一章暂时不可用'), findsOneWidget);
+      expect(find.text(_chapters.first.title).hitTestable(), findsOneWidget);
+      expect(find.text('加载失败，请稍后重试').hitTestable(), findsOneWidget);
+      expect(find.textContaining('上一章暂时不可用'), findsNothing);
       expect(store.entry?['chapterId'], saved['chapterId']);
       expect(store.entry?['textOffset'], saved['textOffset']);
       failPrevious = false;
@@ -660,7 +770,11 @@ Widget _app({
   ChapterTextLoader? loader,
   int startIndex = 0,
   double scale = 1,
+  bool customPalette = false,
 }) => MaterialApp(
+  theme: customPalette
+      ? ThemeData(extensions: [ThemeColors.fromTheme(ThemeData())])
+      : null,
   builder: (context, child) => RepaintBoundary(
     key: const ValueKey('pagination-preview'),
     child: MediaQuery(

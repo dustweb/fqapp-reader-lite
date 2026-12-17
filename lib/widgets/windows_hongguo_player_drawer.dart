@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'video_player_chrome.dart';
+import 'theme_backdrop.dart';
 import 'player/playlet_comment_panel.dart';
 import 'player/playlet_danmaku_settings.dart';
 
@@ -35,142 +36,151 @@ class _WindowsHongguoPlayerDrawerState
   }
 
   @override
-  Widget build(BuildContext context) => Container(
-    key: const Key('windows-hongguo-player-drawer'),
-    width: 360,
-    margin: const EdgeInsets.fromLTRB(12, 12, 16, 16),
-    decoration: BoxDecoration(
-      color: const Color(0xff15161b),
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: const Color(0xff2b2c34)),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 6, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  c.seriesTitle.isEmpty ? c.title : c.seriesTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: '收起面板',
-                onPressed: widget.onClose,
-                icon: const Icon(Icons.close, size: 18),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-          child: Text(
-            c.episodeLabel.isEmpty
-                ? '共 ${c.episodes.length} 集'
-                : c.episodeLabel,
-            style: const TextStyle(fontSize: 12, color: Colors.white54),
-          ),
-        ),
-        Row(
+  Widget build(BuildContext context) {
+    final drawerCustomized =
+        ThemeContainerSurface.activeSpecOf(context, 'drawer') != null;
+    return Container(
+      key: const Key('windows-hongguo-player-drawer'),
+      width: 360,
+      margin: const EdgeInsets.fromLTRB(12, 12, 16, 16),
+      decoration: BoxDecoration(
+        color: drawerCustomized ? Colors.transparent : const Color(0xff15161b),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xff2b2c34)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ThemeContainerSurface(
+        slot: 'drawer',
+        surfaceColor: const Color(0xff15161b),
+        borderRadius: BorderRadius.circular(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (var i = 0; i < 3; i++)
-              Expanded(
-                child: InkWell(
-                  onTap: () => widget.onTabSelected(i),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(
-                          color: widget.selectedTab == i
-                              ? const Color(0xffff4b3e)
-                              : const Color(0xff292a31),
-                          width: widget.selectedTab == i ? 2 : 1,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 6, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      c.seriesTitle.isEmpty ? c.title : c.seriesTitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '收起面板',
+                    onPressed: widget.onClose,
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Text(
+                c.episodeLabel.isEmpty
+                    ? '共 ${c.episodes.length} 集'
+                    : c.episodeLabel,
+                style: const TextStyle(fontSize: 12, color: Colors.white54),
+              ),
+            ),
+            Row(
+              children: [
+                for (var i = 0; i < 3; i++)
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => widget.onTabSelected(i),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: widget.selectedTab == i
+                                  ? const Color(0xffff4b3e)
+                                  : const Color(0xff292a31),
+                              width: widget.selectedTab == i ? 2 : 1,
+                            ),
+                          ),
+                        ),
+                        child: Text(
+                          [
+                            '选集',
+                            c.commentCount > 0 ? '评论 ${c.commentCount}' : '评论',
+                            '弹幕',
+                          ][i],
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontWeight: widget.selectedTab == i
+                                ? FontWeight.w700
+                                : FontWeight.normal,
+                            color: widget.selectedTab == i
+                                ? Colors.white
+                                : Colors.white54,
+                          ),
                         ),
                       ),
                     ),
-                    child: Text(
-                      [
-                        '选集',
-                        c.commentCount > 0 ? '评论 ${c.commentCount}' : '评论',
-                        '弹幕',
-                      ][i],
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontWeight: widget.selectedTab == i
-                            ? FontWeight.w700
-                            : FontWeight.normal,
-                        color: widget.selectedTab == i
-                            ? Colors.white
-                            : Colors.white54,
-                      ),
-                    ),
                   ),
-                ),
+              ],
+            ),
+            Expanded(
+              child: switch (widget.selectedTab) {
+                1 =>
+                  c.seriesId.isEmpty
+                      ? const Center(
+                          child: Text(
+                            '评论暂不可用',
+                            style: TextStyle(color: Colors.white54),
+                          ),
+                        )
+                      : PlayletCommentPanel(
+                          key: ValueKey('windows-comments-${c.seriesId}'),
+                          seriesId: c.seriesId,
+                          initialTotal: c.commentCount,
+                          embedded: true,
+                        ),
+                2 => _danmaku(),
+                _ => _episodes(),
+              },
+            ),
+            // Existing actions remain available alongside the new drawer tabs.
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  if (c.onOpenSeriesDetail != null)
+                    TextButton(
+                      onPressed: c.onOpenSeriesDetail,
+                      child: const Text('作品详情'),
+                    ),
+                  if (c.onOpenOfflineCache != null)
+                    TextButton(
+                      onPressed: c.onOpenOfflineCache,
+                      child: const Text('下载'),
+                    ),
+                  if (c.onOpenListenMode != null)
+                    TextButton(
+                      onPressed: c.onOpenListenMode,
+                      child: const Text('听剧'),
+                    ),
+                  if (c.onOpenRelatedSeries != null)
+                    TextButton(
+                      onPressed: c.onOpenRelatedSeries,
+                      child: const Text('同系列'),
+                    ),
+                ],
               ),
+            ),
           ],
         ),
-        Expanded(
-          child: switch (widget.selectedTab) {
-            1 =>
-              c.seriesId.isEmpty
-                  ? const Center(
-                      child: Text(
-                        '评论暂不可用',
-                        style: TextStyle(color: Colors.white54),
-                      ),
-                    )
-                  : PlayletCommentPanel(
-                      key: ValueKey('windows-comments-${c.seriesId}'),
-                      seriesId: c.seriesId,
-                      initialTotal: c.commentCount,
-                      embedded: true,
-                    ),
-            2 => _danmaku(),
-            _ => _episodes(),
-          },
-        ),
-        // Existing actions remain available alongside the new drawer tabs.
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: Wrap(
-            spacing: 4,
-            children: [
-              if (c.onOpenSeriesDetail != null)
-                TextButton(
-                  onPressed: c.onOpenSeriesDetail,
-                  child: const Text('作品详情'),
-                ),
-              if (c.onOpenOfflineCache != null)
-                TextButton(
-                  onPressed: c.onOpenOfflineCache,
-                  child: const Text('下载'),
-                ),
-              if (c.onOpenListenMode != null)
-                TextButton(
-                  onPressed: c.onOpenListenMode,
-                  child: const Text('听剧'),
-                ),
-              if (c.onOpenRelatedSeries != null)
-                TextButton(
-                  onPressed: c.onOpenRelatedSeries,
-                  child: const Text('同系列'),
-                ),
-            ],
-          ),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _episodes() => ListView(
     padding: const EdgeInsets.all(14),

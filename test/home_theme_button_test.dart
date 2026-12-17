@@ -71,47 +71,50 @@ void main() {
     ('classic', HomeHero(onSearch: () {}, onCategory: () {})),
     ('archive', HomeMasthead(onSearch: () {}, onCategory: () {})),
   ]) {
-    testWidgets('$name orders search, category, then the 44dp theme button', (
+    testWidgets('$name header does not render the theme shortcut', (
       tester,
     ) async {
-      final semantics = tester.ensureSemantics();
       await _pump(tester, header);
 
-      final button = find.byKey(_buttonKey);
-      expect(find.byType(HomeThemeButton), findsOneWidget);
-      final size = tester.getSize(button);
-      expect(size.width, greaterThanOrEqualTo(44));
-      expect(size.height, greaterThanOrEqualTo(44));
-      expect(
-        tester.widget<IconButton>(button).style!.shape!.resolve({}),
-        isA<CircleBorder>(),
-      );
-      final rect = tester.getRect(button);
-      final searchRect = tester.getRect(
-        find.byKey(const Key('home_search_button')),
-      );
-      final categoryRect = tester.getRect(
-        find.byKey(const Key('home_category_button')),
-      );
-      expect(categoryRect.left - searchRect.right, 8);
-      expect(rect.left - categoryRect.right, 8);
-      expect(find.byIcon(LucideIcons.moon), findsOneWidget);
-      expect(find.bySemanticsLabel('切换深色模式'), findsOneWidget);
-
-      themeModeNotifier.value = ThemeMode.dark;
-      await tester.pumpAndSettle();
-      expect(find.byIcon(LucideIcons.sun), findsOneWidget);
+      expect(find.byType(HomeThemeButton), findsNothing);
+      expect(find.byKey(_buttonKey), findsNothing);
       expect(find.byIcon(LucideIcons.moon), findsNothing);
-      expect(find.bySemanticsLabel('切换浅色模式'), findsOneWidget);
+      expect(find.bySemanticsLabel('切换深色模式'), findsNothing);
       expect(tester.takeException(), isNull);
-      semantics.dispose();
     });
   }
+
+  testWidgets('standalone theme button retains its 44dp accessible target', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await _pump(tester, const HomeThemeButton());
+
+    final button = find.byKey(_buttonKey);
+    expect(find.byType(HomeThemeButton), findsOneWidget);
+    final size = tester.getSize(button);
+    expect(size.width, greaterThanOrEqualTo(44));
+    expect(size.height, greaterThanOrEqualTo(44));
+    expect(
+      tester.widget<IconButton>(button).style!.shape!.resolve({}),
+      isA<CircleBorder>(),
+    );
+    expect(find.byIcon(LucideIcons.moon), findsOneWidget);
+    expect(find.bySemanticsLabel('切换深色模式'), findsOneWidget);
+
+    themeModeNotifier.value = ThemeMode.dark;
+    await tester.pumpAndSettle();
+    expect(find.byIcon(LucideIcons.sun), findsOneWidget);
+    expect(find.byIcon(LucideIcons.moon), findsNothing);
+    expect(find.bySemanticsLabel('切换浅色模式'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    semantics.dispose();
+  });
 
   testWidgets('tapping toggles the shared notifier and persisted mode', (
     tester,
   ) async {
-    await _pump(tester, HomeHero(onSearch: () {}, onCategory: () {}));
+    await _pump(tester, const HomeThemeButton());
     final prefs = await SharedPreferences.getInstance();
 
     for (final mode in [ThemeMode.dark, ThemeMode.light]) {
@@ -139,7 +142,7 @@ void main() {
         tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
       );
       themeModeNotifier.value = ThemeMode.system;
-      await _pump(tester, HomeMasthead(onSearch: () {}));
+      await _pump(tester, const HomeThemeButton());
       final dark = brightness == Brightness.dark;
       expect(
         find.byIcon(dark ? LucideIcons.sun : LucideIcons.moon),
@@ -162,7 +165,7 @@ void main() {
     addTearDown(
       tester.binding.platformDispatcher.clearPlatformBrightnessTestValue,
     );
-    await _pump(tester, HomeHero(onSearch: () {}, onCategory: () {}));
+    await _pump(tester, const HomeThemeButton());
     final prefs = await SharedPreferences.getInstance();
 
     for (final (mode, label) in [
@@ -198,10 +201,10 @@ void main() {
     }
   });
 
-  testWidgets('quick action and Settings read and write the same appearance', (
+  testWidgets('standalone quick action and Settings share appearance state', (
     tester,
   ) async {
-    await _pump(tester, HomeMasthead(onSearch: () {}));
+    await _pump(tester, const HomeThemeButton());
     await tester.tap(find.byKey(_buttonKey));
     await tester.pumpAndSettle();
     await tester.tap(find.text('打开设置'));
@@ -227,13 +230,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('choosing a normal appearance exits e-ink like Settings', (
+  testWidgets('standalone shortcut exits e-ink mode when choosing appearance', (
     tester,
   ) async {
     einkModeNotifier.value = true;
     themeModeNotifier.value = ThemeMode.dark;
     themeTransitionEnabledNotifier.value = false;
-    await _pump(tester, HomeMasthead(onSearch: () {}));
+    await _pump(tester, const HomeThemeButton());
     expect(find.byIcon(LucideIcons.moon), findsOneWidget);
     await tester.tap(find.byKey(_buttonKey));
     await tester.pumpAndSettle();

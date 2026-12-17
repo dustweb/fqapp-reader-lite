@@ -6,6 +6,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/reading_stats.dart';
+import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
@@ -113,17 +114,20 @@ void main() {
     expect(route.builder(context), isA<SettingsPage>());
   });
 
-  testWidgets('offline cache offers the novel and drama caches', (
+  testWidgets('offline cache opens the unified cached library page', (
     tester,
   ) async {
+    final observer = _RouteObserver();
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
-    await tester.pumpWidget(const MaterialApp(home: MinePage()));
+    await tester.pumpWidget(
+      MaterialApp(navigatorObservers: [observer], home: const MinePage()),
+    );
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(find.text('离线缓存'), 200);
     await tester.tap(find.text('离线缓存'));
-    await tester.pumpAndSettle();
-    expect(find.text('小说离线缓存'), findsOneWidget);
-    expect(find.text('短剧离线缓存'), findsOneWidget);
+    final context = tester.element(find.byType(MinePage));
+    final route = observer.lastRoute! as MaterialPageRoute;
+    expect(route.builder(context), isA<CachedLibraryPage>());
   });
 
   testWidgets('mine list leaves room for the floating navigation bar', (

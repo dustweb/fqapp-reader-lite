@@ -74,6 +74,49 @@ ReaderContentBlock _measureReaderTitle(
       documentText: documentText,
     );
   }
+  if (spec.isVertical) {
+    final double cell = math.max<double>(
+      1.0,
+      spec.textScaler.scale(spec.titleStyle.fontSize ?? 22) *
+          (spec.titleStyle.height ?? 1),
+    );
+    final count = math.max(1, (spec.pageHeight / cell).floor());
+    final lines = <ReaderTextLine>[];
+    var offset = 0;
+    var column = 0;
+    var columnCount = 0;
+    for (final grapheme in text.characters) {
+      if (columnCount == count) {
+        column++;
+        columnCount = 0;
+      }
+      final previous = offset;
+      offset += grapheme.length;
+      if (columnCount == 0) {
+        lines.add(
+          ReaderTextLine(previous, offset, column * cell, (column + 1) * cell),
+        );
+      } else {
+        final current = lines.removeLast();
+        lines.add(
+          ReaderTextLine(current.start, offset, current.top, current.bottom),
+        );
+      }
+      columnCount++;
+    }
+    return ReaderContentBlock(
+      index: 0,
+      text: text,
+      start: start,
+      legacyStart: legacyStart,
+      top: top,
+      height: lines.last.bottom,
+      span: TextSpan(text: text, style: spec.titleStyle),
+      align: spec.titleAlign,
+      lines: List.unmodifiable(lines),
+      documentText: documentText,
+    );
+  }
   final cuts = _readerTitleCuts(text, spec.preferences);
   final pieces = <ReaderTitlePiece>[];
   final lines = <ReaderTextLine>[];
@@ -104,7 +147,7 @@ ReaderContentBlock _measureReaderTitle(
       textAlign: spec.titleAlign,
       textDirection: TextDirection.ltr,
       textScaler: spec.textScaler,
-      locale: const Locale('zh', 'CN'),
+      locale: AppLocaleService.instance.effectiveLocale,
     )..layout(minWidth: spec.width, maxWidth: spec.width);
     final metrics = painter.computeLineMetrics();
     final starts = <int>[];
@@ -186,7 +229,7 @@ class _ReaderTitleDecorationPainter extends CustomPainter {
         textAlign: spec.titleAlign,
         textDirection: TextDirection.ltr,
         textScaler: spec.textScaler,
-        locale: const Locale('zh', 'CN'),
+        locale: AppLocaleService.instance.effectiveLocale,
       )..layout(minWidth: spec.width, maxWidth: spec.width);
       final offset = Offset(0, piece.top);
       paintReaderRuleDecorations(

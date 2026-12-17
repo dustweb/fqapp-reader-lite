@@ -23,12 +23,47 @@ void main() {
     HomeFeedCache.hiveReady = false;
   });
 
+  test('漫画首页按书城类型 9 翻页，排除混入的小说与漫剧', () async {
+    final requested = <(int, int)>[];
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        usesLocalTabs: true,
+        initialTabIndex: HomeNotifier.tabs.indexOf('漫画'),
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              requested.add((tabType, offset));
+              return HomepagePage(
+                items: [
+                  _item('novel'),
+                  _item('animation', kind: 'manju'),
+                  if (offset != 0) _item('comic-$offset', kind: 'manga'),
+                ],
+                nextOffset: offset < 20 ? offset + 10 : null,
+                sessionId: 'comic',
+              );
+            },
+        mangaSearchLoader: ({int offset = 0}) async => fail('不应走搜索'),
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    expect(requested, [(9, 0), (9, 10), (9, 20)]);
+    expect(container.read(provider).items.map((item) => item.id), [
+      'comic-10',
+      'comic-20',
+    ]);
+  });
+
   test(
     'legacy manga search stops on duplicates without a real cursor',
     () async {
       final offsets = <int>[];
       final provider = NotifierProvider<HomeNotifier, HomeState>(
         () => HomeNotifier(
+          homepageLoader: _emptyHomepage,
           mangaSearchLoader: ({int offset = 0}) async {
             offsets.add(offset);
             return [
@@ -118,6 +153,7 @@ void main() {
         final offsets = <int>[];
         final provider = NotifierProvider<HomeNotifier, HomeState>(
           () => HomeNotifier(
+            homepageLoader: _emptyHomepage,
             mangaSearchLoader: ({int offset = 0}) async {
               offsets.add(offset);
               return [
@@ -142,32 +178,39 @@ void main() {
     );
   }
 
-  test('manga continues after an empty first page', () async {
-    final offsets = <int>[];
-    final provider = NotifierProvider<HomeNotifier, HomeState>(
-      () => HomeNotifier(
-        mangaSearchLoader: ({int offset = 0}) async {
-          offsets.add(offset);
-          return [
-            SearchTab(
-              title: '漫画',
-              items: offset == 0 ? [] : [_item('a', kind: 'manga')],
-              hasMore: offset == 0,
-              nextOffset: 17,
-            ),
-          ];
-        },
-      ),
-    );
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final notifier = container.read(provider.notifier);
-    await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
-    expect(container.read(provider).hasMore, isTrue);
-    await notifier.loadMore();
-    expect(offsets, [0, 17]);
-    expect(container.read(provider).items.map((item) => item.id), ['a']);
-  });
+  test(
+    'manga continues after a failed feed and empty first search page',
+    () async {
+      final offsets = <int>[];
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          usesLocalTabs: true,
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async =>
+                  throw const ApiException('书城不可用'),
+          mangaSearchLoader: ({int offset = 0}) async {
+            offsets.add(offset);
+            return [
+              SearchTab(
+                title: '漫画',
+                items: offset == 0 ? [] : [_item('a', kind: 'manga')],
+                hasMore: offset == 0,
+                nextOffset: 17,
+              ),
+            ];
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+      await _loadTab(notifier, HomeNotifier.tabs.indexOf('漫画'));
+      expect(container.read(provider).hasMore, isTrue);
+      await notifier.loadMore();
+      expect(offsets, [0, 17]);
+      expect(container.read(provider).items.map((item) => item.id), ['a']);
+    },
+  );
 
   for (final recommendationAvailable in [true, false]) {
     test('manju follows search cursors across duplicate and filtered-empty '
@@ -1559,6 +1602,12 @@ void main() {
     );
   });
 }
+
+Future<HomepagePage> _emptyHomepage({
+  int tabType = 2,
+  int offset = 0,
+  String? sessionId,
+}) async => const HomepagePage(items: [], nextOffset: null, sessionId: null);
 
 Future<void> _loadTab(HomeNotifier notifier, int tabIndex) async {
   if (tabIndex == 0) {

@@ -5,8 +5,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import 'reader_background_store.dart';
+import 'reader_menu_settings.dart';
 import 'reader_style_store.dart';
 
 class ReaderDeviceStatus {
@@ -121,15 +123,74 @@ class ReaderDevice {
     }
   }
 
+  static bool get supportsOrientation =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  int? _orientation;
+  bool _readerVisible = true;
+  int _routeGeneration = 0;
+
+  void updateOrientationRoute(
+    BuildContext context,
+    ValueChanged<ReaderMenuSettings?> onReturn,
+  ) {
+    if (!supportsOrientation) return;
+    final route = ModalRoute.of(context);
+    final visible =
+        TickerMode.valuesOf(context).enabled && route?.isActive != false;
+    if (_readerVisible == visible) return;
+    _readerVisible = visible;
+    final generation = ++_routeGeneration;
+    if (!visible) {
+      unawaited(syncOrientation(null));
+      return;
+    }
+    unawaited(_resumeOrientation(route, generation, onReturn));
+  }
+
+  Future<void> _resumeOrientation(
+    ModalRoute<dynamic>? route,
+    int generation,
+    ValueChanged<ReaderMenuSettings?> onReturn,
+  ) async {
+    do {
+      await WidgetsBinding.instance.endOfFrame;
+      if (_closed || generation != _routeGeneration) return;
+    } while (route?.secondaryAnimation?.status == AnimationStatus.reverse);
+    ReaderMenuSettings? settings;
+    try {
+      settings = await ReaderMenuSettings.load();
+    } on PlatformException {
+      settings = null;
+    }
+    if (!_closed && generation == _routeGeneration) onReturn(settings);
+  }
+
+  Future<void> syncOrientation(int? mode) async {
+    if (_closed || !supportsOrientation) return;
+    final orientation = _readerVisible ? mode : null;
+    final previous = _orientation;
+    if (previous == orientation) return;
+    _orientation = orientation;
+    try {
+      await _channel.invokeMethod<void>('setReaderOrientation', {
+        'session': _session,
+        'orientation': orientation,
+      });
+    } on MissingPluginException {
+      if (_orientation == orientation) _orientation = previous;
+    } on PlatformException {
+      if (_orientation == orientation) _orientation = previous;
+    }
+  }
+
   Future<void> configureReader({
-    required int orientation,
     required bool bodyToCutout,
     required bool avoidCutout,
   }) async {
     if (_closed) return;
     try {
       await _channel.invokeMethod<void>('configureReader', {
-        'orientation': orientation,
         'bodyToCutout': bodyToCutout,
         'avoidCutout': avoidCutout,
         'session': _session,
@@ -141,7 +202,10 @@ class ReaderDevice {
     }
   }
 
-  Future<void> suspend() => _finish('suspend');
+  Future<void> suspend() {
+    _orientation = null;
+    return _finish('suspend');
+  }
 
   // Android 16 enforces edge-to-edge; hide bars through WindowInsetsController
   // without switching the window back to a legacy full-screen layout.

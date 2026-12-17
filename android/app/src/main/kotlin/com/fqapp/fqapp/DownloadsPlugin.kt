@@ -56,10 +56,33 @@ class DownloadsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         when (call.method) {
             "saveText" -> {
                 val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "book.txt")
-                val text = call.argument<String>("text").orEmpty()
+                val bytes = call.argument<ByteArray>("bytes")
+                    ?: call.argument<String>("text").orEmpty().toByteArray(Charsets.UTF_8)
                 io.execute {
                     val answer = try {
-                        save(ctx, fileName, text)
+                        save(ctx, fileName, bytes)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    main.post {
+                        if (answer == null) {
+                            result.error("write_failed", "无法写入系统下载目录", null)
+                        } else {
+                            result.success(answer)
+                        }
+                    }
+                }
+            }
+            "saveBytes" -> {
+                val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "book.epub")
+                val bytes = call.argument<ByteArray>("bytes")
+                if (!fileName.endsWith(".epub", ignoreCase = true) || bytes == null || bytes.isEmpty()) {
+                    result.error("invalid_argument", "EPUB 文件名或内容无效", null)
+                    return
+                }
+                io.execute {
+                    val answer = try {
+                        saveBytes(ctx, fileName, bytes)
                     } catch (_: Exception) {
                         null
                     }
@@ -214,8 +237,7 @@ class DownloadsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         return candidate
     }
 
-    private fun save(ctx: Context, fileName: String, text: String): Map<String, Any> {
-        val bytes = text.toByteArray(Charsets.UTF_8)
+    private fun save(ctx: Context, fileName: String, bytes: ByteArray): Map<String, Any> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = ctx.contentResolver
             val pending = ContentValues().apply {
@@ -258,6 +280,55 @@ class DownloadsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val directory = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: ctx.filesDir
         val file = File(directory, fileName)
+        file.writeBytes(bytes)
+        return mapOf("path" to file.absolutePath, "public" to false)
+    }
+
+    /** Store a ZIP without text decoding; a failed MediaStore write is removed. */
+    private fun saveBytes(ctx: Context, fileName: String, bytes: ByteArray): Map<String, Any> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = ctx.contentResolver
+            val pending = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/epub+zip")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pending)
+                ?: throw IOException("MediaStore 拒绝了导出条目")
+            try {
+                val out = resolver.openOutputStream(uri, "w")
+                    ?: throw IOException("无法打开导出目标")
+                out.use {
+                    it.write(bytes)
+                    it.flush()
+                }
+                resolver.update(
+                    uri,
+                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                    null,
+                    null,
+                )
+            } catch (error: Exception) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+                throw error
+            }
+            val stored = displayName(resolver, uri) ?: fileName
+            val downloads = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS,
+            )
+            return mapOf(
+                "path" to "${downloads.absolutePath}/$stored",
+                "public" to true,
+            )
+        }
+
+        val directory = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: ctx.filesDir
+        val file = uniqueFile(directory, fileName)
         file.writeBytes(bytes)
         return mapOf("path" to file.absolutePath, "public" to false)
     }

@@ -21,6 +21,7 @@ import '../widgets/detail/detail_states.dart';
 import '../widgets/detail/detail_style.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_widgets.dart';
+import '../widgets/theme_backdrop.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'reader_page.dart';
 
@@ -50,6 +51,7 @@ class ShuqiDetailPage extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(String bookId)? tocLoader;
   final ReaderStore? readerStore;
   final ChapterTextLoader? chapterLoader;
+  final bool autoOpenReader;
 
   const ShuqiDetailPage({
     super.key,
@@ -60,6 +62,7 @@ class ShuqiDetailPage extends StatefulWidget {
     this.tocLoader,
     this.readerStore,
     this.chapterLoader,
+    this.autoOpenReader = false,
   });
 
   @override
@@ -76,6 +79,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
   bool _tocLoading = true;
   String? _tocError;
   Map<String, dynamic>? _savedHistory;
+  bool _autoOpened = false;
 
   ReaderStore get _readerStore => widget.readerStore ?? LibraryStore.instance;
 
@@ -143,6 +147,23 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     });
     // 详情与目录互不依赖，并行发出：目录首次可能是一次整本 H5 页。
     await Future.wait([_loadBook(), _loadToc(), _loadHistory()]);
+    _maybeAutoOpenReader();
+  }
+
+  void _maybeAutoOpenReader() {
+    if (!mounted || !widget.autoOpenReader || _autoOpened) return;
+    final book = _book;
+    final toc = _toc;
+    if (book == null || toc == null || toc.chapters.isEmpty) return;
+    _autoOpened = true;
+    final chapters = toc.toReaderChapters();
+    final startIndex =
+        _resumeIndex ??
+        ReaderChapterOrder.instance.defaultStartIndex(
+          shuqiReaderId(widget.bookId),
+          chapters,
+        );
+    unawaited(_openChapter(startIndex, replace: true));
   }
 
   Future<void> _loadHistory() async {
@@ -227,30 +248,33 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     }
   }
 
-  Future<void> _openChapter(int index) async {
+  Future<void> _openChapter(int index, {bool replace = false}) async {
     final book = _book;
     final toc = _toc;
     if (book == null || toc == null || toc.chapters.isEmpty) return;
     final start = index < 0 ? 0 : (index >= toc.chapters.length ? 0 : index);
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderPage(
-          bookId: shuqiReaderId(widget.bookId),
-          title: book.name,
-          cover: book.coverUrl,
-          shelfItem: book.toMediaItem(),
-          chapters: toc.toReaderChapters(),
-          startIndex: start,
-          localOnly: true,
-          // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
-          readerStore: _readerStore,
-          chapterLoader:
-              widget.chapterLoader ??
-              (chapter) => loadShuqiChapter(widget.bookId, chapter),
-        ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => ReaderPage(
+        bookId: shuqiReaderId(widget.bookId),
+        title: book.name,
+        cover: book.coverUrl,
+        shelfItem: book.toMediaItem(),
+        chapters: toc.toReaderChapters(),
+        startIndex: start,
+        localOnly: true,
+        canRefreshChapter: true,
+        // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
+        readerStore: _readerStore,
+        chapterLoader:
+            widget.chapterLoader ??
+            (chapter) => loadShuqiChapter(widget.bookId, chapter),
       ),
     );
+    if (replace) {
+      await Navigator.pushReplacement(context, route);
+      return;
+    }
+    await Navigator.push(context, route);
     if (mounted) await _loadHistory();
   }
 
@@ -285,7 +309,13 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
           ),
         ),
       ),
-      child: Builder(builder: _body),
+      child: Builder(
+        builder: (context) => ThemeContainerSurface(
+          slot: 'detail',
+          surfaceColor: Theme.of(context).scaffoldBackgroundColor,
+          child: _body(context),
+        ),
+      ),
     );
   }
 

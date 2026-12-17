@@ -1,6 +1,110 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/category_front.dart';
+import '../services/api_client.dart';
 import '../services/plugin_manager.dart';
+import 'search_page.dart';
+
+const _genres = ['全部', '都市', '逆袭', '古装', '悬疑', '甜宠'];
+
+class DramaDiscoverPage extends StatefulWidget {
+  const DramaDiscoverPage({super.key, this.loader});
+
+  final Future<CategoryFront> Function()? loader;
+
+  @override
+  State<DramaDiscoverPage> createState() => _DramaDiscoverPageState();
+}
+
+class _DramaDiscoverPageState extends State<DramaDiscoverPage> {
+  String _genre = _genres.first;
+  late Future<CategoryFront> _data = _load();
+
+  Future<CategoryFront> _load() =>
+      widget.loader?.call() ?? ApiClient.instance.categoryFront(tab: 6);
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('短剧题材发现')),
+    body: Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            spacing: 8,
+            children: [
+              for (final genre in _genres)
+                ChoiceChip(
+                  label: Text(genre),
+                  selected: _genre == genre,
+                  onSelected: (_) => setState(() => _genre = genre),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: FutureBuilder<CategoryFront>(
+            future: _data,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final front = snapshot.data;
+              if (front == null || front.isEmpty) {
+                return Center(
+                  child: TextButton(
+                    onPressed: () {
+                      final retry = _load();
+                      setState(() {
+                        _data = retry;
+                      });
+                    },
+                    child: const Text('题材加载失败，点击重试'),
+                  ),
+                );
+              }
+              final dimensions = {
+                for (final dim in front.dims) dim.value: dim.name,
+              };
+              final tiles = front.tiles
+                  .where(
+                    (tile) =>
+                        _genre == '全部' ||
+                        tile.name.contains(_genre) ||
+                        (dimensions[tile.dim]?.contains(_genre) ?? false),
+                  )
+                  .take(20)
+                  .toList();
+              if (tiles.isEmpty) return const Center(child: Text('暂无匹配题材'));
+              return ListView.builder(
+                itemCount: tiles.length,
+                itemBuilder: (context, index) {
+                  final tile = tiles[index];
+                  return ListTile(
+                    title: Text(tile.name),
+                    subtitle: Text(dimensions[tile.dim] ?? '短剧'),
+                    trailing: tile.hot ? const Chip(label: Text('热门')) : null,
+                    onTap: () => Navigator.push<void>(
+                      context,
+                      SearchRoute.open<void>(
+                        context,
+                        builder: (_) => SearchPage(
+                          initialTag: tile.name,
+                          initialCategory: SearchCategory.video,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
+    ),
+  );
+}
 
 /// 通用插件发现页：由已启用的书源插件 `discover` 接口提供题材数据，客户端统一渲染。
 class PluginDiscoverPage extends StatefulWidget {
@@ -13,7 +117,6 @@ class PluginDiscoverPage extends StatefulWidget {
 }
 
 class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
-  static const _genres = ['全部', '都市', '逆袭', '古装', '悬疑', '甜宠'];
   String _selectedGenre = '全部';
   PluginDiscoverResult? _result;
   String? _error;

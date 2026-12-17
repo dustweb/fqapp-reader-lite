@@ -204,6 +204,21 @@ void main() {
   test('archiveSourceLabel 映射来源与媒介', () {
     expect(archiveSourceLabel(_item(), local: false), '番茄');
     expect(archiveSourceLabel(_item(source: 'shuqi'), local: false), '书旗');
+    expect(
+      archiveSourceLabel(
+        _item(source: 'org.example.reader'),
+        local: false,
+        sourceLabel: '第三方书源',
+      ),
+      '第三方书源',
+    );
+    expect(
+      archiveSourceLabel(
+        _item(source: 'legado_0123456789abcdef'),
+        local: false,
+      ),
+      'Legado',
+    );
     expect(archiveSourceLabel(_item(kind: 'video'), local: false), '短剧');
     expect(archiveSourceLabel(_item(kind: 'manju'), local: false), '漫剧');
     expect(archiveSourceLabel(_item(source: 'shuqi'), local: true), '本地');

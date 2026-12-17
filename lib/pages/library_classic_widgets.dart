@@ -182,18 +182,26 @@ class _ClassicLayoutPicker extends StatelessWidget {
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final rect =
         anchor.localToGlobal(Offset.zero, ancestor: overlay) & anchor.size;
-    final labelStyle = TextStyle(fontSize: 14, color: palette.ink);
+    final measureStyle = TextStyle(
+      fontSize: 14,
+      fontWeight: FontWeight.w600,
+      color: palette.ink,
+    );
     final labelPainter = TextPainter(
       text: TextSpan(
         text: labelOf(BookshelfLayout.doubleColumn),
-        style: labelStyle,
+        style: measureStyle,
       ),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
     )..layout();
-    // Padding + check lane + gap + icon lane + gap; labels are all two glyphs.
-    final menuWidth = 24 + 18 + 8 + 16 + 10 + labelPainter.width + 16;
+    // Item padding (6*2) + pill padding (10*2) + icon (16) + gap (10)
+    // + label + gap (12) + trailing check (16) + kerning buffer (4).
+    final menuWidth = 12 + 20 + 16 + 10 + labelPainter.width + 12 + 16 + 4;
     labelPainter.dispose();
+    final selectedBg = palette.eink
+        ? Colors.transparent
+        : palette.accentFill.withValues(alpha: palette.dark ? .16 : .10);
     final selected = await showMenu<BookshelfLayout>(
       context: context,
       position: RelativeRect.fromSize(rect, overlay.size),
@@ -211,26 +219,64 @@ class _ClassicLayoutPicker extends StatelessWidget {
             key: Key('shelf-layout-${layout.segmentKey}'),
             value: layout,
             height: 44,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             child: Semantics(
               selected: layout == current,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 18,
-                    child: layout == current
-                        ? Icon(Icons.check, size: 18, color: palette.ink)
-                        : null,
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 16,
-                    child: Icon(layout.menuIcon, size: 16, color: palette.ink),
-                  ),
-                  const SizedBox(width: 10),
-                  Flexible(child: Text(labelOf(layout), style: labelStyle)),
-                ],
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 40),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: layout == current ? selectedBg : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  border: layout == current && palette.eink
+                      ? Border.all(color: palette.ink, width: 1)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      child: Icon(
+                        layout.menuIcon,
+                        size: 16,
+                        color: layout == current
+                            ? palette.accentText
+                            : palette.ink,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        labelOf(layout),
+                        maxLines: 1,
+                        softWrap: false,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: layout == current
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: layout == current
+                              ? palette.accentText
+                              : palette.ink,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 16,
+                      child: layout == current
+                          ? Icon(
+                              Icons.check,
+                              size: 16,
+                              color: palette.accentText,
+                            )
+                          : null,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

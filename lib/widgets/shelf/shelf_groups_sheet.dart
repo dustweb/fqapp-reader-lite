@@ -29,6 +29,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../models/media_item.dart';
 import '../../models/shelf_categories.dart';
 import '../../services/shelf_group_store.dart';
+import '../home/home_design.dart';
 import '../wenku/src/app_text.dart';
 import '../wenku/wenku_archive.dart';
 import '../wenku/wenku_glass.dart';
@@ -243,7 +244,8 @@ class _CategoriesSheet extends StatelessWidget {
   );
 }
 
-/// A fixed leading lane keeps labels aligned as the selected category changes.
+/// Category option or action row with flush-left labels and a trailing check
+/// mark plus accent highlight for the active selection.
 class _CategoryRow extends StatelessWidget {
   const _CategoryRow({
     super.key,
@@ -259,45 +261,70 @@ class _CategoryRow extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    selected: selected,
-    child: LiquidGlass(
-      radius: 22,
-      onTap: onPressed,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 20,
-                child: ExcludeSemantics(
-                  child: icon != null || selected == true
-                      ? Icon(icon ?? CupertinoIcons.check_mark, size: 18)
-                      : null,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: AppText(
-                  label,
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.4,
-                    fontWeight: icon == null
-                        ? FontWeight.w500
-                        : FontWeight.w600,
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final active = selected == true;
+    final accent = palette.accentText;
+    final tint = active && !palette.eink
+        ? Color.lerp(
+            GlassAppearance.tintOf(
+              context,
+              opacity: GlassAppearance.of(context).opacity,
+            ),
+            palette.accentFill,
+            palette.dark ? .18 : .12,
+          )
+        : null;
+    final foreground = active ? accent : null;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: LiquidGlass(
+        radius: 22,
+        tintColor: tint,
+        onTap: onPressed,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                if (icon != null) ...[
+                  ExcludeSemantics(
+                    child: Icon(icon, size: 18, color: foreground),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: AppText(
+                    label,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.4,
+                      color: foreground,
+                      fontWeight: active || icon != null
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                    ),
                   ),
                 ),
-              ),
-            ],
+                if (active) ...[
+                  const SizedBox(width: 12),
+                  ExcludeSemantics(
+                    child: Icon(
+                      CupertinoIcons.check_mark,
+                      size: 18,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// The assignment list: unfiled + groups + create.
@@ -308,20 +335,26 @@ class _AssignSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+    padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
     children: [
       const ArchiveSection(title: '移至分类', code: 'LIBRARY / ORGANIZE'),
-      const SizedBox(height: 16),
+      const SizedBox(height: 8),
       for (final entry in {
         ShelfCategory.unfiled: '未分类',
         ...store.groups,
       }.entries)
-        GlassTextButton(
-          onPressed: () => Navigator.pop(context, entry.key),
-          child: AppText('${entry.key == selected ? '✓  ' : ''}${entry.value}'),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 2),
+          child: _CategoryRow(
+            key: ValueKey('shelf-assign-option-${entry.key}'),
+            label: entry.value,
+            selected: entry.key == selected,
+            onPressed: () => Navigator.pop(context, entry.key),
+          ),
         ),
-      const SizedBox(height: 12),
-      GlassPillButton(
+      const Divider(height: 16, thickness: .6),
+      _CategoryRow(
+        key: const ValueKey('shelf-assign-create'),
         icon: CupertinoIcons.plus,
         label: '新建分类',
         onPressed: () => Navigator.pop(context, '_new'),

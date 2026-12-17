@@ -12,8 +12,10 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 import 'support/fakes.dart';
 import 'support/reader_settings_nav.dart';
 
@@ -41,6 +43,167 @@ void main() {
       .where((call) => call.method == 'setImmersive')
       .map((call) => call.arguments['enabled'] as bool)
       .toList();
+
+  testWidgets('自动旋转与屏幕方向共用设置，重进阅读页恢复竖屏', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final toggle = find.byKey(const ValueKey('reader-auto-rotate'));
+    final navigator = GlobalKey<NavigatorState>();
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(navigatorKey: navigator, home: const Scaffold()),
+    );
+
+    Future<void> openSettings() async {
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => _reader()),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tapAt(tester.getRect(_surface).center);
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-settings')));
+      await pumpReaderAndSettle(tester);
+      await openReaderSettingsCategory(tester, 'page');
+      expect(toggle.hitTestable(), findsOneWidget);
+      expect(immersiveRequests(), [true]);
+    }
+
+    Iterable<int?> orientations() => calls
+        .where((call) => call.method == 'setReaderOrientation')
+        .map((call) => call.arguments['orientation'] as int?);
+
+    await openSettings();
+    expect(tester.widget<ReaderSettingsSwitchRow>(toggle).value, isTrue);
+    expect(orientations(), [0]);
+    await tester.tap(toggle);
+    await pumpReaderAndSettle(tester);
+    expect(orientations(), [0, 1]);
+    expect((await ReaderMenuSettings.load()).text('screenOrientation'), '1');
+    await closeReaderSettingsSheet(tester);
+    expect(immersiveRequests(), [true]);
+    navigator.currentState!.pop();
+    await pumpReaderAndSettle(tester);
+    final owner = calls.firstWhere((call) => call.method == 'setImmersive');
+    for (final method in ['setReaderOrientation', 'stop']) {
+      final request = calls.lastWhere((call) => call.method == method);
+      expect(request.arguments['session'], owner.arguments['session']);
+    }
+
+    calls.clear();
+    await openSettings();
+    expect(orientations(), [1]);
+    expect(tester.widget<ReaderSettingsSwitchRow>(toggle).value, isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpReaderAndSettle(tester);
+    expect(orientations(), [1, 1]);
+    await tester.tap(toggle);
+    await pumpReaderAndSettle(tester);
+    expect(orientations().last, 0);
+    expect((await ReaderMenuSettings.load()).text('screenOrientation'), '0');
+    await closeReaderSettingsSheet(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('system confirmation focus loss keeps reader bars owned', (
+    tester,
+  ) async {
+    const events = MethodChannel('fqapp/reader/events');
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(events, null));
+    var snapshots = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method != 'start') return null;
+      final snapshot = snapshots++;
+      return {
+        'timestamp': DateTime(
+          2026,
+          12,
+          13,
+          21,
+          16 + snapshot,
+        ).millisecondsSinceEpoch,
+        'battery': 64 - snapshot,
+        'systemBrightness': 0.4 + snapshot * 0.1,
+      };
+    });
+    SharedPreferences.setMockInitialValues({
+      'reader_show_system_status_bar': false,
+    });
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    expect(find.text('21:16'), findsOneWidget);
+    expect(find.text('64%'), findsOneWidget);
+    calls.clear();
+
+    // Android's immersive confirmation is a focused system window. Flutter
+    // reports inactive while the activity remains visible, then resumed when
+    // the user acknowledges it. Releasing bars here dismisses the confirmation
+    // before its button can receive a complete gesture and recreates it later.
+    for (var i = 0; i < 3; i++) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      expect(calls.where((call) => call.method == 'suspend'), isEmpty);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), isEmpty);
+      expect(calls.where((call) => call.method == 'start'), hasLength(i + 1));
+      expect(find.text('21:${17 + i}'), findsOneWidget);
+      expect(find.text('${63 - i}%'), findsOneWidget);
+    }
+
+    // Switching away from system brightness must use the snapshot obtained
+    // after the shade closes, rather than the value from before focus loss.
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-settings')));
+    await pumpReaderAndSettle(tester);
+    await openReaderSettingsCategory(tester, 'page');
+    final followSystem = find.byKey(const ValueKey('reader-follow-system'));
+    await tester.ensureVisible(followSystem);
+    await tester.tap(followSystem);
+    await pumpReaderAndSettle(tester);
+    expect((await ReaderPreferences.load()).brightness, closeTo(0.7, 0.001));
+    expect(immersiveRequests(), isEmpty);
+    await closeReaderSettingsSheet(tester);
+
+    // Actual backgrounding still releases ownership, including Android's
+    // inactive -> hidden -> paused sequence, and reacquires once on return.
+    calls.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(calls.where((call) => call.method == 'suspend'), hasLength(1));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'reader opened while inactive acquires bars without focus churn',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+      calls.clear();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), isEmpty);
+      expect(calls.where((call) => call.method == 'suspend'), isEmpty);
+      expect(calls.where((call) => call.method == 'start'), hasLength(1));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('status bar switch applies and persists both choices', (
     tester,
@@ -174,6 +337,31 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await pumpReaderAndSettle(tester);
     expect(immersiveRequests(), hasLength(count));
+  });
+
+  testWidgets('theme preview does not resend an unchanged immersive request', (
+    tester,
+  ) async {
+    await pumpReaderWidget(tester, MaterialApp(home: _reader()));
+    await pumpReaderAndSettle(tester);
+    expect(immersiveRequests(), [true]);
+    calls.clear();
+
+    await tester.tapAt(tester.getRect(_surface).center);
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-settings')));
+    await pumpReaderAndSettle(tester);
+    await openReaderSettingsCategory(tester, 'theme');
+    final darkTheme = find.byKey(const ValueKey('reader-theme-dark'));
+    await tester.ensureVisible(darkTheme);
+    await tester.tap(darkTheme);
+    await pumpReaderAndSettle(tester);
+    await closeReaderSettingsSheet(tester);
+    await pumpReaderAndSettle(tester);
+
+    expect(immersiveRequests(), isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final showStatusBar in [false, true]) {

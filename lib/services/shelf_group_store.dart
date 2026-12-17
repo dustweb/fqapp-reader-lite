@@ -528,6 +528,22 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     return work;
   }
 
+  /// Replaces the entire local organization document (used for snapshot rollback
+  /// and synced organization updates).
+  Future<void> replaceOrganizationForRollback(
+    Map<String, dynamic> organization,
+  ) => _organize(() async {
+    final box = _requireBox();
+    final valid = organization.isEmpty
+        ? <String, dynamic>{
+            'version': 1,
+            'groups': <String, dynamic>{},
+            'assignments': <String, dynamic>{},
+          }
+        : validateOrganization(organization);
+    await _commit(box, valid);
+  });
+
   Future<void> _commit(Box<dynamic> box, Map<String, dynamic> next) async {
     final previous = exportOrganization();
     final generation = _generation;

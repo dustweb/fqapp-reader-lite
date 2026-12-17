@@ -340,6 +340,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
             infoText: entry.infoText,
             editing: _editing,
             selected: _selected.contains(entry.selectionKey),
+            pinned: entry.pinned,
             onTap: () => _tap(entry),
             onLongPress: () => _longPress(entry),
           );
@@ -392,6 +393,7 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
                 subtitleText: entry.subtitleText,
                 editing: _editing,
                 selected: _selected.contains(entry.selectionKey),
+                pinned: entry.pinned,
                 onTap: () => _tap(entry),
                 onLongPress: () => _longPress(entry),
               );
@@ -432,6 +434,8 @@ mixin _LibraryClassicViews on _LibraryClassicChrome {
           progress: entry.progress,
           editing: _editing,
           selected: _selected.contains(entry.selectionKey),
+          pinned: entry.pinned,
+          trailing: _itemActionButton(entry),
           onTap: () => _tap(entry),
           onLongPress: () => _longPress(entry),
         );

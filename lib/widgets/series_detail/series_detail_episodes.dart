@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/desktop_platform.dart';
 import '../../models/media_item.dart' show Chapter;
 import '../app_ui/app_ui_scope.dart';
+import '../drama_batch_download_button.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
 import '../home/home_design.dart';
 import '../player/story_player_panel.dart' show episodeTileLabel;
@@ -32,6 +33,7 @@ class SeriesDetailEpisodes extends StatefulWidget {
     required this.failed,
     required this.onRetry,
     required this.onSelect,
+    this.onDownload,
   });
 
   /// 一段先展示的格子数（版式稿 4 行 × 6 列）。
@@ -51,6 +53,7 @@ class SeriesDetailEpisodes extends StatefulWidget {
   final bool failed;
   final VoidCallback onRetry;
   final ValueChanged<int> onSelect;
+  final VoidCallback? onDownload;
 
   @override
   State<SeriesDetailEpisodes> createState() => _SeriesDetailEpisodesState();
@@ -97,7 +100,34 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SeriesSectionHeader(title: '选集', action: _headerAction(palette)),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final status = _headerAction(palette);
+              return SeriesSectionHeader(
+                title: '选集',
+                action: widget.onDownload == null
+                    ? status
+                    : ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * .72,
+                        ),
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ?status,
+                            DramaBatchDownloadButton(
+                              key: const ValueKey(
+                                'series-detail-batch-download',
+                              ),
+                              onPressed: widget.onDownload!,
+                            ),
+                          ],
+                        ),
+                      ),
+              );
+            },
+          ),
           widget.episodes.isEmpty
               ? _emptyBody(palette)
               : _catalogBody(palette, range, rangeCount),

@@ -35,6 +35,45 @@ void main() {
   });
 
   test(
+    'neighbor chapter prefetch count is backward compatible and bounded',
+    () async {
+      final defaults = await ReaderPreferences.load();
+      expect(defaults.neighborChapterPrefetchCount, 1);
+      expect(
+        ReaderPreferences.fromJson({
+          'fontSize': 20,
+        }).neighborChapterPrefetchCount,
+        1,
+      );
+
+      final disabled = defaults.copyWith(neighborChapterPrefetchCount: 0);
+      await disabled.save();
+      expect((await ReaderPreferences.load()).neighborChapterPrefetchCount, 0);
+      expect(
+        ReaderPreferences.fromJson(
+          disabled.toJson(),
+        ).neighborChapterPrefetchCount,
+        0,
+      );
+
+      expect(
+        defaults
+            .copyWith(neighborChapterPrefetchCount: -1)
+            .normalized()
+            .neighborChapterPrefetchCount,
+        0,
+      );
+      expect(
+        defaults
+            .copyWith(neighborChapterPrefetchCount: 999)
+            .normalized()
+            .neighborChapterPrefetchCount,
+        3,
+      );
+    },
+  );
+
+  test(
     'system status bar defaults on and preserves explicit choices',
     () async {
       final defaults = await ReaderPreferences.load();

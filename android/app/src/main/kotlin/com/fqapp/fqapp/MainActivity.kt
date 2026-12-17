@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
 import android.app.PictureInPictureParams
@@ -25,7 +26,9 @@ class MainActivity : FlutterActivity() {
     private var nextPageKeys = emptySet<Int>()
     private var volumeChannel: MethodChannel? = null
     private var hapticsChannel: MethodChannel? = null
+    private var screenCaptureProtectionChannel: MethodChannel? = null
     private var coreRestartChannel: MethodChannel? = null
+    private var rendererChannel: MethodChannel? = null
     private var pictureInPictureChannel: MethodChannel? = null
     private var pictureInPictureAutoEnter = false
     private var pictureInPictureParams: PictureInPictureParams? = null
@@ -40,11 +43,22 @@ class MainActivity : FlutterActivity() {
     /** Read by the AI foreground-service bridge; a FGS may only start while this is true. */
     internal var isResumed = false
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ScreenCaptureProtection.applyPersisted(
+            window,
+            getSharedPreferences(
+                ScreenCaptureProtection.PREFERENCES_NAME,
+                MODE_PRIVATE,
+            ),
+        )
+    }
+
     override fun getFlutterShellArgs(): FlutterShellArgs =
         super.getFlutterShellArgs().also {
             // Runs before the engine/FlutterLoader starts; configureFlutterEngine is
             // too late to select the process-wide rendering backend.
-            RendererCompatibility.configure(it)
+            RendererCompatibility.configure(this, it)
         }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -61,11 +75,13 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(SystemTtsPlugin())
         flutterEngine.plugins.add(SecureKeyPlugin())
         flutterEngine.plugins.add(LocalBookPickerPlugin())
+        flutterEngine.plugins.add(LocalPdfRendererPlugin())
         flutterEngine.plugins.add(LibraryBackupPlugin())
         flutterEngine.plugins.add(SyncStoragePlugin())
         flutterEngine.plugins.add(CloudLoginPlugin())
         flutterEngine.plugins.add(CloudStoragePlugin())
         flutterEngine.plugins.add(FanqieAccountPlugin())
+        flutterEngine.plugins.add(LegadoWebViewPlugin())
         // 官方系统分享是 Intent.ACTION_SEND；没有可分享的应用时回 false。
         flutterEngine.plugins.add(SharePlugin())
         // 整本 TXT 导出：MediaStore.Downloads 或应用外部目录，见 DownloadsPlugin。
@@ -96,6 +112,20 @@ class MainActivity : FlutterActivity() {
                         window.decorView.isHapticFeedbackEnabled = call.arguments as Boolean
                         result.success(true)
                     }
+                }
+            }
+
+        screenCaptureProtectionChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                ScreenCaptureProtection.CHANNEL_NAME,
+            ).also { channel ->
+                val preferences = getSharedPreferences(
+                    ScreenCaptureProtection.PREFERENCES_NAME,
+                    MODE_PRIVATE,
+                )
+                channel.setMethodCallHandler { call, result ->
+                    ScreenCaptureProtection.handleCall(call, result, window, preferences)
                 }
             }
 
@@ -140,6 +170,21 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        rendererChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "fqapp/renderer",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "hasHardwareGles2" ->
+                            result.success(RendererCompatibility.hasHardwareGles2(this))
+
+                        else -> result.notImplemented()
+                    }
+                }
+            }
+
         // 音量键翻页通道：Dart -> 原生 setEnabled 控制是否拦截；原生 -> Dart
         // volumeKey 回调翻页方向（+1 下一页 / -1 上一页）。
         volumeChannel =
@@ -171,8 +216,12 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         hapticsChannel?.setMethodCallHandler(null)
         hapticsChannel = null
+        screenCaptureProtectionChannel?.setMethodCallHandler(null)
+        screenCaptureProtectionChannel = null
         coreRestartChannel?.setMethodCallHandler(null)
         coreRestartChannel = null
+        rendererChannel?.setMethodCallHandler(null)
+        rendererChannel = null
         pictureInPictureChannel?.setMethodCallHandler(null)
         pictureInPictureChannel = null
         super.cleanUpFlutterEngine(flutterEngine)

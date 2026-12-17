@@ -521,28 +521,32 @@ class LegadoThemeImporter {
                 _parseDouble(config['cardBackgroundBlur']) ??
                 (enableBlur ? 12.0 : 0.0))
             .clamp(0.0, 24.0);
-    final containerOpacity =
-        (_parseDouble(config['containerOpacity']) ?? (enableBlur ? 0.84 : 0.92))
-            .clamp(0.25, 1.0);
+    final explicitOpacity = _parseDouble(config['containerOpacity']);
+    ThemeContainerBackgroundSpec buildContainerSpec(String slot) {
+      final hasImage = containerBgBytes.containsKey(slot);
+      final customized =
+          hasImage || glassBlur > 0 || explicitOpacity != null || enableBlur;
+      if (!customized) return const ThemeContainerBackgroundSpec();
+      final opacity =
+          (explicitOpacity ??
+                  (enableBlur
+                      ? 0.84
+                      : hasImage
+                      ? 0.82
+                      : 1.0))
+              .clamp(0.25, 1.0);
+      return ThemeContainerBackgroundSpec(
+        blur: hasImage && (slot == 'detail' || slot == 'panel') ? dayBlur : 0,
+        opacity: opacity,
+        glassBlur: glassBlur,
+      );
+    }
+
     final containersSpec = ThemeContainersSpec(
-      detail: ThemeContainerBackgroundSpec(
-        blur: dayBlur,
-        opacity: containerOpacity,
-        glassBlur: glassBlur,
-      ),
-      panel: ThemeContainerBackgroundSpec(
-        blur: dayBlur,
-        opacity: containerOpacity,
-        glassBlur: glassBlur,
-      ),
-      search: ThemeContainerBackgroundSpec(
-        opacity: containerOpacity,
-        glassBlur: glassBlur,
-      ),
-      drawer: ThemeContainerBackgroundSpec(
-        opacity: containerOpacity,
-        glassBlur: glassBlur,
-      ),
+      detail: buildContainerSpec('detail'),
+      panel: buildContainerSpec('panel'),
+      search: buildContainerSpec('search'),
+      drawer: buildContainerSpec('drawer'),
     );
 
     final navIconBytes = <String, Uint8List>{};

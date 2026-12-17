@@ -210,9 +210,11 @@ public:
           error = "无法取消上次朗读";
           close();
         }
-      } else if (method != "engines" && method != "initialize" &&
-                 method != "speak" && method != "setVolume" &&
-                 method != "setRate" && method != "getPlaybackSettings")
+      } else if (method != "engines" && method != "voices" &&
+                 method != "initialize" && method != "speak" &&
+                 method != "setVolume" && method != "setRate" &&
+                 method != "setPitch" && method != "setVoice" &&
+                 method != "preview" && method != "getPlaybackSettings")
         error = "未知朗读方法";
       else if (!open())
         error =
@@ -238,15 +240,42 @@ public:
           put(result, "defaultEngine", fl_value_new_string(current));
           free(current);
         }
+      } else if (method == "voices") {
+        auto engine = str(field(args, "engine"));
+        if (!engine.empty())
+          spd_set_output_module(connection, engine.c_str());
+        result = fl_value_new_list();
+        SPDVoice **voices = spd_list_synthesis_voices(connection);
+        if (voices) {
+          for (size_t i = 0; voices[i]; ++i) {
+            if (!voices[i]->name)
+              continue;
+            auto *item = fl_value_new_map();
+            const char *lang = voices[i]->language ? voices[i]->language : "";
+            std::string label = std::string(voices[i]->name) +
+                                (lang[0] ? std::string(" (") + lang + ")" : "");
+            put(item, "name", fl_value_new_string(voices[i]->name));
+            put(item, "locale", fl_value_new_string(lang));
+            put(item, "label", fl_value_new_string(label.c_str()));
+            put(item, "network", fl_value_new_bool(false));
+            put(item, "quality", fl_value_new_int(300));
+            fl_value_append_take(result, item);
+          }
+          free_spd_voices(voices);
+        }
       } else if (method == "initialize") {
         bool cancelled = cancel();
         auto engine = str(field(args, "engine"));
+        auto requested_voice = str(field(args, "voice"));
         double rate = number(field(args, "rate"), 1);
+        double pitch = number(field(args, "pitch"), 1);
         double volume = number(field(args, "volume"), 1);
         if (!cancelled)
           error = "无法取消上次朗读";
         else if (!std::isfinite(rate) || rate < 0.25 || rate > 4)
           error = "语速超出范围";
+        else if (!std::isfinite(pitch) || pitch < 0.5 || pitch > 2.0)
+          error = "音调超出范围";
         else if (!std::isfinite(volume) || volume < 0 || volume > 1)
           error = "音量超出范围";
         else if ((!engine.empty() &&
@@ -256,14 +285,24 @@ public:
         else {
           SPDVoice **voices = spd_list_synthesis_voices(connection);
           const char *voice = nullptr;
-          if (voices)
-            for (size_t i = 0; voices[i]; ++i)
-              if (voices[i]->language &&
-                  (g_str_has_prefix(voices[i]->language, "zh") ||
-                   g_str_has_prefix(voices[i]->language, "cmn"))) {
-                voice = voices[i]->name;
-                break;
-              }
+          if (voices) {
+            if (!requested_voice.empty()) {
+              for (size_t i = 0; voices[i]; ++i)
+                if (voices[i]->name && requested_voice == voices[i]->name) {
+                  voice = voices[i]->name;
+                  break;
+                }
+            }
+            if (!voice) {
+              for (size_t i = 0; voices[i]; ++i)
+                if (voices[i]->language &&
+                    (g_str_has_prefix(voices[i]->language, "zh") ||
+                     g_str_has_prefix(voices[i]->language, "cmn"))) {
+                  voice = voices[i]->name;
+                  break;
+                }
+            }
+          }
           if (!voice || spd_set_synthesis_voice(connection, voice) < 0)
             error = "当前引擎没有可用中文语音";
           if (voices)
@@ -273,6 +312,12 @@ public:
                   connection, std::clamp(static_cast<int>(std::log2(rate) * 50),
                                          -100, 100)) < 0)
             error = "无法设置朗读语速";
+          if (error.empty() &&
+              spd_set_voice_pitch(
+                  connection,
+                  std::clamp(static_cast<int>(std::lround(std::log2(pitch) * 100)),
+                             -100, 100)) < 0)
+            error = "无法设置朗读音调";
           if (error.empty() && field(args, "volume") &&
               spd_set_volume(connection, static_cast<int>(std::lround(
                                              volume * 200 - 100))) < 0)
@@ -307,6 +352,40 @@ public:
         else if (spd_set_voice_rate(connection, static_cast<int>(std::lround(
                                                     std::log2(rate) * 50))) < 0)
           error = "无法设置朗读语速";
+      } else if (method == "setPitch") {
+        double pitch = number(field(args, "pitch"), 1);
+        if (!std::isfinite(pitch) || pitch < 0.5 || pitch > 2.0)
+          error = "音调超出范围";
+        else if (spd_set_voice_pitch(
+                     connection,
+                     std::clamp(static_cast<int>(std::lround(std::log2(pitch) * 100)),
+                                -100, 100)) < 0)
+          error = "无法设置朗读音调";
+      } else if (method == "setVoice") {
+        auto voice_name = str(field(args, "voice"));
+        if (voice_name.empty()) {
+          spd_set_language(connection, "zh");
+        } else if (spd_set_synthesis_voice(connection, voice_name.c_str()) < 0) {
+          error = "无法切换朗读音色";
+        }
+      } else if (method == "preview") {
+        auto text = str(field(args, "text"));
+        if (text.empty())
+          text = "这是一段系统朗读试听，当前语速与音调已生效。";
+        double rate = number(field(args, "rate"), 1);
+        double pitch = number(field(args, "pitch"), 1);
+        auto voice_name = str(field(args, "voice"));
+        cancel();
+        if (!voice_name.empty())
+          spd_set_synthesis_voice(connection, voice_name.c_str());
+        spd_set_voice_rate(connection,
+                           std::clamp(static_cast<int>(std::lround(std::log2(std::clamp(rate, 0.25, 4.0)) * 50)),
+                                      -100, 100));
+        spd_set_voice_pitch(connection,
+                            std::clamp(static_cast<int>(std::lround(std::log2(std::clamp(pitch, 0.5, 2.0)) * 100)),
+                                       -100, 100));
+        if (spd_say(connection, SPD_TEXT, text.c_str()) < 0)
+          error = "试听失败";
       } else if (method == "setVolume") {
         double volume = number(field(args, "volume"), -1);
         if (!std::isfinite(volume) || volume < 0 || volume > 1)

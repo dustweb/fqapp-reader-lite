@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_build_info.dart';
 import '../services/desktop_platform.dart' show isWindowsDesktop;
+import '../services/windows_update_check.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/classic_settings_icons.dart';
@@ -24,7 +25,9 @@ import '../widgets/wenku/wenku_ui.dart';
 /// intro paragraph, then the version / updates / licences / source / feedback
 /// rows and the support card.
 class AboutPage extends StatelessWidget {
-  const AboutPage({super.key});
+  const AboutPage({super.key, this.windowsUpdate = const WindowsUpdateCheck()});
+
+  final WindowsUpdateCheck windowsUpdate;
 
   static const versionText = AppBuildInfo.version;
 
@@ -79,7 +82,7 @@ class AboutPage extends StatelessWidget {
           const SettingsSection(title: '应用信息', code: 'FQAPP / ABOUT'),
           const SizedBox(height: 14),
         ],
-        const _AboutInfoCard(),
+        _AboutInfoCard(windowsUpdate),
         const SizedBox(height: 20),
         const _SupportCard(),
         const SizedBox(height: 24),
@@ -161,7 +164,9 @@ class AboutPage extends StatelessWidget {
 
 /// 信息卡：版本（点按复制）、检查更新、开源许可、源码与反馈。
 class _AboutInfoCard extends StatelessWidget {
-  const _AboutInfoCard();
+  const _AboutInfoCard(this.windowsUpdate);
+
+  final WindowsUpdateCheck windowsUpdate;
 
   /// Fixed chrome around the version row: card gutters, the 38dp icon tile (or
   /// the 21dp archive glyph), the gaps and the trailing copy glyph/chevron.
@@ -233,11 +238,15 @@ class _AboutInfoCard extends StatelessWidget {
           _InfoRow(
             icon: LucideIcons.square_arrow_out_up_right,
             title: '检查更新',
-            subtitle: '前往 GitHub 发布页查看新版本',
-            onTap: () => _launchExternalUrl(
-              context,
-              'https://github.com/dustweb/fqapp-reader-lite/releases',
-            ),
+            subtitle: isWindowsDesktop && windowsUpdate.supported
+                ? '检查 Windows ${AppBuildInfo.channelLabelFor(windowsUpdate.channel)}更新'
+                : '前往 GitHub 发布页查看新版本',
+            onTap: isWindowsDesktop
+                ? () => _checkWindowsUpdate(context, windowsUpdate)
+                : () => _launchExternalUrl(
+                    context,
+                    'https://github.com/dustweb/fqapp-reader-lite/releases',
+                  ),
           ),
           _InfoRow(
             icon: LucideIcons.scale,
@@ -452,6 +461,68 @@ class _AboutHeading extends StatelessWidget {
         ],
       ],
     );
+  }
+}
+
+Future<void> _checkWindowsUpdate(
+  BuildContext context,
+  WindowsUpdateCheck update,
+) async {
+  final check = update.check();
+  final openPage = await showDialog<bool>(
+    context: context,
+    builder: (context) => FutureBuilder<WindowsUpdateResult>(
+      future: check,
+      builder: (context, snapshot) {
+        final result = snapshot.data;
+        final status = result?.status;
+        final channel = AppBuildInfo.channelLabelFor(update.channel);
+        final message = switch (status) {
+          UpdateStatus.available => '发现新的 Windows $channel',
+          UpdateStatus.current => '已是当前 Windows $channel',
+          UpdateStatus.behind => '官方$channel比当前版本早，建议保留当前版本。',
+          UpdateStatus.unverified => '无法确认 Windows 构建的更新顺序，请查看发布说明。',
+          UpdateStatus.unsupported => '无法确认此构建的官方更新频道，可手动查看发布页。',
+          UpdateStatus.rateLimited => 'GitHub 请求受限，请稍后重试。',
+          UpdateStatus.unavailable => '暂时无法获取发布信息，请检查网络后重试。',
+          null => '正在检查 Windows $channel…',
+        };
+        return AlertDialog(
+          scrollable: true,
+          title: const Text('检查更新'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message),
+              if (status == null || result?.target != null)
+                const SizedBox(height: 12),
+              if (status == null) const LinearProgressIndicator(),
+              if (result?.target case final target?) ...[
+                Text(
+                  '当前  ${AppBuildInfo.formatLabel(channel: update.channel, revision: update.revision, version: update.version)}',
+                ),
+                Text('发布  $target'),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+            if (status != null)
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('查看发布页'),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+  if (openPage == true && context.mounted) {
+    await _launchExternalUrl(context, update.releasePage);
   }
 }
 

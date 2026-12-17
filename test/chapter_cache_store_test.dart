@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
+import 'package:fqapp/services/chapter_download.dart';
 
 void main() {
   late Directory directory;
@@ -36,6 +38,44 @@ void main() {
       expect(books.map((entry) => entry.book.id), containsAll(['a', 'b']));
       expect(books.first.book.chapters.single.title, '第一章');
       expect((await reopened.stats()).chapterCount, 2);
+    },
+  );
+
+  test('refreshing a pinned chapter keeps its persisted pin state', () async {
+    final store = ChapterCacheStore(maxEntries: 1);
+    await _write(store, 'a', '1', '下载时的正文', pinned: true);
+    await _write(store, 'a', '1', '刷新后的正文');
+
+    final box = await Hive.openBox<dynamic>('chapter_cache_v1');
+    final record = box.get('chapter:["a","1"]') as Map;
+    expect(record['text'], '刷新后的正文');
+    expect(record['pinned'], isTrue);
+
+    await _write(store, 'b', '2', '普通自动缓存');
+    await _write(store, 'b', '3', '更新的自动缓存');
+    expect(await store.cachedChapterIds('a'), {'1'});
+    expect(await store.cachedChapterIds('b'), {'3'});
+  });
+
+  test(
+    'catalogue write failure restores the previous chapter body and pin',
+    () async {
+      final initial = ChapterCacheStore();
+      await _write(initial, 'a', '1', '旧的缓存正文', pinned: true);
+      await Hive.close();
+
+      final store = ChapterCacheStore(hive: _FailingCatalogueHive());
+      await expectLater(
+        _write(store, 'a', '1', '刷新后的缓存正文'),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(await store.read(bookId: 'a', chapterId: '1'), '旧的缓存正文');
+      expect(await store.cachedChapterIds('a'), {'1'});
+      expect((await store.stats(bookId: 'a')).byteCount, 18);
+      final body =
+          Hive.box<dynamic>('chapter_cache_v1').get('chapter:["a","1"]') as Map;
+      expect(body['pinned'], isTrue);
     },
   );
 
@@ -299,6 +339,30 @@ void main() {
   );
 
   test(
+    'clear fences a chapter and catalogue write already in flight',
+    () async {
+      final store = ChapterCacheStore();
+      final book = _book('a');
+      await store.saveBook(book);
+      final token = store.writeToken(book.id);
+      final pendingWrite = store.writeIfCurrent(
+        token: token,
+        bookId: book.id,
+        chapterId: 'late',
+        title: '迟到章节',
+        text: '删除后返回的正文',
+      );
+      final pendingCatalogue = store.saveBookIfCurrent(book, token: token);
+
+      await store.clear(bookId: book.id);
+      expect(await pendingWrite, isFalse);
+      expect(await pendingCatalogue, isFalse);
+      expect(await store.read(bookId: book.id, chapterId: 'late'), isNull);
+      expect(await store.cachedBook(book.id), isNull);
+    },
+  );
+
+  test(
     'an access-time write failure does not hide readable offline text',
     () async {
       final store = ChapterCacheStore(hive: _ReadOnlyHive());
@@ -306,6 +370,55 @@ void main() {
         await store.read(bookId: 'a', chapterId: 'same'),
         'Readable content',
       );
+    },
+  );
+
+  test(
+    'clearing waits out an active pinned download without restoring it',
+    () async {
+      final store = ChapterCacheStore();
+      final entered = Completer<void>();
+      final response = Completer<String>();
+      final download = ChapterDownload(
+        cache: store,
+        book: _book('a'),
+        loader: (_) {
+          entered.complete();
+          return response.future;
+        },
+      );
+      addTearDown(download.dispose);
+
+      final running = download.start(startIndex: 0, count: 1, pin: true);
+      await entered.future;
+      await store.clear(bookId: 'a');
+      response.complete('下载完成后的迟到正文');
+      await running;
+
+      expect(await store.read(bookId: 'a', chapterId: 'same'), isNull);
+      expect(await store.cachedBook('a'), isNull);
+      expect(await store.savedCatalogue('a'), isNull);
+      expect(download.value.running, isFalse);
+    },
+  );
+
+  test(
+    'clear deliberately removes chapters the user pinned for offline use',
+    () async {
+      final store = ChapterCacheStore();
+      await store.write(
+        bookId: 'a',
+        chapterId: 'same',
+        title: '第一章',
+        text: '固定离线章节',
+        pinned: true,
+      );
+      expect((await store.books()).single.pinned, isTrue);
+
+      await store.clear(bookId: 'a');
+
+      expect(await store.cachedChapterIds('a'), isEmpty);
+      expect(await store.books(), isEmpty);
     },
   );
 
@@ -375,6 +488,70 @@ class _ReadOnlyBox extends Fake implements Box<dynamic> {
   @override
   Future<void> put(dynamic key, dynamic value) async =>
       throw StateError('Disk is read-only');
+}
+
+class _FailingCatalogueHive extends Fake implements HiveInterface {
+  bool _failCatalogueWrite = true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #openBox) {
+      final name = invocation.positionalArguments.first as String;
+      final opened = Hive.openBox<dynamic>(name);
+      if (name != 'chapter_cache_catalog_v1') return opened;
+      return opened.then<Box<dynamic>>(
+        (box) => _FailingCatalogueBox(
+          box,
+          shouldFailPut: (key) {
+            if (!_failCatalogueWrite || key != 'book:a') return false;
+            _failCatalogueWrite = false;
+            return true;
+          },
+        ),
+      );
+    }
+    if (invocation.memberName == #boxExists) {
+      return Hive.boxExists(invocation.positionalArguments.first as String);
+    }
+    if (invocation.memberName == #box) {
+      return Hive.box<dynamic>(invocation.positionalArguments.first as String);
+    }
+    if (invocation.memberName == #isBoxOpen) {
+      return Hive.isBoxOpen(invocation.positionalArguments.first as String);
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _FailingCatalogueBox extends Fake implements Box<dynamic> {
+  final Box<dynamic> _delegate;
+  final bool Function(dynamic key) _shouldFailPut;
+
+  _FailingCatalogueBox(this._delegate, {required this._shouldFailPut});
+
+  @override
+  bool get isOpen => _delegate.isOpen;
+
+  @override
+  bool get isNotEmpty => _delegate.isNotEmpty;
+
+  @override
+  Iterable<dynamic> get keys => _delegate.keys;
+
+  @override
+  dynamic get(dynamic key, {dynamic defaultValue}) =>
+      _delegate.get(key, defaultValue: defaultValue);
+
+  @override
+  bool containsKey(dynamic key) => _delegate.containsKey(key);
+
+  @override
+  Future<void> put(dynamic key, dynamic value) {
+    if (_shouldFailPut(key)) {
+      throw StateError('Injected catalogue write failure');
+    }
+    return _delegate.put(key, value);
+  }
 }
 
 CachedBook _book(String id) => CachedBook(

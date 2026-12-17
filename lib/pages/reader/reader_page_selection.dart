@@ -22,6 +22,8 @@ extension _ReaderPageSelection on _ReaderPageState {
             ),
             text: mark.text,
             createdAt: mark.createdAt,
+            color: mark.color,
+            note: mark.note,
             dashed: mark.dashed,
           ),
     ];
@@ -171,6 +173,7 @@ extension _ReaderPageSelection on _ReaderPageState {
       textOffset: localOffset,
       isStart: isStart,
       columnWidth: layout.spec.width,
+      spec: layout.spec,
     );
     return entry.box.localToGlobal(anchor);
   }
@@ -386,7 +389,6 @@ extension _ReaderPageSelection on _ReaderPageState {
       if (ReaderStyleStore.instance
               .book(widget.bookId)
               .flag('useReplaceRule', true) &&
-          _replacementStore.snapshot.rules.length < 50 &&
           _selectionReplacementSource(selection, layout) != null)
         ReaderParagraphAction.replace,
       if (_chapters.isNotEmpty) ReaderParagraphAction.search,
@@ -483,8 +485,6 @@ extension _ReaderPageSelection on _ReaderPageState {
             _ => ReaderAiFeature.purify,
           },
         );
-      case ReaderParagraphAction.dictionary:
-        _showMessage('当前版本暂不支持字典查询');
       case ReaderParagraphAction.browser:
         await openAppLink(context, selectedText);
       case ReaderParagraphAction.share:
@@ -511,12 +511,9 @@ extension _ReaderPageSelection on _ReaderPageState {
     }
     await _replacementStore.load();
     if (!mounted) return;
-    if (_replacementStore.snapshot.rules.length >= 50) {
-      _showMessage('替换规则已达 50 条，请先在正文替换设置中整理');
-      return;
-    }
     _readerPanelOpen = true;
     final replacement = TextEditingController();
+    var scopeCurrentBookOnly = false;
     var saving = false;
     String? error;
     try {
@@ -544,10 +541,27 @@ extension _ReaderPageSelection on _ReaderPageState {
                       maxLength: 2048,
                       decoration: const InputDecoration(
                         labelText: '替换内容',
-                        helperText: '留空会删除匹配文字；新规则优先应用于所有小说',
+                        helperText: '留空会删除匹配文字',
                         helperMaxLines: 2,
                       ),
                     ),
+                    if (widget.title.trim().isNotEmpty)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: scopeCurrentBookOnly,
+                        onChanged: saving
+                            ? null
+                            : (v) => setDialogState(
+                                () => scopeCurrentBookOnly = v ?? false,
+                              ),
+                        title: const Text('仅应用于当前书籍'),
+                        subtitle: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     if (error != null)
                       Text(
                         error!,
@@ -578,8 +592,14 @@ extension _ReaderPageSelection on _ReaderPageState {
                             rules: [
                               TextReplacementRule(
                                 id: 'selection-${DateTime.now().microsecondsSinceEpoch}',
+                                name: source.length > 24
+                                    ? '${source.substring(0, 24)}…'
+                                    : source,
                                 pattern: source,
                                 replacement: replacement.text,
+                                scope: scopeCurrentBookOnly
+                                    ? widget.title.trim()
+                                    : '',
                               ),
                               ..._replacementStore.snapshot.rules,
                             ],
@@ -653,6 +673,9 @@ extension _ReaderPageSelection on _ReaderPageState {
     if (created && mounted) _showMessage('已记录漏改了');
   }
 
+  Future<ReaderUnderlineDraft?> _editUnderlineStyle() =>
+      showReaderUnderlineEditor(context, color: null, note: '');
+
   /// 划线 on the current selection. A whole-paragraph selection keeps the
   /// paragraph-identity store (the pre-selection model, still how saved
   /// marks render); a dragged character range saves a range record.
@@ -677,10 +700,19 @@ extension _ReaderPageSelection on _ReaderPageState {
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     final chapterId = _chapter.itemId;
     final loadGeneration = _loadGeneration;
+    final replacementGeneration = _replacementGeneration;
     final existing = _rangeUnderlines
         .where((underline) => _markMatchesSelection(underline, selection))
         .toList();
     if (!add && existing.isEmpty) return;
+    final style = add ? await _editUnderlineStyle() : null;
+    if (add && style == null) return;
+    if (!mounted ||
+        loadGeneration != _loadGeneration ||
+        replacementGeneration != _replacementGeneration ||
+        chapterId != _chapter.itemId) {
+      return;
+    }
     final record = ReaderRangeUnderline(
       bookId: widget.bookId,
       chapterId: chapterId,
@@ -697,6 +729,8 @@ extension _ReaderPageSelection on _ReaderPageState {
         ),
       ),
       createdAt: DateTime.now().millisecondsSinceEpoch,
+      color: style?.color,
+      note: style?.note ?? '',
     );
     try {
       if (add) {
@@ -715,6 +749,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     // _loadUnderlines applies to its reads).
     if (!mounted ||
         loadGeneration != _loadGeneration ||
+        replacementGeneration != _replacementGeneration ||
         chapterId != _chapter.itemId) {
       return;
     }
@@ -737,12 +772,29 @@ extension _ReaderPageSelection on _ReaderPageState {
     ReaderContentBlock block, {
     required bool add,
   }) async {
+    final layout = _chapterLayout;
     final textId = block.textId;
-    if (textId == null) return;
+    if (textId == null || layout == null) return;
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     final blockIndex = block.paraIndex == null ? -textId - 1 : block.index - 1;
     final chapterId = _chapter.itemId;
     final loadGeneration = _loadGeneration;
+    final replacementGeneration = _replacementGeneration;
+    final text = layout.sourceTextInRange(
+      layout.sourceOffsetForDisplay(block.start),
+      layout.sourceOffsetForDisplay(block.end, bias: TextBoundaryBias.end),
+    );
+    final style = add ? await _editUnderlineStyle() : null;
+    if (add && style == null) return;
+    // The editor can outlive a source update or chapter switch. Keep the
+    // captured layout's text and reject stale edits before touching storage.
+    // A geometry-only relayout (for example the keyboard opening) is safe.
+    if (!mounted ||
+        loadGeneration != _loadGeneration ||
+        replacementGeneration != _replacementGeneration ||
+        chapterId != _chapter.itemId) {
+      return;
+    }
     try {
       if (add) {
         await store.add(
@@ -751,14 +803,10 @@ extension _ReaderPageSelection on _ReaderPageState {
             chapterId: chapterId,
             paraIndex: block.paraIndex,
             blockIndex: blockIndex,
-            text: _chapterLayout!.sourceTextInRange(
-              _chapterLayout!.sourceOffsetForDisplay(block.start),
-              _chapterLayout!.sourceOffsetForDisplay(
-                block.end,
-                bias: TextBoundaryBias.end,
-              ),
-            ),
+            text: text,
             createdAt: DateTime.now().millisecondsSinceEpoch,
+            color: style?.color,
+            note: style?.note ?? '',
           ),
         );
       } else {
@@ -779,17 +827,26 @@ extension _ReaderPageSelection on _ReaderPageState {
     // underline was toggled in (same guard as _loadUnderlines).
     if (!mounted ||
         loadGeneration != _loadGeneration ||
+        replacementGeneration != _replacementGeneration ||
         chapterId != _chapter.itemId) {
       return;
     }
     _setState(() {
       final next = Set<int>.of(_underlines);
+      final paragraphColors = Map<int, int>.of(_paragraphUnderlineColors);
       if (add) {
         next.add(textId);
+        if (style?.color case final color?) {
+          paragraphColors[textId] = color;
+        } else {
+          paragraphColors.remove(textId);
+        }
       } else {
         next.remove(textId);
+        paragraphColors.remove(textId);
       }
       _underlines = next;
+      _paragraphUnderlineColors = paragraphColors;
       ++_underlineRevision;
     });
     _showMessage(add ? '已划线' : '已取消划线');
@@ -802,13 +859,19 @@ extension _ReaderPageSelection on _ReaderPageState {
     final chapterId = _chapter.itemId;
     final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
     Set<int> ids;
+    Map<int, int> paragraphColors;
     List<ReaderRangeUnderline> ranges;
     try {
       final saved = await store.load(widget.bookId, chapterId);
       ids = {for (final entry in saved.values) entry.id};
+      paragraphColors = {
+        for (final entry in saved.values)
+          if (entry.color != null) entry.id: entry.color!,
+      };
       ranges = await store.loadRanges(widget.bookId, chapterId);
     } catch (_) {
       ids = const {};
+      paragraphColors = const {};
       ranges = const [];
     }
     if (!mounted || generation != _loadGeneration) return;
@@ -818,6 +881,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     _underlineCache[cacheKey] = (
       version: _chapter.version,
       ids: ids,
+      paragraphColors: paragraphColors,
       ranges: ranges,
     );
     while (_underlineCache.length > 12) {
@@ -826,10 +890,12 @@ extension _ReaderPageSelection on _ReaderPageState {
     final unchanged =
         previous?.version == _chapter.version &&
         setEquals(previous!.ids, ids) &&
+        mapEquals(previous.paragraphColors, paragraphColors) &&
         _sameRangeUnderlines(previous.ranges, ranges);
     if (unchanged) return;
     _setState(() {
       _underlines = ids;
+      _paragraphUnderlineColors = paragraphColors;
       _rangeUnderlines = ranges;
       ++_underlineRevision;
     });
@@ -901,6 +967,8 @@ bool _sameRangeUnderlines(
         a.end != b.end ||
         a.text != b.text ||
         a.createdAt != b.createdAt ||
+        a.color != b.color ||
+        a.note != b.note ||
         a.dashed != b.dashed ||
         a.deletion != b.deletion) {
       return false;

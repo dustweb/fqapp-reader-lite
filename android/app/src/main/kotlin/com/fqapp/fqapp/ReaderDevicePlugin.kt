@@ -43,6 +43,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     private var receiverRegistered = false
     private var session: String? = null
     private val brightness = ReaderBrightnessSession()
+    private val orientation = ReaderOrientationSession()
     private val systemBars = ReaderSystemBarsSession()
     private val windowFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
         if (focused) systemBars.reapply()
@@ -79,6 +80,11 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                     attributes.screenBrightness = value
                     window.attributes = attributes
                 }
+        })
+        orientation.attach(object : ReaderOrientationSession.Window {
+            override var requestedOrientation: Int
+                get() = binding.activity.requestedOrientation
+                set(value) { binding.activity.requestedOrientation = value }
         })
         val decor = window.decorView
         val controller = WindowCompat.getInsetsController(window, decor)
@@ -149,6 +155,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         binding?.activity?.window?.decorView?.viewTreeObserver
             ?.removeOnWindowFocusChangeListener(windowFocusListener)
         systemBars.detach()
+        orientation.detach()
         brightness.detach()
         binding?.removeActivityResultListener(this)
         binding = null
@@ -156,6 +163,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
 
     override fun onDetachedFromActivity() {
         systemBars.clear()
+        orientation.clear()
         brightness.clear()
         session = null
         cancelFontPicker()
@@ -175,14 +183,6 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         if (call.method == "configureReader") {
             val activity = binding?.activity
             if (activity == null) { result.error("NO_ACTIVITY", "阅读界面尚未就绪", null); return }
-            activity.requestedOrientation = when (call.argument<Int>("orientation") ?: 0) {
-                1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                3 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
-                4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
-                5 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
-                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
             if (Build.VERSION.SDK_INT >= 28) {
                 val attributes = activity.window.attributes
                 attributes.layoutInDisplayCutoutMode = if (call.argument<Boolean>("bodyToCutout") == true && call.argument<Boolean>("avoidCutout") != true)
@@ -220,6 +220,19 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             return
         }
         when (call.method) {
+            "setReaderOrientation" -> {
+                val requested = when (call.argument<Int>("orientation")) {
+                    null -> null
+                    1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    3 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                    4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                    5 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                if (requested == null) orientation.close(id) else orientation.open(id, requested)
+                result.success(null)
+            }
             "setImmersive" -> {
                 if (call.argument<Boolean>("enabled") == true) {
                     if (binding == null) {
@@ -257,11 +270,13 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             }
             "suspend" -> {
                 systemBars.close(id)
+                orientation.close(id)
                 brightness.suspend(id)
                 result.success(null)
             }
             "stop" -> {
                 systemBars.close(id)
+                orientation.close(id)
                 brightness.close(id)
                 if (session == id) session = null
                 result.success(null)

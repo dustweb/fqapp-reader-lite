@@ -5,6 +5,7 @@ import 'package:html/parser.dart' show parseFragment;
 
 import '../models/backend_resource_url.dart';
 import 'chapter_content_blocks.dart';
+import 'txt_text_pipeline.dart';
 
 // The models moved out to keep the parse pipeline readable; re-export them so
 // every existing `import chapter_text_formatter.dart` keeps resolving them.
@@ -865,7 +866,7 @@ String normalizeChapterText(
 /// Soft line wrapping and the two-character first-line indent are display
 /// concerns, so cached text keeps its content and internal spacing intact.
 List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
-  final paragraphs = text
+  final paragraphs = sanitizeTxtForDisplay(text)
       .replaceAll(_lineBreaks, '\n')
       .replaceAll('\u00A0', ' ')
       .split('\n')

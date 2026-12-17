@@ -246,7 +246,7 @@ void main() {
     expect(find.byType(WenkuPage), findsNothing);
     expect(find.byType(SettingsGroupCard), findsOneWidget);
     expect(find.byType(DropdownButton<String>), findsOneWidget);
-    expect(find.byType(Slider), findsOneWidget);
+    expect(find.byType(Slider), findsNWidgets(2));
     expect(find.byType(GlassSettingMenu<String>), findsNothing);
     expect(find.byType(AppGlassSlider), findsNothing);
     expect(find.text('示例引擎', skipOffstage: false), findsWidgets);
@@ -256,7 +256,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(WenkuPage), findsOneWidget);
     expect(find.byType(GlassSettingMenu<String>), findsOneWidget);
-    expect(find.byType(AppGlassSlider), findsOneWidget);
+    expect(find.byType(AppGlassSlider), findsNWidgets(2));
     expect(find.byType(DropdownButton<String>), findsNothing);
     expect(tester.takeException(), isNull);
   });

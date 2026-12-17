@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -214,7 +215,10 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
           _presentation.copyWith(
             containers: _presentation.containers.withSlot(
               slot,
-              prev.copyWith(path: path),
+              prev.copyWith(
+                path: path,
+                opacity: prev.opacity >= 0.99 ? 0.80 : prev.opacity,
+              ),
             ),
           ),
         );
@@ -1164,7 +1168,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         selected: {_presentation.navigation.iconSet},
                         onSelectionChanged: (values) => _changePresentation(
                           _presentation.copyWith(
-                            navigation: ThemeNavigationSpec(
+                            navigation: _presentation.navigation.copyWith(
                               iconSet: values.first,
                             ),
                           ),
@@ -1194,7 +1198,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                           if (value == null) return;
                           _changePresentation(
                             _presentation.copyWith(
-                              typography: ThemeTypographySpec(
+                              typography: _presentation.typography.copyWith(
                                 fontFamily: value,
                               ),
                             ),
@@ -1217,9 +1221,8 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         selected: {_presentation.covers.shape},
                         onSelectionChanged: (values) => _changePresentation(
                           _presentation.copyWith(
-                            covers: ThemeCoverSpec(
+                            covers: _presentation.covers.copyWith(
                               shape: values.first,
-                              overlay: _presentation.covers.overlay,
                             ),
                           ),
                         ),
@@ -1258,6 +1261,19 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         trailing: const Icon(Icons.chevron_right),
                         onTap: _picking || _saving ? null : _pickDefaultCover,
                       ),
+                      if (_presentation.covers.defaultCoverPath != null)
+                        TextButton.icon(
+                          key: const ValueKey('theme-cover-default-clear'),
+                          onPressed: () => _changePresentation(
+                            _presentation.copyWith(
+                              covers: _presentation.covers.copyWith(
+                                clearDefaultCover: true,
+                              ),
+                            ),
+                          ),
+                          icon: const Icon(Icons.delete_outline),
+                          label: const Text('移除默认封面图'),
+                        ),
                       ListTile(
                         key: const ValueKey('theme-cover-album-add'),
                         contentPadding: EdgeInsets.zero,
@@ -1742,13 +1758,28 @@ class _ThemePreview extends StatelessWidget {
           children: [
             applyThemeCoverStyle(
               context,
-              Container(
+              SizedBox(
                 width: 42,
                 height: 58,
-                decoration: BoxDecoration(
-                  color: colors.accent.withValues(alpha: .2),
-                ),
-                child: Icon(Icons.menu_book_outlined, color: colors.accent),
+                child: () {
+                  final previewCover = presentation.covers.resolveCoverPath(
+                    'preview',
+                  );
+                  final fallbackBox = Container(
+                    decoration: BoxDecoration(
+                      color: colors.accent.withValues(alpha: .2),
+                    ),
+                    child: Icon(Icons.menu_book_outlined, color: colors.accent),
+                  );
+                  if (previewCover == null || previewCover.isEmpty) {
+                    return fallbackBox;
+                  }
+                  return Image.file(
+                    File(previewCover),
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => fallbackBox,
+                  );
+                }(),
               ),
               radius: 8,
             ),

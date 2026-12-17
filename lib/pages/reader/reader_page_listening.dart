@@ -115,6 +115,20 @@ extension _ReaderPageListening on _ReaderPageState {
       // Unmappable upstream coordinates must still allow the text fallbacks.
       if (translated != null) return (translated.start, translated.end);
     }
+    final sourceRange = session.sentenceSourceRange;
+    if (sourceRange != null &&
+        session.textReplacementRevision ==
+            (_replacement?.snapshotRevision ?? 0)) {
+      final start = layout.displayOffsetForSource(
+        sourceRange.start,
+        bias: TextBoundaryBias.start,
+      );
+      final end = layout.displayOffsetForSource(
+        sourceRange.end,
+        bias: TextBoundaryBias.end,
+      );
+      if (end > start) return (start, end);
+    }
     final ttsRange = session.sentenceRange;
     if (ttsRange != null &&
         session.textReplacementRevision ==
@@ -307,7 +321,9 @@ extension _ReaderPageListening on _ReaderPageState {
     }
     final joined = _joinedKey.currentState?.position;
     if (_joined && joined?.index != _index) return;
-    final scroll = joined?.scroll ?? position.pixels;
+    final vertical = layout.spec.isVertical;
+    final scroll =
+        joined?.scroll ?? (vertical ? -position.pixels : position.pixels);
     final viewport = position.viewportDimension;
     // 正在读的行还在阅读区域内时，让正文停在原处。
     if (offset >= layout.textOffsetAtScroll(scroll) &&
@@ -318,7 +334,8 @@ extension _ReaderPageListening on _ReaderPageState {
       offset,
       leadingInset: viewport / 3,
     );
-    final pixels = ((joined?.start ?? 0) + target).clamp(
+    final logicalPosition = (joined?.start ?? 0) + target;
+    final pixels = (vertical ? -logicalPosition : logicalPosition).clamp(
       position.minScrollExtent,
       position.maxScrollExtent,
     );

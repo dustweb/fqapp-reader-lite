@@ -82,6 +82,8 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
             fanqieImported: entry.fanqieImported,
             editing: _editing,
             selected: selected,
+            pinned: entry.pinned,
+            trailing: _itemActionButton(entry),
             onTap: () => _tap(entry),
             onLongPress: () => _longPress(entry),
           )
@@ -95,6 +97,8 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
             fanqieImported: entry.fanqieImported,
             editing: _editing,
             selected: selected,
+            pinned: entry.pinned,
+            trailing: _itemActionButton(entry),
             onTap: () => _tap(entry),
             onLongPress: () => _longPress(entry),
           );

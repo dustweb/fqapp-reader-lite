@@ -26,6 +26,9 @@ class FlutterTts {
   Future<dynamic> setVolume(double volume) async =>
       await _channel.invokeMethod('setVolume', volume);
 
+  Future<dynamic> setPitch(double pitch) async =>
+      await _channel.invokeMethod('setPitch', pitch);
+
   Future<dynamic> setVoice(Map<String, String> voice) async =>
       await _channel.invokeMethod('setVoice', voice);
 

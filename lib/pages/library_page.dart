@@ -1,10 +1,13 @@
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/theme_backdrop.dart';
+
 import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+
 import '../services/sync/multi_device_sync_service.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
@@ -21,6 +24,7 @@ import '../services/app_style_tokens.dart';
 import '../services/app_theme.dart';
 import '../services/theme_package.dart';
 import '../services/book_open_preferences.dart';
+import '../services/book_epub_export.dart';
 import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/cached_library.dart';
@@ -29,29 +33,39 @@ import '../services/classic_shelf_layout.dart';
 import '../services/connectivity_status.dart';
 import '../services/desktop_platform.dart';
 import '../services/imported_book_store.dart';
+import '../services/last_read_launcher.dart';
+import '../services/legado_reader_bridge.dart';
+import '../services/legado_source_store.dart';
+import '../services/platform_capabilities.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
-import '../services/reader_chapter_order.dart';
-import '../services/reader_history.dart';
+import '../services/plugin_manager.dart';
+import '../services/rss_reader_bridge.dart';
 import '../services/shelf_group_store.dart';
 import '../services/shelf_projection.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
+import '../services/txt_text_pipeline.dart';
 import '../services/update_check_gate.dart';
 import '../widgets/bookshelf_card.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/root_back_coordinator.dart';
 import '../widgets/shelf/book_collection_tiles.dart';
+import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_collection_view.dart';
 import '../widgets/shelf/shelf_design.dart';
 import '../widgets/shelf/shelf_empty.dart';
+import '../widgets/shelf/shelf_group_strip.dart';
 import '../widgets/shelf/shelf_groups_sheet.dart';
 import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/shelf/shelf_performance_scope.dart';
+import '../widgets/shelf/shelf_search_bar.dart';
 import '../widgets/tab_swipe_area.dart';
 import '../widgets/sliding_tab_indicator.dart';
+import 'plugin_source_pages.dart';
 import '../widgets/wenku/archive_shelf.dart';
 import '../widgets/wenku/book_collection_layout.dart';
 import '../widgets/wenku/shelf_options_sheet.dart';
@@ -70,8 +84,7 @@ import '../widgets/wenku/wenku_segments.dart';
 import 'cached_book_reader.dart';
 import 'library_cached_view.dart';
 import 'detail_page.dart';
-import 'reader_page.dart';
-import 'search_page.dart';
+import 'txt_toc_rules_page.dart';
 
 part 'library_classic_chrome.dart';
 part 'library_classic_views.dart';
@@ -346,6 +359,10 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// video 短剧 / manju 漫剧 / audio 听书。书架 tab 收全部条目,
   /// 「收藏」tab 仍是视频源的独立视图。
   String? _shelfKindFilter;
+  bool _shelfSearchOpen = false;
+  String _shelfSearchQuery = '';
+  final TextEditingController _shelfSearchController = TextEditingController();
+  final FocusNode _shelfSearchFocusNode = FocusNode();
   bool _visible = false;
   final Map<String, int> _latestChapterCounts = {};
   final _updateChecks = UpdateCheckGate();
@@ -381,6 +398,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// 页面必须在冷启动时加载它并跟随变化，否则用户关掉开关后仍显示
   /// 「继续阅读 / 开始阅读」（design §2.5：传实际值）。
   late final ValueNotifier<bool> _shelfDirectReader;
+  RootBackCoordinatorController? _backCoordinator;
+
+  bool _editBackBlocker() => _visible && _editing;
 
   @override
   void initState() {
@@ -410,6 +430,12 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final coordinator = RootBackCoordinator.maybeOf(context);
+    if (!identical(_backCoordinator, coordinator)) {
+      _backCoordinator?.removeBlocker(_editBackBlocker);
+      _backCoordinator = coordinator;
+      _backCoordinator?.addBlocker(_editBackBlocker);
+    }
     // 可见性由壳层的 [shellVisibleTab] 通知，不再读 `TickerMode`：后者会让
     // 整页在每次底部切页时 `didChangeDependencies` → 重建。
     final shown = shellVisibleTab.value;
@@ -513,8 +539,14 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       }
       if (!mounted) return;
       _cachedContentKeys = {
-        for (final summary in books)
-          ShelfIdentity.contentKeyFor('book', summary.book.id),
+        for (final identity in books.map(
+          (summary) => bookIdentityFromReaderId(summary.book.id),
+        ))
+          ShelfIdentity.contentKeyFor(
+            'book',
+            identity.id,
+            source: identity.source,
+          ),
       };
       _cacheScanComplete = true;
       // Rebuild the rows: `cached` is folded into each entry at load time.
@@ -538,7 +570,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     final books = [
       for (final entry in _shelf)
         if (entry.item.kind == 'book' &&
-            entry.item.source == ShelfIdentity.fanqie &&
+            PluginManager.instance.usesCore(entry.item.source) &&
             !ImportedBookStore.isLocalBookId(entry.item.id))
           entry.item,
     ];
@@ -546,7 +578,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     for (final item in books) {
       final key = ShelfIdentity.contentKeyOf(item);
       try {
-        final book = await cache.savedCatalogue(item.id);
+        final book = await cache.savedCatalogue(
+          historyStorageKeyFor(item.id, 'book', source: item.source),
+        );
         if (!mounted) return;
         if (book != null &&
             book.chapters.length > (_latestChapterCounts[key] ?? 0)) {
@@ -570,10 +604,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
             books.skip(i).take(3).map((item) async {
               final key = ShelfIdentity.contentKeyOf(item);
               try {
-                final count =
-                    await (widget.chapterCountLoader ?? loadBookChapterCount)(
-                      item.id,
-                    );
+                final count = widget.chapterCountLoader != null
+                    ? await widget.chapterCountLoader!(item.id)
+                    : await loadBookChapterCount(item.id, source: item.source);
                 if (!mounted || count <= 0) return;
                 if (_latestChapterCounts[key] != count) changed = true;
                 _latestChapterCounts[key] = count;
@@ -662,7 +695,6 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   bool _isCached(MediaItem item) =>
       _cacheScanComplete &&
       item.kind == 'book' &&
-      item.source == ShelfIdentity.fanqie &&
       _cachedContentKeys.contains(ShelfIdentity.contentKeyOf(item));
 
   int _todayReadMinutes() {
@@ -687,6 +719,10 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _classicLayout.removeListener(_storeChanged);
     _groupChanges.removeListener(_storeChanged);
     _shelfDirectReader.removeListener(_storeChanged);
+    _backCoordinator?.removeBlocker(_editBackBlocker);
+    _backCoordinator = null;
+    _shelfSearchController.dispose();
+    _shelfSearchFocusNode.dispose();
     super.dispose();
   }
 }
@@ -754,9 +790,9 @@ class _LibraryPageState extends State<LibraryPage>
       // 书架页是 RootShell 保活容器（移动端 Stack+Offstage / 桌面
       // LazyIndexedStack）的一个 child、不是独立路由，
       // 不拦的话返回事件会一路冒泡到根路由 —— 表现就是「侧滑直接退出应用」。
-      canPop: !_editing,
+      canPop: !(_visible && _editing),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _editing) _exitEdit();
+        if (!didPop && _visible && _editing) _exitEdit();
       },
       child: classic
           ? _classicPage(context)

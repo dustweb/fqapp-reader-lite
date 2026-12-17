@@ -37,6 +37,30 @@ void main() {
     expect(second.offset, snapshot.paragraphStarts[1] + 1);
   });
 
+  test('paragraph underline color reaches the measured text decoration', () {
+    final layout = _layout(
+      content: ChapterContent(blocks: const [ChapterParagraph('正文段落')]),
+      underlinedParagraphs: const {-1},
+      paragraphUnderlineColors: const {-1: Colors.blue},
+      defaultParagraphUnderlineColor: Colors.orange,
+    );
+    final paragraph = layout.blocks.singleWhere((block) => block.textId == -1);
+
+    expect(paragraph.underlined, isTrue);
+    expect(paragraph.underlineColor, Colors.blue);
+    expect(paragraph.span.style?.decorationColor, Colors.blue);
+
+    final legacy = _layout(
+      content: ChapterContent(blocks: const [ChapterParagraph('旧版划线')]),
+      underlinedParagraphs: const {-1},
+      defaultParagraphUnderlineColor: Colors.orange,
+    );
+    expect(
+      legacy.blocks.singleWhere((block) => block.textId == -1).underlineColor,
+      Colors.orange,
+    );
+  });
+
   test('display selection maps past an image without a title offset leak', () {
     final content = ChapterContent(
       blocks: const [
@@ -609,6 +633,9 @@ ReaderChapterLayout _layout({
   ),
   ChapterContent? content,
   TextReplacementResult? replacement,
+  Set<int> underlinedParagraphs = const {},
+  Map<int, Color> paragraphUnderlineColors = const {},
+  Color? defaultParagraphUnderlineColor,
 }) => ReaderChapterLayout(
   title: title,
   content:
@@ -628,6 +655,9 @@ ReaderChapterLayout _layout({
         ].map(ChapterParagraph.new).toList(),
       ),
   replacement: replacement,
+  underlinedParagraphs: underlinedParagraphs,
+  paragraphUnderlineColors: paragraphUnderlineColors,
+  defaultParagraphUnderlineColor: defaultParagraphUnderlineColor,
   spec: ReaderLayoutSpec(
     viewport: size,
     textScaler: TextScaler.linear(scale),

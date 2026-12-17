@@ -18,6 +18,10 @@ class AiRequestForeground {
   static bool _handlerInstalled = false;
   static final _aborts = <Completer<void>>{};
 
+  /// 每当前台通知的「停止」中止所有在途请求时递增；批处理任务监听它以便
+  /// 在请求挂在连接阶段时也能立刻结束整批，而不是等到底层超时。
+  static final ValueNotifier<int> stopEpoch = ValueNotifier<int>(0);
+
   static void _installHandler() {
     if (_handlerInstalled) return;
     _handlerInstalled = true;
@@ -38,6 +42,7 @@ class AiRequestForeground {
     for (final abort in aborts) {
       if (!abort.isCompleted) abort.complete();
     }
+    stopEpoch.value += 1;
   }
 
   /// Asks Android 13+ for the notification permission once. The foreground

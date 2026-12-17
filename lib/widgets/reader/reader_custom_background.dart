@@ -13,6 +13,7 @@ class ReaderCustomBackground extends StatefulWidget {
     required this.overlayOpacity,
     required this.lightText,
     required this.onError,
+    this.isAsset = false,
   });
 
   final String path;
@@ -21,6 +22,7 @@ class ReaderCustomBackground extends StatefulWidget {
   final double overlayOpacity;
   final bool lightText;
   final VoidCallback onError;
+  final bool isAsset;
 
   @override
   State<ReaderCustomBackground> createState() => _ReaderCustomBackgroundState();
@@ -32,7 +34,9 @@ class _ReaderCustomBackgroundState extends State<ReaderCustomBackground> {
   @override
   void didUpdateWidget(covariant ReaderCustomBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.path != widget.path) _failed = false;
+    if (oldWidget.path != widget.path || oldWidget.isAsset != widget.isAsset) {
+      _failed = false;
+    }
   }
 
   void _reportError() {
@@ -57,15 +61,26 @@ class _ReaderCustomBackgroundState extends State<ReaderCustomBackground> {
         ColoredBox(color: widget.fallbackColor),
         if (!_failed)
           Positioned.fill(
-            child: Image.file(
-              File(widget.path),
-              key: ValueKey('reader-custom-background-${widget.path}'),
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) {
-                _reportError();
-                return const SizedBox.shrink();
-              },
-            ),
+            child: widget.isAsset
+                ? Image.asset(
+                    widget.path,
+                    key: ValueKey('reader-texture-background-${widget.path}'),
+                    fit: BoxFit.cover,
+                    excludeFromSemantics: true,
+                    errorBuilder: (context, error, stackTrace) {
+                      _reportError();
+                      return const SizedBox.shrink();
+                    },
+                  )
+                : Image.file(
+                    File(widget.path),
+                    key: ValueKey('reader-custom-background-${widget.path}'),
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) {
+                      _reportError();
+                      return const SizedBox.shrink();
+                    },
+                  ),
           ),
         if (widget.overlayOpacity > 0)
           Positioned.fill(

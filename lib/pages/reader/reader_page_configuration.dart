@@ -154,7 +154,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
         preset: _effectivePreset,
         status: _deviceStatus,
         bookTitle: widget.title,
-        chapterTitle: _chapter.title,
+        chapterTitle: _displayChapterTitle,
         progress: _chapterProgress(),
         chapterIndex: _index,
         chapterCount: _chapters.length,
@@ -221,6 +221,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     if (ImportedBookStore.isLocalBookId(widget.bookId)) {
       final book = await ImportedBookStore.instance.book(widget.bookId);
       _isEpub = book?.format == 'epub';
+      _isLocalTxtBook = book?.format == 'txt';
       _bookAuthor = book?.author ?? _bookAuthor;
     }
     await _loadEpubConfiguration();
@@ -269,6 +270,11 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     }
   }
 
+  void _syncOrientation() {
+    if (!_preferencesReady || !_deviceActive || _chapters.isEmpty) return;
+    unawaited(_device.syncOrientation(_menuSettings.screenOrientation));
+  }
+
   void _changeMenuSettings(ReaderMenuSettings settings) {
     final previous = _menuSettings;
     _captureScrollProgress(updateTextOffset: true);
@@ -293,14 +299,18 @@ extension _ReaderPageConfiguration on _ReaderPageState {
         settings.text('readThemeMode.v1')) {
       _applyReaderTheme(settings.text('readThemeMode.v1'));
     }
+    _applyDeviceSettings();
+  }
+
+  void _applyDeviceSettings() {
     _syncKeepLight();
     _syncVolumeKeyEnabled();
     _syncSystemBars();
+    _syncOrientation();
     unawaited(
       _device.configureReader(
-        orientation: settings.integer('screenOrientation'),
-        bodyToCutout: settings.flag('readBodyToLh', true),
-        avoidCutout: settings.flag('paddingDisplayCutouts'),
+        bodyToCutout: _menuSettings.flag('readBodyToLh', true),
+        avoidCutout: _menuSettings.flag('paddingDisplayCutouts'),
       ),
     );
   }
@@ -423,13 +433,20 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       ReaderPageTurnStyle.cover,
       ReaderPageTurnStyle.slide,
       ReaderPageTurnStyle.none,
+      ...ReaderPageTurnStyle.shaderStyles,
     ];
     _previewPreferences(
       index == 3
           ? _preferences.copyWith(pageMode: ReaderPageMode.scroll)
           : _preferences.copyWith(
               pageMode: ReaderPageMode.paged,
-              pageTurnStyle: styles[index == 4 ? 3 : index.clamp(0, 2)],
+              pageTurnStyle:
+                  styles[index >= 5
+                      ? index - 1
+                      : index == 4
+                      ? 3
+                      : index.clamp(0, 2)],
+              instantSwipeTurn: false,
             ),
     );
     unawaited(_savePreferences());
@@ -464,6 +481,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       if (handled || !mounted) return;
       final session = ListeningSession.instance;
       if (!_defaultListenEngineIsSystem &&
+          !_defaultListenEngineIsHttp &&
           session.matchesBook(widget.bookId) &&
           session.matchesChapter(_chapter.itemId)) {
         await _openUpstreamListening(

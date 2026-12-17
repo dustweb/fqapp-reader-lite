@@ -303,7 +303,9 @@ class MemoryChapterCache implements ChapterCache {
     bool pinned = false,
   }) async {
     (content[bookId] ??= {})[chapterId] = text;
-    if (pinned) (this.pinned[bookId] ??= <String>{}).add(chapterId);
+    if (pinned || this.pinned[bookId]?.contains(chapterId) == true) {
+      (this.pinned[bookId] ??= <String>{}).add(chapterId);
+    }
   }
 
   @override

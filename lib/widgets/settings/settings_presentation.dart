@@ -36,5 +36,8 @@ IconData settingsPresentationIcon(String title, IconData fallback) =>
       '振动反馈' => LucideIcons.vibrate,
       '代理设置' => LucideIcons.arrow_right_left,
       '全局播放快捷键' => LucideIcons.play,
+      '启动默认页' => LucideIcons.house,
+      '启动时自动打开上次阅读' => LucideIcons.book_open_check,
+      '本地 TXT 目录规则' => LucideIcons.list_tree,
       _ => classicSettingsIcon(title, fallback),
     };

@@ -32,6 +32,8 @@ const _paragraph = ReaderUnderline(
   paraIndex: 27,
   text: '段落划线',
   createdAt: 124,
+  color: 0xff43a047,
+  note: '伏笔',
 );
 const _selection = ReaderRangeUnderline(
   bookId: 'shuqi:456',
@@ -40,6 +42,8 @@ const _selection = ReaderRangeUnderline(
   end: 14,
   text: '选区划线',
   createdAt: 125,
+  color: 0xff1e88e5,
+  note: '关键对话',
 );
 
 LibraryBackup _backup({ReaderMarksBackup? marks}) => LibraryBackup.capture(
@@ -68,12 +72,29 @@ void main() {
       expect(restored.toJson(), _marks().toJson());
       expect(restored.bookmarks.single.sourceOffset, 7);
       expect(restored.paragraphs.single.paraIndex, 27);
+      expect(restored.paragraphs.single.color, 0xff43a047);
+      expect(restored.paragraphs.single.note, '伏笔');
       expect(
         (restored.selections.single.start, restored.selections.single.end),
         (8, 14),
       );
+      expect(restored.selections.single.color, 0xff1e88e5);
+      expect(restored.selections.single.note, '关键对话');
     },
   );
+
+  test('legacy underline maps default to theme color and empty note', () {
+    final paragraph = _paragraph.toMap()
+      ..remove('color')
+      ..remove('note');
+    final range = _selection.toMap()
+      ..remove('color')
+      ..remove('note');
+    expect(ReaderUnderline.fromMap(paragraph)!.color, isNull);
+    expect(ReaderUnderline.fromMap(paragraph)!.note, isEmpty);
+    expect(ReaderRangeUnderline.fromMap(range)!.color, isNull);
+    expect(ReaderRangeUnderline.fromMap(range)!.note, isEmpty);
+  });
 
   test('duplicate records or invalid coordinates reject the complete file', () {
     final file = _backup(marks: _marks()).toJson();
@@ -288,6 +309,8 @@ void main() {
             blockIndex: 1,
             text: '这是第二章正文内容。',
             createdAt: 501,
+            color: 0xff43a047,
+            note: '本地段落备注',
           ),
         );
         await underlines.addRange(
@@ -298,6 +321,8 @@ void main() {
             end: 5,
             text: '这是第二章',
             createdAt: 502,
+            color: 0xff1e88e5,
+            note: '本地选区备注',
           ),
         );
 
@@ -384,8 +409,12 @@ void main() {
         expect(bBookmarks.single.chapterId, ch1B);
         final bParagraphs = await underlines.loadBook(bookB.id);
         expect(bParagraphs.single.chapterId, ch1B);
+        expect(bParagraphs.single.color, 0xff43a047);
+        expect(bParagraphs.single.note, '本地段落备注');
         final bSelections = await underlines.loadBookRanges(bookB.id);
         expect(bSelections.single.chapterId, ch1B);
+        expect(bSelections.single.color, 0xff1e88e5);
+        expect(bSelections.single.note, '本地选区备注');
       },
     );
 

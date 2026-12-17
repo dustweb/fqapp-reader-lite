@@ -1,6 +1,7 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
 import 'home/home_design.dart';
 
@@ -21,15 +22,16 @@ class MinimalShellDock extends StatelessWidget {
 
   static const _barHeight = 56.0;
 
-  static const _allItems = [
-    (LucideIcons.house, '首页'),
-    (LucideIcons.clapperboard, '短剧'),
-    (LucideIcons.library_big, '书架'),
-    (LucideIcons.circle_user_round, '我的'),
-  ];
-
-  List<(IconData, String)> get _items =>
-      showDrama ? _allItems : [_allItems[0], _allItems[2], _allItems[3]];
+  List<(IconData, String)> _itemsFor(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final all = [
+      (LucideIcons.house, l10n.navHome),
+      (LucideIcons.clapperboard, l10n.navDrama),
+      (LucideIcons.library_big, l10n.navBookshelf),
+      (LucideIcons.circle_user_round, l10n.navMine),
+    ];
+    return showDrama ? all : [all[0], all[2], all[3]];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,7 +76,7 @@ class MinimalShellDock extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 480),
               child: Row(
                 children: [
-                  for (final (index, item) in _items.indexed)
+                  for (final (index, item) in _itemsFor(context).indexed)
                     Expanded(
                       child: _MinimalDockItem(
                         icon: item.$1,

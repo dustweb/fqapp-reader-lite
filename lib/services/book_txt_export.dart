@@ -1,4 +1,5 @@
 import 'platform_channel.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../models/media_item.dart';
 import 'chapter_text_formatter.dart';
+import 'txt_text_pipeline.dart';
 
 /// Where a finished export landed, as the platform reported it.
 @immutable
@@ -39,6 +41,28 @@ abstract class TxtSink {
   });
 }
 
+/// Byte-level extension used by sinks that can preserve an explicitly chosen
+/// character encoding. Older test and log sinks keep the String contract.
+abstract class ByteTxtSink {
+  Future<ExportTarget> saveBytes({
+    required String fileName,
+    required Uint8List bytes,
+  });
+}
+
+enum TxtExportBody { original, reading }
+
+@immutable
+class TxtExportOptions {
+  const TxtExportOptions({
+    this.encoding = TxtEncoding.utf8,
+    this.body = TxtExportBody.original,
+  });
+
+  final TxtEncoding encoding;
+  final TxtExportBody body;
+}
+
 /// Saves through `fqapp/downloads`: Android Downloads or a desktop save dialog.
 ///
 /// Android 10 (API 29) and newer insert into `MediaStore.Downloads`, which
@@ -46,7 +70,7 @@ abstract class TxtSink {
 /// directory and report `public: false` so the caller does not claim the file
 /// is in Downloads. See
 /// `.agents/notes/implemented/feature/2026-10-05-book-txt-export.md`.
-class PlatformTxtSink implements TxtSink {
+class PlatformTxtSink implements TxtSink, ByteTxtSink {
   const PlatformTxtSink();
 
   static const _channel = AppMethodChannel('fqapp/downloads');
@@ -56,12 +80,24 @@ class PlatformTxtSink implements TxtSink {
     required String fileName,
     required String text,
   }) async {
+    return _save({'fileName': fileName, 'text': text});
+  }
+
+  @override
+  Future<ExportTarget> saveBytes({
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    return _save({'fileName': fileName, 'bytes': bytes});
+  }
+
+  Future<ExportTarget> _save(Map<String, Object?> arguments) async {
     final Map<String, Object?>? result;
     try {
-      result = await _channel.invokeMapMethod<String, Object?>('saveText', {
-        'fileName': fileName,
-        'text': text,
-      });
+      result = await _channel.invokeMapMethod<String, Object?>(
+        'saveText',
+        arguments,
+      );
     } on PlatformException catch (error) {
       throw ExportWriteException(
         error.message ?? '写入失败',
@@ -128,6 +164,7 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
     required this.directoryLoader,
     required this.chapterLoader,
     required this.sink,
+    this.readingBodyTransformer,
     this.timeout = const Duration(seconds: 30),
   }) : super(const BookTxtExportState());
 
@@ -137,6 +174,8 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
 
   final Future<String> Function(Chapter chapter) chapterLoader;
   final TxtSink sink;
+  final Future<ChapterContent> Function(Chapter chapter, String rawText)?
+  readingBodyTransformer;
   final Duration timeout;
 
   int _job = 0;
@@ -144,7 +183,11 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
 
   /// Runs one export. Ignored while another is in flight, so a double tap
   /// cannot start two of them.
-  Future<void> start({required String bookId, required String title}) async {
+  Future<void> start({
+    required String bookId,
+    required String title,
+    TxtExportOptions options = const TxtExportOptions(),
+  }) async {
     if (_disposed || value.running) return;
     final job = ++_job;
     value = const BookTxtExportState(running: true);
@@ -175,7 +218,21 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
       try {
         final text = await chapterLoader(chapter).timeout(timeout);
         if (!_alive(job)) return null;
-        return exportChapterBody(text, chapterTitle: chapter.title);
+        final transformsReading =
+            options.body == TxtExportBody.reading &&
+            readingBodyTransformer != null;
+        final exportText = transformsReading
+            ? (await readingBodyTransformer!(chapter, text))
+                  .withoutLeadingTitle(chapter.title)
+                  .blocks
+                  .map((block) => block.readerText)
+                  .join('\n')
+            : text;
+        if (!_alive(job)) return null;
+        return exportChapterBody(
+          exportText,
+          chapterTitle: transformsReading ? '' : chapter.title,
+        );
       } catch (_) {
         // Prefetched failures may never be awaited after cancellation.
         return null;
@@ -218,13 +275,41 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
 
     final ExportTarget target;
     try {
-      target = await sink.saveText(
-        fileName: exportFileName(title),
-        text: buffer.toString(),
-      );
-    } catch (_) {
+      final fileName = exportFileName(title);
+      final bytes = encodeTxtText(buffer.toString(), options.encoding);
+      if (sink case final ByteTxtSink byteSink) {
+        target = await byteSink.saveBytes(fileName: fileName, bytes: bytes);
+      } else if (options.encoding == TxtEncoding.utf8) {
+        target = await sink.saveText(
+          fileName: fileName,
+          text: buffer.toString(),
+        );
+      } else {
+        throw const ExportWriteException('当前保存通道不支持所选编码，请切换 UTF-8 后重试');
+      }
+    } on FormatException catch (error) {
       if (_alive(job)) {
-        value = const BookTxtExportState(message: '导出失败：文件写入失败，请重试');
+        value = BookTxtExportState(
+          completed: completed,
+          total: chapters.length,
+          failed: failed,
+          message: '导出失败：${error.message}',
+        );
+      }
+      return;
+    } catch (error) {
+      if (_alive(job)) {
+        final message = error is ExportWriteException
+            ? error.cancelled
+                  ? '已取消保存，未写入文件'
+                  : '导出失败：文件写入失败：${error.message}'
+            : '导出失败：文件写入失败，请重试';
+        value = BookTxtExportState(
+          completed: completed,
+          total: chapters.length,
+          failed: failed,
+          message: message,
+        );
       }
       return;
     }
@@ -292,13 +377,16 @@ String? exportChapterBody(String text, {required String chapterTitle}) {
   return body.isEmpty ? null : body;
 }
 
-String _cleanExportText(String text) =>
-    splitChapterParagraphs(text).where(_hasExportText).join('\n');
+String _cleanExportText(String text) => splitChapterParagraphs(text)
+    .map((line) => line.replaceAll(_exportInvisibleMarkers, ''))
+    .where(_hasExportText)
+    .join('\n');
 
 bool _hasExportText(String text) =>
     text.replaceAll(_exportBlankMarkers, '').isNotEmpty;
 
 final _exportBlankMarkers = RegExp(r'[\s\u200B\uFEFF]');
+final _exportInvisibleMarkers = RegExp(r'[\u200B\uFEFF]');
 
 /// `<书名>.txt`, folded into a name a Downloads entry accepts: separators and
 /// other reserved characters become `_`, control characters are dropped, and

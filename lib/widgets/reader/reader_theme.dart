@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../services/app_theme.dart';
 import '../../services/theme_package.dart';
 import '../../services/app_style_tokens.dart';
+import '../../services/reader_background_textures.dart';
 import '../../services/reader_preferences.dart';
 
 /// 阅读页右下角两颗动作钮（看 / 听）的直径。
@@ -260,6 +261,14 @@ extension ReaderThemeColors on ReaderThemePreset {
             outlineVariant: isOled ? const Color(0xFF2E2E34) : null,
           );
     return base.copyWith(
+      extensions: isEink
+          ? [
+              for (final extension in base.extensions.values)
+                if (extension is! ThemePresentation &&
+                    extension is! ThemeColors)
+                  extension,
+            ]
+          : null,
       colorScheme: scheme,
       scaffoldBackgroundColor: backgroundColor,
       // Chip 的半透明选中色绘在默认 Material 画布上，底色也须跟随阅读预设。
@@ -345,6 +354,81 @@ extension ReaderThemeColors on ReaderThemePreset {
   }
 }
 
+/// WCAG AA minimum contrast ratio for normal reading text.
+const double kReaderLowContrastThreshold = 4.5;
+
+/// WCAG 2.1 relative-luminance contrast ratio between two opaque colors (1..21).
+double readerColorContrast(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final lighter = la > lb ? la : lb;
+  final darker = la > lb ? lb : la;
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/// Formats a color as `#RRGGBB` when opaque, or `#AARRGGBB` otherwise.
+String formatReaderHexColor(Color color) {
+  final argb = color.toARGB32();
+  if ((argb >> 24 & 0xff) == 0xff) {
+    return '#${(argb & 0x00ffffff).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+  return '#${argb.toRadixString(16).padLeft(8, '0').toUpperCase()}';
+}
+
+/// A curated reading ink swatch shown in the reader text color picker.
+@immutable
+class ReaderTextColorSwatch {
+  const ReaderTextColorSwatch({
+    required this.id,
+    required this.label,
+    required this.color,
+  });
+
+  final String id;
+  final String label;
+  final Color color;
+}
+
+const List<ReaderTextColorSwatch> kReaderDayTextColorSwatches = [
+  ReaderTextColorSwatch(id: 'charcoal', label: '墨炭', color: Color(0xFF292724)),
+  ReaderTextColorSwatch(id: 'inkBlack', label: '纯黑', color: Color(0xFF141414)),
+  ReaderTextColorSwatch(id: 'warmBrown', label: '暖棕', color: Color(0xFF493D2B)),
+  ReaderTextColorSwatch(id: 'pineGreen', label: '松绿', color: Color(0xFF1E3A2F)),
+  ReaderTextColorSwatch(id: 'slateBlue', label: '靛青', color: Color(0xFF1F3552)),
+  ReaderTextColorSwatch(id: 'burgundy', label: '绛褐', color: Color(0xFF5A2A27)),
+  ReaderTextColorSwatch(id: 'graphite', label: '烟灰', color: Color(0xFF4A4A4A)),
+];
+
+const List<ReaderTextColorSwatch> kReaderNightTextColorSwatches = [
+  ReaderTextColorSwatch(id: 'softWhite', label: '柔白', color: Color(0xFFD2D2D2)),
+  ReaderTextColorSwatch(id: 'pureWhite', label: '纯白', color: Color(0xFFF2F2F2)),
+  ReaderTextColorSwatch(id: 'warmCream', label: '暖米', color: Color(0xFFD8CCB8)),
+  ReaderTextColorSwatch(id: 'softMint', label: '护眼青', color: Color(0xFFB7D3BE)),
+  ReaderTextColorSwatch(id: 'nightBlue', label: '雾蓝', color: Color(0xFFB8CCE0)),
+  ReaderTextColorSwatch(id: 'warmAmber', label: '琥珀', color: Color(0xFFE2C290)),
+  ReaderTextColorSwatch(id: 'mutedGray', label: '暗灰', color: Color(0xFF9A9A9A)),
+];
+
+const List<ReaderTextColorSwatch> kReaderEinkTextColorSwatches = [
+  ReaderTextColorSwatch(id: 'einkBlack', label: '纯黑', color: Color(0xFF000000)),
+  ReaderTextColorSwatch(id: 'einkDeep', label: '浓炭', color: Color(0xFF1A1A1A)),
+  ReaderTextColorSwatch(id: 'einkDark', label: '深灰', color: Color(0xFF333333)),
+  ReaderTextColorSwatch(id: 'einkMid', label: '中灰', color: Color(0xFF555555)),
+  ReaderTextColorSwatch(id: 'einkWarm', label: '暖墨', color: Color(0xFF2B2118)),
+  ReaderTextColorSwatch(id: 'einkSlate', label: '青墨', color: Color(0xFF1B2D3E)),
+];
+
+List<ReaderTextColorSwatch> readerTextColorSwatchesForMode(String suffix) {
+  switch (suffix) {
+    case 'Night':
+      return kReaderNightTextColorSwatches;
+    case 'EInk':
+      return kReaderEinkTextColorSwatches;
+    default:
+      return kReaderDayTextColorSwatches;
+  }
+}
+
 extension ReaderPreferencesThemeColors on ReaderPreferences {
   String get styleModeSuffix => themePreset.isEink
       ? 'EInk'
@@ -352,8 +436,20 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
       ? 'Night'
       : '';
 
-  int get activeBackgroundType => style.integer('bgType$styleModeSuffix', -1);
-  String get activeBackgroundPath => activeBackgroundType > 0
+  /// Mode suffix that accounts for global e-ink override as well as the saved
+  /// [themePreset].
+  String get effectiveColorModeSuffix =>
+      einkModeNotifier.value ? 'EInk' : styleModeSuffix;
+
+  bool get _bypassesReaderBackground =>
+      themePreset.isEink || themePreset.isOled || einkModeNotifier.value;
+
+  int get activeBackgroundType => _bypassesReaderBackground
+      ? 0
+      : style.integer('bgType$styleModeSuffix', -1);
+  String get activeBackgroundPath => _bypassesReaderBackground
+      ? ''
+      : activeBackgroundType > 0
       ? style.text('bgStr$styleModeSuffix')
       : useCustomImage
       ? customImagePath
@@ -362,6 +458,8 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
       style.number('bgAlpha', 100).clamp(0, 100) / 100;
 
   Color get effectiveBackgroundColor {
+    if (einkModeNotifier.value) return ReaderThemePreset.eink.backgroundColor;
+    if (_bypassesReaderBackground) return themePreset.backgroundColor;
     if (activeBackgroundType == 0) {
       return readerStyleColor(style.values['bgStr$styleModeSuffix']) ??
           themePreset.backgroundColor;
@@ -369,24 +467,27 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     if (activeBackgroundPath.isNotEmpty) return Colors.transparent;
     return useCustomImage
         ? Colors.transparent
-        : customBackgroundColor == null ||
-              themePreset.isEink ||
-              themePreset.isOled
+        : customBackgroundColor == null
         ? themePreset.backgroundColor
         : Color(customBackgroundColor!);
   }
 
-  Color get effectiveTextColor {
-    final configured = readerStyleColor(
-      style.values['textColor$styleModeSuffix'],
-    );
-    if (configured != null) return configured;
+  /// Explicitly configured body text color for [suffix], or `null` when unset.
+  Color? explicitTextColorFor(String suffix) =>
+      readerStyleColor(style.values['textColor$suffix']);
+
+  /// Explicitly configured body text color for the active mode, or `null`.
+  Color? get explicitTextColor =>
+      explicitTextColorFor(effectiveColorModeSuffix);
+
+  /// Fallback body text color when no explicit manual text color is set.
+  Color get defaultTextColor {
+    if (einkModeNotifier.value) return ReaderThemePreset.eink.textColor;
+    if (_bypassesReaderBackground) return themePreset.textColor;
     if (useCustomImage) {
       return customImageLightText ? Colors.white : Colors.black;
     }
-    if (customBackgroundColor == null ||
-        themePreset.isEink ||
-        themePreset.isOled) {
+    if (customBackgroundColor == null) {
       return themePreset.textColor;
     }
     final textContrastBackground = activeBackgroundPath.isNotEmpty
@@ -397,11 +498,92 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
         : Colors.white;
   }
 
-  Color get effectiveAccentColor =>
-      readerStyleColor(style.values['textAccentColor$styleModeSuffix']) ??
-      themePreset.accentColor;
+  /// Whether the user has explicitly picked a body text color different from
+  /// the active preset's default ink.
+  bool get hasCustomTextColor {
+    final configured = explicitTextColor;
+    if (configured == null) return false;
+    return configured.toARGB32() != defaultTextColor.toARGB32();
+  }
+
+  Color get effectiveTextColor {
+    final configured = explicitTextColor;
+    if (configured != null) return configured;
+    return defaultTextColor;
+  }
+
+  /// Best-effort opaque background color used for WCAG contrast guidance.
+  /// Returns `null` when a user photographic image is active without a solid
+  /// fallback reference.
+  Color? get contrastReferenceBackground {
+    if (einkModeNotifier.value) return ReaderThemePreset.eink.backgroundColor;
+    if (_bypassesReaderBackground) return themePreset.backgroundColor;
+    if (activeBackgroundType == 1) {
+      final texture = ReaderBackgroundTextures.find(activeBackgroundPath);
+      if (texture != null) {
+        return texture.isDark
+            ? ReaderThemePreset.dark.backgroundColor
+            : ReaderThemePreset.parchment.backgroundColor;
+      }
+      return themePreset.backgroundColor;
+    }
+    if (activeBackgroundType == 2 || useCustomImage) {
+      if (customImageOverlayOpacity >= 0.35) {
+        return switch (customImageOverlayMode) {
+          ReaderImageOverlayMode.black => const Color(0xFF171717),
+          ReaderImageOverlayMode.white => const Color(0xFFFAF9F6),
+          ReaderImageOverlayMode.followText =>
+            effectiveTextColor.computeLuminance() > 0.4
+                ? const Color(0xFF171717)
+                : const Color(0xFFFAF9F6),
+        };
+      }
+      return null;
+    }
+    final bg = effectiveBackgroundColor;
+    return bg.a < 0.99 ? themePreset.backgroundColor : bg;
+  }
+
+  /// Current contrast ratio against [contrastReferenceBackground], or `null`
+  /// when background contrast cannot be computed statically (e.g. raw photo).
+  double? get textContrastRatio {
+    final bg = contrastReferenceBackground;
+    if (bg == null) return null;
+    return readerColorContrast(effectiveTextColor, bg);
+  }
+
+  /// True when the active text/background contrast falls below WCAG AA (4.5:1).
+  bool get hasLowTextContrast {
+    final ratio = textContrastRatio;
+    return ratio != null && ratio < kReaderLowContrastThreshold;
+  }
+
+  /// Returns a copy with [color] applied as the manual body text color for
+  /// [modeSuffix] (or cleared back to preset default when [color] is `null`).
+  ReaderPreferences withManualTextColor(Color? color, {String? modeSuffix}) {
+    final suffix = modeSuffix ?? effectiveColorModeSuffix;
+    final key = 'textColor$suffix';
+    if (color == null) {
+      return copyWith(style: style.remove([key]));
+    }
+    final opaque = Color(0xff000000 | (color.toARGB32() & 0x00ffffff));
+    return copyWith(
+      customImageLightText: useCustomImage
+          ? opaque.computeLuminance() > 0.4
+          : null,
+      style: style.update({key: formatReaderHexColor(opaque)}),
+    );
+  }
+
+  Color get effectiveAccentColor => themePreset.isEink || einkModeNotifier.value
+      ? themePreset.accentColor
+      : readerStyleColor(style.values['textAccentColor$styleModeSuffix']) ??
+            themePreset.accentColor;
 
   Color get effectiveTitleColor {
+    if (themePreset.isEink || einkModeNotifier.value) {
+      return effectiveTextColor;
+    }
     final night = themePreset.isDark
         ? readerStyleColor(style.values['titleColorNight'], zeroIsUnset: true)
         : null;

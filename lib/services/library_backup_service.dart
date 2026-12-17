@@ -2,18 +2,24 @@ import 'platform_channel.dart';
 import 'dart:isolate';
 
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/backup_extras.dart';
 import '../models/library_backup.dart';
 import '../models/reader_marks_backup.dart';
 import 'ai_reading/ai_backup.dart';
 import 'ai_reading/ai_controller.dart';
+import 'backup_snapshot_store.dart';
 import 'imported_book_store.dart';
 import 'library_store.dart';
 import 'pending_local_marks_store.dart';
+import 'portable_settings_store.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
 import 'shelf_group_store.dart';
 import 'shelf_store.dart';
+import 'text_replacement_engine.dart';
+import 'text_replacement_store.dart';
 
 enum AiExportStatus { notRequested, complete, compact, unavailable }
 
@@ -22,20 +28,31 @@ class LibraryBackupService {
     AiBackupService? aiBackupService,
     ImportedBookStore? importedBookStore,
     PendingLocalMarksStore? pendingLocalMarksStore,
+    BackupSnapshotStore? snapshotStore,
+    this.preferencesProvider,
   }) : _aiBackupService = aiBackupService ?? AiBackupService.instance,
        _importedBookStore = importedBookStore ?? ImportedBookStore.instance,
        _pendingLocalMarksStore =
-           pendingLocalMarksStore ?? PendingLocalMarksStore.instance;
+           pendingLocalMarksStore ?? PendingLocalMarksStore.instance,
+       _snapshotStore = snapshotStore ?? BackupSnapshotStore.instance;
   final AiBackupService _aiBackupService;
   final ImportedBookStore _importedBookStore;
   final PendingLocalMarksStore _pendingLocalMarksStore;
+  final BackupSnapshotStore _snapshotStore;
+  final Future<SharedPreferences> Function()? preferencesProvider;
   static const _channel = AppMethodChannel('fqapp/library_backup');
 
   AiBackupRestoreResult? lastAiRestore;
   ({int bookmarks, int underlines})? lastReadingMarksRestore;
   ({int books, int marks})? lastPendingLocalMarksRestore;
+  int? lastStatsRestore;
+  int? lastReplacementsRestore;
+  int? lastThemesRestore;
+  int? lastSettingsRestore;
+  BackupSnapshotMeta? lastAutoSnapshot;
   String? lastReadingMarksExportNote;
   String? lastAiExportNote;
+  String? lastExtrasExportNote;
   AiExportStatus lastAiExportStatus = AiExportStatus.notRequested;
 
   Future<LibraryBackup> capture({
@@ -43,6 +60,10 @@ class LibraryBackupService {
     String? aiBookId,
     bool compactAi = false,
     bool includeReadingMarks = false,
+    bool includeStats = false,
+    bool includeReplacements = false,
+    bool includeThemes = false,
+    bool includeSettings = false,
   }) async {
     final library = LibraryStore.instance;
     final shelfStore = ShelfStore.instance;
@@ -146,6 +167,69 @@ class LibraryBackupService {
     final groups = ShelfGroupStore.instance.isReady
         ? ShelfGroupStore.instance.backupOrganization()
         : const <String, dynamic>{};
+    ReadingStatsBackup? stats;
+    if (includeStats) {
+      final candidate = ReadingStatsBackup.capture(
+        days: library.readTimeSnapshot(),
+        kinds: library.readTimeKindSnapshot(),
+      );
+      if (!candidate.isEmpty) stats = candidate;
+    }
+    lastExtrasExportNote = null;
+    final unavailableExtras = <String>[];
+    TextReplacementsBackup? replacements;
+    if (includeReplacements) {
+      try {
+        await TextReplacementStore.instance.load();
+        if (TextReplacementStore.instance.loadFailed) {
+          unavailableExtras.add(
+            '替换规则（${TextReplacementStore.instance.warning ?? '读取失败'}）',
+          );
+        } else {
+          final snap = TextReplacementStore.instance.snapshot;
+          if (snap.rules.isNotEmpty) {
+            replacements = TextReplacementsBackup(
+              enabled: snap.enabled,
+              rules: snap.rules,
+            );
+          }
+        }
+      } catch (error) {
+        unavailableExtras.add('替换规则（$error）');
+      }
+    }
+    ThemeBackup? themes;
+    PortableSettingsBackup? settings;
+    if (includeThemes || includeSettings) {
+      SharedPreferences? sp;
+      try {
+        sp = await (preferencesProvider ?? SharedPreferences.getInstance)();
+      } catch (error) {
+        if (includeThemes) unavailableExtras.add('主题配置（$error）');
+        if (includeSettings) unavailableExtras.add('便携设置（$error）');
+      }
+      if (sp != null) {
+        if (includeThemes) {
+          try {
+            final candidate = PortableSettingsStore.captureTheme(sp);
+            if (!candidate.isEmpty) themes = candidate;
+          } catch (error) {
+            unavailableExtras.add('主题配置（$error）');
+          }
+        }
+        if (includeSettings) {
+          try {
+            final candidate = PortableSettingsStore.captureSettings(sp);
+            if (!candidate.isEmpty) settings = candidate;
+          } catch (error) {
+            unavailableExtras.add('便携设置（$error）');
+          }
+        }
+      }
+    }
+    if (unavailableExtras.isNotEmpty) {
+      lastExtrasExportNote = '以下配置暂不可用，本次备份未包含：${unavailableExtras.join('、')}';
+    }
     Future<({LibraryBackup backup, FormatException? sizeError})> build(
       String? data,
     ) => Isolate.run(() {
@@ -156,6 +240,10 @@ class LibraryBackupService {
         aiData: data,
         groups: groups,
         readingMarks: readingMarks,
+        readingStats: stats,
+        textReplacements: replacements,
+        themes: themes,
+        settings: settings,
       );
       try {
         backup.encode();
@@ -198,8 +286,7 @@ class LibraryBackupService {
     );
   }
 
-  Future<Set<String>> aiBookIds() =>
-      AiBackupService.instance.bookIdsWithAssets();
+  Future<Set<String>> aiBookIds() => _aiBackupService.bookIdsWithAssets();
 
   Future<bool> export(LibraryBackup backup) async {
     final bytes = await Isolate.run(backup.encode);
@@ -260,9 +347,14 @@ class LibraryBackupService {
   }
 
   Future<({int shelf, int history, int episodes, int groups, int assignments})>
-  restore(LibraryBackup backup) async {
+  restore(LibraryBackup backup, {bool captureSnapshot = true}) async {
     lastReadingMarksRestore = null;
     lastPendingLocalMarksRestore = null;
+    lastStatsRestore = null;
+    lastReplacementsRestore = null;
+    lastThemesRestore = null;
+    lastSettingsRestore = null;
+    lastAutoSnapshot = null;
     if (!LibraryStore.instance.isInitialized || !ShelfStore.instance.isReady) {
       throw StateError('本机数据尚未初始化');
     }
@@ -272,7 +364,7 @@ class LibraryBackupService {
     final ai = backup.aiData;
     if (ai != null && ai.isNotEmpty) {
       await AiReadingController.instance.init();
-      aiPlan = await AiBackupService.instance.prepareEncoded(ai);
+      aiPlan = await _aiBackupService.prepareEncoded(ai);
     }
     final groupStore = ShelfGroupStore.instance;
     // A backup that carries groups cannot be restored into a store that is
@@ -354,7 +446,7 @@ class LibraryBackupService {
         ),
     ];
 
-    // Preflight the mark sections before merging other backup data.
+    // Preflight the mark & replacement sections before mutating local stores.
     if (directBookmarks.isNotEmpty) {
       await ReaderBookmarkStore.instance.mergeBackup(
         directBookmarks,
@@ -368,46 +460,106 @@ class LibraryBackupService {
         dryRun: true,
       );
     }
-    // Every record was validated by LibraryBackup before any write. Groups go
-    // first (so assignment capacity is known), then shelf, then history; all
-    // three merges only fill gaps, so retries are idempotent.
-    final merge = backup.groups.isEmpty
-        ? (groups: 0, assignments: 0)
-        : await groupStore.mergeBackup(backup.groups);
-    final shelf = await ShelfStore.instance.mergeBackup(backup.shelf);
-    final library = await LibraryStore.instance.mergeBackup(
-      history: backup.history,
-      watched: backup.watched,
-    );
-    lastAiRestore = aiPlan == null
-        ? null
-        : await AiBackupService.instance.commit(aiPlan);
-    if (marks != null && !marks.isEmpty) {
-      final bookmarks = directBookmarks.isEmpty
-          ? 0
-          : await ReaderBookmarkStore.instance.mergeBackup(directBookmarks);
-      final underlines = directParagraphs.isEmpty && directSelections.isEmpty
-          ? 0
-          : await ReaderUnderlineStore.instance.mergeBackup(
-              directParagraphs,
-              directSelections,
-            );
-      lastReadingMarksRestore = (bookmarks: bookmarks, underlines: underlines);
-      if (pendingGroups.isNotEmpty) {
-        await _pendingLocalMarksStore.putAll(pendingGroups);
-        lastPendingLocalMarksRestore = (
-          books: pendingGroups.length,
-          marks: pendingGroups.fold(0, (sum, group) => sum + group.totalMarks),
-        );
+    if (backup.textReplacements case final replacements?) {
+      await TextReplacementEngine.instance.validateRules(replacements.rules);
+    }
+
+    // Automatically capture a pre-restore rollback snapshot before first write.
+    BackupSnapshotMeta? snapshot;
+    if (captureSnapshot) {
+      try {
+        snapshot = await _snapshotStore.capture(reason: '恢复本地备份前自动快照');
+        lastAutoSnapshot = snapshot;
+      } catch (_) {
+        // Snapshot storage unavailability in constrained/headless environments
+        // must not break backup restoration itself.
       }
     }
-    return (
-      shelf: shelf,
-      history: library.history,
-      episodes: library.episodes,
-      groups: merge.groups,
-      assignments: merge.assignments,
-    );
+
+    try {
+      // Every record was validated by LibraryBackup before any write. Groups go
+      // first (so assignment capacity is known), then shelf, then history; all
+      // three merges only fill gaps, so retries are idempotent.
+      final merge = backup.groups.isEmpty
+          ? (groups: 0, assignments: 0)
+          : await groupStore.mergeBackup(backup.groups);
+      final shelf = await ShelfStore.instance.mergeBackup(backup.shelf);
+      final library = await LibraryStore.instance.mergeBackup(
+        history: backup.history,
+        watched: backup.watched,
+      );
+      if (backup.readingStats case final stats? when !stats.isEmpty) {
+        lastStatsRestore = await LibraryStore.instance.mergeReadTimeBackup(
+          days: stats.days,
+          kinds: stats.kinds,
+        );
+      }
+      lastAiRestore = aiPlan == null
+          ? null
+          : await _aiBackupService.commit(aiPlan);
+      if (marks != null && !marks.isEmpty) {
+        final bookmarks = directBookmarks.isEmpty
+            ? 0
+            : await ReaderBookmarkStore.instance.mergeBackup(directBookmarks);
+        final underlines = directParagraphs.isEmpty && directSelections.isEmpty
+            ? 0
+            : await ReaderUnderlineStore.instance.mergeBackup(
+                directParagraphs,
+                directSelections,
+              );
+        lastReadingMarksRestore = (
+          bookmarks: bookmarks,
+          underlines: underlines,
+        );
+        if (pendingGroups.isNotEmpty) {
+          await _pendingLocalMarksStore.putAll(pendingGroups);
+          lastPendingLocalMarksRestore = (
+            books: pendingGroups.length,
+            marks: pendingGroups.fold(
+              0,
+              (sum, group) => sum + group.totalMarks,
+            ),
+          );
+        }
+      }
+      if (backup.textReplacements case final replacements?
+          when !replacements.isEmpty) {
+        lastReplacementsRestore = await TextReplacementStore.instance
+            .mergeBackup(replacements);
+      }
+      if ((backup.themes != null && !backup.themes!.isEmpty) ||
+          (backup.settings != null && !backup.settings!.isEmpty)) {
+        final sp = await SharedPreferences.getInstance();
+        if (backup.themes case final themes? when !themes.isEmpty) {
+          lastThemesRestore = await PortableSettingsStore.applyTheme(
+            sp,
+            themes,
+          );
+        }
+        if (backup.settings case final settings? when !settings.isEmpty) {
+          lastSettingsRestore = await PortableSettingsStore.applySettings(
+            sp,
+            settings,
+          );
+        }
+        await PortableSettingsStore.reloadAllInMemoryStores(sp);
+      }
+      return (
+        shelf: shelf,
+        history: library.history,
+        episodes: library.episodes,
+        groups: merge.groups,
+        assignments: merge.assignments,
+      );
+    } catch (_) {
+      // Mid-restore failure: automatically roll back to the pre-restore snapshot.
+      if (snapshot != null) {
+        try {
+          await _snapshotStore.rollback(snapshot.id);
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 }
 

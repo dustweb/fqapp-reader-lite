@@ -31,6 +31,15 @@ extension _ComicReaderBuild on _ComicReaderPageState {
                   enabled: !_loading,
                   onReadingMode: () => unawaited(_showModePicker()),
                   onReload: _reloadChapter,
+                  onDownload: () => unawaited(
+                    ComicDownloadSheet.show(
+                      context,
+                      item: _shelfEntry,
+                      chapters: widget.chapters,
+                      currentIndex: _chapterIndex,
+                      downloads: widget.downloads,
+                    ),
+                  ),
                   onDirectory: _showDirectory,
                   onSettings: () => unawaited(_showReadingSettings()),
                   shelfAction: ValueListenableBuilder<int>(
@@ -102,10 +111,35 @@ extension _ComicReaderBuild on _ComicReaderPageState {
   }
 
   Future<void> _showReadingSettings() async {
+    await _readingModesReady;
+    if (!mounted) return;
     final pickDefault = await showHomeSheet<bool>(
       context: context,
       title: '阅读设置',
       children: [
+        if (ReaderDevice.supportsOrientation)
+          StatefulBuilder(
+            builder: (context, refresh) => SwitchListTile(
+              key: const ValueKey('reader-auto-rotate'),
+              title: const Text('自动旋转'),
+              value: _menuSettings?.autoRotate ?? true,
+              onChanged: (enabled) async {
+                final settings = (_menuSettings ?? const ReaderMenuSettings())
+                    .withAutoRotate(enabled);
+                refresh(() => _menuSettings = settings);
+                _syncOrientation();
+                try {
+                  await settings.save();
+                } catch (error) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text('阅读设置保存失败：$error')));
+                  }
+                }
+              },
+            ),
+          ),
         Builder(
           builder: (context) => ListTile(
             title: const Text('默认阅读模式'),

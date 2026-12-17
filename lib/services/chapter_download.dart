@@ -76,6 +76,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   int _job = 0;
   bool _disposed = false;
   http.Client? _imageClient;
+  Future<void>? _running;
 
   /// Downloads up to [count] chapters starting at [startIndex]. Ignored while a
   /// batch runs, so a double tap cannot interleave two of them.
@@ -94,11 +95,15 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         .skip(startIndex.clamp(0, ordered.length))
         .take(count <= 0 ? 0 : count)
         .toList(growable: false);
-    return _downloadChapters(
+    final operation = _downloadChapters(
       chapters,
       pin: pin,
       includeIllustrations: includeIllustrations,
     );
+    _running = operation;
+    return operation.whenComplete(() {
+      if (identical(_running, operation)) _running = null;
+    });
   }
 
   Future<void> retryMissingIllustrations() => _downloadChapters(
@@ -118,6 +123,10 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       return;
     }
     final job = ++_job;
+    final writeFence = cache is ChapterCacheWriteFence
+        ? cache as ChapterCacheWriteFence
+        : null;
+    final writeToken = writeFence?.writeToken(book.id);
     var completed = 0;
     var unrefreshedImages = 0;
     var heifUnsupported = false;
@@ -144,7 +153,20 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     value = snapshot(running: true);
     try {
       if (offline != null) _imageClient = imageClient = http.Client();
-      if (!retryMissing) await cache.saveBook(book);
+      if (!retryMissing) {
+        if (writeFence != null && writeToken != null) {
+          final saved = await writeFence.saveBookIfCurrent(
+            book,
+            token: writeToken,
+          );
+          if (!saved) {
+            if (_alive(job)) value = snapshot(message: '缓存正在清理，下载未开始');
+            return;
+          }
+        } else {
+          await cache.saveBook(book);
+        }
+      }
       if (!_alive(job)) return;
 
       final prefetched = <Future<_ChapterPrefetch>>[];
@@ -225,13 +247,24 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         }
         if (!_alive(job)) return;
         if (shouldWrite || (!retryMissing && (pin || offline != null))) {
-          await cache.write(
-            bookId: book.id,
-            chapterId: chapter.itemId,
-            title: chapter.title,
-            text: cachedText,
-            pinned: pin || offline != null,
-          );
+          if (writeFence != null && writeToken != null) {
+            await writeFence.writeIfCurrent(
+              token: writeToken,
+              bookId: book.id,
+              chapterId: chapter.itemId,
+              title: chapter.title,
+              text: cachedText,
+              pinned: pin || offline != null,
+            );
+          } else {
+            await cache.write(
+              bookId: book.id,
+              chapterId: chapter.itemId,
+              title: chapter.title,
+              text: cachedText,
+              pinned: pin || offline != null,
+            );
+          }
         }
         if (!_alive(job)) return;
         if (offline != null &&
@@ -250,6 +283,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
             content,
             offline,
             imageClient!,
+            writeToken: writeToken,
           );
           imagesReady = outcome.complete;
           if (outcome.heifUnsupported) heifUnsupported = true;
@@ -312,6 +346,12 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     );
   }
 
+  Future<void> cancelAndWait() async {
+    final running = _running;
+    if (value.running) cancel();
+    await running;
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -369,8 +409,9 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
     Chapter chapter,
     ChapterContent content,
     ChapterCacheStore offline,
-    http.Client client,
-  ) async {
+    http.Client client, {
+    required ChapterCacheWriteToken? writeToken,
+  }) async {
     var complete = content.illustrationsChecked;
     var heifUnsupported = false;
     for (final url in content.images.map((image) => image.url).toSet()) {
@@ -394,12 +435,21 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         if (!_alive(job)) {
           return (complete: false, heifUnsupported: heifUnsupported);
         }
-        if (!await offline.saveOfflineIllustration(
-          book.id,
-          chapter.itemId,
-          url,
-          bytes,
-        )) {
+        final saved = writeToken == null
+            ? await offline.saveOfflineIllustration(
+                book.id,
+                chapter.itemId,
+                url,
+                bytes,
+              )
+            : await offline.saveOfflineIllustrationIfCurrent(
+                book.id,
+                chapter.itemId,
+                url,
+                bytes,
+                token: writeToken,
+              );
+        if (!saved) {
           complete = false;
         }
       } on ReaderImageFailure catch (error) {
@@ -442,6 +492,11 @@ class WholeBookDownload {
 
   /// The batch in flight, or the one that finished most recently.
   static ChapterDownload? get active => _active;
+
+  static Future<void> cancelAndWaitForBook(String bookId) async {
+    final active = _active;
+    if (active?.book.id == bookId) await active!.cancelAndWait();
+  }
 
   static ChapterDownload start({
     required ChapterCache cache,

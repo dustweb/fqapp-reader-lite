@@ -357,6 +357,9 @@ class _DelayedReplacementEngine extends TextReplacementEngine {
     required String chapterTitle,
     required TextReplacementSnapshot snapshot,
     TextReplacementCancellation? cancellation,
+    TextReplacementContext? context,
+    TextReplacementTarget target = TextReplacementTarget.content,
+    bool includeTitle = true,
   }) async {
     final result = TextReplacementResult(
       source: source,

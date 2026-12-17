@@ -3,7 +3,10 @@ part of '../reader_page.dart';
 /// Full-book lookup uses the chapter cache/loader without changing the active
 /// chapter, history or progress. Only choosing a hit enters reader navigation.
 extension _ReaderPageFullSearch on _ReaderPageState {
-  Future<void> _showFullSearch({String initialQuery = ''}) async {
+  Future<void> _showFullSearch({
+    String initialQuery = '',
+    ReaderSearchOptions? initialOptions,
+  }) async {
     if (_chapters.isEmpty) return;
     final generation = ++_readerNavigationGeneration;
     _pauseAutoTurn();
@@ -30,9 +33,9 @@ extension _ReaderPageFullSearch on _ReaderPageState {
           );
     final preset = _effectivePreset;
     var active = true;
-    ReaderFullSearchHit? hit;
+    ReaderFullSearchPanelSelection? session;
     try {
-      hit = await showJellySheet<ReaderFullSearchHit>(
+      session = await showJellySheet<ReaderFullSearchPanelSelection>(
         context: context,
         reduceMotion: _reduceReaderMotion,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
@@ -40,6 +43,10 @@ extension _ReaderPageFullSearch on _ReaderPageState {
           chapters: _chapters,
           preset: preset,
           initialQuery: initialQuery,
+          initialOptions:
+              initialOptions ??
+              _bookFindSession?.options ??
+              const ReaderSearchOptions(),
           loadChapter: (chapter) async =>
               throw StateError('Search requires cancellation context'),
           loadChapterForSearch: (chapter, cancellation) async {
@@ -65,6 +72,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
                   ? _aiPreviewSourceEnd
                   : null,
               replacementEngine: widget.replacementEngine,
+              replacementContext: _replacementContext,
             );
             cancellation.throwIfCancelled();
             return ReaderContentConfig.transformReplacement(
@@ -77,10 +85,17 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     } finally {
       active = false;
     }
-    if (!mounted || hit == null || generation != _readerNavigationGeneration) {
+    final selectedSession = session;
+    if (!mounted ||
+        selectedSession == null ||
+        generation != _readerNavigationGeneration) {
       return;
     }
-    final selected = hit;
+    final selected = selectedSession.hits[selectedSession.selectedIndex];
+    _bookFindSession = selectedSession;
+    _chapterFindSession = null;
+    final searchGeneration = ++_searchNavigationGeneration;
+    ReaderTextSelection? validSelection;
     // Serialize with bookmarks as both use the same chapter navigation path.
     final previous = _bookmarkNavigationTask;
     final task = () async {
@@ -89,8 +104,17 @@ extension _ReaderPageFullSearch on _ReaderPageState {
       } catch (_) {
         // A failed earlier navigation must not prevent the newest selection.
       }
-      if (!mounted || generation != _readerNavigationGeneration) return;
-      await _navigateFullSearchHit(selected, generation);
+      if (!mounted ||
+          generation != _readerNavigationGeneration ||
+          searchGeneration != _searchNavigationGeneration) {
+        return;
+      }
+      validSelection = await _navigateFullSearchHit(
+        selectedSession,
+        selected,
+        generation,
+        searchGeneration: searchGeneration,
+      );
     }();
     _bookmarkNavigationTask = task;
     try {
@@ -104,62 +128,120 @@ extension _ReaderPageFullSearch on _ReaderPageState {
         _bookmarkNavigationTask = null;
       }
     }
+    final selection = validSelection;
+    if (mounted &&
+        generation == _readerNavigationGeneration &&
+        searchGeneration == _searchNavigationGeneration &&
+        identical(_bookFindSession, selectedSession) &&
+        selection != null) {
+      _setState(() => _searchHighlight = selection);
+    }
   }
 
-  Future<void> _navigateFullSearchHit(
+  Future<ReaderTextSelection?> _navigateFullSearchHit(
+    ReaderFullSearchPanelSelection session,
     ReaderFullSearchHit hit,
-    int generation,
-  ) async {
+    int generation, {
+    required int searchGeneration,
+  }) async {
+    bool isCurrent() =>
+        mounted &&
+        generation == _readerNavigationGeneration &&
+        searchGeneration == _searchNavigationGeneration &&
+        identical(_bookFindSession, session) &&
+        session.selectedIndex >= 0 &&
+        session.selectedIndex < session.hits.length &&
+        identical(session.hits[session.selectedIndex], hit);
+
+    if (!isCurrent()) return null;
     final target = _chapters.indexWhere((c) => c.itemId == hit.chapterId);
     if (target < 0) {
       _showMessage('目录中已找不到这条结果的章节');
-      return;
+      return null;
     }
     // Ordinary next/previous navigation is independent of the bookmark queue.
     // Wait for it before taking the lock, even if its destination is this hit.
     while (_chapterNavigationCompletion != null) {
       await _chapterNavigationCompletion!.future;
-      if (!mounted || generation != _readerNavigationGeneration) return;
+      if (!isCurrent()) return null;
     }
-    if (!mounted || generation != _readerNavigationGeneration) return;
+    if (!isCurrent()) return null;
     _takeOverListening();
     if (target != _index) {
-      await _jumpToChapter(target, navigationGeneration: generation);
+      await _jumpToChapter(
+        target,
+        navigationGeneration: generation,
+        isCurrent: isCurrent,
+      );
     }
-    if (!mounted || generation != _readerNavigationGeneration) return;
+    if (!isCurrent()) return null;
     if (_chapter.itemId != hit.chapterId || _error != null) {
       _showMessage(_error != null ? '目标章节加载失败，请重试' : '搜索结果暂时无法打开，请重试');
-      return;
+      return null;
     }
     // Wait for chapter restore before positioning the selected hit.
     await WidgetsBinding.instance.endOfFrame;
-    if (_nativeEpub && !await _awaitEpubReady(hit.chapterId)) return;
-    if (!mounted ||
-        generation != _readerNavigationGeneration ||
-        _chapter.itemId != hit.chapterId) {
-      return;
+    if (!isCurrent()) return null;
+    if (_nativeEpub) {
+      final ready = await _awaitEpubReady(hit.chapterId);
+      if (!ready || !isCurrent()) return null;
+    }
+    if (_chapter.itemId != hit.chapterId) {
+      return null;
     }
     final layout = _chapterLayout;
     if (layout == null || !_progressReady || _loading) {
       _showMessage('正文尚未就绪，请稍后重新搜索');
-      return;
+      return null;
     }
     if (!hit.matchesSource(_replacement?.source ?? _chapterContent)) {
       _showMessage('正文已更新，请重新搜索');
-      return;
+      return null;
     }
-    final anchor = layout.displayOffsetForSource(hit.sourceParagraphStart);
-    final block = layout.blockAtOffset(anchor);
-    // Use the source anchor to locate the paragraph, then its exact local
-    // display range. A lossy source round trip of the hit itself can expand an
-    // in-replacement match to the entire replacement, even thousands of words.
-    final range = block == null || block.isTitle || block.isImage
-        ? null
-        : hit.displayRange(block.text, block.start);
-    if (range == null) {
+
+    ReaderTextSelection? currentSelection() {
+      final currentLayout = _chapterLayout;
+      if (currentLayout == null ||
+          !_progressReady ||
+          _loading ||
+          _chapter.itemId != hit.chapterId ||
+          !hit.matchesSource(_replacement?.source ?? _chapterContent)) {
+        return null;
+      }
+      final anchor = currentLayout.displayOffsetForSource(
+        hit.sourceParagraphStart,
+      );
+      final block = currentLayout.blockAtOffset(anchor);
+      // Use the source anchor to locate the paragraph, then its exact local
+      // display range. A lossy source round trip of the hit itself can expand
+      // an in-replacement match to the entire replacement.
+      final range = block == null || block.isTitle || block.isImage
+          ? null
+          : hit.displayRange(block.text, block.start);
+      if (range == null) return null;
+      return ReaderTextSelection(start: range.start, end: range.end);
+    }
+
+    final selection = currentSelection();
+    if (selection == null) {
       _showMessage('正文已更新，请重新搜索');
-      return;
+      return null;
     }
-    await _landAtOffset(range.start, end: range.end);
+    await _landAtOffset(
+      selection.start,
+      end: selection.end,
+      persistentHighlight: true,
+      isCurrent: isCurrent,
+    );
+    if (!isCurrent()) return null;
+    if (_chapter.itemId != hit.chapterId || _error != null) return null;
+    final landedSelection = currentSelection();
+    if (landedSelection == null ||
+        landedSelection.start != selection.start ||
+        landedSelection.end != selection.end) {
+      _showMessage('正文已更新，请重新搜索');
+      return null;
+    }
+    return landedSelection;
   }
 }

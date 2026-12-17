@@ -20,6 +20,7 @@ class JoinedReaderChapter {
     this.layout, {
     this.ideas = ChapterIdeas.empty,
     this.underlines = const {},
+    this.paragraphUnderlineColors = const {},
     this.rangeUnderlines = const [],
     this.displayRevision = -1,
     this.sceneRevision = 0,
@@ -31,6 +32,7 @@ class JoinedReaderChapter {
   final ReaderChapterLayout layout;
   final ChapterIdeas ideas;
   final Set<int> underlines;
+  final Map<int, Color> paragraphUnderlineColors;
   final List<ReaderRangeUnderline> rangeUnderlines;
 
   /// Content-derived AI display revision (mode + formal result + protection +
@@ -50,6 +52,7 @@ class JoinedReaderChapter {
         value,
         ideas: ideas,
         underlines: underlines,
+        paragraphUnderlineColors: paragraphUnderlineColors,
         rangeUnderlines: rangeUnderlines,
         displayRevision: displayRevision,
         sceneRevision: sceneRevision,

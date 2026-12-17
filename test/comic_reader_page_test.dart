@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
@@ -11,7 +12,10 @@ import 'package:fqapp/models/comic_reading_mode.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
+import 'package:fqapp/services/comic_download_store.dart';
+import 'package:fqapp/services/comic_downloads.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
@@ -89,6 +93,91 @@ void main() {
             as ResizeImage;
     expect((noHeaders.imageProvider as NetworkImage).headers, isNull);
   });
+
+  testWidgets(
+    'offline reader opens saved chapter images without calling network',
+    (tester) async {
+      final root = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('comic-offline-reader-'),
+      );
+      expect(root, isNotNull);
+      final localItem = MediaItem(
+        id: 'offline-comic',
+        title: '已下载漫画',
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'manga',
+        source: 'plugin-offline',
+      );
+      final chapter = Chapter(
+        itemId: 'offline-chapter',
+        title: '已下载章节',
+        volumeName: '',
+      );
+      final writer = ComicDownloadStore(directoryResolver: () async => root!);
+      await tester.runAsync(() async {
+        await writer.saveCatalogue(localItem, [chapter]);
+        final pages = await writer.chapter(localItem, chapter.itemId);
+        await pages.prepare(1, chapter.version);
+        await pages.put(0, _onePixelPng);
+      });
+      final downloads = ComicDownloads(
+        store: ComicDownloadStore(directoryResolver: () async => root!),
+        imageLoader: (_, _, _) async =>
+            throw StateError('network must not run'),
+      );
+
+      var networkCalls = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ComicReaderPage(
+            bookId: localItem.id,
+            title: localItem.title,
+            chapters: [chapter],
+            startIndex: 0,
+            readerStore: _ComicStore(),
+            cache: MemoryChapterCache(),
+            shelfItem: localItem,
+            downloads: downloads,
+            offlineOnly: true,
+            chapterLoader: (_) async {
+              networkCalls++;
+              throw StateError('network must not run');
+            },
+            imageProviderFactory: _providerFor(portrait),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+
+      expect(networkCalls, 0);
+      expect(
+        find.byKey(const ValueKey('comic_reader_download_button')),
+        findsOneWidget,
+      );
+      expect(find.text('已下载章节'), findsOneWidget);
+      expect(find.text('离线缓存不可用或本章尚未下载'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _leave(tester);
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      await tester.runAsync(() async {
+        for (var attempt = 0; attempt < 8 && await root!.exists(); attempt++) {
+          try {
+            await root.delete(recursive: true);
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      });
+    },
+  );
 
   testWidgets('default provider fetches capability URLs and displays them', (
     tester,
@@ -443,6 +532,73 @@ void main() {
     );
     await _leave(tester);
   });
+
+  testWidgets(
+    'Android comic settings share the novel orientation without changing bars',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        ReaderMenuSettings.preferenceKey: jsonEncode({
+          'screenOrientation': '1',
+        }),
+      });
+      const channel = MethodChannel('fqapp/reader');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Iterable<int?> orientations() => calls
+          .where((call) => call.method == 'setReaderOrientation')
+          .map((call) => call.arguments['orientation'] as int?);
+
+      await tester.pumpWidget(
+        _app(store: _ComicStore(), provider: _providerFor(portrait)),
+      );
+      await tester.pumpAndSettle();
+      expect(orientations(), [1]);
+      final navigator = Navigator.of(
+        tester.element(find.byType(ComicReaderPage)),
+      );
+      navigator.push(MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+      await tester.pumpAndSettle();
+      expect(orientations().last, isNull);
+      await const ReaderMenuSettings().withAutoRotate(true).save();
+      navigator.pop();
+      await tester.pump();
+      expect(orientations().last, isNull);
+      await tester.pumpAndSettle();
+      expect(orientations().last, 0);
+
+      await tester.tap(find.byTooltip('阅读设置'));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('reader-auto-rotate'));
+      expect(find.text('自动旋转'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(orientations().last, 0);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(orientations().last, 1);
+      expect((await ReaderMenuSettings.load()).text('screenOrientation'), '1');
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(orientations().last, 1);
+      await _leave(tester);
+      expect(
+        calls.last.method == 'stop' || orientations().last == null,
+        isTrue,
+      );
+      expect(calls.map((call) => call.method), isNot(contains('setImmersive')));
+      expect(calls.first.arguments['session'], isNotEmpty);
+      expect(
+        calls.map((call) => call.arguments['session']).toSet(),
+        hasLength(1),
+      );
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
 
   testWidgets('comics inherit the global mode until they save an override', (
     tester,

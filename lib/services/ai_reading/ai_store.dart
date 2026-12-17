@@ -49,12 +49,26 @@ class AiStore {
   String? _status;
   final _queues = <String, Future<void>>{};
 
-  bool get isAvailable => _available;
+  bool get isAvailable =>
+      _available &&
+      (_feedback?.isOpen ?? false) &&
+      (_prompts?.isOpen ?? false) &&
+      (_candidates?.isOpen ?? false) &&
+      (_trials?.isOpen ?? false) &&
+      (_trialResults?.isOpen ?? false) &&
+      (_usage?.isOpen ?? false) &&
+      (_pending?.isOpen ?? false);
   String? get status => _status;
 
-  Future<void> init() => _initFuture ??= _init().whenComplete(() {
-    if (!_available) _initFuture = null;
-  });
+  Future<void> init() {
+    if (_available && !isAvailable) {
+      _available = false;
+      _initFuture = null;
+    }
+    return _initFuture ??= _init().whenComplete(() {
+      if (!isAvailable) _initFuture = null;
+    });
+  }
 
   Future<void> _init() async {
     try {
@@ -484,18 +498,26 @@ class AiStore {
   /// Restores a validated aggregate. Used only by the backup importer after a
   /// full preflight; normal UI writes go through [mutateAggregate].
   Future<void> putAggregate(AiFeedbackAggregate aggregate) async {
+    final box = _feedback;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 数据箱不可用');
+    }
     _validateAggregate(aggregate);
-    await _feedback?.put(aggregate.key, aggregate.toJson());
+    await box.put(aggregate.key, aggregate.toJson());
   }
 
   // ── Prompts / candidates / trials ───────────────────────────────────────
 
   Future<void> putPrompt(AiPromptRecord prompt) async {
-    await _prompts?.put(prompt.promptId, prompt.toJson());
+    final box = _prompts;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 提示词存储不可用');
+    }
+    await box.put(prompt.promptId, prompt.toJson());
   }
 
   Future<List<AiPromptRecord>> prompts() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _prompts?.values ?? const [])
         ?AiPromptRecord.fromJson(value),
@@ -503,11 +525,15 @@ class AiStore {
   }
 
   Future<void> putCandidate(AiPromptCandidate candidate) async {
-    await _candidates?.put(candidate.candidateId, candidate.toJson());
+    final box = _candidates;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 候选提示词存储不可用');
+    }
+    await box.put(candidate.candidateId, candidate.toJson());
   }
 
   Future<List<AiPromptCandidate>> candidates() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _candidates?.values ?? const [])
         ?AiPromptCandidate.fromJson(value),
@@ -515,11 +541,15 @@ class AiStore {
   }
 
   Future<void> putTrial(AiTrialRecord trial) async {
-    await _trials?.put(trial.trialId, trial.toJson());
+    final box = _trials;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 试验存储不可用');
+    }
+    await box.put(trial.trialId, trial.toJson());
   }
 
   Future<List<AiTrialRecord>> trials() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _trials?.values ?? const [])
         ?AiTrialRecord.fromJson(value),
@@ -533,14 +563,18 @@ class AiStore {
     String trialId,
     String chapterId,
   ) async {
-    if (!_available) return null;
+    if (!isAvailable) return null;
     return AiTrialResultRecord.fromJson(
       _trialResults?.get(trialResultKey(trialId, chapterId)),
     );
   }
 
   Future<void> putTrialResult(AiTrialResultRecord result) async {
-    await _trialResults?.put(
+    final box = _trialResults;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 试验结果存储不可用');
+    }
+    await box.put(
       trialResultKey(result.trialId, result.chapterId),
       result.toJson(),
     );
@@ -564,14 +598,14 @@ class AiStore {
 
   Future<void> putProjection(AiBudgetProjection projection) async {
     final box = _usage;
-    if (!_available || box == null) {
+    if (!isAvailable || box == null) {
       throw StateError(_status ?? 'AI 用量存储不可用');
     }
     await box.put(projection.key, projection.toJson());
   }
 
   Future<List<AiBudgetProjection>> projections() async {
-    if (!_available) return const [];
+    if (!isAvailable) return const [];
     return [
       for (final value in _usage?.values ?? const [])
         ?AiBudgetProjection.fromJson(value),
@@ -581,7 +615,11 @@ class AiStore {
   // ── Pending local-book bindings ─────────────────────────────────────────
 
   Future<void> putPending(AiPendingBinding binding) async {
-    await _pending?.put(binding.id, binding.toJson());
+    final box = _pending;
+    if (!isAvailable || box == null) {
+      throw StateError(_status ?? 'AI 待绑定存储不可用');
+    }
+    await box.put(binding.id, binding.toJson());
   }
 
   Future<List<AiPendingBinding>> pendingBindings() async {

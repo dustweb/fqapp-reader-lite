@@ -938,26 +938,58 @@ class DesktopPlatform with WindowListener {
         return _backup(method, args);
       case 'fqapp/local_books':
         if (method == 'pickBookFile') return pickBook();
+        if (method == 'pickBookFiles') return pickBookFiles();
+        if (method == 'pickBookFolder') return pickBookFolder();
+        if (method == 'readPickedBook') {
+          return readPickedBook(args['token']?.toString() ?? '');
+        }
+        if (method == 'releasePickedBooks') {
+          _pickedBooks.clear();
+          return null;
+        }
       case 'fqapp/downloads':
         if (method == 'saveText') {
-          final path = await _save(
-            args['fileName'] as String,
-            Uint8List.fromList(utf8.encode(args['text'] as String)),
-            [
-              switch ((args['fileName'] as String)
-                  .split('.')
-                  .last
-                  .toLowerCase()) {
-                'json' => 'json',
-                'md' => 'md',
-                _ => 'txt',
-              },
-            ],
-          );
+          final fileName = args['fileName'] as String;
+          final rawBytes = args['bytes'];
+          final bytes = rawBytes is Uint8List
+              ? rawBytes
+              : Uint8List.fromList(utf8.encode(args['text'] as String));
+          final path = await _save(fileName, bytes, [
+            switch (fileName.split('.').last.toLowerCase()) {
+              'json' => 'json',
+              'md' => 'md',
+              _ => 'txt',
+            },
+          ]);
           if (path == null) {
             throw PlatformException(code: 'cancelled', message: '已取消保存');
           }
           // iOS 的分享面板写的是应用私有临时目录,不能报成「下载目录」。
+          return {'path': path, 'public': !isIOSPlatform};
+        }
+        if (method == 'saveBytes') {
+          final fileName = args['fileName'];
+          final rawBytes = args['bytes'];
+          if (fileName is! String ||
+              fileName.trim().isEmpty ||
+              rawBytes is! Uint8List ||
+              rawBytes.isEmpty) {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '导出文件名或内容无效',
+            );
+          }
+          final extension = fileName.split('.').last.toLowerCase();
+          if (extension != 'epub') {
+            throw PlatformException(
+              code: 'invalid_argument',
+              message: '仅允许保存 EPUB 文件',
+            );
+          }
+          final path = await _save(fileName, rawBytes, const ['epub']);
+          if (path == null) {
+            throw PlatformException(code: 'cancelled', message: '已取消保存');
+          }
           return {'path': path, 'public': !isIOSPlatform};
         }
         if (method == 'saveImage') {
@@ -1041,20 +1073,86 @@ class DesktopPlatform with WindowListener {
                   },
           ],
         };
+      case 'voices':
+        final voices = await _tts.getVoices;
+        return [
+          if (voices is List)
+            for (final voice in voices)
+              if (voice is Map && voice['name'] is String)
+                {
+                  'name': jsonEncode({
+                    'name': voice['name'],
+                    'locale': voice['locale']?.toString() ?? '',
+                  }),
+                  'locale': voice['locale']?.toString() ?? '',
+                  'label': '${voice['name']} (${voice['locale'] ?? ''})',
+                  'network': false,
+                  'quality': 300,
+                },
+        ];
       case 'initialize':
         await _tts.stop();
         _utterance = null;
+        final voiceArg = args['voice'];
         final engine = args['engine'];
-        if (engine is String && engine.startsWith('{')) {
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else if (engine is String && engine.startsWith('{')) {
           final voice = (jsonDecode(engine) as Map).cast<String, String>();
           await _tts.setVoice(voice);
         } else {
           await _tts.setLanguage('zh-CN');
         }
-        // Windows flutter_tts adds the SAPI 0.5 baseline internally.
-        final rate = (args['rate'] as num?)?.toDouble() ?? 1;
-        await _tts.setSpeechRate(rate - .5);
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
         return 300;
+      case 'setRate':
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        return null;
+      case 'setPitch':
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
+        return null;
+      case 'setVoice':
+        final voiceArg = args['voice'];
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else {
+          await _tts.setLanguage('zh-CN');
+        }
+        return null;
+      case 'preview':
+        await _tts.stop();
+        final voiceArg = args['voice'];
+        if (voiceArg is String && voiceArg.startsWith('{')) {
+          final voice = (jsonDecode(voiceArg) as Map).cast<String, String>();
+          await _tts.setVoice(voice);
+        } else {
+          await _tts.setLanguage('zh-CN');
+        }
+        final rate = ((args['rate'] as num?)?.toDouble() ?? 1).clamp(0.5, 3.0);
+        await _tts.setSpeechRate((rate * 0.5).clamp(0.1, 1.0).toDouble());
+        final pitch = ((args['pitch'] as num?)?.toDouble() ?? 1).clamp(
+          0.5,
+          2.0,
+        );
+        await _tts.setPitch(pitch.toDouble());
+        final text = (args['text'] as String?)?.trim().isNotEmpty == true
+            ? args['text'] as String
+            : '这是一段系统朗读试听，当前语速与音调已生效。';
+        await _tts.speak(text);
+        return null;
       case 'speak':
         _utterance = args['id'] as String;
         final result = await _tts.speak(args['text'] as String);
@@ -1476,31 +1574,161 @@ class DesktopPlatform with WindowListener {
     throw MissingPluginException(method);
   }
 
+  final Map<String, ({XFile? xfile, File? file, String name})> _pickedBooks =
+      {};
+  int _pickedTokenCounter = 0;
+
   Future<Map<String, dynamic>?> pickBook() async {
     final file = await openFile(
       acceptedTypeGroups: [
         _openTypeGroup(
           label: '本地书籍',
-          extensions: ['txt', 'epub'],
-          iosTypes: ['public.plain-text', 'org.idpf.epub-container'],
+          extensions: ['txt', 'epub', 'pdf', 'mobi', 'azw3'],
+          iosTypes: [
+            'public.plain-text',
+            'org.idpf.epub-container',
+            'com.adobe.pdf',
+            'com.amazon.mobipocket-ebook',
+            'com.amazon.azw3-ebook',
+          ],
         ),
       ],
     );
     if (file == null) return null;
+    return _readPickedXFile(file);
+  }
+
+  Future<List<Map<String, dynamic>>?> pickBookFiles() async {
+    final files = await openFiles(
+      acceptedTypeGroups: [
+        _openTypeGroup(
+          label: '本地书籍',
+          extensions: ['txt', 'epub', 'pdf', 'mobi', 'azw3'],
+          iosTypes: [
+            'public.plain-text',
+            'org.idpf.epub-container',
+            'com.adobe.pdf',
+            'com.amazon.mobipocket-ebook',
+            'com.amazon.azw3-ebook',
+          ],
+        ),
+      ],
+    );
+    if (files.isEmpty) return null;
+    _pickedBooks.clear();
+    final out = <Map<String, dynamic>>[];
+    for (final file in files.take(500)) {
+      final token = 'desk_${++_pickedTokenCounter}_${file.name.hashCode}';
+      _pickedBooks[token] = (xfile: file, file: null, name: file.name);
+      int size = -1;
+      try {
+        size = await file.length();
+      } catch (_) {}
+      out.add({
+        'token': token,
+        'name': file.name,
+        'relativePath': file.name,
+        'size': size,
+      });
+    }
+    return out;
+  }
+
+  Future<Map<String, dynamic>?> pickBookFolder() async {
+    final dirPath = await getDirectoryPath(confirmButtonText: '选择书籍文件夹');
+    if (dirPath == null || dirPath.isEmpty) return null;
+    final root = Directory(dirPath);
+    if (!await root.exists()) return null;
+    _pickedBooks.clear();
+    final files = <Map<String, dynamic>>[];
+    var truncated = false;
+    final queue = <({Directory dir, String prefix, int depth})>[
+      (dir: root, prefix: '', depth: 0),
+    ];
+    while (queue.isNotEmpty && !truncated) {
+      final current = queue.removeAt(0);
+      try {
+        await for (final entity in current.dir.list(
+          recursive: false,
+          followLinks: false,
+        )) {
+          final segments = entity.uri.pathSegments
+              .where((s) => s.isNotEmpty)
+              .toList();
+          final name = segments.isEmpty ? '' : segments.last;
+          if (name.isEmpty || name.startsWith('.')) continue;
+          final rel = current.prefix.isEmpty ? name : '${current.prefix}/$name';
+          if (entity is Directory) {
+            if (current.depth < 10) {
+              queue.add((dir: entity, prefix: rel, depth: current.depth + 1));
+            }
+          } else if (entity is File) {
+            final lower = name.toLowerCase();
+            if (!lower.endsWith('.txt') &&
+                !lower.endsWith('.epub') &&
+                !lower.endsWith('.pdf') &&
+                !lower.endsWith('.mobi') &&
+                !lower.endsWith('.azw3')) {
+              continue;
+            }
+            if (files.length >= 500) {
+              truncated = true;
+              break;
+            }
+            int size = -1;
+            try {
+              size = await entity.length();
+            } catch (_) {}
+            final token = 'desk_${++_pickedTokenCounter}_${rel.hashCode}';
+            _pickedBooks[token] = (xfile: null, file: entity, name: name);
+            files.add({
+              'token': token,
+              'name': name,
+              'relativePath': rel,
+              'size': size,
+            });
+          }
+        }
+      } catch (_) {}
+    }
+    files.sort(
+      (a, b) => (a['relativePath'] as String).toLowerCase().compareTo(
+        (b['relativePath'] as String).toLowerCase(),
+      ),
+    );
+    final rootName = root.uri.pathSegments
+        .where((s) => s.isNotEmpty)
+        .lastOrNull;
+    return {
+      'folderName': rootName ?? dirPath,
+      'truncated': truncated,
+      'files': files,
+    };
+  }
+
+  Future<Map<String, dynamic>> readPickedBook(String token) async {
+    final entry = _pickedBooks[token];
+    if (entry == null) {
+      throw PlatformException(code: 'INVALID_TOKEN', message: '文件授权已过期，请重新选择');
+    }
+    if (entry.xfile != null) {
+      return _readPickedXFile(entry.xfile!);
+    }
+    final file = entry.file!;
+    final length = await file.length();
+    if (length > 32 * 1024 * 1024) {
+      throw PlatformException(code: 'file_size', message: '书籍不能超过 32 MB');
+    }
+    final bytes = await file.readAsBytes();
+    return {'name': entry.name, 'bytes': bytes, 'byteLength': bytes.length};
+  }
+
+  Future<Map<String, dynamic>> _readPickedXFile(XFile file) async {
     if (await file.length() > 32 * 1024 * 1024) {
       throw PlatformException(code: 'file_size', message: '书籍不能超过 32 MB');
     }
     final bytes = await file.readAsBytes();
-    final text = Platform.isLinux && file.name.toLowerCase().endsWith('.txt')
-        ? await decodeLinuxText(bytes)
-        : null;
-    return {
-      'name': file.name,
-      'bytes': bytes,
-      'byteLength': bytes.length,
-      if (file.name.toLowerCase().endsWith('.txt'))
-        'text': text ?? decodeDesktopText(bytes),
-    };
+    return {'name': file.name, 'bytes': bytes, 'byteLength': bytes.length};
   }
 }
 

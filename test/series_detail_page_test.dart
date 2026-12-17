@@ -215,6 +215,24 @@ void main() {
     expect(find.text('选集'), findsWidgets);
   });
 
+  testWidgets('移动端完整目录的选集区显示批量下载入口', (tester) async {
+    final previousPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = previousPlatform);
+    await pumpSeriesDetail(
+      tester,
+      detail: seriesDetailFixture(),
+      episodes: [for (var i = 0; i < 12; i++) chapterAt(i)],
+    );
+
+    await scrollToWidget(
+      tester,
+      find.byKey(const ValueKey('series-detail-batch-download')),
+    );
+    expect(find.text('批量下载'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('选集格子状态与点击：当前集强调色描边、已看灰字、点击回传下标', (tester) async {
     final played = <int>[];
     await pumpSeriesDetail(

@@ -245,11 +245,30 @@ class ShelfCoverImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final placeholder = fallback ?? _fallback();
+    final baseFallback = fallback ?? _fallback();
     final value = item.cover.trim();
     final decode =
         decodeWidth ??
         shelfCoverDecodeWidth(width, MediaQuery.devicePixelRatioOf(context));
+    final coverSpec = einkModeNotifier.value
+        ? null
+        : Theme.of(context).extension<ThemePresentation>()?.covers;
+    final seedKey = item.id.trim().isNotEmpty
+        ? '${item.kind}:${item.id.trim()}'
+        : item.title.trim();
+    final themeCoverPath = coverSpec?.resolveCoverPath(seedKey);
+    final Widget placeholder =
+        themeCoverPath != null && themeCoverPath.isNotEmpty
+        ? Image.file(
+            File(themeCoverPath),
+            key: const ValueKey('theme-shelf-cover'),
+            fit: fit,
+            cacheWidth: decode,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => baseFallback,
+          )
+        : baseFallback;
     final Widget art;
     if (value.isEmpty) {
       art = placeholder;

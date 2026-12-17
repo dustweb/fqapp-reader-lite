@@ -44,6 +44,7 @@ import '../../services/app_style_tokens.dart';
 import '../../services/app_theme.dart';
 import '../../services/theme_package.dart';
 import '../app_ui/app_ui_scope.dart';
+import '../theme_backdrop.dart';
 
 import 'src/app_text.dart';
 import 'src/glass_morph.dart';
@@ -1183,44 +1184,70 @@ class _GlassSheetState extends State<_GlassSheet>
               ? ValueListenableBuilder<bool>(
                   valueListenable:
                       widget.previewing ?? const AlwaysStoppedAnimation(false),
-                  builder: (context, previewing, child) => Material(
-                    key: _surfaceKey,
-                    // Preview removes only the panel material, like the
-                    // archive plate; the foreground stays visible and keeps
-                    // owning its gestures.
-                    color: previewing
-                        ? Colors.transparent
-                        : Theme.of(context).colorScheme.surface,
-                    clipBehavior: Clip.antiAlias,
-                    shape: const RoundedRectangleBorder(
-                      borderRadius: BorderRadius.vertical(
+                  builder: (context, previewing, child) {
+                    final panelCustomized =
+                        !previewing &&
+                        ThemeContainerSurface.activeSpecOf(context, 'panel') !=
+                            null;
+                    return ThemeContainerSurface(
+                      slot: 'panel',
+                      enabled: !previewing,
+                      surfaceColor: Theme.of(context).colorScheme.surface,
+                      borderRadius: const BorderRadius.vertical(
                         top: Radius.circular(16),
                       ),
-                    ),
-                    child: child,
-                  ),
+                      child: Material(
+                        key: _surfaceKey,
+                        // Preview removes only the panel material, like the
+                        // archive plate; the foreground stays visible and keeps
+                        // owning its gestures.
+                        color: previewing || panelCustomized
+                            ? Colors.transparent
+                            : Theme.of(context).colorScheme.surface,
+                        clipBehavior: Clip.antiAlias,
+                        shape: const RoundedRectangleBorder(
+                          borderRadius: BorderRadius.vertical(
+                            top: Radius.circular(16),
+                          ),
+                        ),
+                        child: child,
+                      ),
+                    );
+                  },
                   child: _contents(context),
                 )
               : ValueListenableBuilder<bool>(
                   valueListenable:
                       widget.previewing ?? const AlwaysStoppedAnimation(false),
                   builder: (context, previewing, child) {
-                    return GlassOverlaySurface(
-                      key: _surfaceKey,
-                      transparent: previewing,
-                      preserveOptics: widget.source != null,
-                      morph:
-                          widget.source == null ||
-                              widget.reduceMotion ||
-                              MediaQuery.disableAnimationsOf(context)
-                          ? null
-                          : WenkuGlassMorph(
-                              animation: widget.animation!,
-                              radius: widget.source!.radius,
-                              thickness: widget.source!.thickness,
-                              blur: widget.source!.blur,
-                            ),
-                      child: child!,
+                    final panelCustomized =
+                        !previewing &&
+                        ThemeContainerSurface.activeSpecOf(context, 'panel') !=
+                            null;
+                    return ThemeContainerSurface(
+                      slot: 'panel',
+                      enabled: !previewing,
+                      surfaceColor: Theme.of(context).colorScheme.surface,
+                      borderRadius: BorderRadius.circular(
+                        GlassOverlayRadii.menu,
+                      ),
+                      child: GlassOverlaySurface(
+                        key: _surfaceKey,
+                        transparent: previewing || panelCustomized,
+                        preserveOptics: widget.source != null,
+                        morph:
+                            widget.source == null ||
+                                widget.reduceMotion ||
+                                MediaQuery.disableAnimationsOf(context)
+                            ? null
+                            : WenkuGlassMorph(
+                                animation: widget.animation!,
+                                radius: widget.source!.radius,
+                                thickness: widget.source!.thickness,
+                                blur: widget.source!.blur,
+                              ),
+                        child: child!,
+                      ),
                     );
                   },
                   child: _contents(context),

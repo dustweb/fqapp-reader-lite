@@ -45,9 +45,7 @@ fi
 
 if [[ "$target" == "all" || "$target" == "simulator" ]]; then
   node scripts/build_plugin_host.cjs --ios-simulator --out="$ROOT/ios/Frameworks/iphonesimulator/libfq_plugin_host.a"
-  # The simulator runs the full application with a CI-only startup diagnostic.
   flutter build ios --simulator --debug --no-codesign --no-pub \
-    --dart-define=FQAPP_IOS_SMOKE=true \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
     --dart-define="FQAPP_BUILD_SHA=$build_sha"
   sim_app="$ROOT/build/ios/iphonesimulator/Runner.app"

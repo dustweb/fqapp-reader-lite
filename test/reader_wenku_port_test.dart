@@ -53,13 +53,17 @@ void main() {
       );
       await pumpReaderAndSettle(tester);
       await _menu(tester);
+      expect(device.immersive.last, isTrue);
       device.immersive.clear();
       await tester.tap(find.byKey(const ValueKey('reader-settings')));
       await pumpReaderAndSettle(tester);
-      expect(device.immersive, isNotEmpty);
-      expect(device.immersive.every((enabled) => enabled), isTrue);
+      // Opening reader-owned settings keeps the reader's immersive state.
+      // Do not resend an unchanged request: Android can flash its system bars
+      // while applying a redundant immersive-mode call.
+      expect(device.immersive, isEmpty);
       await tester.tap(find.byKey(const ValueKey('reader-settings-close')));
       await pumpReaderAndSettle(tester);
+      expect(device.immersive, isEmpty);
       await openReaderOverflowEntry(tester, 'reader-bookmarks-entry');
       await pumpReaderAndSettle(tester);
       await tester.tap(

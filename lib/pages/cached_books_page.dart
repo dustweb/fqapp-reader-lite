@@ -15,17 +15,27 @@
 // - The classic style keeps the original SettingsScaffold shell, summary card
 //   and SettingsGroupCard rows; both presentations share this page's State.
 //   Both presentations show separate chapter text and illustration sizes.
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/media_item.dart';
+import '../models/text_replacement_rule.dart';
 import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
+import '../services/book_epub_export.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/chapter_text_formatter.dart';
 import '../services/library_store.dart';
+import '../services/book_updates.dart';
+import '../services/plugin_manager.dart';
 import '../services/reader_chapter_order.dart';
 import '../services/shuqi_reader_source.dart';
+import '../services/text_replacement_engine.dart';
+import '../services/text_replacement_store.dart';
+import '../services/txt_text_pipeline.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
 import '../widgets/cache/cache_page_widgets.dart';
@@ -51,6 +61,9 @@ class CachedBooksPage extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(String bookId, String chapterId)?
   exportShuqiChapterLoader;
   final TxtSink? exportSink;
+  final EpubSink? exportEpubSink;
+  final Future<ChapterContent> Function(Chapter chapter, String rawText)?
+  exportReadingBodyTransformer;
 
   const CachedBooksPage({
     super.key,
@@ -61,6 +74,8 @@ class CachedBooksPage extends StatefulWidget {
     this.exportShuqiTocLoader,
     this.exportShuqiChapterLoader,
     this.exportSink,
+    this.exportEpubSink,
+    this.exportReadingBodyTransformer,
   });
 
   @override
@@ -78,6 +93,8 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   int _generation = 0;
   BookTxtExport? _export;
   String? _exportBookId;
+  BookEpubExport? _epubExport;
+  String? _epubExportBookId;
 
   /// Owned above the shell branch so switching the presentation style moves
   /// the same content element (and its scroll/export state) between the
@@ -137,6 +154,9 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     _export?.removeListener(_onExportChanged);
     _export?.dispose();
     _export = null;
+    _epubExport?.removeListener(_onEpubExportChanged);
+    _epubExport?.dispose();
+    _epubExport = null;
     super.dispose();
   }
 
@@ -214,8 +234,8 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   }
 
   Future<List<Chapter>> _loadExportDirectory(String bookId) async {
-    final volumes = await ApiClient.instance.directoryChapters(bookId);
-    return [for (final volume in volumes) ...volume];
+    final identity = bookIdentityFromReaderId(bookId);
+    return loadBookDirectory(identity.id, source: identity.source);
   }
 
   Future<String> _loadExportChapter(
@@ -223,6 +243,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     Chapter chapter, {
     String? shuqiId,
     required bool Function() isActive,
+    bool forEpub = false,
   }) async {
     if (!isActive()) throw StateError('导出已取消');
     String? cachedBody;
@@ -232,7 +253,10 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         chapterId: chapter.itemId,
       );
       if (cached != null &&
-          exportChapterBody(cached, chapterTitle: chapter.title) != null) {
+          (forEpub
+              ? _hasEpubChapterContent(cached)
+              : exportChapterBody(cached, chapterTitle: chapter.title) !=
+                    null)) {
         cachedBody = cached;
       }
     } catch (_) {
@@ -243,8 +267,25 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     if (!isActive()) throw StateError('导出已取消');
     if (cachedBody != null) return cachedBody;
     if (shuqiId == null) {
-      return (widget.exportChapterLoader ??
-          (chapter) => ApiClient.instance.contentText(chapter.itemId))(chapter);
+      if (widget.exportChapterLoader != null) {
+        return widget.exportChapterLoader!(chapter);
+      }
+      final identity = bookIdentityFromReaderId(book.id);
+      if (!PluginManager.instance.usesCore(identity.source)) {
+        final plugin = PluginManager.instance.resolvePluginForItemSource(
+          identity.source,
+        );
+        if (plugin == null || !plugin.supportsContent) {
+          throw StateError('此章节未缓存，请检查原书源插件');
+        }
+        final res = await PluginManager.instance.content(
+          plugin,
+          identity.id,
+          chapter.itemId,
+        );
+        return res.paragraphs.join('\n');
+      }
+      return ApiClient.instance.contentText(chapter.itemId);
     }
     return loadShuqiChapter(
       shuqiId,
@@ -253,10 +294,30 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     );
   }
 
+  bool _hasEpubChapterContent(String text) {
+    try {
+      final content = ChapterContent.fromCacheText(text);
+      return content.blocks.isNotEmpty || content.legacyText.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Starts one whole-book export at a time. Its row can cancel fetching, but
   /// must wait for the platform result once saving begins.
   void _startExport(CachedBook book) {
-    if (_export != null) return;
+    unawaited(_configureAndStartExport(book));
+  }
+
+  Future<void> _configureAndStartExport(CachedBook book) async {
+    if (_export != null || _epubExport != null) return;
+    final options = await _chooseExportOptions();
+    if (!mounted) return;
+    if (options == null) {
+      _snack('已取消导出设置，未写入文件');
+      return;
+    }
+    if (_export != null || _epubExport != null) return;
     final shuqiId = shuqiBookIdFromReaderId(book.id);
     if (book.id.startsWith('shuqi:') && shuqiId == null) {
       _snack('书旗缓存标识无效，请删除后重新缓存');
@@ -279,16 +340,164 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         shuqiId: shuqiId,
         isActive: () => identical(_export, export) && export.value.running,
       ),
+      readingBodyTransformer: (chapter, rawText) async {
+        final injected = widget.exportReadingBodyTransformer;
+        if (injected != null) return injected(chapter, rawText);
+        await TextReplacementStore.instance.load();
+        final source = ChapterContent.fromCacheText(rawText);
+        final result = await TextReplacementEngine.instance.transform(
+          source: source,
+          chapterTitle: chapter.title,
+          snapshot: TextReplacementStore.instance.snapshot,
+          context: TextReplacementContext(
+            bookId: book.id,
+            bookTitle: book.title,
+          ),
+        );
+        if (result.error case final err?) throw StateError(err);
+        return result.content;
+      },
       sink: widget.exportSink ?? const PlatformTxtSink(),
     );
     export.addListener(_onExportChanged);
     _export = export;
     _exportBookId = book.id;
     setState(() {});
-    export.start(bookId: book.id, title: book.title);
+    export.start(bookId: book.id, title: book.title, options: options);
+  }
+
+  Future<TxtExportOptions?> _chooseExportOptions() {
+    var encoding = TxtEncoding.utf8;
+    var body = TxtExportBody.original;
+    return showDialog<TxtExportOptions>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          key: const ValueKey('book-txt-export-options'),
+          title: const Text('导出 TXT'),
+          content: SizedBox(
+            width: 390,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('保存编码'),
+                  RadioGroup<TxtEncoding>(
+                    groupValue: encoding,
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => encoding = value);
+                      }
+                    },
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final choice in TxtEncoding.values)
+                          RadioListTile<TxtEncoding>(
+                            key: ValueKey('txt-export-encoding-${choice.name}'),
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(choice.label),
+                            value: choice,
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Divider(),
+                  const Text('导出正文'),
+                  RadioGroup<TxtExportBody>(
+                    groupValue: body,
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() => body = value);
+                      }
+                    },
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final choice in TxtExportBody.values)
+                          RadioListTile<TxtExportBody>(
+                            key: ValueKey('txt-export-body-${choice.name}'),
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              choice == TxtExportBody.original
+                                  ? '原文（不应用阅读替换）'
+                                  : '阅读正文（应用替换与净化）',
+                            ),
+                            value: choice,
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Text(
+                    'GBK 无法表示的字符会明确报错，文件不会以替代字符保存。',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              key: const ValueKey('txt-export-confirm'),
+              onPressed: () => Navigator.pop(
+                dialogContext,
+                TxtExportOptions(encoding: encoding, body: body),
+              ),
+              child: const Text('继续'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _cancelExport() => _export?.cancel();
+
+  void _startEpubExport(CachedBook book) {
+    if (_export != null || _epubExport != null) return;
+    final shuqiId = shuqiBookIdFromReaderId(book.id);
+    if (book.id.startsWith('shuqi:') && shuqiId == null) {
+      _snack('书旗缓存标识无效，请删除后重新缓存');
+      return;
+    }
+    late final BookEpubExport export;
+    export = BookEpubExport(
+      sink: widget.exportEpubSink ?? const PlatformEpubSink(),
+    );
+    export.addListener(_onEpubExportChanged);
+    _epubExport = export;
+    _epubExportBookId = book.id;
+    setState(() {});
+    export.start(
+      bookId: book.id,
+      title: book.title,
+      directoryLoader: (bookId) async {
+        final source = await (shuqiId == null
+            ? (widget.exportDirectoryLoader ?? _loadExportDirectory)(bookId)
+            : loadShuqiDirectory(shuqiId, loader: widget.exportShuqiTocLoader));
+        await ReaderChapterOrder.instance.load();
+        return ReaderChapterOrder.instance.chapters(bookId, source);
+      },
+      chapterLoader: (chapter) => _loadExportChapter(
+        book,
+        chapter,
+        shuqiId: shuqiId,
+        isActive: () => identical(_epubExport, export) && export.value.running,
+        forEpub: true,
+      ),
+      imageLoader: (chapterId, url) =>
+          _store.offlineIllustration(book.id, chapterId, url),
+    );
+  }
+
+  void _cancelEpubExport() => _epubExport?.cancel();
 
   void _onExportChanged() {
     final export = _export;
@@ -299,6 +508,21 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
       _export = null;
       _exportBookId = null;
       // 不能在自己的 notifyListeners 调用栈里 dispose：那一刻通知列表正在被遍历。
+      final message = state.message;
+      Future<void>.microtask(export.dispose);
+      if (message != null) _snack(message);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _onEpubExportChanged() {
+    final export = _epubExport;
+    if (export == null) return;
+    final state = export.value;
+    if (!state.running) {
+      export.removeListener(_onEpubExportChanged);
+      _epubExport = null;
+      _epubExportBookId = null;
       final message = state.message;
       Future<void>.microtask(export.dispose);
       if (message != null) _snack(message);
@@ -344,6 +568,10 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   }) {
     final bookId = item.book.id;
     final progress = _exportBookId == bookId ? _export?.value : null;
+    final epubProgress = _epubExportBookId == bookId
+        ? _epubExport?.value
+        : null;
+    final busy = _export != null || _epubExport != null;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -366,8 +594,37 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
           IconButton(
             key: Key('cached_book_export_$bookId'),
             tooltip: '导出 TXT 文件',
-            onPressed: _export == null ? () => _startExport(item.book) : null,
+            onPressed: busy ? null : () => _startExport(item.book),
             icon: Icon(LucideIcons.download, size: 20, color: muted),
+          ),
+        if (epubProgress != null)
+          IconButton(
+            key: Key('cached_book_epub_export_$bookId'),
+            tooltip: epubProgress.building
+                ? '正在生成 EPUB'
+                : epubProgress.writing
+                ? '正在保存 EPUB'
+                : '取消 EPUB 导出',
+            onPressed: epubProgress.canCancel ? _cancelEpubExport : null,
+            icon: SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(
+                value:
+                    epubProgress.total == 0 ||
+                        epubProgress.building ||
+                        epubProgress.writing
+                    ? null
+                    : epubProgress.fraction,
+                strokeWidth: 2,
+              ),
+            ),
+          )
+        else
+          IconButton(
+            key: Key('cached_book_epub_export_$bookId'),
+            tooltip: '导出 EPUB 文件',
+            onPressed: busy ? null : () => _startEpubExport(item.book),
+            icon: Icon(LucideIcons.book_open, size: 20, color: muted),
           ),
         IconButton(
           tooltip: '删除《${item.book.title}》缓存',
@@ -385,13 +642,26 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   }) {
     final bookId = item.book.id;
     final progress = _exportBookId == bookId ? _export?.value : null;
-    if (progress == null) return null;
-    final key = Key('cached_book_export_progress_$bookId');
-    final label = progress.writing
+    final epubProgress = _epubExportBookId == bookId
+        ? _epubExport?.value
+        : null;
+    if (progress == null && epubProgress == null) return null;
+    final key = Key(
+      epubProgress == null
+          ? 'cached_book_export_progress_$bookId'
+          : 'cached_book_epub_export_progress_$bookId',
+    );
+    final total = epubProgress?.total ?? progress!.total;
+    final completed = epubProgress?.completed ?? progress!.completed;
+    final building = epubProgress?.building ?? false;
+    final writing = epubProgress?.writing ?? progress?.writing ?? false;
+    final label = building
+        ? '正在生成 EPUB…'
+        : writing
         ? '正在保存文件…'
-        : progress.total == 0
+        : total == 0
         ? '导出中…'
-        : '导出 ${progress.completed}/${progress.total} 章';
+        : '导出 $completed/$total 章';
     if (classic) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
@@ -645,7 +915,10 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
       key: _contentKey,
       child: _body(scheme, classic: classic),
     );
-    final writing = _export?.value.writing == true;
+    final writing =
+        _export?.value.writing == true ||
+        _epubExport?.value.building == true ||
+        _epubExport?.value.writing == true;
     final Widget page;
     if (classic) {
       final palette = HomePalette.of(context);
@@ -684,7 +957,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
     return PopScope(
       canPop: !writing,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _export?.value.writing == true) {
+        if (!didPop && writing) {
           _snack('正在保存文件，请稍候');
         }
       },

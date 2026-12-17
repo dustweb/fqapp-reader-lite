@@ -9,6 +9,7 @@ import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 import '../home/home_feed_states.dart';
 import '../home/home_stream_footer.dart';
+import '../theme_backdrop.dart';
 import 'detail_reviews.dart';
 
 /// 呼出全部书评全屏/半屏抽屉面板（虚拟化懒加载列表，高帧率无卡顿）。
@@ -28,13 +29,17 @@ Future<void> showDetailReviewsSheet(
       : palette.isMinimal
       ? 22.0
       : 24.0;
+  final panelCustomized =
+      ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     // 深色 / OLED 弹层取 surface + 发丝边：barrier 在纯黑画布上叠不出
     // 变暗，弹层会和详情页连成一片。
-    backgroundColor: homeSheetColor(palette),
+    backgroundColor: panelCustomized
+        ? Colors.transparent
+        : homeSheetColor(palette),
     barrierColor: Colors.black.withValues(alpha: 0.45),
     clipBehavior: Clip.antiAlias,
     shape: homeSheetShape(palette, top: topRadius),
@@ -44,12 +49,17 @@ Future<void> showDetailReviewsSheet(
             duration: Duration(milliseconds: 300),
             reverseDuration: Duration(milliseconds: 220),
           ),
-    builder: (context) => DetailReviewsSheet(
-      bookId: bookId,
-      title: title,
-      initialComments: initialComments,
-      replyLoader: replyLoader,
-      loader: loader,
+    builder: (context) => ThemeContainerSurface(
+      slot: 'panel',
+      surfaceColor: homeSheetColor(palette),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
+      child: DetailReviewsSheet(
+        bookId: bookId,
+        title: title,
+        initialComments: initialComments,
+        replyLoader: replyLoader,
+        loader: loader,
+      ),
     ),
   );
 }

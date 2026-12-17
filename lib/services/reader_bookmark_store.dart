@@ -171,6 +171,17 @@ class ReaderBookmarkStore {
         changes.value++;
       });
 
+  Future<void> replaceAllForRollback(Iterable<ReaderBookmark> records) =>
+      _serialize((box) async {
+        await box.clear();
+        final writes = {
+          for (final record in records) record.key: record.toMap(),
+        };
+        if (writes.isNotEmpty) await box.putAll(writes);
+        await box.flush();
+        changes.value++;
+      });
+
   Future<void> remove(String key) => _serialize((box) async {
     if (!box.containsKey(key)) return;
     await box.delete(key);

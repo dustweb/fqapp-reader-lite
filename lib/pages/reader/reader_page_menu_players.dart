@@ -1,7 +1,10 @@
 part of '../reader_page.dart';
 
 extension _ReaderPageMenuPlayers on _ReaderPageState {
-  bool get _supportsReaderListening => !widget.localOnly || supportsSystemTts;
+  bool get _supportsReaderListening =>
+      !widget.localOnly ||
+      supportsSystemTts ||
+      AudioPreferences.instance.listenEngine.value == ListenEngine.http;
 
   Widget _buildReaderMenuPlayers(
     ReaderThemePreset preset, {
@@ -191,7 +194,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
     try {
       final tones = await ApiClient.instance.withCancellation(
         request,
-        () => ApiClient.instance.bookTones(widget.bookId),
+        () => ApiClient.instance.bookTones(_shelfEntry.id),
       );
       if (mounted && !request.isCancelled) {
         _setState(() => _readerTones = tones);

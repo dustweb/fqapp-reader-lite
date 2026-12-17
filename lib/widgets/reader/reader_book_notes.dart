@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../services/book_txt_export.dart';
 import '../../services/reader_bookmark_store.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/reader_underline_store.dart';
+import '../../services/reader_underline_export.dart';
+import 'reader_underline_editor.dart';
 import 'reader_theme.dart';
 
 /// Device bookmarks and underlines, embedded in the parent's bounded book panel.
@@ -21,6 +24,9 @@ class ReaderBookNotes extends StatefulWidget {
     required this.onBookmark,
     required this.onUnderline,
     required this.onRangeUnderline,
+    this.title = '',
+    this.author = '',
+    this.exportSink,
     this.underlinesOnly = false,
   });
 
@@ -32,6 +38,9 @@ class ReaderBookNotes extends StatefulWidget {
   final ValueChanged<ReaderBookmark> onBookmark;
   final ValueChanged<ReaderUnderline> onUnderline;
   final ValueChanged<ReaderRangeUnderline> onRangeUnderline;
+  final String title;
+  final String author;
+  final TxtSink? exportSink;
   final bool underlinesOnly;
 
   @override
@@ -76,6 +85,18 @@ class _Note {
     _ => '',
   };
   bool get isBookmark => record is ReaderBookmark;
+  bool get isUnderline =>
+      record is ReaderUnderline || record is ReaderRangeUnderline;
+  String get note => switch (record) {
+    ReaderUnderline r => r.note,
+    ReaderRangeUnderline r => r.note,
+    _ => '',
+  };
+  int? get color => switch (record) {
+    ReaderUnderline r => r.color,
+    ReaderRangeUnderline r => r.color,
+    _ => null,
+  };
   String get type => switch (record) {
     ReaderBookmark() => '书签',
     ReaderUnderline() => '段落划线',
@@ -89,6 +110,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
   _NotesFilter _filter = _NotesFilter.all;
   bool _loading = true;
   bool _deleting = false;
+  bool _exporting = false;
   String? _readError;
   _Note? _confirmDelete;
   _Note? _failedDelete;
@@ -196,6 +218,134 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
     }
   }
 
+  Future<void> _editUnderline(_Note item) async {
+    final record = item.record;
+    if (record is! ReaderUnderline && record is! ReaderRangeUnderline) return;
+    final epoch = _epoch;
+    final store = widget.underlineStore;
+    final result = await showReaderUnderlineEditor(
+      context,
+      color: item.color,
+      note: item.note,
+    );
+    if (result == null || !mounted || epoch != _epoch) return;
+    try {
+      if (record case ReaderUnderline mark) {
+        await store.updateParagraph(
+          ReaderUnderline(
+            bookId: mark.bookId,
+            chapterId: mark.chapterId,
+            paraIndex: mark.paraIndex,
+            blockIndex: mark.blockIndex,
+            text: mark.text,
+            createdAt: mark.createdAt,
+            color: result.color,
+            note: result.note,
+          ),
+        );
+      } else if (record case ReaderRangeUnderline mark) {
+        await store.updateRange(
+          ReaderRangeUnderline(
+            bookId: mark.bookId,
+            chapterId: mark.chapterId,
+            start: mark.start,
+            end: mark.end,
+            text: mark.text,
+            createdAt: mark.createdAt,
+            color: result.color,
+            note: result.note,
+            dashed: mark.dashed,
+            deletion: mark.deletion,
+            payload: mark.payload,
+          ),
+        );
+      }
+      if (mounted && epoch == _epoch) await _load();
+    } catch (error) {
+      if (mounted && epoch == _epoch) _showMessage('划线保存失败：$error');
+    }
+  }
+
+  Future<void> _exportUnderlines({required bool markdown}) async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final paragraphs = await widget.underlineStore.loadBook(widget.bookId);
+      final ranges = await widget.underlineStore.loadBookRanges(widget.bookId);
+      if (paragraphs.isEmpty && ranges.isEmpty) {
+        _showMessage('本书暂无划线可导出');
+        return;
+      }
+      final chapterTitles = {
+        for (final chapter in widget.chapters) chapter.itemId: chapter.title,
+      };
+      final chapterOrder = {
+        for (var index = 0; index < widget.chapters.length; index++)
+          widget.chapters[index].itemId: index,
+      };
+      int compareChapter(String a, String b) {
+        final order = (chapterOrder[a] ?? chapterOrder.length).compareTo(
+          chapterOrder[b] ?? chapterOrder.length,
+        );
+        return order == 0 ? a.compareTo(b) : order;
+      }
+
+      paragraphs.sort((a, b) {
+        final chapter = compareChapter(a.chapterId, b.chapterId);
+        if (chapter != 0) return chapter;
+        final block = a.blockIndex.compareTo(b.blockIndex);
+        return block == 0 ? a.createdAt.compareTo(b.createdAt) : block;
+      });
+      ranges.sort((a, b) {
+        final chapter = compareChapter(a.chapterId, b.chapterId);
+        if (chapter != 0) return chapter;
+        final start = a.start.compareTo(b.start);
+        return start == 0 ? a.createdAt.compareTo(b.createdAt) : start;
+      });
+      final title = widget.title.trim().isEmpty
+          ? widget.bookId
+          : widget.title.trim();
+      final text = markdown
+          ? ReaderUnderlineExport.toMarkdown(
+              title: title,
+              author: widget.author,
+              paragraphs: paragraphs,
+              ranges: ranges,
+              chapterTitles: chapterTitles,
+              chapterOrder: [
+                for (final chapter in widget.chapters) chapter.itemId,
+              ],
+            )
+          : ReaderUnderlineExport.toJson(
+              bookId: widget.bookId,
+              title: title,
+              author: widget.author,
+              paragraphs: paragraphs,
+              ranges: ranges,
+            );
+      final safeName = title.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_');
+      final target = await (widget.exportSink ?? const PlatformTxtSink())
+          .saveText(
+            fileName: 'underlines-$safeName.${markdown ? 'md' : 'json'}',
+            text: text,
+          );
+      _showMessage('划线已导出：${target.path}');
+    } on ExportWriteException catch (error) {
+      _showMessage(error.cancelled ? '已取消导出' : '导出失败：${error.message}');
+    } catch (error) {
+      _showMessage('导出失败：$error');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void _open(_Note note) {
     switch (note.record) {
       case ReaderBookmark record:
@@ -272,6 +422,34 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
       child: CustomScrollView(
         key: const ValueKey('reader-book-notes-scroll'),
         slivers: [
+          if (widget.underlinesOnly)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+              sliver: SliverToBoxAdapter(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    OutlinedButton.icon(
+                      key: const ValueKey('reader-underlines-export-json'),
+                      onPressed: _loading || _exporting
+                          ? null
+                          : () => unawaited(_exportUnderlines(markdown: false)),
+                      icon: const Icon(Icons.data_object),
+                      label: const Text('导出划线 JSON'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('reader-underlines-export-markdown'),
+                      onPressed: _loading || _exporting
+                          ? null
+                          : () => unawaited(_exportUnderlines(markdown: true)),
+                      icon: const Icon(Icons.description_outlined),
+                      label: const Text('导出划线 Markdown'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (!widget.underlinesOnly)
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -468,6 +646,29 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                             ],
                           ),
                           const SizedBox(height: 8),
+                          if (note.isUnderline) ...[
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.circle,
+                                  size: 12,
+                                  color: note.color == null
+                                      ? preset.selectionUnderlineColor
+                                      : Color(note.color!),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  note.color == null ? '跟随主题' : '自定义颜色',
+                                  style: TextStyle(
+                                    color: preset.paletteOf(context).textColor,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                          ],
                           Text(
                             note.text.trim().isEmpty ? '已保存的阅读位置' : note.text,
                             maxLines: 5,
@@ -478,11 +679,30 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
                               height: 1.5,
                             ),
                           ),
+                          if (note.note.trim().isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              '备注：${note.note}',
+                              style: TextStyle(
+                                color: preset.paletteOf(context).textColor,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
                   ),
                 ),
+                if (!note.isBookmark)
+                  IconButton(
+                    key: ValueKey('reader-book-notes-edit-${note.identity}'),
+                    tooltip: '编辑划线颜色和备注',
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                    onPressed: _deleting
+                        ? null
+                        : () => unawaited(_editUnderline(note)),
+                  ),
                 IconButton(
                   key: ValueKey('reader-book-notes-delete-${note.identity}'),
                   tooltip: '删除${note.type}',

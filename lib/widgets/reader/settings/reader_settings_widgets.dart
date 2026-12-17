@@ -19,6 +19,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
+import '../../theme_backdrop.dart';
 import '../../wenku/wenku_ui.dart';
 import '../reader_theme.dart';
 import 'reader_panel_style.dart';
@@ -93,55 +94,81 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = ReaderPanelStyle.of(context, preset);
+    final panelCustomized =
+        ThemeContainerSurface.activeSpecOf(
+          context,
+          'panel',
+          enabled: !preset.isEink,
+        ) !=
+        null;
+    final topRadius = style.colors == null ? 22.0 : style.tokens.panelRadius;
     return ReaderSettingsTheme(
       preset: preset,
       child: _plainScope(
         // 墨水屏 / 高对比：玻璃透镜只会产生灰阶残影，统一退回轻量底板。
         child: Theme(
           data: style.theme(Theme.of(context)),
-          child: AnimatedContainer(
-            key: const ValueKey('reader-panel-surface'),
-            // 墨水屏：任何插值动画都会留残影，面板直接跳变。
-            duration: preset.isEink
-                ? Duration.zero
-                : const Duration(milliseconds: 160),
-            decoration: style.decoration(),
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+          child: ThemeContainerSurface(
+            slot: 'panel',
+            enabled: !preset.isEink,
+            surfaceColor: style.background,
+            borderRadius: BorderRadius.vertical(
+              top: Radius.circular(topRadius),
             ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  bottom:
-                      MediaQuery.viewInsetsOf(context).bottom +
-                      MediaQuery.paddingOf(context).bottom,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _header(context, preset),
-                    Flexible(
-                      child: body != null
-                          ? Padding(
-                              padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
-                              child: body,
-                            )
-                          : SingleChildScrollView(
-                              key: scrollKey,
-                              padding: groupChildren
-                                  ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
-                                  : const EdgeInsets.fromLTRB(0, 4, 0, 16),
-                              child: groupChildren
-                                  ? ReaderPanelSections(children: children)
-                                  : Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: children,
-                                    ),
-                            ),
-                    ),
-                  ],
+            child: AnimatedContainer(
+              key: const ValueKey('reader-panel-surface'),
+              // 墨水屏：任何插值动画都会留残影，面板直接跳变。
+              duration: preset.isEink
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
+              decoration: panelCustomized
+                  ? BoxDecoration(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(topRadius),
+                      ),
+                      border: Border(
+                        top: BorderSide(color: style.line, width: .6),
+                      ),
+                    )
+                  : style.decoration(),
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom:
+                        MediaQuery.viewInsetsOf(context).bottom +
+                        MediaQuery.paddingOf(context).bottom,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _header(context, preset),
+                      Flexible(
+                        child: body != null
+                            ? Padding(
+                                padding: const EdgeInsets.fromLTRB(0, 4, 0, 16),
+                                child: body,
+                              )
+                            : SingleChildScrollView(
+                                key: scrollKey,
+                                padding: groupChildren
+                                    ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
+                                    : const EdgeInsets.fromLTRB(0, 4, 0, 16),
+                                child: groupChildren
+                                    ? ReaderPanelSections(children: children)
+                                    : Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: children,
+                                      ),
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

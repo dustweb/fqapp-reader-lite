@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/media_item.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
+import '../theme_backdrop.dart';
 import 'detail_chapter_row.dart';
 
 Future<Chapter?> showDetailDirectory(
@@ -20,13 +21,17 @@ Future<Chapter?> showDetailDirectory(
       : palette.isMinimal
       ? 22.0
       : 28.0;
+  final panelCustomized =
+      ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
   return showModalBottomSheet<Chapter>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     // 与听书页同一规则：深色 / OLED 弹层取 surface + 发丝边，否则 barrier
     // 在纯黑画布上叠不出变暗，弹层和详情页连成一片。
-    backgroundColor: homeSheetColor(palette),
+    backgroundColor: panelCustomized
+        ? Colors.transparent
+        : homeSheetColor(palette),
     barrierColor: Colors.black.withValues(alpha: 0.42),
     clipBehavior: Clip.antiAlias,
     shape: homeSheetShape(palette, top: topRadius),
@@ -36,10 +41,15 @@ Future<Chapter?> showDetailDirectory(
             duration: Duration(milliseconds: 320),
             reverseDuration: Duration(milliseconds: 240),
           ),
-    builder: (context) => DetailDirectorySheet(
-      chapters: chapters,
-      chapterUnit: chapterUnit,
-      currentIndex: currentIndex,
+    builder: (context) => ThemeContainerSurface(
+      slot: 'panel',
+      surfaceColor: homeSheetColor(palette),
+      borderRadius: BorderRadius.vertical(top: Radius.circular(topRadius)),
+      child: DetailDirectorySheet(
+        chapters: chapters,
+        chapterUnit: chapterUnit,
+        currentIndex: currentIndex,
+      ),
     ),
   );
 }

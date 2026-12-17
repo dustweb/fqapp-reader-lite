@@ -468,7 +468,6 @@ class _SelectionActionsEditor extends StatelessWidget {
     'ai_purify': 'AI 净化',
     'scene_illustration': '场景插图',
     'character_card': '人物卡',
-    'dictionary': '字典',
     'browser': '浏览器',
     'share': '分享',
     'edit': '编辑',

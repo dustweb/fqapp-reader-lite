@@ -59,8 +59,33 @@ class ReaderStyleStore extends ChangeNotifier {
   final List<ReaderStylePreset> _presets = [];
   final Map<String, ReaderConfigValues> _books = {};
   String readStyleSelect = '';
+  String? warning;
+  bool _loaded = false;
   Future<void>? _loading;
   Future<void> _pending = Future.value();
+
+  @visibleForTesting
+  Future<Directory> Function()? supportDirectoryProviderForTest;
+
+  @visibleForTesting
+  Future<SharedPreferences> Function()? preferencesProviderForTest;
+
+  @visibleForTesting
+  void resetForTesting({
+    Future<Directory> Function()? supportDirectoryProvider,
+    Future<SharedPreferences> Function()? preferencesProvider,
+  }) {
+    _presets.clear();
+    _books.clear();
+    readStyleSelect = '';
+    warning = null;
+    _loaded = false;
+    _loading = null;
+    _file = null;
+    _pending = Future.value();
+    supportDirectoryProviderForTest = supportDirectoryProvider;
+    preferencesProviderForTest = preferencesProvider;
+  }
 
   /// Finish writes before a widget test discards its fake async zone. Rebase
   /// the idle queue in the caller's zone so later tests can keep using this
@@ -89,7 +114,7 @@ class ReaderStyleStore extends ChangeNotifier {
     bool references(ReaderPreferences preferences) {
       if (preferences.customImagePath == path) return true;
       for (final suffix in const ['', 'Night', 'EInk']) {
-        if (preferences.style.integer('bgType$suffix') > 0 &&
+        if (preferences.style.integer('bgType$suffix') == 2 &&
             preferences.style.text('bgStr$suffix') == path) {
           return true;
         }
@@ -119,48 +144,88 @@ class ReaderStyleStore extends ChangeNotifier {
         : null;
   }
 
-  Future<void> load() => _loading ??= _load();
+  Future<void> load() async {
+    if (_loaded) return;
+    await (_loading ??= _load().whenComplete(() => _loading = null));
+  }
+
+  Future<void> reload() async {
+    _loaded = false;
+    _loading = null;
+    await load();
+    notifyListeners();
+  }
+
   Future<void> _load() async {
-    final directory = await getApplicationSupportDirectory();
-    _file = File('${directory.path}/readConfig.json');
-    if (await _file!.exists()) {
-      final data = jsonDecode(await _file!.readAsString());
-      if (data is! Map || data['presets'] is! List) {
-        throw const FormatException('排版配置格式无效');
-      }
-      for (final entry in data['presets'] as List) {
-        if (entry is Map && entry['id'] is String && entry['name'] is String) {
-          _presets.add(
-            ReaderStylePreset(
-              id: entry['id'],
-              name: entry['name'],
-              preferences: ReaderPreferences.fromJson(entry['preferences']),
-            ),
-          );
+    _presets.clear();
+    _books.clear();
+    _file = null;
+    warning = null;
+    try {
+      final directory =
+          await (supportDirectoryProviderForTest ??
+              getApplicationSupportDirectory)();
+      _file = File('${directory.path}/readConfig.json');
+      if (await _file!.exists()) {
+        final data = jsonDecode(await _file!.readAsString());
+        if (data is! Map || data['presets'] is! List) {
+          throw const FormatException('排版配置格式无效');
+        }
+        for (final entry in data['presets'] as List) {
+          if (entry is Map &&
+              entry['id'] is String &&
+              entry['name'] is String) {
+            _presets.add(
+              ReaderStylePreset(
+                id: entry['id'],
+                name: entry['name'],
+                preferences: ReaderPreferences.fromJson(entry['preferences']),
+              ),
+            );
+          }
+        }
+        if (data['books'] is Map) {
+          for (final entry in (data['books'] as Map).entries) {
+            _books[entry.key.toString()] = ReaderConfigValues.fromJson(
+              entry.value,
+            );
+          }
         }
       }
-      if (data['books'] is Map) {
-        for (final entry in (data['books'] as Map).entries) {
-          _books[entry.key.toString()] = ReaderConfigValues.fromJson(
-            entry.value,
-          );
-        }
-      }
+    } catch (_) {
+      // Corrupt or unreadable optional layout presets must never block reading.
+      _presets.clear();
+      _books.clear();
+      warning = '排版配置无法读取，已临时使用默认样式';
     }
     if (_presets.isEmpty) {
+      ReaderPreferences fallbackPreferences;
+      try {
+        fallbackPreferences = await ReaderPreferences.load();
+      } catch (_) {
+        fallbackPreferences = const ReaderPreferences();
+        warning ??= '排版配置无法读取，已临时使用默认样式';
+      }
       _presets.add(
         ReaderStylePreset(
           id: 'default',
           name: '默认',
-          preferences: await ReaderPreferences.load(),
+          preferences: fallbackPreferences,
         ),
       );
     }
-    final sp = await SharedPreferences.getInstance();
-    readStyleSelect = sp.getString('readStyleSelect') ?? _presets.first.id;
+    try {
+      final sp =
+          await (preferencesProviderForTest ?? SharedPreferences.getInstance)();
+      readStyleSelect = sp.getString('readStyleSelect') ?? _presets.first.id;
+    } catch (_) {
+      readStyleSelect = _presets.first.id;
+      warning ??= '排版配置无法读取，已临时使用默认样式';
+    }
     if (!_presets.any((p) => p.id == readStyleSelect)) {
       readStyleSelect = _presets.first.id;
     }
+    _loaded = true;
   }
 
   ReaderPreferences _apply(ReaderPreferences base, ReaderPreferences style) =>
@@ -183,6 +248,28 @@ class ReaderStyleStore extends ChangeNotifier {
       fallback,
       _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
     );
+  }
+
+  Future<ReaderPreferences> resolveActivePreset(
+    ReaderPreferences fallback,
+  ) async {
+    await load();
+    return _apply(
+      fallback,
+      _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
+    );
+  }
+
+  Future<void> updateActivePreset(ReaderPreferences preferences) async {
+    await load();
+    final index = _presets.indexWhere((p) => p.id == readStyleSelect);
+    if (index < 0) return;
+    _presets[index] = ReaderStylePreset(
+      id: readStyleSelect,
+      name: _presets[index].name,
+      preferences: preferences,
+    );
+    await _save();
   }
 
   Future<void> saveForBook(String bookId, ReaderPreferences preferences) async {
@@ -446,13 +533,24 @@ class ReaderStyleStore extends ChangeNotifier {
     });
     final select = readStyleSelect;
     final write = _pending.catchError((Object _) {}).then((_) async {
-      final temporary = File('${_file!.path}.tmp');
+      var file = _file;
+      if (file == null) {
+        final directory =
+            await (supportDirectoryProviderForTest ??
+                getApplicationSupportDirectory)();
+        file = File('${directory.path}/readConfig.json');
+        _file = file;
+      }
+      final temporary = File('${file.path}.tmp');
       await temporary.writeAsString(payload, flush: true);
-      await temporary.rename(_file!.path);
-      final sp = await SharedPreferences.getInstance();
+      await temporary.rename(file.path);
+      final sp =
+          await (preferencesProviderForTest ?? SharedPreferences.getInstance)();
       if (!await sp.setString('readStyleSelect', select)) {
         throw const FileSystemException('预设选择保存失败');
       }
+      warning = null;
+      _loaded = true;
     });
     _pending = write;
     notifyListeners();

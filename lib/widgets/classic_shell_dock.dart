@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
+import '../services/renderer_capabilities.dart';
 import 'home/home_design.dart';
 
 class ClassicShellDock extends StatefulWidget {
@@ -115,6 +117,17 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
   /// 驱动背景层重绘，拖动不触发整条 dock rebuild。
   final ValueNotifier<double?> _dragDx = ValueNotifier(null);
   double _contentWidth = 0;
+
+  String _localizedLabel(BuildContext context, String raw) {
+    final l10n = AppLocalizations.of(context);
+    return switch (raw) {
+      '首页' => l10n.navHome,
+      '短剧' => l10n.navDrama,
+      '书架' => l10n.navBookshelf,
+      '我的' => l10n.navMine,
+      _ => raw,
+    };
+  }
 
   double get _itemWidth => _contentWidth / _items.length;
 
@@ -369,7 +382,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                       Expanded(
                         child: _ClassicDockDestination(
                           icon: item.$1,
-                          label: item.$2,
+                          label: _localizedLabel(context, item.$2),
                           selected: index == widget.selectedIndex,
                           onTap: () => _handleTap(index),
                           onHorizontalDragStart: _handleDragStart,
@@ -423,7 +436,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
               child: Container(
                 decoration: BoxDecoration(
                   borderRadius: borderRadius,
-                  boxShadow: eink
+                  boxShadow: eink || usesSoftwareGpuRendering
                       ? null
                       : [
                           BoxShadow(
@@ -444,7 +457,11 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                 ),
                 child: ClipRSuperellipse(
                   borderRadius: borderRadius,
-                  child: eink || widget.overVideo || oled
+                  child:
+                      eink ||
+                          (widget.showDrama && widget.selectedIndex == 1) ||
+                          oled ||
+                          usesSoftwareGpuRendering
                       ? bar
                       : BackdropFilter(
                           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),

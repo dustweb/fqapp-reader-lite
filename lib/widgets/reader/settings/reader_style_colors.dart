@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/reader_background_textures.dart';
 import '../../../services/reader_device.dart';
 import '../../../services/reader_preferences.dart';
 import '../reader_numeric_control.dart';
 import '../reader_theme.dart';
+import 'reader_text_color_picker.dart';
+import 'reader_texture_gallery.dart';
 
 class ReaderStyleColorRow extends StatelessWidget {
   const ReaderStyleColorRow({
@@ -12,21 +15,21 @@ class ReaderStyleColorRow extends StatelessWidget {
     required this.raw,
     required this.onChanged,
     this.allowFollow = false,
+    this.companionColor,
+    this.editingBackground = false,
   });
   final String label;
   final Object? raw;
   final bool allowFollow;
+  final Color? companionColor;
+  final bool editingBackground;
   final ValueChanged<Object> onChanged;
   @override
   Widget build(BuildContext context) {
     final color = readerStyleColor(raw, zeroIsUnset: allowFollow);
     return ListTile(
       title: Text(label),
-      subtitle: Text(
-        color == null
-            ? '跟随正文'
-            : '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}',
-      ),
+      subtitle: Text(color == null ? '跟随正文' : formatReaderHexColor(color)),
       trailing: Container(
         width: 28,
         height: 28,
@@ -37,45 +40,21 @@ class ReaderStyleColorRow extends StatelessWidget {
         ),
       ),
       onTap: () async {
-        final controller = TextEditingController(
-          text: color == null
-              ? ''
-              : '#${color.toARGB32().toRadixString(16).padLeft(8, '0')}',
+        final result = await showReaderColorPickerSheet(
+          context,
+          title: label,
+          initialColor: color ?? const Color(0xFF292724),
+          companionColor: companionColor,
+          editingBackground: editingBackground,
+          allowReset: allowFollow,
+          resetLabel: '跟随正文',
         );
-        final result = await showDialog<Object>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(label),
-            content: TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                hintText: '#RRGGBB 或 #AARRGGBB',
-              ),
-            ),
-            actions: [
-              if (allowFollow)
-                TextButton(
-                  onPressed: () => Navigator.pop(context, 0),
-                  child: const Text('跟随正文'),
-                ),
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('取消'),
-              ),
-              TextButton(
-                onPressed: () {
-                  if (readerStyleColor(controller.text) != null) {
-                    Navigator.pop(context, controller.text.trim());
-                  }
-                },
-                child: const Text('确定'),
-              ),
-            ],
-          ),
-        );
-        controller.dispose();
-        if (result != null) onChanged(result);
+        if (result == null) return;
+        if (result.resetToDefault && allowFollow) {
+          onChanged(0);
+        } else if (result.color != null) {
+          onChanged(formatReaderHexColor(result.color!));
+        }
       },
     );
   }
@@ -87,22 +66,56 @@ class ReaderStyleColors extends StatefulWidget {
     required this.value,
     required this.onChanged,
     this.onPickImage,
+    this.backgroundLocked = false,
   });
   final ReaderPreferences value;
   final ValueChanged<ReaderPreferences> onChanged;
   final Future<ReaderBackgroundImage?> Function()? onPickImage;
+  final bool backgroundLocked;
   @override
   State<ReaderStyleColors> createState() => _ReaderStyleColorsState();
 }
 
 class _ReaderStyleColorsState extends State<ReaderStyleColors> {
-  late String _suffix = widget.value.styleModeSuffix;
-  void _update(Map<String, dynamic> changes) => widget.onChanged(
-    widget.value.copyWith(style: widget.value.style.update(changes)),
+  late String _suffix = widget.value.effectiveColorModeSuffix;
+  void _update(
+    Map<String, dynamic> changes, {
+    bool clearUseCustomImage = false,
+  }) => widget.onChanged(
+    widget.value.copyWith(
+      useCustomImage: clearUseCustomImage ? false : null,
+      style: widget.value.style.update(changes),
+    ),
   );
   @override
   Widget build(BuildContext context) {
     final style = widget.value.style;
+    final isEinkSlot = _suffix == 'EInk';
+    final bgType = style.integer('bgType$_suffix');
+    final bgStr = style.text('bgStr$_suffix');
+    final bgSubtitle = isEinkSlot
+        ? '墨水屏固定纯白，绕过背景图'
+        : bgType == 1
+        ? '内置纹理：${ReaderBackgroundTextures.find(bgStr)?.label ?? bgStr}'
+        : bgType > 0
+        ? bgStr
+        : '未选择';
+    final slotPreset = switch (_suffix) {
+      'EInk' => ReaderThemePreset.eink,
+      'Night' => ReaderThemePreset.dark,
+      _ =>
+        widget.value.themePreset.isDark || widget.value.themePreset.isEink
+            ? ReaderThemePreset.light
+            : widget.value.themePreset,
+    };
+    final slotBg = isEinkSlot
+        ? ReaderThemePreset.eink.backgroundColor
+        : style.integer('bgType$_suffix', -1) == 0
+        ? readerStyleColor(style.values['bgStr$_suffix']) ??
+              slotPreset.backgroundColor
+        : slotPreset.backgroundColor;
+    final slotFg =
+        widget.value.explicitTextColorFor(_suffix) ?? slotPreset.textColor;
     return Column(
       children: [
         Wrap(
@@ -120,53 +133,68 @@ class _ReaderStyleColorsState extends State<ReaderStyleColors> {
               ),
           ],
         ),
-        ReaderStyleColorRow(
-          label: '正文颜色',
-          raw:
-              style.values['textColor$_suffix'] ??
-              widget.value.effectiveTextColor.toARGB32(),
-          onChanged: (color) => _update({'textColor$_suffix': color}),
+        ReaderTextColorRow(
+          value: widget.value,
+          modeSuffix: _suffix,
+          previewBackground: slotBg,
+          compact: true,
+          onChanged: widget.onChanged,
         ),
         ReaderStyleColorRow(
           label: '强调颜色',
           raw:
               style.values['textAccentColor$_suffix'] ??
-              widget.value.themePreset.accentColor.toARGB32(),
+              slotPreset.accentColor.toARGB32(),
+          companionColor: slotBg,
           onChanged: (color) => _update({'textAccentColor$_suffix': color}),
         ),
         ReaderStyleColorRow(
           label: '背景颜色',
-          raw: style.integer('bgType$_suffix', -1) == 0
-              ? style.values['bgStr$_suffix']
-              : widget.value.themePreset.backgroundColor.toARGB32(),
+          raw: slotBg.toARGB32(),
+          companionColor: slotFg,
+          editingBackground: true,
           onChanged: (color) => _update({
             'bgType$_suffix': 0,
             'bgStr$_suffix': color is String
                 ? color
                 : '#${(color as int).toRadixString(16).padLeft(8, '0')}',
-          }),
+          }, clearUseCustomImage: true),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: ReaderTextureGallery(
+            value: widget.value,
+            onChanged: widget.onChanged,
+            modeSuffix: _suffix,
+            disabled: widget.backgroundLocked || isEinkSlot,
+            autoSwitchPreset: false,
+          ),
         ),
         ListTile(
           title: const Text('背景图片'),
-          subtitle: Text(
-            style.integer('bgType$_suffix') > 0
-                ? style.text('bgStr$_suffix')
-                : '未选择',
-          ),
+          subtitle: Text(bgSubtitle),
           trailing: TextButton(
-            onPressed: () => _update({
-              'bgType$_suffix': 0,
-              'bgStr$_suffix':
-                  '#${widget.value.themePreset.backgroundColor.toARGB32().toRadixString(16)}',
-            }),
+            onPressed: isEinkSlot || widget.backgroundLocked
+                ? null
+                : () => _update({
+                    'bgType$_suffix': 0,
+                    'bgStr$_suffix':
+                        '#${widget.value.themePreset.backgroundColor.toARGB32().toRadixString(16)}',
+                  }, clearUseCustomImage: true),
             child: const Text('移除'),
           ),
-          onTap: widget.onPickImage == null
+          onTap:
+              widget.onPickImage == null ||
+                  isEinkSlot ||
+                  widget.backgroundLocked
               ? null
               : () async {
                   final image = await widget.onPickImage!();
                   if (image != null && mounted) {
-                    _update({'bgType$_suffix': 2, 'bgStr$_suffix': image.path});
+                    _update({
+                      'bgType$_suffix': 2,
+                      'bgStr$_suffix': image.path,
+                    }, clearUseCustomImage: true);
                   }
                 },
         ),

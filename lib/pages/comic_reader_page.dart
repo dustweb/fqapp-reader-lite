@@ -18,8 +18,11 @@ import '../services/comic_page_layout.dart';
 import '../services/fair_memory.dart';
 import '../services/library_store.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/comic_downloads.dart';
 import '../services/media_history_store.dart';
+import '../services/reader_device.dart';
 import '../services/reader_history.dart';
+import '../services/reader_menu_settings.dart';
 import '../services/shelf_store.dart';
 import '../services/shelf_toggle.dart';
 import '../services/user_facing_error.dart';
@@ -29,6 +32,7 @@ import '../widgets/comic/comic_directory_sheet.dart';
 import '../widgets/comic/comic_image_viewer.dart';
 import '../widgets/comic/comic_reader_toolbar.dart';
 import '../widgets/comic/comic_reader_viewport.dart';
+import 'comic_download_sheet.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
@@ -55,6 +59,8 @@ class ComicReaderPage extends StatefulWidget {
   final ReaderStore? readerStore;
   final ComicChapterLoader? chapterLoader;
   final ComicImageProviderFactory? imageProviderFactory;
+  final ComicDownloads? downloads;
+  final bool offlineOnly;
 
   /// 目录缓存，供「最近阅读/书架」下次直接续读漫画用。
   ///
@@ -76,6 +82,8 @@ class ComicReaderPage extends StatefulWidget {
     this.readerStore,
     this.chapterLoader,
     this.imageProviderFactory,
+    this.downloads,
+    this.offlineOnly = false,
     this.cache,
     this.shelfItem,
   });
@@ -137,6 +145,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   ComicReadingMode _comicMode = ComicReadingMode.inherit;
   ComicReadingMode _defaultMode = ComicReadingMode.strip;
   late final Future<void> _readingModesReady = _loadReadingModes();
+  final _device = ReaderDevice();
+  ReaderMenuSettings? _menuSettings;
+  bool _deviceActive = true;
   bool _progressReady = false;
   bool _appActive = true;
   bool _sessionActive = false;
@@ -161,6 +172,15 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
+    _device.updateOrientationRoute(context, (settings) {
+      if (settings != null) _menuSettings = settings;
+      _syncOrientation();
+    });
+  }
+
+  void _syncOrientation() {
+    if (!_deviceActive || widget.chapters.isEmpty) return;
+    unawaited(_device.syncOrientation(_menuSettings?.screenOrientation));
   }
 
   @override
@@ -173,6 +193,9 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _deviceActive =
+        _appActive ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.inactive;
     _chapterIndex = widget.chapters.isEmpty
         ? 0
         : widget.startIndex.clamp(0, widget.chapters.length - 1);
@@ -188,6 +211,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
 
   @override
   void dispose() {
+    if (ReaderDevice.supportsOrientation) unawaited(_device.close());
     _imageRequest?.cancel();
     _nextImageRequest?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -205,6 +229,14 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final active = state == AppLifecycleState.resumed;
+    if (state != AppLifecycleState.inactive) {
+      _deviceActive = active;
+      if (active) {
+        _syncOrientation();
+      } else {
+        unawaited(_device.syncOrientation(null));
+      }
+    }
     if (!active && _appActive) {
       _settleReadTime();
       _sessionActive = false;

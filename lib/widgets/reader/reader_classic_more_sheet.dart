@@ -16,6 +16,8 @@ class ReaderClassicMoreSheet extends StatelessWidget {
     required this.canSearch,
     this.showParagraphBubbles = false,
     this.canDetails = true,
+    this.canRefreshChapter = false,
+    this.refreshingChapter = false,
     this.onDetails,
     this.onAuthor,
     this.onBookmarks,
@@ -31,6 +33,12 @@ class ReaderClassicMoreSheet extends StatelessWidget {
 
   /// Online details are unavailable for imported books. Metadata stays visible.
   final bool canDetails;
+
+  /// The current chapter can be fetched again from its online source.
+  final bool canRefreshChapter;
+
+  /// Keeps the refresh action visible but disabled while its request is active.
+  final bool refreshingChapter;
 
   /// Defaults to returning `details` from the sheet.
   final VoidCallback? onDetails;
@@ -233,6 +241,19 @@ class ReaderClassicMoreSheet extends StatelessWidget {
                       canSearch ? () => Navigator.pop(context, 'search') : null,
                     ),
                   ),
+                  if (canRefreshChapter)
+                    SizedBox(
+                      width: width,
+                      child: _action(
+                        context,
+                        'classic-reader-refresh-chapter',
+                        LucideIcons.refresh_cw,
+                        refreshingChapter ? '正在刷新' : '刷新本章',
+                        refreshingChapter
+                            ? null
+                            : () => Navigator.pop(context, 'refresh-chapter'),
+                      ),
+                    ),
                 ],
               );
             },

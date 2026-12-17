@@ -276,6 +276,8 @@ class PendingLocalMarksStore {
           blockIndex: mark.blockIndex,
           text: mark.text,
           createdAt: mark.createdAt,
+          color: mark.color,
+          note: mark.note,
         ),
       );
     }
@@ -297,6 +299,8 @@ class PendingLocalMarksStore {
           end: mark.end,
           text: mark.text,
           createdAt: mark.createdAt,
+          color: mark.color,
+          note: mark.note,
         ),
       );
     }

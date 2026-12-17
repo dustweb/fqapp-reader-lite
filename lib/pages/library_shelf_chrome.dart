@@ -10,6 +10,13 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
       const Expanded(
         child: ArchiveMasthead(title: '书架', code: '01 / LIBRARY ARCHIVE'),
       ),
+      if (_tab != 1 && _tab != _cachedTabIndex)
+        GlassIconButton(
+          key: const Key('shelf-in-search-toggle'),
+          icon: Icons.manage_search,
+          label: '架内搜索',
+          onPressed: _toggleShelfSearch,
+        ),
       GlassIconButton(
         key: const Key('library-search-button'),
         icon: CupertinoIcons.search,
@@ -69,6 +76,17 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                       ),
                     ),
                     const SizedBox(width: 12),
+                    if (_tab != 1 && _tab != _cachedTabIndex) ...[
+                      _desktopShelfAction(
+                        key: const Key('shelf-in-search-toggle'),
+                        icon: Icons.manage_search,
+                        label: '架内搜索',
+                        showLabel: showLabels,
+                        palette: palette,
+                        onPressed: _toggleShelfSearch,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     _desktopShelfAction(
                       key: const Key('library-import-button'),
                       icon: CupertinoIcons.arrow_down_doc,
@@ -184,6 +202,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
               selected: _collectionFilter,
               onChanged: (value) => setState(() => _collectionFilter = value),
             ),
+            _buildShelfSearchBar(2),
             _cacheStatus(),
           ],
         );
@@ -213,13 +232,17 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
         selected: _shelfKindFilter,
         onChanged: (value) => setState(() => _shelfKindFilter = value),
       );
+      final groupStrip = _buildShelfGroupStrip(0);
+      final searchBar = _buildShelfSearchBar(0);
       if (!narrow) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             toolbar,
+            groupStrip,
             const SizedBox(height: 8),
             kindFilter,
+            searchBar,
             _cacheStatus(),
           ],
         );
@@ -233,8 +256,10 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
           ),
           const SizedBox(height: 6),
           toolbar,
+          groupStrip,
           const SizedBox(height: 8),
           kindFilter,
+          searchBar,
           _cacheStatus(),
         ],
       );
@@ -310,9 +335,46 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
             vertical: 8,
           ),
           child: Wrap(
-            spacing: 16,
+            spacing: 12,
             runSpacing: 8,
             children: [
+              if (removing)
+                GlassTextButton(
+                  key: const Key('shelf-pin-action'),
+                  compact: true,
+                  onPressed: _selected.isEmpty || _assigningCategory
+                      ? null
+                      : () => unawaited(_togglePinSelected()),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ArchiveIcon(
+                        _allSelectedPinned
+                            ? CupertinoIcons.pin_slash
+                            : CupertinoIcons.pin,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 6),
+                      AppText(_allSelectedPinned ? '取消置顶' : '置顶'),
+                    ],
+                  ),
+                ),
+              if (removing)
+                GlassTextButton(
+                  key: const Key('shelf-edit-info-action'),
+                  compact: true,
+                  onPressed: _selected.length != 1 || _assigningCategory
+                      ? null
+                      : () => unawaited(_editSelectedBookInfo()),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ArchiveIcon(CupertinoIcons.pencil, size: 18),
+                      SizedBox(width: 6),
+                      AppText('编辑信息'),
+                    ],
+                  ),
+                ),
               GlassTextButton(
                 key: const Key('shelf-move-category-action'),
                 compact: true,
@@ -322,8 +384,8 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    ArchiveIcon(CupertinoIcons.folder, size: 20),
-                    SizedBox(width: 8),
+                    ArchiveIcon(CupertinoIcons.folder, size: 18),
+                    SizedBox(width: 6),
                     AppText('移至分类'),
                   ],
                 ),
@@ -345,9 +407,9 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                   children: [
                     ArchiveIcon(
                       removing ? CupertinoIcons.bookmark : CupertinoIcons.trash,
-                      size: 20,
+                      size: 18,
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 6),
                     AppText(removing ? '移出书架' : '删除'),
                   ],
                 ),

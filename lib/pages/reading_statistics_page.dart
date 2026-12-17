@@ -66,6 +66,8 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   bool _visible = false;
   bool _storeDirty = true;
   int _rhythmSelected = _rhythmDays - 1;
+  String _rankQuery = '';
+  ReadingRankSort _rankSort = ReadingRankSort.duration;
 
   List<ReadingRankItem> get _visibleRank => _stats.rank
       .where(
@@ -110,6 +112,16 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   }
 
   void _onDramaChanged() => setState(() {});
+
+  void _onRankQueryChanged(String query) {
+    if (_rankQuery == query) return;
+    setState(() => _rankQuery = query);
+  }
+
+  void _onRankSortChanged(ReadingRankSort sort) {
+    if (_rankSort == sort) return;
+    setState(() => _rankSort = sort);
+  }
 
   void _scheduleStoreReload() {
     _storeDirty = true;
@@ -186,7 +198,14 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
                 const SizedBox(height: 34),
                 MineHeatmap(stats: _stats, today: today),
                 const SizedBox(height: 34),
-                MineTopBooks(rank: _visibleRank, onOpen: _openEntry),
+                MineTopBooks(
+                  rank: _visibleRank,
+                  onOpen: _openEntry,
+                  query: _rankQuery,
+                  sort: _rankSort,
+                  onQueryChanged: _onRankQueryChanged,
+                  onSortChanged: _onRankSortChanged,
+                ),
               ],
             ),
     );
@@ -297,14 +316,17 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
         ),
         const SizedBox(height: 12),
         MinimalHeatmapCard(stats: _stats, today: today),
-        if (_visibleRank.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          MinimalTopBooksCard(
-            rank: _visibleRank,
-            onOpen: _openEntry,
-            previewCount: ClassicMineTopBooks.defaultPreviewCount,
-          ),
-        ],
+        const SizedBox(height: 12),
+        MinimalTopBooksCard(
+          rank: _visibleRank,
+          onOpen: _openEntry,
+          previewCount: ClassicMineTopBooks.defaultPreviewCount,
+          query: _rankQuery,
+          sort: _rankSort,
+          onQueryChanged: _onRankQueryChanged,
+          onSortChanged: _onRankSortChanged,
+          showControls: true,
+        ),
       ],
     );
   }
@@ -353,7 +375,15 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
         ),
         const SizedBox(height: 26),
         ClassicMineHeatmap(stats: _stats, today: today),
-        ClassicMineTopBooks(rank: _visibleRank, onOpen: _openEntry),
+        ClassicMineTopBooks(
+          rank: _visibleRank,
+          onOpen: _openEntry,
+          query: _rankQuery,
+          sort: _rankSort,
+          onQueryChanged: _onRankQueryChanged,
+          onSortChanged: _onRankSortChanged,
+          showControls: true,
+        ),
       ],
     );
   }

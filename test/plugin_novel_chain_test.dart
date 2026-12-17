@@ -64,7 +64,8 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(home: PluginNovelSearchPage(plugin: plugin)),
     );
-    expect(find.text('官方小说全链书源 · 搜索'), findsOneWidget);
+    expect(find.byKey(const Key('search-input')), findsOneWidget);
+    expect(find.text('官方小说全链书源'), findsOneWidget);
     expect(find.text('搜索'), findsOneWidget);
   });
 }

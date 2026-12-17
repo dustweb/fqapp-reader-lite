@@ -533,7 +533,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('经典更多底部面板显示书籍信息和四个动作，关闭后保留控件', (tester) async {
+  testWidgets('经典更多底部面板显示书籍信息和五个动作，关闭后保留控件', (tester) async {
     final store = AppThemeStyleStore();
     addTearDown(store.dispose);
     await store.select(AppThemeStyle.classic);
@@ -552,6 +552,7 @@ void main() {
       'classic-reader-add-bookmark': '添加书签',
       'classic-reader-bookmarks': '书签管理',
       'classic-reader-full-search': '全文搜索',
+      'classic-reader-refresh-chapter': '刷新本章',
     }.entries) {
       final button = find.byKey(ValueKey(entry.key));
       expect(button.hitTestable(), findsOneWidget);
@@ -563,7 +564,7 @@ void main() {
     }
     expect(
       find.descendant(of: sheet, matching: find.byType(TextButton)),
-      findsNWidgets(4),
+      findsNWidgets(5),
     );
     for (final label in ['评分', '加入书架', '缓存', '本章评论']) {
       expect(
@@ -1437,6 +1438,16 @@ void main() {
       await pumpReaderAndSettle(tester);
     }
 
+    await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+    await pumpReaderAndSettle(tester);
+    final refreshEntry = find.byKey(
+      const ValueKey('classic-reader-refresh-chapter'),
+    );
+    expect(refreshEntry, findsOneWidget);
+    await tester.tap(refreshEntry);
+    await pumpReaderAndSettle(tester);
+    expect(find.text('本章已刷新'), findsOneWidget);
+
     // 缓存：真实缓存面板。
     await openAction('reader-cache');
     expect(find.byKey(const ValueKey('chapter-cache-scroll')), findsOneWidget);
@@ -1465,7 +1476,13 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('reader-theme-dark')));
     await pumpReaderAndSettle(tester);
-    await tester.tap(find.byKey(const ValueKey('reader-more-appearance')));
+    // Extra turn styles can make this compact panel scroll on a phone.
+    // Exercise the actual scroll-to-entry path before opening more settings.
+    final moreAppearance = find.byKey(const ValueKey('reader-more-appearance'));
+    await tester.ensureVisible(moreAppearance);
+    await pumpReaderAndSettle(tester);
+    expect(moreAppearance.hitTestable(), findsOneWidget);
+    await tester.tap(moreAppearance);
     await pumpReaderAndSettle(tester);
     expect(
       find.byKey(const ValueKey('reader-more-settings-scroll')),

@@ -1,11 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/services/pip_service.dart';
+import 'package:fqapp/services/player_style_config.dart';
 
 import 'support/controlled_player.dart';
 
@@ -19,6 +22,7 @@ void main() {
         );
   });
   tearDown(() {
+    PipService.instance.resetForTesting();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/native_player'),
@@ -191,6 +195,197 @@ void main() {
     await _flush(tester);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
+
+  testWidgets(
+    'Android PiP surface passes single taps through to toggle controls and auto-hide',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.binding.setSurfaceSize(const Size(800, 450));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final originalStyle = PlayerStyleConfig.instance;
+      PlayerStyleConfig.instance = const PlayerStyleConfig(
+        useNewPlayerBottomStyle: true,
+        morePanelStyle: 1,
+      );
+      const pipChannel = MethodChannel('app/pip');
+      final platformViewTouches = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pipChannel,
+        (call) async => true,
+      );
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (call) async {
+          switch (call.method) {
+            case 'create':
+              return 1;
+            case 'resize':
+              final args = call.arguments as Map<Object?, Object?>;
+              return <String, double>{
+                'width': (args['width'] as num).toDouble(),
+                'height': (args['height'] as num).toDouble(),
+              };
+            case 'touch':
+              platformViewTouches.add(call);
+              return null;
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(() async {
+        PlayerStyleConfig.instance = originalStyle;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _flush(tester);
+        await tester.pump(const Duration(milliseconds: 350));
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pipChannel,
+          null,
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        );
+        await tester.binding.setSurfaceSize(null);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      final player = _FloatingCapablePlayer();
+      await tester.pumpWidget(
+        _app(
+          store: ControlledReaderStore(),
+          player: player,
+          shortSeries: true,
+          openFullScreen: true,
+        ),
+      );
+      await _flush(tester);
+      await _flush(tester);
+
+      final androidViewFinder = find.byKey(
+        const ValueKey('pip-player-surface-73'),
+      );
+      expect(androidViewFinder, findsOneWidget);
+      final androidView = tester.widget<AndroidView>(androidViewFinder);
+      expect(
+        androidView.hitTestBehavior,
+        PlatformViewHitTestBehavior.transparent,
+      );
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      expect(player.isPlaying, isTrue);
+
+      final center = tester.getCenter(androidViewFinder);
+      player.calls.clear();
+
+      // Single tap directly on the AndroidView video frame must hide controls
+      // without toggling playback.
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+      expect(player.isPlaying, isTrue);
+      expect(
+        player.calls.where((call) => call == 'pause' || call == 'play'),
+        isEmpty,
+      );
+
+      // Single tap again must reopen controls without toggling playback.
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
+      expect(player.isPlaying, isTrue);
+      expect(
+        player.calls.where((call) => call == 'pause' || call == 'play'),
+        isEmpty,
+      );
+
+      // Controls auto-hide after 3 seconds of uninterrupted playback.
+      await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+      expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
+      expect(platformViewTouches, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Android PiP surface passes portrait single taps through to toggle playback',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final originalStyle = PlayerStyleConfig.instance;
+      PlayerStyleConfig.instance = const PlayerStyleConfig(
+        useNewPlayerBottomStyle: true,
+        morePanelStyle: 1,
+      );
+      const pipChannel = MethodChannel('app/pip');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pipChannel,
+        (call) async => true,
+      );
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (call) async {
+          switch (call.method) {
+            case 'create':
+              return 2;
+            case 'resize':
+              final args = call.arguments as Map<Object?, Object?>;
+              return <String, double>{
+                'width': (args['width'] as num).toDouble(),
+                'height': (args['height'] as num).toDouble(),
+              };
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(() async {
+        PlayerStyleConfig.instance = originalStyle;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _flush(tester);
+        await tester.pump(const Duration(milliseconds: 350));
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pipChannel,
+          null,
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        );
+        await tester.binding.setSurfaceSize(null);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      final player = _FloatingCapablePlayer();
+      await tester.pumpWidget(
+        _app(store: ControlledReaderStore(), player: player, shortSeries: true),
+      );
+      await _flush(tester);
+      await _flush(tester);
+
+      final androidViewFinder = find.byKey(
+        const ValueKey('pip-player-surface-73'),
+      );
+      expect(androidViewFinder, findsOneWidget);
+      final center = tester.getCenter(androidViewFinder);
+      expect(player.isPlaying, isTrue);
+
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(player.isPlaying, isFalse);
+
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(player.isPlaying, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _FloatingCapablePlayer extends ControlledNativePlayer {
@@ -205,6 +400,8 @@ Map<String, dynamic> _source(String id) => {
 Widget _app({
   required ControlledReaderStore store,
   required ControlledNativePlayer player,
+  bool shortSeries = false,
+  bool openFullScreen = false,
 }) => MaterialApp(
   home: PlayerPage(
     bookId: 'stats-book',
@@ -214,6 +411,8 @@ Widget _app({
       Chapter(itemId: '2', title: '第 2 集', volumeName: ''),
     ],
     startIndex: 0,
+    shortSeries: shortSeries,
+    openFullScreen: openFullScreen,
     historyStore: store,
     contentLoader: (chapter) async => _source(chapter.itemId),
     playerFactory: () => player,

@@ -178,7 +178,12 @@ void main() {
       expect(
         state().currentPage,
         targetPage,
-        reason: 'The exact anchor outlives its temporary highlight.',
+        reason: 'The exact anchor stays locked on the search hit.',
+      );
+      expect(
+        pager().selection?.start,
+        start,
+        reason: 'Active search sessions keep the hit highlight until closed.',
       );
       unawaited(state().turnPage(1));
       await pumpReaderAndSettle(tester);
@@ -187,6 +192,9 @@ void main() {
         targetPage + 1,
         reason: 'A user turn still takes over navigation.',
       );
+      expect(pager().selection?.start, start);
+      await tester.tap(find.byKey(const ValueKey('reader-search-close')));
+      await pumpReaderAndSettle(tester);
       expect(pager().selection, isNull);
       expect(tester.takeException(), isNull);
     },

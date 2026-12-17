@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_preferences.dart';
 import '../../services/reader_style_store.dart';
+import 'reader_theme.dart';
 
 Future<void> showReaderPresetsSheet(
   BuildContext context, {
@@ -169,12 +170,17 @@ class _ReaderPresetsState extends State<_ReaderPresets> {
             children: [
               for (final preset in store.presets)
                 ListTile(
+                  key: ValueKey('reader-preset-${preset.id}'),
                   leading: Icon(
                     store.readStyleSelect == preset.id
                         ? Icons.radio_button_checked
                         : Icons.radio_button_off,
                   ),
                   title: Text(preset.name),
+                  subtitle: Text(
+                    '${preset.preferences.themePreset.label} · 正文 ${formatReaderHexColor(preset.preferences.effectiveTextColor)}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                   onTap: () => run(() async {
                     current = await store.select(
                       preset.id,
@@ -183,36 +189,69 @@ class _ReaderPresetsState extends State<_ReaderPresets> {
                     );
                     widget.onChanged(current);
                   }),
-                  trailing: PopupMenuButton<String>(
-                    onSelected: (action) => run(() async {
-                      switch (action) {
-                        case 'rename':
-                          final label = await name('重命名', preset.name);
-                          if (label != null) {
-                            await store.rename(preset.id, label);
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 28,
+                        height: 28,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color:
+                              preset.preferences.contrastReferenceBackground ??
+                              preset.preferences.themePreset.backgroundColor,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: preset.preferences.themePreset.borderColor,
+                          ),
+                        ),
+                        child: Text(
+                          '文',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: preset.preferences.effectiveTextColor,
+                          ),
+                        ),
+                      ),
+                      PopupMenuButton<String>(
+                        onSelected: (action) => run(() async {
+                          switch (action) {
+                            case 'rename':
+                              final label = await name('重命名', preset.name);
+                              if (label != null) {
+                                await store.rename(preset.id, label);
+                              }
+                            case 'copy':
+                              final label = await name(
+                                '复制预设',
+                                '${preset.name} 副本',
+                              );
+                              if (label != null) {
+                                await store.duplicate(preset.id, label);
+                                await apply();
+                              }
+                            case 'delete':
+                              await store.delete(preset.id);
+                              await apply();
+                            case 'restore':
+                              await store.restoreCurrent(preset.id);
+                              await apply();
+                            case 'export':
+                              await export(preset.id);
                           }
-                        case 'copy':
-                          final label = await name('复制预设', '${preset.name} 副本');
-                          if (label != null) {
-                            await store.duplicate(preset.id, label);
-                            await apply();
-                          }
-                        case 'delete':
-                          await store.delete(preset.id);
-                          await apply();
-                        case 'restore':
-                          await store.restoreCurrent(preset.id);
-                          await apply();
-                        case 'export':
-                          await export(preset.id);
-                      }
-                    }),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'rename', child: Text('重命名')),
-                      PopupMenuItem(value: 'copy', child: Text('复制')),
-                      PopupMenuItem(value: 'export', child: Text('导出')),
-                      PopupMenuItem(value: 'restore', child: Text('恢复此预设默认')),
-                      PopupMenuItem(value: 'delete', child: Text('删除')),
+                        }),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'rename', child: Text('重命名')),
+                          PopupMenuItem(value: 'copy', child: Text('复制')),
+                          PopupMenuItem(value: 'export', child: Text('导出')),
+                          PopupMenuItem(
+                            value: 'restore',
+                            child: Text('恢复此预设默认'),
+                          ),
+                          PopupMenuItem(value: 'delete', child: Text('删除')),
+                        ],
+                      ),
                     ],
                   ),
                 ),

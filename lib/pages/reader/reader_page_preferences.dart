@@ -124,12 +124,16 @@ extension _ReaderPagePreferences on _ReaderPageState {
       'bgStr': colors.background.toARGB32(),
       'bgTypeNight': 0,
       'bgStrNight': colors.background.toARGB32(),
-      'textColor': colors.text.toARGB32(),
-      'textColorNight': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('') == null)
+        'textColor': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('Night') == null)
+        'textColorNight': colors.text.toARGB32(),
       'textAccentColor': colors.accent.toARGB32(),
       'textAccentColorNight': colors.accent.toARGB32(),
-      'titleColor': colors.text.toARGB32(),
-      'titleColorNight': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('') == null)
+        'titleColor': colors.text.toARGB32(),
+      if (_preferences.explicitTextColorFor('Night') == null)
+        'titleColorNight': colors.text.toARGB32(),
     };
     return _preferences.copyWith(
       themePreset: _effectivePreset,
@@ -139,25 +143,28 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
-  /// 原生层（MainActivity.dispatchKeyEvent）拦截到音量键后回调：仅在阅读页
-  /// 当前路由、未显示控制栏、已开启音量键翻页、且为分页模式时翻页。
+  /// 原生层（MainActivity.dispatchKeyEvent）拦截到音量键或自定义翻页键后回调：
+  /// 仅在阅读页当前路由、未显示控制栏、已开启音量键或自定义键码翻页时触发；
+  /// 分页模式与滚动模式均支持。
   void _onVolumeKey(int direction) {
     if (!mounted ||
         !_routeCurrent ||
         _controlsVisible ||
         !(_preferences.volumeKeyTurn ||
             _menuSettings.strings('prevKeyCodes').isNotEmpty ||
-            _menuSettings.strings('nextKeyCodes').isNotEmpty) ||
-        !_paged) {
+            _menuSettings.strings('nextKeyCodes').isNotEmpty)) {
       return;
     }
+    _closeSelectionBar(clearSelection: true);
+    _clearLocationHighlight();
     _takeOverListening();
     _pauseAutoTurn();
     unawaited(_turnPage(direction));
   }
 
-  /// 根据当前状态同步原生是否拦截音量键：仅当阅读页是当前路由、未显示控制栏、
-  /// 已开启音量键翻页、且为分页模式时启用。其余情况放行系统音量。
+  /// 根据当前状态同步原生是否拦截音量键：当阅读页是当前路由、未显示控制栏、
+  /// 且开启音量键或自定义键码翻页时启用（分页与滚动模式均生效）。
+  /// 其余情况放行系统音量。
   void _syncVolumeKeyEnabled() {
     unawaited(
       VolumeKeyService.instance.setEnabled(
@@ -165,8 +172,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
             (_preferences.volumeKeyTurn ||
                 _menuSettings.strings('prevKeyCodes').isNotEmpty ||
                 _menuSettings.strings('nextKeyCodes').isNotEmpty) &&
-            !_controlsVisible &&
-            _paged,
+            !_controlsVisible,
         volumeKeys: _preferences.volumeKeyTurn,
         longPress: _menuSettings.flag('keyPageOnLongPress'),
         previousKeys: _menuSettings
@@ -183,18 +189,31 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
-  void _syncSystemBars() {
+  void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
+    final request = (
+      enabled:
+          _deviceActive &&
+          (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
+          _chapters.isNotEmpty,
+      showStatusBar:
+          _preferences.showSystemStatusBar &&
+          !(readerHasConfiguredTips(_preferences.style) &&
+              _preferences.style.integer('headerMode', 2) == 1),
+      showNavigationBar: _preferences.showSystemNavigationBar,
+    );
+    if (!force && request == _lastSystemBarsRequest) return;
+    _lastSystemBarsRequest = request;
+    debugPrint(
+      '[reader-system-bars] apply enabled=${request.enabled} '
+      'status=${request.showStatusBar} navigation=${request.showNavigationBar} '
+      'afterBackground=$force',
+    );
     unawaited(
       _device.setImmersive(
-        _appActive &&
-            (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
-            _chapters.isNotEmpty,
-        showStatusBar:
-            _preferences.showSystemStatusBar &&
-            !(readerHasConfiguredTips(_preferences.style) &&
-                _preferences.style.integer('headerMode', 2) == 1),
-        showNavigationBar: _preferences.showSystemNavigationBar,
+        request.enabled,
+        showStatusBar: request.showStatusBar,
+        showNavigationBar: request.showNavigationBar,
       ),
     );
   }
@@ -241,20 +260,22 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
     _syncVolumeKeyEnabled();
+    _syncEinkRefreshMode();
     await _loadFont(preferences.fontPath);
     await _loadTitleFont(preferences.style.text('titleFont'));
-    _changeMenuSettings(_menuSettings);
-    if (mounted && _appActive) unawaited(_refreshDevice());
+    if (!mounted) return;
+    _applyDeviceSettings();
+    if (_deviceActive) unawaited(_refreshDevice());
   }
 
   Future<void> _refreshDevice() async {
-    if (!_preferencesReady || !_appActive || _chapters.isEmpty) return;
+    if (!_preferencesReady || !_deviceActive || _chapters.isEmpty) return;
     final generation = ++_deviceGeneration;
     final status = await _device.start(
       followSystem: _preferences.followSystemBrightness,
       brightness: _preferences.brightness,
     );
-    if (!mounted || generation != _deviceGeneration || !_appActive) return;
+    if (!mounted || generation != _deviceGeneration || !_deviceActive) return;
     _setState(() {
       _deviceAvailable = status != null;
       if (status != null) _deviceStatus = status;
@@ -552,6 +573,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final fontChanged = preferences.fontPath != _preferences.fontPath;
     final intervalChanged =
         preferences.einkRefreshInterval != _preferences.einkRefreshInterval;
+    final refreshModeChanged =
+        preferences.einkRefreshMode != _preferences.einkRefreshMode;
     final joinChanged =
         preferences.scrollChapterMode != _preferences.scrollChapterMode;
     final autoReadModeChanged =
@@ -563,13 +586,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
       if (_preferences.themePreset != ReaderThemePreset.dark) {
         _dayTheme = _preferences.themePreset;
       }
-      // 刷新间隔改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
-      if (intervalChanged) _einkPageCounter = 0;
+      // 刷新间隔或刷新模式改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
+      if (intervalChanged || refreshModeChanged) _einkPageCounter = 0;
     });
     _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
     _syncSystemBars();
     _syncVolumeKeyEnabled();
+    _syncEinkRefreshMode();
     unawaited(
       _device.keepScreenOn(
         _autoRead.isActive ||
@@ -619,6 +643,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
         onBrightnessEnd: () => unawaited(_savePreferences()),
+        autoRotate: _menuSettings.autoRotate,
+        onAutoRotateChanged: ReaderDevice.supportsOrientation
+            ? (enabled) =>
+                  _changeMenuSettings(_menuSettings.withAutoRotate(enabled))
+            : null,
         onFollowSystem: _followSystemBrightness,
         autoTurnActive: _autoRead.isActive,
         onRoute: _trackAutoReadPanelRoute,

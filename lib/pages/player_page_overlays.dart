@@ -117,6 +117,7 @@ extension _PlayerPageOverlays on _PlayerPageState {
                 title: _seriesTitle,
                 cover: _seriesCover,
                 episodes: widget.eps,
+                qualities: _currentSource?.variants ?? const [],
                 startIndex: _index,
                 watchedIds: _watchedIds,
                 initialDetail: _seriesDetail,

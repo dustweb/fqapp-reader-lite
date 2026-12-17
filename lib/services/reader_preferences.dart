@@ -19,9 +19,29 @@ enum ReaderTitleAlignment { start, center, hidden }
 
 enum ReaderPageMode { paged, scroll }
 
+/// Independent text-writing layout. Paging and scrolling remain the physical
+/// navigation mode; vertical text always flows from the top of each column.
+enum ReaderTextLayoutMode { horizontal, vertical }
+
 enum ReaderAutoReadPageMode { cover, scroll }
 
 enum ReaderScrollChapterMode { replace, joined }
+
+/// 墨水屏厂商 EPD 刷新模式：
+/// - [system]：跟随系统默认刷新策略（沿用按页/滚动间隔触发刷新）
+/// - [full]：翻页按整屏刷新间隔调用厂商全刷，切章和连续滚动停止后单独清残影
+/// - [fast]：阅读时切入厂商快刷模式（如文石快速模式/A2），离开阅读页自动还原
+enum EinkRefreshMode {
+  system,
+  full,
+  fast;
+
+  String get label => switch (this) {
+    EinkRefreshMode.system => '跟随系统',
+    EinkRefreshMode.full => '全刷清残影',
+    EinkRefreshMode.fast => '快刷',
+  };
+}
 
 enum ReaderDialogueHighlightStyle { automatic, background, underline }
 
@@ -29,11 +49,43 @@ enum ReaderDialogueHighlightStyle { automatic, background, underline }
 /// Note: 兼容旧开关的迁移见 .agents/notes/implemented/feature/2026-10-15-reader-info-modes.md
 enum ReaderInfoMode { hidden, compact, detailed }
 
-/// Page-turn animation for paged mode, mirroring the official 翻页方式 row:
-/// the new page slides in normally (平移), slides over a pinned outgoing page
-/// (覆盖), or appears instantly (无). See
-/// .agents/notes/implemented/feature/2026-09-11-reader-paragraph-bubble.md
-enum ReaderPageTurnStyle { cover, slide, curl, none }
+/// Page-turn animation for Flutter paged text: slide, cover, simulation,
+/// instant, or one of three independent effects between stationary pages.
+/// Persisted by name, so adding a style preserves older saved preferences.
+enum ReaderPageTurnStyle {
+  cover,
+  slide,
+  curl,
+  none,
+  ink,
+  softWipe,
+  cloud;
+
+  static const shaderStyles = [ink, softWipe, cloud];
+  bool get usesPageShader => shaderStyles.contains(this);
+  String get label => switch (this) {
+    cover => '覆盖',
+    slide => '平移',
+    curl => '仿真',
+    none => '无动画',
+    ink => '水墨消散',
+    softWipe => '柔边扫过',
+    cloud => '云雾消散',
+  };
+  String get shaderAsset => switch (this) {
+    ink => 'assets/shaders/reader_ink_dissolve.frag',
+    softWipe => 'assets/shaders/reader_soft_wipe.frag',
+    cloud => 'assets/shaders/reader_cloud_dissolve.frag',
+    _ => throw StateError('No page shader for $name'),
+  };
+}
+
+ReaderPageTurnStyle _pageTurnStyle(
+  Object? value,
+  ReaderPageTurnStyle fallback,
+) => value == 'ripple'
+    ? ReaderPageTurnStyle.ink
+    : _readerEnum(ReaderPageTurnStyle.values, value, fallback);
 
 /// Column layout for paged reading:
 /// [auto] switches to a two-column spread on tablet/desktop landscape
@@ -148,6 +200,7 @@ class ReaderPreferences {
   static const _firstLineIndentKey = 'reader_first_line_indent';
   static const _justifyTextKey = 'reader_justify_text';
   static const _pageModeKey = 'reader_page_mode';
+  static const _textLayoutModeKey = 'reader_text_layout_mode';
   static const _pageTurnStyleKey = 'reader_page_turn_style';
   static const _columnModeKey = 'reader_column_mode';
   static const _volumeKeyTurnKey = 'reader_volume_key_turn';
@@ -163,6 +216,7 @@ class ReaderPreferences {
   static const _continuousReadingKey = 'reader_continuous_reading';
   static const _scrollChapterModeKey = 'reader_scroll_chapter_mode';
   static const _einkRefreshIntervalKey = 'reader_eink_refresh_interval';
+  static const _einkRefreshModeKey = 'reader_eink_refresh_mode';
   static const _instantSwipeTurnKey = 'reader_instant_swipe_turn';
   static const _tapLeftTurnsNextKey = 'reader_tap_left_turns_next';
   static const _tapZonesKey = 'reader_tap_zones';
@@ -172,6 +226,8 @@ class ReaderPreferences {
   static const _showVideoButtonKey = 'reader_show_video_button';
   static const _videoChapterSyncKey = 'reader_video_chapter_sync';
   static const _desktopSidebarOpenKey = 'reader_desktop_sidebar_open';
+  static const _neighborChapterPrefetchCountKey =
+      'reader_neighbor_chapter_prefetch_count';
 
   final ReaderConfigValues style;
   final double fontSize;
@@ -203,6 +259,7 @@ class ReaderPreferences {
   final bool firstLineIndent;
   final bool justifyText;
   final ReaderPageMode pageMode;
+  final ReaderTextLayoutMode textLayoutMode;
   final ReaderPageTurnStyle pageTurnStyle;
   final ReaderColumnMode columnMode;
   final bool volumeKeyTurn;
@@ -271,12 +328,19 @@ class ReaderPreferences {
   /// 普通分页始终直接跨章，不受这个滚动手势开关影响。
   final bool continuousReading;
 
+  /// Automatically prefetches this many chapters on either side of the
+  /// current chapter. Zero disables neighboring chapter prefetching.
+  final int neighborChapterPrefetchCount;
+
   /// 滚动模式默认预加载相邻章节并以分割线拼接；也可选择直接切章。
   final ReaderScrollChapterMode scrollChapterMode;
 
   /// 墨水屏整屏刷新间隔（页）：翻够这么多页调用一次厂商 EPD 全刷压残影。
-  /// 0 表示关闭。默认 10 页，只在设备提供海信 EPD 接口时才会真正触发。
+  /// 0 表示关闭。默认 10 页，无厂商接口时退回软件白闪。
   final int einkRefreshInterval;
+
+  /// 墨水屏厂商 EPD 刷新模式：默认跟随系统；无厂商接口时静默降级。
+  final EinkRefreshMode einkRefreshMode;
 
   /// 分页模式“滑动直翻”：滑动越过阈值直接翻页，不显示翻页过渡页面与动画。
   /// 适合墨水屏（翻页动画/残影明显）。仅分页模式生效，开启后翻页方式被强制为“无”。
@@ -309,6 +373,7 @@ class ReaderPreferences {
       : 0;
 
   int columnsFor(Size viewport) {
+    if (textLayoutMode == ReaderTextLayoutMode.vertical) return 1;
     if (pageMode == ReaderPageMode.scroll) return 1;
     final mode = style.values['doubleHorizontalPage'];
     if (mode is! num) return columnMode.resolveColumns(viewport);
@@ -352,6 +417,7 @@ class ReaderPreferences {
     this.firstLineIndent = true,
     this.justifyText = true,
     this.pageMode = ReaderPageMode.paged,
+    this.textLayoutMode = ReaderTextLayoutMode.horizontal,
     this.pageTurnStyle = ReaderPageTurnStyle.slide,
     this.columnMode = ReaderColumnMode.auto,
     this.volumeKeyTurn = false,
@@ -365,8 +431,10 @@ class ReaderPreferences {
     this.dialogueHighlight = false,
     this.dialogueHighlightStyle = ReaderDialogueHighlightStyle.automatic,
     this.continuousReading = true,
+    this.neighborChapterPrefetchCount = 1,
     this.scrollChapterMode = ReaderScrollChapterMode.joined,
     this.einkRefreshInterval = 10,
+    this.einkRefreshMode = EinkRefreshMode.system,
     this.instantSwipeTurn = false,
     this.tapLeftTurnsNext = false,
     this.tapZones = defaultReaderTapZones,
@@ -413,6 +481,7 @@ class ReaderPreferences {
     bool? firstLineIndent,
     bool? justifyText,
     ReaderPageMode? pageMode,
+    ReaderTextLayoutMode? textLayoutMode,
     ReaderPageTurnStyle? pageTurnStyle,
     ReaderColumnMode? columnMode,
     bool? volumeKeyTurn,
@@ -433,8 +502,10 @@ class ReaderPreferences {
     bool? dialogueHighlight,
     ReaderDialogueHighlightStyle? dialogueHighlightStyle,
     bool? continuousReading,
+    int? neighborChapterPrefetchCount,
     ReaderScrollChapterMode? scrollChapterMode,
     int? einkRefreshInterval,
+    EinkRefreshMode? einkRefreshMode,
     bool? instantSwipeTurn,
     bool? tapLeftTurnsNext,
     List<ReaderTapZoneAction>? tapZones,
@@ -509,6 +580,7 @@ class ReaderPreferences {
       firstLineIndent: firstLineIndent ?? this.firstLineIndent,
       justifyText: justifyText ?? this.justifyText,
       pageMode: pageMode ?? this.pageMode,
+      textLayoutMode: textLayoutMode ?? this.textLayoutMode,
       pageTurnStyle: pageTurnStyle ?? this.pageTurnStyle,
       columnMode: columnMode ?? this.columnMode,
       volumeKeyTurn: volumeKeyTurn ?? this.volumeKeyTurn,
@@ -527,8 +599,11 @@ class ReaderPreferences {
       dialogueHighlightStyle:
           dialogueHighlightStyle ?? this.dialogueHighlightStyle,
       continuousReading: continuousReading ?? this.continuousReading,
+      neighborChapterPrefetchCount:
+          neighborChapterPrefetchCount ?? this.neighborChapterPrefetchCount,
       scrollChapterMode: scrollChapterMode ?? this.scrollChapterMode,
       einkRefreshInterval: einkRefreshInterval ?? this.einkRefreshInterval,
+      einkRefreshMode: einkRefreshMode ?? this.einkRefreshMode,
       instantSwipeTurn: instantSwipeTurn ?? this.instantSwipeTurn,
       tapLeftTurnsNext: tapLeftTurnsNext ?? this.tapLeftTurnsNext,
       tapZones: tapZones ?? this.tapZones,
@@ -597,6 +672,7 @@ class ReaderPreferences {
           : firstLineIndent,
       justifyText: justifyText,
       pageMode: pageMode,
+      textLayoutMode: textLayoutMode,
       pageTurnStyle: pageTurnStyle,
       columnMode: columnMode,
       volumeKeyTurn: volumeKeyTurn,
@@ -610,8 +686,10 @@ class ReaderPreferences {
       dialogueHighlight: dialogueHighlight,
       dialogueHighlightStyle: dialogueHighlightStyle,
       continuousReading: continuousReading,
+      neighborChapterPrefetchCount: neighborChapterPrefetchCount.clamp(0, 3),
       scrollChapterMode: scrollChapterMode,
       einkRefreshInterval: einkRefreshInterval.clamp(0, 100),
+      einkRefreshMode: einkRefreshMode,
       instantSwipeTurn: instantSwipeTurn,
       tapLeftTurnsNext: tapLeftTurnsNext,
       tapZones: ensureReaderTapZonesHaveMenu(tapZones),
@@ -654,6 +732,7 @@ class ReaderPreferences {
     'firstLineIndent': firstLineIndent,
     'justifyText': justifyText,
     'pageMode': pageMode.name,
+    'textLayoutMode': textLayoutMode.name,
     'pageTurnStyle': pageTurnStyle.name,
     'columnMode': columnMode.name,
     'volumeKeyTurn': volumeKeyTurn,
@@ -667,8 +746,10 @@ class ReaderPreferences {
     'dialogueHighlight': dialogueHighlight,
     'dialogueHighlightStyle': dialogueHighlightStyle.name,
     'continuousReading': continuousReading,
+    'neighborChapterPrefetchCount': neighborChapterPrefetchCount,
     'scrollChapterMode': scrollChapterMode.name,
     'einkRefreshInterval': einkRefreshInterval,
+    'einkRefreshMode': einkRefreshMode.name,
     'instantSwipeTurn': instantSwipeTurn,
     'tapLeftTurnsNext': tapLeftTurnsNext,
     'tapZones': encodeReaderTapZones(tapZones),
@@ -774,8 +855,12 @@ class ReaderPreferences {
         map['pageMode'],
         defaults.pageMode,
       ),
-      pageTurnStyle: _readerEnum(
-        ReaderPageTurnStyle.values,
+      textLayoutMode: _readerEnum(
+        ReaderTextLayoutMode.values,
+        map['textLayoutMode'],
+        defaults.textLayoutMode,
+      ),
+      pageTurnStyle: _pageTurnStyle(
         map['pageTurnStyle'],
         defaults.pageTurnStyle,
       ),
@@ -822,6 +907,10 @@ class ReaderPreferences {
       continuousReading: map['continuousReading'] is bool
           ? map['continuousReading'] as bool
           : defaults.continuousReading,
+      neighborChapterPrefetchCount: number(
+        'neighborChapterPrefetchCount',
+        defaults.neighborChapterPrefetchCount.toDouble(),
+      ).round(),
       scrollChapterMode: _readerEnum(
         ReaderScrollChapterMode.values,
         map['scrollChapterMode'],
@@ -831,6 +920,11 @@ class ReaderPreferences {
         'einkRefreshInterval',
         defaults.einkRefreshInterval.toDouble(),
       ).round(),
+      einkRefreshMode: _readerEnum(
+        EinkRefreshMode.values,
+        map['einkRefreshMode'],
+        defaults.einkRefreshMode,
+      ),
       instantSwipeTurn: map['instantSwipeTurn'] is bool
           ? map['instantSwipeTurn'] as bool
           : defaults.instantSwipeTurn,
@@ -943,9 +1037,13 @@ class ReaderPreferences {
         (value) => value.name == preferences.get(_pageModeKey),
         orElse: () => ReaderPageMode.paged,
       ),
-      pageTurnStyle: ReaderPageTurnStyle.values.firstWhere(
-        (value) => value.name == preferences.get(_pageTurnStyleKey),
-        orElse: () => ReaderPageTurnStyle.slide,
+      textLayoutMode: ReaderTextLayoutMode.values.firstWhere(
+        (value) => value.name == preferences.get(_textLayoutModeKey),
+        orElse: () => ReaderTextLayoutMode.horizontal,
+      ),
+      pageTurnStyle: _pageTurnStyle(
+        preferences.get(_pageTurnStyleKey),
+        ReaderPageTurnStyle.slide,
       ),
       columnMode: ReaderColumnMode.values.firstWhere(
         (value) => value.name == preferences.get(_columnModeKey),
@@ -975,12 +1073,19 @@ class ReaderPreferences {
         orElse: () => ReaderDialogueHighlightStyle.automatic,
       ),
       continuousReading: _boolean(preferences, _continuousReadingKey) ?? true,
+      neighborChapterPrefetchCount:
+          (_number(preferences, _neighborChapterPrefetchCountKey) ?? 1).round(),
       scrollChapterMode: ReaderScrollChapterMode.values.firstWhere(
         (mode) => mode.name == preferences.getString(_scrollChapterModeKey),
         orElse: () => ReaderScrollChapterMode.joined,
       ),
       einkRefreshInterval: (_number(preferences, _einkRefreshIntervalKey) ?? 10)
           .round(),
+      einkRefreshMode: _readerEnum(
+        EinkRefreshMode.values,
+        preferences.get(_einkRefreshModeKey),
+        EinkRefreshMode.system,
+      ),
       instantSwipeTurn: _boolean(preferences, _instantSwipeTurnKey) ?? false,
       tapLeftTurnsNext: _boolean(preferences, _tapLeftTurnsNextKey) ?? false,
       tapZones: _tapZones(preferences),
@@ -1063,6 +1168,7 @@ class ReaderPreferences {
       preferences.setBool(_firstLineIndentKey, value.firstLineIndent),
       preferences.setBool(_justifyTextKey, value.justifyText),
       preferences.setString(_pageModeKey, value.pageMode.name),
+      preferences.setString(_textLayoutModeKey, value.textLayoutMode.name),
       preferences.setString(_pageTurnStyleKey, value.pageTurnStyle.name),
       preferences.setString(_columnModeKey, value.columnMode.name),
       preferences.setBool(_volumeKeyTurnKey, value.volumeKeyTurn),
@@ -1091,11 +1197,16 @@ class ReaderPreferences {
         value.dialogueHighlightStyle.name,
       ),
       preferences.setBool(_continuousReadingKey, value.continuousReading),
+      preferences.setInt(
+        _neighborChapterPrefetchCountKey,
+        value.neighborChapterPrefetchCount,
+      ),
       preferences.setString(
         _scrollChapterModeKey,
         value.scrollChapterMode.name,
       ),
       preferences.setInt(_einkRefreshIntervalKey, value.einkRefreshInterval),
+      preferences.setString(_einkRefreshModeKey, value.einkRefreshMode.name),
       preferences.setBool(_instantSwipeTurnKey, value.instantSwipeTurn),
       preferences.setBool(_tapLeftTurnsNextKey, value.tapLeftTurnsNext),
       preferences.setStringList(

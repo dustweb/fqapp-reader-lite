@@ -202,7 +202,7 @@ class ThemePackageFiles {
         : decodePackageWithReport(bytes, fallbackBaseStyle: fallbackBaseStyle);
   }
 
-  /// Replaces only understood local path fields with embedded image data.
+  /// Replaces only understood local path fields with embedded image/font data.
   /// Unknown extension JSON survives without being interpreted as a resource.
   Future<Uint8List> encodePackage(ThemePackage package) async {
     final json = _jsonObject(package.toJson());
@@ -214,20 +214,87 @@ class ThemePackageFiles {
         if (background is! Map<String, dynamic>) continue;
         final path = background.remove('path');
         background.remove('image');
-        if (path == null || path == '') continue;
-        if (path is! String) {
-          throw const FormatException('主题背景图片路径无效，请重新选择');
+        final encoded = await _encodeEmbeddedImage(path, '主题背景图片');
+        if (encoded != null) background['image'] = encoded;
+      }
+
+      final covers = presentation['covers'];
+      if (covers is Map<String, dynamic>) {
+        final defaultPath = covers.remove('defaultCoverPath');
+        covers.remove('defaultCoverImage');
+        final encodedDefault = await _encodeEmbeddedImage(
+          defaultPath,
+          '默认封面图片',
+        );
+        if (encodedDefault != null) {
+          covers['defaultCoverImage'] = encodedDefault;
         }
-        final file = await _ownedFile(path);
-        if (file == null) {
-          throw const FormatException('主题背景图片已不可用，请重新选择后导出');
+        final rawAlbums = covers.remove('albumPaths');
+        covers.remove('albumImages');
+        if (rawAlbums != null) {
+          if (rawAlbums is! List ||
+              rawAlbums.length > ThemeCoverSpec.maxAlbumImages) {
+            throw const FormatException('封面图集设置无效或超出数量上限');
+          }
+          final encodedAlbums = <Map<String, dynamic>>[];
+          for (final item in rawAlbums) {
+            final encoded = await _encodeEmbeddedImage(item, '封面图集图片');
+            if (encoded != null) encodedAlbums.add(encoded);
+          }
+          if (encodedAlbums.isNotEmpty) covers['albumImages'] = encodedAlbums;
         }
-        final bytes = await normalizeImage(await _readImage(file));
-        background['image'] = {
-          'encoding': 'base64',
-          'mediaType': 'image/png',
-          'data': base64Encode(bytes),
-        };
+      }
+
+      final containers = presentation['containers'];
+      if (containers is Map<String, dynamic>) {
+        for (final slot in ThemeContainersSpec.slots) {
+          final slotMap = containers[slot];
+          if (slotMap is! Map<String, dynamic>) continue;
+          final path = slotMap.remove('path');
+          slotMap.remove('image');
+          final encoded = await _encodeEmbeddedImage(path, '容器背景图片');
+          if (encoded != null) slotMap['image'] = encoded;
+        }
+      }
+
+      final navigation = presentation['navigation'];
+      if (navigation is Map<String, dynamic>) {
+        final rawIcons = navigation.remove('customIcons');
+        navigation.remove('customIconImages');
+        if (rawIcons != null) {
+          if (rawIcons is! Map) {
+            throw const FormatException('自定义导航图标设置无效');
+          }
+          final encodedIcons = <String, Map<String, dynamic>>{};
+          for (final slot in ThemeNavigationSpec.iconSlots) {
+            final encoded = await _encodeEmbeddedImage(
+              rawIcons[slot],
+              '自定义导航图标',
+            );
+            if (encoded != null) encodedIcons[slot] = encoded;
+          }
+          if (encodedIcons.isNotEmpty) {
+            navigation['customIconImages'] = encodedIcons;
+          }
+        }
+      }
+
+      final typography = presentation['typography'];
+      if (typography is Map<String, dynamic>) {
+        final fontPath = typography.remove('customFontPath');
+        typography.remove('customFontFamily');
+        typography.remove('customFont');
+        if (fontPath != null && fontPath != '') {
+          if (fontPath is! String) {
+            throw const FormatException('主题自定义字体路径无效，请重新选择');
+          }
+          final fontBytes = await _readOwnedFont(fontPath);
+          typography['customFont'] = {
+            'encoding': 'base64',
+            'mediaType': _fontMediaType(fontBytes),
+            'data': base64Encode(fontBytes),
+          };
+        }
       }
     }
     final bytes = Uint8List.fromList(
@@ -239,8 +306,9 @@ class ThemePackageFiles {
     return bytes;
   }
 
-  /// Fully validates and normalizes all embedded images before writing any
-  /// files. Imported path strings are discarded, never opened on this device.
+  /// Fully validates and normalizes all embedded images and fonts before
+  /// writing any files. Imported path strings are discarded, never opened on
+  /// this device.
   Future<ThemePackage> decodePackage(Uint8List bytes) async =>
       (await decodePackageWithReport(bytes)).package;
 
@@ -291,6 +359,11 @@ class ThemePackageFiles {
     _validatePackage(json);
     final presentation = _presentation(json);
     final normalized = <String, Uint8List>{};
+    Uint8List? normalizedDefaultCover;
+    final normalizedAlbums = <Uint8List>[];
+    final normalizedContainers = <String, Uint8List>{};
+    final normalizedNavIcons = <String, Uint8List>{};
+    Uint8List? validatedFont;
     if (presentation != null) {
       for (final key in _backgroundKeys) {
         final background = presentation[key];
@@ -298,29 +371,80 @@ class ThemePackageFiles {
         background.remove('path');
         final image = background.remove('image');
         if (image == null) continue;
-        if (image is! Map ||
-            image['encoding'] != 'base64' ||
-            !const [
-              'image/png',
-              'image/jpeg',
-              'image/webp',
-              'image/gif',
-              'image/bmp',
-            ].contains(image['mediaType']) ||
-            image['data'] is! String) {
-          throw const FormatException('主题内嵌背景图片格式无效');
+        normalized[key] = await _decodeEmbeddedImage(image, '主题内嵌背景图片');
+      }
+
+      final covers = presentation['covers'];
+      if (covers is Map<String, dynamic>) {
+        covers.remove('defaultCoverPath');
+        covers.remove('albumPaths');
+        final defaultImage = covers.remove('defaultCoverImage');
+        if (defaultImage != null) {
+          normalizedDefaultCover = await _decodeEmbeddedImage(
+            defaultImage,
+            '主题内嵌默认封面图片',
+          );
         }
-        final data = image['data'] as String;
-        if (data.length > ((maxImageBytes + 2) ~/ 3) * 4) {
-          throw const FormatException('主题背景图片超过 10 MB，请压缩后重试');
+        final albumImages = covers.remove('albumImages');
+        if (albumImages != null) {
+          if (albumImages is! List ||
+              albumImages.length > ThemeCoverSpec.maxAlbumImages) {
+            throw const FormatException('主题内嵌封面图集格式无效或超出数量上限');
+          }
+          for (final item in albumImages) {
+            normalizedAlbums.add(
+              await _decodeEmbeddedImage(item, '主题内嵌封面图集图片'),
+            );
+          }
         }
-        late Uint8List imageBytes;
-        try {
-          imageBytes = base64Decode(data);
-        } on FormatException {
-          throw const FormatException('主题内嵌背景图片数据损坏');
+      }
+
+      final containers = presentation['containers'];
+      if (containers is Map<String, dynamic>) {
+        for (final slot in ThemeContainersSpec.slots) {
+          final slotMap = containers[slot];
+          if (slotMap is! Map<String, dynamic>) continue;
+          slotMap.remove('path');
+          final image = slotMap.remove('image');
+          if (image == null) continue;
+          normalizedContainers[slot] = await _decodeEmbeddedImage(
+            image,
+            '主题内嵌容器背景图片',
+          );
         }
-        normalized[key] = await normalizeImage(imageBytes);
+      }
+
+      final navigation = presentation['navigation'];
+      if (navigation is Map<String, dynamic>) {
+        navigation.remove('customIcons');
+        final iconImages = navigation.remove('customIconImages');
+        if (iconImages != null) {
+          if (iconImages is! Map) {
+            throw const FormatException('主题内嵌导航图标格式无效');
+          }
+          for (final entry in iconImages.entries) {
+            final slot = entry.key;
+            if (slot is! String ||
+                !ThemeNavigationSpec.iconSlots.contains(slot)) {
+              continue;
+            }
+            if (entry.value == null) continue;
+            normalizedNavIcons[slot] = await _decodeEmbeddedImage(
+              entry.value,
+              '主题内嵌导航图标',
+            );
+          }
+        }
+      }
+
+      final typography = presentation['typography'];
+      if (typography is Map<String, dynamic>) {
+        typography.remove('customFontPath');
+        typography.remove('customFontFamily');
+        final embeddedFont = typography.remove('customFont');
+        if (embeddedFont != null) {
+          validatedFont = _decodeEmbeddedFont(embeddedFont);
+        }
       }
     }
     json['id'] = 'custom.${_randomId()}';
@@ -332,11 +456,177 @@ class ThemePackageFiles {
         created.add(path);
         (presentation![entry.key] as Map<String, dynamic>)['path'] = path;
       }
+      if (normalizedDefaultCover != null) {
+        final path = await _writeImage(normalizedDefaultCover);
+        created.add(path);
+        (presentation!['covers'] as Map<String, dynamic>)['defaultCoverPath'] =
+            path;
+      }
+      if (normalizedAlbums.isNotEmpty) {
+        final albumPaths = <String>[];
+        for (final albumBytes in normalizedAlbums) {
+          final path = await _writeImage(albumBytes);
+          created.add(path);
+          albumPaths.add(path);
+        }
+        (presentation!['covers'] as Map<String, dynamic>)['albumPaths'] =
+            albumPaths;
+      }
+      if (normalizedContainers.isNotEmpty) {
+        final containers = presentation!['containers'] as Map<String, dynamic>;
+        for (final entry in normalizedContainers.entries) {
+          final path = await _writeImage(entry.value);
+          created.add(path);
+          (containers[entry.key] as Map<String, dynamic>)['path'] = path;
+        }
+      }
+      if (normalizedNavIcons.isNotEmpty) {
+        final navIcons = <String, String>{};
+        for (final entry in normalizedNavIcons.entries) {
+          final path = await _writeImage(entry.value);
+          created.add(path);
+          navIcons[entry.key] = path;
+        }
+        (presentation!['navigation'] as Map<String, dynamic>)['customIcons'] =
+            navIcons;
+      }
+      if (validatedFont != null) {
+        final fontId = _randomId();
+        final fontPath = await _writeFont(validatedFont, id: fontId);
+        created.add(fontPath);
+        final fontFamily = 'theme-font-${fontId.substring(0, 12)}';
+        await ThemeFontRegistry.ensureLoaded(
+          family: fontFamily,
+          path: fontPath,
+        );
+        final typography = presentation!['typography'] as Map<String, dynamic>;
+        typography['customFontPath'] = fontPath;
+        typography['customFontFamily'] = fontFamily;
+      }
       return ThemeImportOutcome(package: ThemePackage.fromJson(json)!);
     } catch (_) {
       await discardDraftBackgrounds(created, retainedPackages: const []);
       rethrow;
     }
+  }
+
+  Future<Map<String, dynamic>?> _encodeEmbeddedImage(
+    Object? rawPath,
+    String label,
+  ) async {
+    if (rawPath == null || rawPath == '') return null;
+    if (rawPath is! String) {
+      throw FormatException('$label路径无效，请重新选择');
+    }
+    final file = await _ownedFile(rawPath);
+    if (file == null) {
+      throw FormatException('$label已不可用，请重新选择后导出');
+    }
+    final bytes = await normalizeImage(await _readImage(file));
+    return {
+      'encoding': 'base64',
+      'mediaType': 'image/png',
+      'data': base64Encode(bytes),
+    };
+  }
+
+  Future<Uint8List> _decodeEmbeddedImage(Object? image, String label) async {
+    if (image is! Map ||
+        image['encoding'] != 'base64' ||
+        !const [
+          'image/png',
+          'image/jpeg',
+          'image/webp',
+          'image/gif',
+          'image/bmp',
+        ].contains(image['mediaType']) ||
+        image['data'] is! String) {
+      throw FormatException('$label格式无效');
+    }
+    final data = image['data'] as String;
+    if (data.length > ((maxImageBytes + 2) ~/ 3) * 4) {
+      throw FormatException('$label超过 10 MB，请压缩后重试');
+    }
+    late Uint8List imageBytes;
+    try {
+      imageBytes = base64Decode(data);
+    } on FormatException {
+      throw FormatException('$label数据损坏');
+    }
+    return normalizeImage(imageBytes);
+  }
+
+  Future<Uint8List> _readOwnedFont(String path) async {
+    final file = await _ownedFile(path);
+    if (file == null) {
+      throw const FormatException('主题自定义字体文件已不可用，请重新选择后导出');
+    }
+    try {
+      final length = await file.length();
+      if (length <= 0 || length > ThemeFontRegistry.maxFontBytes) {
+        throw const FormatException('主题自定义字体文件为空或超过 12 MB');
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in file.openRead()) {
+        if (bytes.length + chunk.length > ThemeFontRegistry.maxFontBytes) {
+          throw const FormatException('主题自定义字体文件超过 12 MB');
+        }
+        bytes.add(chunk);
+      }
+      final rawFont = bytes.takeBytes();
+      if (!ThemeFontRegistry.isValidFontBytes(rawFont)) {
+        throw const FormatException('主题自定义字体文件无效');
+      }
+      return rawFont;
+    } on FileSystemException {
+      throw const FormatException('无法读取主题自定义字体文件，请重新选择');
+    }
+  }
+
+  static Uint8List _decodeEmbeddedFont(Object? font) {
+    if (font is! Map ||
+        font['encoding'] != 'base64' ||
+        !const [
+          'font/ttf',
+          'font/otf',
+          'font/collection',
+          'application/octet-stream',
+        ].contains(font['mediaType']) ||
+        font['data'] is! String) {
+      throw const FormatException('主题内嵌字体格式无效');
+    }
+    final data = font['data'] as String;
+    if (data.length > ((ThemeFontRegistry.maxFontBytes + 2) ~/ 3) * 4) {
+      throw const FormatException('主题内嵌字体超过 12 MB');
+    }
+    late Uint8List fontBytes;
+    try {
+      fontBytes = base64Decode(data);
+    } on FormatException {
+      throw const FormatException('主题内嵌字体数据损坏');
+    }
+    if (!ThemeFontRegistry.isValidFontBytes(fontBytes)) {
+      throw const FormatException('主题内嵌字体文件无效');
+    }
+    return fontBytes;
+  }
+
+  static String _fontMediaType(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x4F &&
+        bytes[1] == 0x54 &&
+        bytes[2] == 0x54 &&
+        bytes[3] == 0x4F) {
+      return 'font/otf';
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x74 &&
+        bytes[1] == 0x74 &&
+        bytes[2] == 0x63 &&
+        bytes[3] == 0x66) {
+      return 'font/collection';
+    }
+    return 'font/ttf';
   }
 
   Future<ThemeImportOutcome> _decodeLegadoZip(
@@ -590,7 +880,7 @@ class ThemePackageFiles {
 
   static void _checkPackageLength(int length) {
     if (length <= 0 || length > maxPackageBytes) {
-      throw const FormatException('主题文件为空或超过 16 MB，请使用较小的背景图片');
+      throw const FormatException('主题文件为空或超过 32 MB，请使用较小的图片或字体');
     }
   }
 
@@ -672,7 +962,8 @@ void _validatePackage(Map<String, dynamic> json) {
   if (presentation.containsKey('navigation')) {
     final navigation = presentation['navigation'];
     if (navigation is! Map<String, dynamic> ||
-        !_stringValue(navigation, 'iconSet')) {
+        !_stringValue(navigation, 'iconSet') ||
+        !_stringValue(navigation, 'launcherIcon')) {
       throw const FormatException('主题导航图标设置无效');
     }
   }
@@ -687,8 +978,25 @@ void _validatePackage(Map<String, dynamic> json) {
     final covers = presentation['covers'];
     if (covers is! Map<String, dynamic> ||
         !_stringValue(covers, 'shape') ||
-        (covers.containsKey('overlay') && covers['overlay'] is! bool)) {
+        (covers.containsKey('overlay') && covers['overlay'] is! bool) ||
+        (covers.containsKey('rotateAlbum') && covers['rotateAlbum'] is! bool)) {
       throw const FormatException('主题封面样式设置无效');
+    }
+  }
+  if (presentation.containsKey('containers')) {
+    final containers = presentation['containers'];
+    if (containers is! Map<String, dynamic>) {
+      throw const FormatException('主题容器背景设置无效');
+    }
+    for (final slot in ThemeContainersSpec.slots) {
+      if (!containers.containsKey(slot)) continue;
+      final spec = containers[slot];
+      if (spec is! Map<String, dynamic> ||
+          !_range(spec, 'blur', 0, 24) ||
+          !_range(spec, 'opacity', .25, 1) ||
+          !_range(spec, 'glassBlur', 0, 24)) {
+        throw const FormatException('主题容器模糊或透明度设置无效');
+      }
     }
   }
   if (presentation.containsKey('effects')) {

@@ -15,6 +15,7 @@ class ComicReaderToolbar extends StatelessWidget {
     required this.enabled,
     required this.onReadingMode,
     required this.onReload,
+    required this.onDownload,
     required this.shelfAction,
     required this.onDirectory,
     required this.onSettings,
@@ -24,6 +25,7 @@ class ComicReaderToolbar extends StatelessWidget {
   final bool enabled;
   final VoidCallback onReadingMode;
   final VoidCallback onReload;
+  final VoidCallback onDownload;
   final Widget shelfAction;
   final VoidCallback onDirectory;
   final VoidCallback onSettings;
@@ -45,6 +47,12 @@ class ComicReaderToolbar extends StatelessWidget {
           tooltip: '刷新章节',
           icon: LucideIcons.refresh_cw,
           onPressed: enabled ? onReload : null,
+        ),
+        ComicChromeButton(
+          key: const ValueKey('comic_reader_download_button'),
+          tooltip: '批量缓存章节',
+          icon: LucideIcons.download,
+          onPressed: enabled ? onDownload : null,
         ),
         shelfAction,
         ComicChromeButton(

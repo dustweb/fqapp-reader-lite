@@ -77,7 +77,7 @@ test('the APK workflow stages and verifies both ABIs', () => {
   assert.ok(workflow.includes('for abi in arm64-v8a armeabi-v7a; do'));
   assert.ok(workflow.includes('--split-per-abi'));
   assert.ok(workflow.includes('app-$abi-release.apk'));
-  assert.ok(workflow.includes('fqapp-armv7-'));
+  assert.ok(workflow.includes('novel-sound-armv7-'));
 });
 
 test('public platform workflows consume checked-in binaries without private access or Rust', () => {

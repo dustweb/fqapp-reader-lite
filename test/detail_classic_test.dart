@@ -1,6 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,24 +15,36 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/ai_reading/settings/ai_book_settings_page.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/detail_page.dart';
+import 'package:fqapp/pages/comic_download_sheet.dart';
+import 'package:fqapp/pages/drama_download_sheet.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/audio_download_store.dart';
+import 'package:fqapp/services/audio_source_preferences.dart';
 import 'package:fqapp/services/catalogue_order_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/reader_chapter_order.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/detail/classic_detail_read_bar.dart';
+import 'package:fqapp/widgets/drama_batch_download_button.dart';
 import 'package:fqapp/widgets/detail/detail_chapter_row.dart';
 import 'package:fqapp/widgets/detail/detail_cover_tile.dart';
+import 'package:fqapp/widgets/audio/audio_offline_section.dart';
+import 'package:fqapp/widgets/chapter_cache_sheet.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/detail/detail_archive.dart';
 import 'package:fqapp/widgets/detail/detail_hero.dart';
 import 'package:fqapp/widgets/detail/detail_reviews.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
+import 'package:fqapp/widgets/detail/detail_states.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
 import 'support/fakes.dart';
+
+const _captureClassicDetail = bool.fromEnvironment('FQAPP_CAPTURE_LAYOUT');
+const _classicDetailCaptureKey = Key('classic-detail-capture');
 
 /// Classic 详情 (PR #292 task D) against the one live `DetailPage`.
 ///
@@ -37,6 +54,25 @@ import 'support/fakes.dart';
 /// sheet, 评论, 入架, 下载, and the kind-specific primary label.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    if (!_captureClassicDetail) return;
+    final fonts =
+        jsonDecode(await rootBundle.loadString('FontManifest.json')) as List;
+    for (final family in fonts) {
+      final loader = FontLoader(family['family'] as String);
+      for (final font in family['fonts'] as List) {
+        loader.addFont(rootBundle.load(font['asset'] as String));
+      }
+      await loader.load();
+    }
+    final windowsChineseFont = File(r'C:\Windows\Fonts\msyh.ttc');
+    if (windowsChineseFont.existsSync()) {
+      await (FontLoader('DetailScreenshotQA')..addFont(
+            windowsChineseFont.readAsBytes().then(ByteData.sublistView),
+          ))
+          .load();
+    }
+  });
   late Directory hiveDirectory;
 
   setUp(() async {
@@ -44,6 +80,7 @@ void main() {
     hiveDirectory = await Directory.systemTemp.createTemp('fqapp-detail-');
     Hive.init(hiveDirectory.path);
     await ShelfStore.instance.init();
+    await HiveAudioDownloadStore.instance.warmUp();
   });
 
   tearDown(() async {
@@ -159,9 +196,9 @@ void main() {
 
       final openAll = find.byKey(const Key('detail_directory_button'));
       expect(openAll, findsOneWidget);
-      // 章节数搬到了标题下方自己的元信息行,「全部目录」是独立控件。
+      // 章节数搬到了标题下方自己的元信息行,「全部目录 ›」是独立控件。
       expect(find.text('连载中 共30章'), findsOneWidget);
-      expect(find.text('全部目录'), findsOneWidget);
+      expect(find.text('全部目录 ›'), findsOneWidget);
       expect(tester.getSize(openAll).height, greaterThanOrEqualTo(48));
       await tester.tap(openAll);
       await tester.pumpAndSettle();
@@ -197,6 +234,29 @@ void main() {
       expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
       expect(find.byKey(const Key('detail_download_all')), findsOneWidget);
       expect(find.byKey(const Key('detail_download_cached')), findsOneWidget);
+    });
+
+    testWidgets('漫画下载入口只在底栏并打开批量选章面板，目录区不显示批量缓存', (tester) async {
+      final store = await _pumpClassic(tester, item: _item('manga'));
+      addTearDown(store.dispose);
+
+      expect(
+        find.byKey(const ValueKey('comic-detail-download-button')),
+        findsNothing,
+      );
+      expect(find.text('批量缓存'), findsNothing);
+      final download = find.byKey(const Key('detail_action_下载'));
+      expect(download.hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const Key('detail_read_button')).hitTestable(),
+        findsOneWidget,
+      );
+      if (_captureClassicDetail) {
+        await _captureDetailScreenshot(tester, 'detail-download-comic.png');
+      }
+      await tester.tap(download);
+      await tester.pump();
+      expect(find.byType(ComicDownloadSheet), findsOneWidget);
     });
 
     testWidgets('a running batch shows determinate progress in the bar', (
@@ -266,7 +326,7 @@ void main() {
       await tester.pump();
       expect(ShelfStore.instance.containsItem(_book), isTrue);
       await tester.pumpAndSettle();
-      expect(find.text('✓ 已在书架'), findsOneWidget);
+      expect(find.text('✓ 书架'), findsOneWidget);
 
       // Tapping again removes it.
       await tester.runAsync(() async {
@@ -304,21 +364,28 @@ void main() {
         kind: 'manga',
         label: '开始阅读',
         listen: false,
-        download: false,
+        download: true,
         action: '开始阅读',
       ),
       (
         kind: 'audio',
         label: '开始收听',
         listen: false,
-        download: false,
+        download: true,
         action: '开始收听',
       ),
       (
         kind: 'video',
         label: '开始观看',
         listen: false,
-        download: false,
+        download: true,
+        action: '开始观看',
+      ),
+      (
+        kind: 'manju',
+        label: '开始观看',
+        listen: false,
+        download: true,
         action: '开始观看',
       ),
     ]) {
@@ -342,9 +409,10 @@ void main() {
           find.byKey(const Key('detail_preview_chapters')),
           findsOneWidget,
         );
-        expect(find.text('全部目录'), findsOneWidget);
-        expect(find.text('查看现有章节'), findsNothing);
+        expect(find.text('全部目录 ›'), findsOneWidget);
+        expect(find.text('查看现有章节 ›'), findsNothing);
         if (media.kind == 'video') {
+          expect(find.byType(DramaBatchDownloadButton), findsNothing);
           await tester.pumpWidget(const SizedBox.shrink());
           final partialStore = await _pumpClassic(
             tester,
@@ -354,8 +422,8 @@ void main() {
           );
           addTearDown(partialStore.dispose);
           expect(find.text('完整目录暂不可用'), findsOneWidget);
-          expect(find.text('查看现有章节'), findsOneWidget);
-          expect(find.text('全部目录'), findsNothing);
+          expect(find.text('查看现有章节 ›'), findsOneWidget);
+          expect(find.text('全部目录 ›'), findsNothing);
           final action = find.byKey(const Key('detail_directory_button'));
           expect(tester.widget<HomePressable>(action).semanticLabel, '查看现有章节');
           await tester.ensureVisible(action);
@@ -369,6 +437,229 @@ void main() {
         }
       });
     }
+
+    testWidgets('短剧下载入口在底栏并打开批量选集弹窗', (tester) async {
+      final store = await _pumpClassic(tester, item: _item('video'));
+      addTearDown(store.dispose);
+
+      final download = find.byKey(const Key('detail_action_下载'));
+      final watch = find.byKey(const Key('detail_read_button'));
+      expect(download, findsOneWidget);
+      expect(find.byType(DramaBatchDownloadButton), findsNothing);
+      expect(
+        tester.getTopLeft(download).dx,
+        lessThan(tester.getTopLeft(watch).dx),
+      );
+      expect(
+        tester
+            .widget<ClassicDetailReadBar>(find.byType(ClassicDetailReadBar))
+            .label,
+        '开始观看',
+      );
+      expect(download.hitTestable(), findsOneWidget);
+      expect(watch.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      if (_captureClassicDetail) {
+        await _captureDetailScreenshot(
+          tester,
+          'detail-download-bottom-bar.png',
+        );
+      }
+
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(find.byType(DramaDownloadSheet), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('短剧底栏在 320dp 窄屏仍可达', (tester) async {
+      final store = await _pumpClassic(
+        tester,
+        item: _item('video'),
+        size: const Size(320, 560),
+      );
+      addTearDown(store.dispose);
+
+      final download = find.byKey(const Key('detail_action_下载'));
+      final watch = find.byKey(const Key('detail_read_button'));
+      expect(download.hitTestable(), findsOneWidget);
+      expect(watch.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(download).dx,
+        lessThan(tester.getTopLeft(watch).dx),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('档案短剧详情也把批量下载放进播放底栏', (tester) async {
+      final store = await _pumpClassic(tester, item: _item('manju'));
+      addTearDown(store.dispose);
+
+      await store.select(AppThemeStyle.archive);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClassicDetailReadBar), findsOneWidget);
+      expect(find.byType(DetailArchiveDock), findsNothing);
+      expect(
+        find.byKey(const ValueKey('detail_action_shelf_video')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('detail_action_下载')), findsOneWidget);
+      expect(
+        find.byKey(const Key('detail_action_下载')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('detail_read_button')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byType(DramaBatchDownloadButton), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('听书详情下载按钮打开离线缓存与音频下载面板', (tester) async {
+      final store = await _pumpClassic(
+        tester,
+        item: _item('audio').copyWith(title: '听书测试作品'),
+        size: const Size(393, 852),
+      );
+      addTearDown(store.dispose);
+
+      final download = find.byKey(const Key('detail_action_下载'));
+      expect(
+        tester
+            .widget<ClassicDetailReadBar>(find.byType(ClassicDetailReadBar))
+            .label,
+        '开始收听',
+      );
+      expect(download.hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const Key('detail_read_button')).hitTestable(),
+        findsOneWidget,
+      );
+      if (_captureClassicDetail) {
+        await _captureDetailScreenshot(tester, 'detail-download-audio.png');
+      }
+
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(find.byType(ChapterCacheSheet), findsOneWidget);
+      expect(find.byType(AudioOfflineSection), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('听书下载按已选音源历史和倒序目录选择缓存范围', (tester) async {
+      const sourceBookId = 'target-audio-book';
+      final sourceChapters = [
+        Chapter(itemId: 'target-1', title: '目标第一章', volumeName: ''),
+        Chapter(itemId: 'target-2', title: '目标第二章', volumeName: ''),
+        Chapter(itemId: 'target-3', title: '目标第三章', volumeName: ''),
+      ];
+      final originalChapters = [
+        Chapter(itemId: 'origin-1', title: '原始第一章', volumeName: ''),
+        Chapter(itemId: 'origin-2', title: '原始第二章', volumeName: ''),
+        Chapter(itemId: 'origin-3', title: '原始第三章', volumeName: ''),
+      ];
+      final history = _HistoryByBookStore({
+        'audio:book': {
+          'id': 'audio:book',
+          'kind': 'audio',
+          'chapterId': 'origin-3',
+          'episode': 2,
+        },
+        'audio:$sourceBookId': {
+          'id': 'audio:$sourceBookId',
+          'kind': 'audio',
+          'chapterId': 'target-2',
+          'episode': 1,
+          'toneId': 'history-tone',
+        },
+      });
+      await AudioSourcePreferences.instance.remember(
+        const AudioSourceChoice(
+          workId: 'book',
+          kind: AudioSourceKind.intelligent,
+          bookId: sourceBookId,
+          toneId: 'voice-7',
+          title: '来源小说',
+          cover: 'target-cover',
+        ),
+      );
+      await ReaderChapterOrder.instance.setReversed(sourceBookId, true);
+      addTearDown(
+        () => ReaderChapterOrder.instance.setReversed(sourceBookId, false),
+      );
+      final directoryRequests = <String>[];
+      final store = await _pumpClassic(
+        tester,
+        item: _item('audio'),
+        readerStore: history,
+        directoryLoader: (id, {String tab = '小说'}) async {
+          directoryRequests.add('$tab:$id');
+          return [id == sourceBookId ? sourceChapters : originalChapters];
+        },
+      );
+      addTearDown(store.dispose);
+
+      await tester.tap(find.byKey(const Key('detail_action_下载')));
+      await tester.pumpAndSettle();
+
+      expect(directoryRequests, contains('听书:$sourceBookId'));
+      expect(history.reads, contains('audio:$sourceBookId'));
+      final cacheSheet = tester.widget<ChapterCacheSheet>(
+        find.byType(ChapterCacheSheet),
+      );
+      expect(cacheSheet.book.id, sourceBookId);
+      expect(cacheSheet.currentIndex, 1);
+      expect(cacheSheet.readingOrder!.map((chapter) => chapter.itemId), [
+        'target-3',
+        'target-2',
+        'target-1',
+      ]);
+      expect(find.text('缓存后 1 章'), findsOneWidget);
+      final offline = tester.widget<AudioOfflineSection>(
+        find.byType(AudioOfflineSection),
+      );
+      expect(offline.bookId, sourceBookId);
+      expect(offline.title, '来源小说');
+      expect(offline.cover, 'target-cover');
+      expect(offline.toneId, 'voice-7');
+      expect(offline.chapters.map((chapter) => chapter.itemId), [
+        'target-1',
+        'target-2',
+        'target-3',
+      ]);
+      expect(offline.readingOrder!.map((chapter) => chapter.itemId), [
+        'target-3',
+        'target-2',
+        'target-1',
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('档案听书详情也在底栏提供下载入口', (tester) async {
+      final store = await _pumpClassic(tester, item: _item('audio'));
+      addTearDown(store.dispose);
+
+      await store.select(AppThemeStyle.archive);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClassicDetailReadBar), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('detail_action_shelf_audio')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('detail_action_下载')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('detail_read_button')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('classic detail appearance', () {
@@ -411,6 +702,53 @@ void main() {
     });
   });
 
+  testWidgets('desktop drama keeps download action outside the directory', (
+    tester,
+  ) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    final previousTargetPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = previousTargetPlatform;
+    });
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      _host(
+        store: store,
+        home: DetailPage(
+          item: _item('video'),
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          detailLoader: (id, {String tab = '小说'}) async => {},
+          directoryLoader: (id, {String tab = '小说'}) async => [
+            List.generate(
+              3,
+              (index) => Chapter(
+                itemId: 'episode-${index + 1}',
+                title: '第${index + 1}集 故事的另一种可能',
+                volumeName: '',
+                hasKnownIndex: true,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('detail_drama_download_button_desktop')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   group('classic detail entries', () {
     testWidgets('书评 uses the old header and 全部 entry, no archive glass', (
       tester,
@@ -428,17 +766,17 @@ void main() {
 
       final header = find.byKey(const Key('detail_reviews_header'));
       expect(header, findsOneWidget);
+      expect(tester.widget(header), isA<DetailSectionHeader>());
       expect(
         find.descendant(of: header, matching: find.byType(ArchiveSection)),
         findsNothing,
       );
-      // No archive glass in classic/minimal grouped card.
+      // No archive glass and no separate count subtitle in classic.
       expect(find.byType(GlassTextButton), findsNothing);
       expect(find.text('03 / REVIEWS'), findsNothing);
       final entry = find.byKey(const Key('detail_reviews_more'));
       expect(tester.widget(entry), isA<HomePressable>());
-      expect(find.text('1 条'), findsOneWidget);
-      expect(find.text('全部'), findsOneWidget);
+      expect(find.text('1 条 · 全部 ›'), findsOneWidget);
 
       await tester.tap(entry);
       await tester.pumpAndSettle();
@@ -569,9 +907,9 @@ void main() {
       final rowX = tester
           .getTopLeft(find.byKey(const ValueKey('detail_review_c1')))
           .dx;
-      // Inside grouped cards, title, synopsis body and review rows share the
-      // same card inner gutter (page gutter + 16dp card padding).
-      expect(titleX, closeTo(homeGutter + 16, 0.5));
+      // One gutter, exactly like 简介: the header must not stack its own 16dp
+      // on top of the block's.
+      expect(titleX, closeTo(homeGutter, 0.5));
       expect(titleX, closeTo(bodyX, 0.5));
       expect(rowX, closeTo(bodyX, 0.5));
     });
@@ -797,6 +1135,31 @@ void main() {
       );
       expect(primary.onPressed, isNotNull);
     });
+
+    testWidgets('档案漫画详情只在底栏显示下载且目录区不显示批量缓存', (tester) async {
+      final store = await _pumpClassic(tester, item: _item('manga'));
+      addTearDown(store.dispose);
+      await store.select(AppThemeStyle.archive);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClassicDetailReadBar), findsOneWidget);
+      expect(find.byType(DetailArchiveDock), findsNothing);
+      expect(find.byKey(const Key('detail_shelf_button')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('comic-detail-download-button')),
+        findsNothing,
+      );
+      expect(find.text('批量缓存'), findsNothing);
+      final download = find.byKey(const Key('detail_action_下载'));
+      expect(download.hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const Key('detail_read_button')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(download);
+      await tester.pump();
+      expect(find.byType(ComicDownloadSheet), findsOneWidget);
+    });
   });
 }
 
@@ -807,13 +1170,33 @@ Widget _host({
   List<NavigatorObserver> observers = const [],
 }) => ValueListenableBuilder<AppThemeStyle>(
   valueListenable: store,
-  builder: (context, style, _) => MaterialApp(
-    navigatorObservers: observers,
-    theme: AppTheme.createTheme(brightness, style: style),
-    builder: (context, child) =>
-        AppUiScope(store: store, child: child ?? const SizedBox.shrink()),
-    home: home,
-  ),
+  builder: (context, style, _) {
+    final baseTheme = AppTheme.createTheme(brightness, style: style);
+    final theme = _captureClassicDetail
+        ? baseTheme.copyWith(
+            textTheme: baseTheme.textTheme.apply(
+              fontFamily: 'DetailScreenshotQA',
+            ),
+            primaryTextTheme: baseTheme.primaryTextTheme.apply(
+              fontFamily: 'DetailScreenshotQA',
+            ),
+            appBarTheme: baseTheme.appBarTheme.copyWith(
+              titleTextStyle: baseTheme.appBarTheme.titleTextStyle?.copyWith(
+                fontFamily: 'DetailScreenshotQA',
+              ),
+            ),
+          )
+        : baseTheme;
+    return MaterialApp(
+      navigatorObservers: observers,
+      theme: theme,
+      builder: (context, child) =>
+          AppUiScope(store: store, child: child ?? const SizedBox.shrink()),
+      home: _captureClassicDetail
+          ? RepaintBoundary(key: _classicDetailCaptureKey, child: home)
+          : home,
+    );
+  },
 );
 
 Future<AppThemeStyleStore> _pumpClassic(
@@ -826,8 +1209,11 @@ Future<AppThemeStyleStore> _pumpClassic(
   bool withProgress = false,
   bool directoryFails = false,
   MemoryChapterCache? cache,
+  MemoryReaderStore? readerStore,
   DetailExtras? extras,
   Future<String> Function(Chapter chapter)? chapterLoader,
+  Future<List<List<Chapter>>> Function(String bookId, {String tab})?
+  directoryLoader,
   int chapters = 30,
   bool catalogueComplete = true,
   Map<String, dynamic>? detailData,
@@ -847,16 +1233,18 @@ Future<AppThemeStyleStore> _pumpClassic(
       observers: observer == null ? const [] : [observer],
       home: DetailPage(
         item: book,
-        readerStore: MemoryReaderStore(
-          entry: withProgress
-              ? {
-                  'id': book.id,
-                  'kind': 'book',
-                  'chapterId': 'chapter-23',
-                  'episode': 22,
-                }
-              : null,
-        ),
+        readerStore:
+            readerStore ??
+            MemoryReaderStore(
+              entry: withProgress
+                  ? {
+                      'id': book.id,
+                      'kind': 'book',
+                      'chapterId': 'chapter-23',
+                      'episode': 22,
+                    }
+                  : null,
+            ),
         chapterCache: cache ?? MemoryChapterCache(),
         chapterLoader: chapterLoader,
         extrasLoader: extras == null ? null : (_) async => extras,
@@ -868,26 +1256,48 @@ Future<AppThemeStyleStore> _pumpClassic(
                 {'abstract': '一段关于宗门成长的故事。', 'creation_status': '1'},
           };
         },
-        directoryLoader: (id, {String tab = '小说'}) async {
-          requests?.add('$tab:$id');
-          if (directoryFails) throw StateError('directory down');
-          return [
-            List.generate(
-              chapters,
-              (index) => Chapter(
-                itemId: 'chapter-${index + 1}',
-                title: '第${index + 1}章 故事的另一种可能',
-                volumeName: '',
-                hasKnownIndex: catalogueComplete,
-              ),
-            ),
-          ];
-        },
+        directoryLoader:
+            directoryLoader ??
+            (id, {String tab = '小说'}) async {
+              requests?.add('$tab:$id');
+              if (directoryFails) throw StateError('directory down');
+              return [
+                List.generate(
+                  chapters,
+                  (index) => Chapter(
+                    itemId: 'chapter-${index + 1}',
+                    title: '第${index + 1}章 故事的另一种可能',
+                    volumeName: '',
+                    hasKnownIndex: catalogueComplete,
+                  ),
+                ),
+              ];
+            },
       ),
     ),
   );
   await tester.pumpAndSettle();
   return store;
+}
+
+Future<void> _captureDetailScreenshot(
+  WidgetTester tester,
+  String fileName,
+) async {
+  await tester.runAsync(() async {
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(_classicDetailCaptureKey),
+    );
+    final image = await boundary.toImage(pixelRatio: 1);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      final file = File('build/review-740/$fileName');
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }
 
 final _book = MediaItem(
@@ -904,6 +1314,19 @@ final _chapters = <Chapter>[
   Chapter(itemId: 'first', title: '第一章', volumeName: ''),
   Chapter(itemId: 'second', title: '第二章', volumeName: ''),
 ];
+
+class _HistoryByBookStore extends MemoryReaderStore {
+  _HistoryByBookStore(this.entries);
+
+  final Map<String, Map<String, dynamic>> entries;
+  final reads = <String>[];
+
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) async {
+    reads.add(id);
+    return entries[id];
+  }
+}
 
 MediaItem _item(String kind) => MediaItem(
   id: 'book',

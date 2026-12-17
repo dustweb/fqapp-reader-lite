@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -309,4 +310,56 @@ class PluginHostFfi {
       malloc.free(pId);
     }
   }
+
+  /// Runs plugin load (when needed) and invocation on a background worker
+  /// isolate so synchronous Rust WASM execution & upstream HTTP never block
+  /// Flutter's main UI isolate.
+  static Future<Map<String, dynamic>> invokeInIsolate({
+    required String zipPath,
+    required String pluginId,
+    required String op,
+    required Map<String, dynamic> req,
+    required bool needsLoad,
+    String? coreProxyBaseUrl,
+  }) => Isolate.run(() {
+    final host = PluginHostFfi.tryOpen();
+    if (host == null) {
+      return const {
+        'stage': 'open',
+        'ok': false,
+        'error': 'WASM 插件宿主库（fq_plugin_host）未加载',
+      };
+    }
+    if (coreProxyBaseUrl != null && coreProxyBaseUrl.isNotEmpty) {
+      host.setCoreProxy(coreProxyBaseUrl);
+    }
+    var loadedNow = false;
+    if (needsLoad) {
+      final loaded = host.loadPlugin(zipPath);
+      if (loaded['ok'] != true) {
+        return {
+          'stage': 'load',
+          'ok': false,
+          'error': (loaded['error'] ?? '插件加载失败').toString(),
+        };
+      }
+      loadedNow = true;
+    }
+    var res = host.invoke(pluginId, op, req);
+    if (res['ok'] != true &&
+        !loadedNow &&
+        (res['error']?.toString().contains('plugin not loaded') ?? false)) {
+      final loaded = host.loadPlugin(zipPath);
+      if (loaded['ok'] != true) {
+        return {
+          'stage': 'load',
+          'ok': false,
+          'error': (loaded['error'] ?? '插件加载失败').toString(),
+        };
+      }
+      loadedNow = true;
+      res = host.invoke(pluginId, op, req);
+    }
+    return {'stage': 'invoke', 'loadedNow': loadedNow, ...res};
+  });
 }

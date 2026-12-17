@@ -249,6 +249,25 @@ void main() {
       expect((await store.books()).map((book) => book.id), [imported.id]);
     });
 
+    test('TXT 阅读副本净化后仍保留精确原始导入字节', () async {
+      final original = Uint8List.fromList(
+        utf8.encode('\uFEFF第一章 开始\r\n甲\u0001乙 😀\r\n'),
+      );
+      final imported = await store.importBytes(
+        fileName: '原文.txt',
+        bytes: original,
+      );
+
+      expect(await store.readTxtOriginalBytes(imported.id), original);
+      expect(await store.readTxtSource(imported.id), '第一章 开始\n甲\u200B乙 😀');
+      expect(
+        await store.chapterText(imported.id, imported.chapters.single.itemId),
+        contains('甲\u200B乙 😀'),
+      );
+      final reloaded = await store.book(imported.id);
+      expect(reloaded?.originalSourceFile, 'original.txt');
+    });
+
     test('old imports remain unchanged with retained EPUB sources', () async {
       final fixture = ZipDecoder().decodeBytes(
         File('test/fixtures/structured_blocks.epub').readAsBytesSync(),

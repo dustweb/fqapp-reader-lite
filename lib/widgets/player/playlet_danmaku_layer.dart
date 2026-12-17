@@ -259,12 +259,6 @@ class DanmakuLoadResult {
   bool get dropped => emptied || droppedBehind || droppedAhead;
 }
 
-/// 从上游响应取出弹幕时间轴。
-///
-/// 模型已读取官方回包的 `expand.offset_time`（毫秒），这里保留原时间轴。
-List<PlayletComment> danmakuFromPage(PlayletCommentPage page) =>
-    List<PlayletComment>.unmodifiable(page.comments);
-
 /// 弹幕渲染层：按当前进度把时间轴上的弹幕画到屏幕上。
 // Note: 200ms 进度事件与逐帧绘制分离，见
 // .agents/notes/implemented/bug-fix/2026-09-26-danmaku-frame-clock.md

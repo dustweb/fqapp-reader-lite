@@ -5,9 +5,13 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../../models/backup_extras.dart';
 import '../../models/library_backup.dart';
+import '../../models/reader_marks_backup.dart';
 import '../../models/shelf_identity.dart';
 import '../../models/webdav_sync_document.dart';
+import '../reader_bookmark_store.dart';
+import '../reader_underline_store.dart';
 import '../shelf_store.dart';
 import '../webdav_client.dart';
 import 'sync_document.dart';
@@ -232,8 +236,51 @@ class UpstreamWebDavExchange {
           removed[id] = row.value;
         }
       }
+      final remoteHasGroups = remote.backup.groups.isNotEmpty;
+      final remoteHasMarks =
+          remote.backup.readingMarks != null &&
+          !remote.backup.readingMarks!.isEmpty;
+      final remoteHasStats =
+          remote.backup.readingStats != null &&
+          !remote.backup.readingStats!.isEmpty;
+      final remoteHasReplacements =
+          remote.backup.textReplacements != null &&
+          !remote.backup.textReplacements!.isEmpty;
+      final remoteHasThemes =
+          remote.backup.themes != null && !remote.backup.themes!.isEmpty;
+      final remoteHasSettings =
+          remote.backup.settings != null && !remote.backup.settings!.isEmpty;
+      bool omittedDomain(String key) {
+        if ((key.startsWith('gp|') || key.startsWith('ga|')) &&
+            !remoteHasGroups) {
+          return true;
+        }
+        if ((key.startsWith('bm|') ||
+                key.startsWith('up|') ||
+                key.startsWith('ur|')) &&
+            !remoteHasMarks) {
+          return true;
+        }
+        if (key.startsWith('rt|') && !remoteHasStats) return true;
+        if ((key.startsWith('tr|') || key.startsWith('trm|')) &&
+            !remoteHasReplacements) {
+          return true;
+        }
+        if ((key.startsWith('th|') || key.startsWith('thp|')) &&
+            !remoteHasThemes) {
+          return true;
+        }
+        if (key.startsWith('st|') && !remoteHasSettings) return true;
+        return false;
+      }
+
       for (final key in {...before.keys, ...incoming.keys, ...removed.keys}) {
         final value = incoming[key];
+        if (value == null && omittedDomain(key)) {
+          // Older builds' fqapp-sync.json omits expanded domains; never treat
+          // absence of an unsupported domain as causal deletion of local data.
+          continue;
+        }
         if (value == null && before[key] == null) {
           if (!removed.containsKey(key) || upstream.records.containsKey(key)) {
             continue;
@@ -305,15 +352,60 @@ class UpstreamWebDavExchange {
           ).compareTo(LibraryBackup.historyIdentity(b)),
         );
     final watchedIds = desired.watched.keys.toList()..sort();
+    // Preserve local-book marks from previous public file alongside synced portable marks.
+    final projectedMarks = _mergeProjectedMarks(
+      desired.readingMarks,
+      old?.readingMarks,
+    );
+    final projectedStats = ReadingStatsBackup.merge(
+      desired.readingStats,
+      old?.readingStats,
+    );
     final backup = LibraryBackup.capture(
       shelf: shelf,
       history: history,
       watched: {for (final id in watchedIds) id: desired.watched[id]!},
       createdAt: old?.createdAt,
       aiData: old?.aiData,
-      groups: old?.groups ?? const {},
+      groups: desired.groups.isNotEmpty
+          ? desired.groups
+          : (old?.groups ?? const {}),
+      readingMarks: projectedMarks,
+      readingStats: projectedStats.isEmpty ? null : projectedStats,
+      textReplacements: desired.textReplacements ?? old?.textReplacements,
+      themes: desired.themes ?? old?.themes,
+      settings: desired.settings ?? old?.settings,
     );
     return WebDavSyncDocument(backup, removed).encode();
+  }
+
+  static ReaderMarksBackup? _mergeProjectedMarks(
+    ReaderMarksBackup? desired,
+    ReaderMarksBackup? old,
+  ) {
+    if (desired == null && old == null) return null;
+    final bookmarks = <ReaderBookmark>[
+      ...?desired?.bookmarks,
+      for (final b in old?.bookmarks ?? const <ReaderBookmark>[])
+        if (b.bookId.startsWith('local_')) b,
+    ];
+    final paragraphs = <ReaderUnderline>[
+      ...?desired?.paragraphs,
+      for (final p in old?.paragraphs ?? const <ReaderUnderline>[])
+        if (p.bookId.startsWith('local_')) p,
+    ];
+    final selections = <ReaderRangeUnderline>[
+      ...?desired?.selections,
+      for (final s in old?.selections ?? const <ReaderRangeUnderline>[])
+        if (s.bookId.startsWith('local_')) s,
+    ];
+    final merged = ReaderMarksBackup(
+      bookmarks: bookmarks,
+      paragraphs: paragraphs,
+      selections: selections,
+      localBooks: old?.localBooks ?? const {},
+    );
+    return merged.isEmpty ? null : merged;
   }
 
   static bool _sameProjection(Uint8List candidate, Uint8List? current) =>

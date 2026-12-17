@@ -14,7 +14,7 @@ extension _ReaderToc on _ReaderPageState {
         _applyChapterOrder,
       );
       _setState(() {
-        _chapters = order.chapters(widget.bookId, widget.chapters);
+        _chapters = order.chapters(widget.bookId, _sourceChapters);
         _index = order.indexOfChapter(_chapters, chapterId, fallback: _index);
       });
       await _load();
@@ -64,7 +64,7 @@ extension _ReaderToc on _ReaderPageState {
       if (!mounted) return;
       final chapters = ReaderChapterOrder.instance.chapters(
         widget.bookId,
-        widget.chapters,
+        _sourceChapters,
       );
       if (chapters.isEmpty) return;
       final matched = chapters.indexWhere((c) => c.itemId == chapterId);
@@ -163,6 +163,7 @@ extension _ReaderToc on _ReaderPageState {
     Set<String> cachedIds = const {},
     List<AiChapterCheckStatus> statuses = const [],
     ValueChanged<String>? onChapter,
+    ValueChanged<ReaderEpubNavigationNode>? onEpubNavigation,
     ValueChanged<ReaderBookmark>? onBookmark,
     VoidCallback? onUnderlines,
     VoidCallback? onClose,
@@ -191,7 +192,96 @@ extension _ReaderToc on _ReaderPageState {
     replacementStore: _replacementStore,
     replacementEngine: widget.replacementEngine,
     cachedWordCount: _cachedTocWordCount,
+    onResplitToc: _isLocalTxtBook
+        ? () => unawaited(_openTxtTocResplit())
+        : null,
+    epubNavigation: _epubDocument?.navigation ?? const [],
+    onEpubNavigationSelected:
+        onEpubNavigation ?? (entry) => unawaited(_openEpubNavigation(entry)),
+    canExportOriginalTxt: _isLocalTxtBook,
   );
+
+  Future<void> _openTxtTocResplit() async {
+    if (!_isLocalTxtBook || _changingChapter) return;
+    final choice = await showTxtTocResplitSheet(
+      context: context,
+      bookId: widget.bookId,
+      preset: _effectivePreset,
+    );
+    if (!mounted || choice == null) return;
+    _changingChapter = true;
+    try {
+      _stopAutoTurn();
+      _pauseListenFollow();
+      _finishChapterPreview();
+      _captureScrollProgress(updateTextOffset: true);
+      final activeLayout = _chapterLayout;
+      final currentSourceOffset = activeLayout != null
+          ? activeLayout.sourceOffsetForDisplay(_textOffset)
+          : _textOffset;
+      final currentSourceIdx = _sourceChapters.indexWhere(
+        (c) => c.itemId == _chapter.itemId,
+      );
+      await AudioPlaybackScope.stopSystemTtsForBook(context, widget.bookId);
+      final res = await LocalTxtResplitter.resplit(
+        bookId: widget.bookId,
+        rule: choice.rule,
+        customPattern: choice.customPattern,
+        currentChapterIndex: currentSourceIdx >= 0 ? currentSourceIdx : 0,
+        currentTextOffset: currentSourceOffset,
+        readerStore: _readerStore,
+        bookmarkStore: _bookmarkStore,
+      );
+      if (!mounted) return;
+      final order = ReaderChapterOrder.instance;
+      final ordered = order.chapters(widget.bookId, res.book.chapters);
+      final targetChapterId = res.book.chapters[res.newChapterIndex].itemId;
+      final nextIndex = order.indexOfChapter(ordered, targetChapterId);
+      _chapterCache.clear();
+      _chapterRequests.clear();
+      _chapterCacheRevisions.clear();
+      _tocWordCounts.clear();
+      _ideasCache.clear();
+      _underlineCache.clear();
+      _tocCachedIdsFuture = null;
+      _tocAiStatusesFuture = null;
+      _catalogFuture = null;
+      _joinedKey = GlobalKey<ReaderJoinedScrollState>();
+      ++_chapterOrderRevision;
+      ++_readerNavigationGeneration;
+      _setState(() {
+        _sourceChapters = res.book.chapters;
+        _chapters = ordered;
+        _index = nextIndex;
+        _setControlsVisible(false);
+      });
+      await _load(
+        restorePosition: {
+          'chapterId': targetChapterId,
+          'positionVersion': 2,
+          'textOffset': res.newTextOffset,
+        },
+      );
+      if (mounted) {
+        final extra = <String>[
+          if (res.migratedBookmarks > 0) '迁移 ${res.migratedBookmarks} 个书签',
+          if (res.migratedUnderlines > 0) '迁移 ${res.migratedUnderlines} 处划线',
+        ];
+        _showMessage(
+          '重切完成：共 ${res.book.chapters.length} 章'
+          '${extra.isEmpty ? '' : '（${extra.join('，')}）'}',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        _showMessage(
+          '重切目录失败：${error is FormatException ? error.message : error}',
+        );
+      }
+    } finally {
+      _changingChapter = false;
+    }
+  }
 
   Future<void> _jumpToChapterId(String id) async {
     final index = _chapters.indexWhere((chapter) => chapter.itemId == id);
@@ -228,6 +318,8 @@ extension _ReaderToc on _ReaderPageState {
                 bookmarkStore: _bookmarkStore,
                 underlineStore:
                     widget.underlineStore ?? ReaderUnderlineStore.instance,
+                title: widget.title,
+                author: _shelfEntry.author,
                 underlinesOnly: true,
                 onBookmark: (mark) => Navigator.pop(notesContext, mark),
                 onUnderline: (mark) => Navigator.pop(notesContext, mark),
@@ -353,6 +445,7 @@ extension _ReaderToc on _ReaderPageState {
           cachedIds: cachedIds,
           statuses: statuses,
           onChapter: (id) => Navigator.pop(routeContext, id),
+          onEpubNavigation: (entry) => Navigator.pop(routeContext, entry),
           onBookmark: (mark) => Navigator.pop(routeContext, mark),
           onUnderlines: () async {
             final mark = await _selectBookUnderline(routeContext);
@@ -368,6 +461,9 @@ extension _ReaderToc on _ReaderPageState {
     if (!mounted) return;
     _maybeEinkRefresh();
     if (selected is String) await _jumpToChapterId(selected);
+    if (selected is ReaderEpubNavigationNode) {
+      await _openEpubNavigation(selected);
+    }
     if (selected is ReaderBookmark) await _openTocBookmark(selected);
     if (selected is ReaderUnderline || selected is ReaderRangeUnderline) {
       await _openTocUnderline(selected);

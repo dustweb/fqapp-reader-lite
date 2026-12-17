@@ -31,11 +31,12 @@ import 'search_page.dart';
 ///
 /// 数据一次 GET 一个频道（`category_tab` 不同瓦片不同）。
 class CategoryPage extends StatefulWidget {
-  const CategoryPage({super.key, this.loader});
+  const CategoryPage({super.key, this.loader, this.onSearch});
 
   /// 数据源注入（生产默认 [ApiClient.categoryFront]；测试替换，同
   /// [SearchPage] 的 loader 规矩——页测不落网络）。
   final Future<CategoryFront> Function({int tab})? loader;
+  final ValueChanged<String>? onSearch;
 
   @override
   State<CategoryPage> createState() => _CategoryPageState();
@@ -251,6 +252,11 @@ class _CategoryPageState extends State<CategoryPage> {
   }
 
   void _openSearch({String? query, String? tag}) {
+    final onSearch = widget.onSearch;
+    if (onSearch != null) {
+      onSearch(query ?? tag ?? '');
+      return;
+    }
     final category = switch (_tabValue) {
       3 => SearchCategory.audio,
       5 => SearchCategory.manga,

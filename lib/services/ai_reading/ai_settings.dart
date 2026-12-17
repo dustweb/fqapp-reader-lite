@@ -42,6 +42,7 @@ class AiSettingsStore extends ChangeNotifier {
   AiGlobalSettings get global => _global;
   AiDeviceSettings get device => _device;
   bool get isAvailable => _available;
+  bool get isWritable => _available && (_box?.isOpen ?? false);
   String? get status => _status;
   List<AiProviderProfile> get providers =>
       _providers.values.toList(growable: false)

@@ -1393,6 +1393,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onHorizontalDragStart: _startDragSeek,
           onHorizontalDragUpdate: _updateDragSeek,
           onHorizontalDragEnd: _endDragSeek,
+          onHorizontalDragCancel: _cancelDragSeek,
           // 分屏视频盒与横屏整屏的竖直翻页都已关闭（canPage == false），
           // 上下滑改为左半区调亮度、右半区调音量；竖屏整屏不注册这两个
           // 识别器，竖直翻页照旧。

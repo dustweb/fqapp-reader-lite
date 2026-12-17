@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
 
 /// Explicit degradation view displayed when the active plugin book source does
@@ -89,6 +90,7 @@ class PluginCapabilityDegradedView extends StatelessWidget {
                   FilledButton.tonalIcon(
                     onPressed: () async {
                       await PluginManager.instance.setActiveSource(null);
+                      await LegadoSourceStore.instance.setActiveSource(null);
                       if (context.mounted && Navigator.canPop(context)) {
                         Navigator.pop(context);
                       }

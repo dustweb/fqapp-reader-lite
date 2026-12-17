@@ -4,7 +4,7 @@ part of '../reader_page.dart';
 /// Preview never loads another chapter or saves each intermediate slider stop.
 extension _ReaderPageNavigation on _ReaderPageState {
   ReaderTextSelection? get _paintedSelection =>
-      _selection ?? _locationHighlight;
+      _selection ?? _searchHighlight ?? _locationHighlight;
 
   double? get _chapterLocalFraction {
     if (_loading || !_progressReady || _chapterLayout == null) return null;
@@ -21,11 +21,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
       return count <= 1 ? 0 : (_pageIndex / (count - 1)).clamp(0.0, 1.0);
     }
     if (!_scrollController.hasClients) return null;
-    final max = _joined
-        ? _chapterLayout!.maxScroll
-        : _scrollController.position.maxScrollExtent;
+    final max = _joined ? _chapterLayout!.maxScroll : _chapterLayout!.maxScroll;
     final offset = _joined
         ? _joinedKey.currentState?.position?.scroll ?? _lastPosition
+        : _preferences.textLayoutMode == ReaderTextLayoutMode.vertical
+        ? -_scrollController.offset
         : _scrollController.offset;
     return max <= 0 ? 0 : (offset / max).clamp(0.0, 1.0);
   }
@@ -148,7 +148,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
     return KeyEventResult.handled;
   }
 
-  Future<void> _showFind({bool focusQuery = false}) async {
+  Future<void> _showFind({
+    bool focusQuery = false,
+    String? initialQuery,
+    ReaderSearchOptions? initialOptions,
+  }) async {
     final layout = _chapterLayout;
     if (!_canFindInChapter || layout == null) return;
     final generation = ++_readerNavigationGeneration;
@@ -163,9 +167,9 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _readerPanelOpen = true;
     _setControlsVisible(false);
     final preset = _effectivePreset;
-    final ReaderFindMatch? match;
+    final ReaderFindPanelSelection? session;
     try {
-      match = await showJellySheet<ReaderFindMatch>(
+      session = await showJellySheet<ReaderFindPanelSelection>(
         context: context,
         reduceMotion: _reduceReaderMotion,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
@@ -177,6 +181,12 @@ extension _ReaderPageNavigation on _ReaderPageState {
           ],
           preset: preset,
           autofocus: focusQuery,
+          initialQuery:
+              initialQuery ?? _chapterFindSession?.query ?? _readerSearchQuery,
+          initialOptions:
+              initialOptions ??
+              _chapterFindSession?.options ??
+              _readerSearchOptions,
         ),
       );
     } finally {
@@ -189,7 +199,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
         previousFocus!.requestFocus();
       }
     }
-    if (!mounted || match == null || _chapter.itemId != chapterId) return;
+    if (!mounted || session == null || _chapter.itemId != chapterId) return;
     // Geometry changes do not change display-text offsets. Mapping a match
     // through source offsets would expand a hit inside a replacement to the
     // entire replacement, so retain its exact range while the text is stable.
@@ -207,8 +217,115 @@ extension _ReaderPageNavigation on _ReaderPageState {
       _showMessage('正文已更新，请重新查找');
       return;
     }
-    await _landAtOffset(match.start, end: match.end);
+    final selected = session.matches[session.selectedIndex];
+    _chapterFindSession = session;
+    _bookFindSession = null;
+    _readerSearchQuery = session.query;
+    _readerSearchOptions = session.options;
+    final searchGeneration = ++_searchNavigationGeneration;
+    await _landAtOffset(
+      selected.start,
+      end: selected.end,
+      persistentHighlight: true,
+      isCurrent: () => _isCurrentSearchNavigation(searchGeneration),
+    );
+    if (!_isCurrentSearchNavigation(searchGeneration)) return;
+    _setState(
+      () => _searchHighlight = ReaderTextSelection(
+        start: selected.start,
+        end: selected.end,
+      ),
+    );
   }
+
+  Future<void> _moveSearchResult(int delta) async {
+    final chapterSession = _chapterFindSession;
+    if (chapterSession != null && chapterSession.matches.isNotEmpty) {
+      final count = chapterSession.matches.length;
+      final index = (chapterSession.selectedIndex + delta + count) % count;
+      final next = ReaderFindPanelSelection(
+        query: chapterSession.query,
+        options: chapterSession.options,
+        matches: chapterSession.matches,
+        selectedIndex: index,
+      );
+      _chapterFindSession = next;
+      final searchGeneration = ++_searchNavigationGeneration;
+      final match = next.matches[index];
+      await _landAtOffset(
+        match.start,
+        end: match.end,
+        persistentHighlight: true,
+        isCurrent: () => _isCurrentSearchNavigation(searchGeneration),
+      );
+      if (_isCurrentSearchNavigation(searchGeneration)) {
+        _setState(
+          () => _searchHighlight = ReaderTextSelection(
+            start: match.start,
+            end: match.end,
+          ),
+        );
+      }
+      return;
+    }
+    final bookSession = _bookFindSession;
+    if (bookSession == null || bookSession.hits.isEmpty) return;
+    final count = bookSession.hits.length;
+    final index = (bookSession.selectedIndex + delta + count) % count;
+    final nextSession = ReaderFullSearchPanelSelection(
+      query: bookSession.query,
+      options: bookSession.options,
+      hits: bookSession.hits,
+      selectedIndex: index,
+    );
+    _bookFindSession = nextSession;
+    final generation = ++_readerNavigationGeneration;
+    final searchGeneration = ++_searchNavigationGeneration;
+    final selection = await _navigateFullSearchHit(
+      nextSession,
+      nextSession.hits[index],
+      generation,
+      searchGeneration: searchGeneration,
+    );
+    if (_isCurrentSearchNavigation(searchGeneration) &&
+        generation == _readerNavigationGeneration &&
+        identical(_bookFindSession, nextSession) &&
+        selection != null) {
+      _setState(() => _searchHighlight = selection);
+    }
+  }
+
+  Future<void> _reopenSearchResults() async {
+    final chapterSession = _chapterFindSession;
+    if (chapterSession != null) {
+      await _showFind(
+        initialQuery: chapterSession.query,
+        initialOptions: chapterSession.options,
+      );
+      return;
+    }
+    final bookSession = _bookFindSession;
+    if (bookSession != null) {
+      await _showFullSearch(
+        initialQuery: bookSession.query,
+        initialOptions: bookSession.options,
+      );
+    }
+  }
+
+  void _closeSearchSession() {
+    ++_searchNavigationGeneration;
+    _locationHighlightTimer?.cancel();
+    _setState(() {
+      _chapterFindSession = null;
+      _bookFindSession = null;
+      _searchHighlight = null;
+      _locationHighlight = null;
+    });
+  }
+
+  bool _isCurrentSearchNavigation(int generation) =>
+      mounted && generation == _searchNavigationGeneration;
 
   Future<ReaderBookmark?> _addBookmark({ReaderTextSelection? selection}) async {
     final layout = _chapterLayout;
@@ -308,6 +425,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
               canSearch: _chapters.isNotEmpty,
               showParagraphBubbles: _preferences.showParagraphBubbles,
               canDetails: _canOpenReaderDetails,
+              canRefreshChapter: _canRefreshCurrentOnlineChapter,
+              refreshingChapter: _refreshingCurrentChapter,
             ),
           ),
         ),
@@ -332,6 +451,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
         await _addCurrentBookmark();
       case 'search':
         await _showFullSearch();
+      case 'refresh-chapter':
+        await _refreshCurrentOnlineChapter();
     }
   }
 
@@ -414,7 +535,12 @@ extension _ReaderPageNavigation on _ReaderPageState {
     await _landAtOffset(offset, end: block?.end);
   }
 
-  Future<void> _landAtOffset(int offset, {int? end}) async {
+  Future<void> _landAtOffset(
+    int offset, {
+    int? end,
+    bool persistentHighlight = false,
+    bool Function()? isCurrent,
+  }) async {
     final layout = _chapterLayout;
     if (layout == null || !_progressReady || _loading) return;
     _takeOverListening();
@@ -422,6 +548,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final start = offset.clamp(0, layout.textLength);
     if (_nativeEpub) {
       await _epubGoDisplayOffset(start);
+      if (!mounted || isCurrent?.call() == false) return;
     } else if (_paged) {
       _pagedKey.currentState?.followPage(layout.pageForOffset(start));
     } else {
@@ -441,11 +568,19 @@ extension _ReaderPageNavigation on _ReaderPageState {
           ? ReaderTextSelection(start: start, end: stop)
           : null;
     });
-    _locationHighlightTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) _clearLocationHighlight();
-    });
+    if (persistentHighlight) {
+      _locationHighlightTimer = null;
+    } else {
+      _locationHighlightTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) _clearLocationHighlight();
+      });
+    }
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || !identical(_chapterLayout, layout)) return;
+    if (!mounted ||
+        isCurrent?.call() == false ||
+        !identical(_chapterLayout, layout)) {
+      return;
+    }
     _captureScrollProgress(updateTextOffset: true);
     await _persistProgress();
   }

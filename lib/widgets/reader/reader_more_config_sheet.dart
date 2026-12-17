@@ -245,7 +245,6 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
             ..._pageSettings(),
             const ReaderSettingsDivider(),
             const ReaderSettingsSectionHeader(title: '所有书籍'),
-            _flag('自动换源', 'autoChangeSource'),
             _choice('点击图片', 'clickImgWay', const {
               '0': '默认行为',
               '1': '预览图片',

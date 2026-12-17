@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart' show StandardMessageCodec;
 
 import '../models/audio_extra.dart' show RelatedWork;
@@ -1480,11 +1481,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             // iOS 与桌面一样由进程内的 media_kit 出画,没有 Texture 可画。
             child:
                 isAndroidPlatform && _pipSupported == true && playerId != null
-                ? AndroidView(
-                    key: ValueKey('pip-player-surface-$playerId'),
-                    viewType: 'fqapp/native_player_surface',
-                    creationParams: {'playerId': playerId},
-                    creationParamsCodec: const StandardMessageCodec(),
+                // PipVideoPlatformView is a passive video-output SurfaceView.
+                // Default opaque hit-testing lets RenderAndroidView enter the
+                // gesture arena ahead of VideoPlayerChrome's ancestor
+                // GestureDetector and win arena sweeps after DoubleTap times
+                // out, swallowing single taps on the video frame (#683).
+                ? IgnorePointer(
+                    child: ExcludeFocus(
+                      child: AndroidView(
+                        key: ValueKey('pip-player-surface-$playerId'),
+                        viewType: 'fqapp/native_player_surface',
+                        hitTestBehavior:
+                            PlatformViewHitTestBehavior.transparent,
+                        creationParams: {'playerId': playerId},
+                        creationParamsCodec: const StandardMessageCodec(),
+                      ),
+                    ),
                   )
                 : isWindowsDesktop || isMacOSDesktop || isIOSPlatform
                 ? DesktopPlatform.instance.videoSurface(

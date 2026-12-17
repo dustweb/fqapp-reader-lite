@@ -78,9 +78,7 @@ class ClassicDetailReadBar extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: palette.surface,
-          border: Border(
-            top: BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6),
-          ),
+          border: Border(top: BorderSide(color: palette.line, width: 1)),
         ),
         child: SafeArea(
           top: false,
@@ -89,7 +87,7 @@ class ClassicDetailReadBar extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 840),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 16, 12),
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
                 child: Row(
                   children: [
                     for (final action in secondary) ...[
@@ -113,18 +111,18 @@ class ClassicDetailReadBar extends StatelessWidget {
                           child: HomePressable(
                             key: const Key('detail_read_button'),
                             onTap: onRead,
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(999),
                             child: Container(
                               constraints: const BoxConstraints(minHeight: 48),
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
+                                horizontal: 12,
+                                vertical: 6,
                               ),
                               decoration: BoxDecoration(
                                 color: active
                                     ? detailAccentFill(palette)
                                     : palette.soft,
-                                borderRadius: BorderRadius.circular(14),
+                                borderRadius: BorderRadius.circular(999),
                               ),
                               child: Center(
                                 widthFactor: 1,
@@ -138,9 +136,9 @@ class ClassicDetailReadBar extends StatelessWidget {
                                     color: active
                                         ? detailOnAccent(palette)
                                         : palette.muted,
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.3,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    height: 1.35,
                                   ),
                                 ),
                               ),

@@ -7,11 +7,12 @@ import 'platform_capabilities.dart';
 /// 听书入口默认走哪条链路。
 ///
 /// - [smart] 智能朗读：作品音频，服务端合成，音色取自 `tts_tones`；
-/// - [system] 系统朗读：手机已装的 TTS 引擎，不联网。
+/// - [system] 系统朗读：手机已装的 TTS 引擎，不联网；
+/// - [http] HTTP 朗读：用户配置的 Legado JSON 在线朗读规则。
 ///
 /// 只决定「按下听书时开哪个播放器」，播放中在音色面板里选真人讲书 /
 /// 智能朗读不受它影响。
-enum ListenEngine { smart, system }
+enum ListenEngine { smart, system, http }
 
 /// 听书相关配置与持久化偏好设置。
 class AudioPreferences {
@@ -127,9 +128,11 @@ class AudioPreferences {
       rateLocked = sp.getBool(_rateLockedKey) ?? false;
       sleepAtChapterEnd = sp.getBool(_sleepAtChapterEndKey) ?? false;
       final savedEngine = sp.getString(_listenEngineKey);
-      listenEngine.value = supportsSystemTts && savedEngine == 'system'
-          ? ListenEngine.system
-          : ListenEngine.smart;
+      listenEngine.value = switch (savedEngine) {
+        'http' => ListenEngine.http,
+        'system' when supportsSystemTts => ListenEngine.system,
+        _ => ListenEngine.smart,
+      };
       if (!supportsSystemTts && savedEngine == 'system') {
         await sp.setString(_listenEngineKey, ListenEngine.smart.name);
       }
@@ -139,6 +142,12 @@ class AudioPreferences {
     } finally {
       _loading = null;
     }
+  }
+
+  Future<void> reload() async {
+    _loaded = false;
+    _loading = null;
+    await load();
   }
 
   /// 重置测试状态，让下一次 [load] 重新读取 SharedPreferences。
@@ -231,7 +240,9 @@ class AudioPreferences {
   }
 
   Future<void> setListenEngine(ListenEngine engine) async {
-    final available = supportsSystemTts ? engine : ListenEngine.smart;
+    final available = engine == ListenEngine.system && !supportsSystemTts
+        ? ListenEngine.smart
+        : engine;
     listenEngine.value = available;
     try {
       final sp = await SharedPreferences.getInstance();

@@ -181,6 +181,8 @@ class AiReadingController extends ChangeNotifier {
     int? previewSourceStart,
     int? previewSourceEnd,
     TextReplacementEngine? replacementEngine,
+    TextReplacementContext? replacementContext,
+    TextReplacementTarget replacementTarget = TextReplacementTarget.content,
   }) async {
     // Reading never waits for AI storage. The app boot and settings pages
     // start [init]; before it finishes, compose with defaults and re-render
@@ -206,6 +208,8 @@ class AiReadingController extends ChangeNotifier {
       customSnapshot: customSnapshot,
       config: config,
       replacementEngine: replacementEngine,
+      replacementContext: replacementContext,
+      replacementTarget: replacementTarget,
     );
     final formal = composition.formal;
     if (formal != null) {

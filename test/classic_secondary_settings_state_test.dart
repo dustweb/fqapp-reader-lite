@@ -523,7 +523,7 @@ void main() {
     expect(dropdown().value, 'engine.new');
 
     // A later rate change writes the new engine back, not the old one.
-    final slider = find.byType(Slider);
+    final slider = find.byKey(const ValueKey('tts-rate-slider'));
     await tester.drag(slider, const Offset(40, 0));
     await tester.pumpAndSettle();
     final saved = await SystemTtsPreferences.load();

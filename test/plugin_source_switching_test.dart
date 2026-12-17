@@ -1,9 +1,13 @@
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/widgets/book_source_switcher.dart';
+import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/plugin_capability_degraded.dart';
 
 void main() {
@@ -115,5 +119,73 @@ void main() {
       ),
     );
     expect(find.text('默认书源'), findsOneWidget);
+    final chip = find.byKey(const Key('home_source_switcher_button'));
+    expect(tester.getSize(chip).height, 40);
+    expect(tester.getSize(chip).width, greaterThan(80));
+    final decoration =
+        tester
+                .widget<Container>(
+                  find
+                      .descendant(of: chip, matching: find.byType(Container))
+                      .first,
+                )
+                .decoration!
+            as BoxDecoration;
+    expect(
+      decoration.color,
+      HomePalette.of(
+        tester.element(find.byType(BookSourceSwitcherChip)),
+      ).searchBar,
+    );
+    expect(decoration.borderRadius, BorderRadius.circular(20));
+    expect(decoration.border, isNull);
+    expect(find.byIcon(LucideIcons.chevron_down), findsNothing);
+    expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'embedded chip compacts default source and expands active source',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PluginManager.instance.resetForTest();
+      LegadoSourceStore.instance.resetForTest();
+      addTearDown(() {
+        PluginManager.instance.resetForTest();
+        LegadoSourceStore.instance.resetForTest();
+      });
+      await PluginManager.instance.init();
+      await LegadoSourceStore.instance.init();
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(child: BookSourceSwitcherChip(embedded: true)),
+          ),
+        ),
+      );
+      final chip = find.byKey(const Key('home_source_switcher_button'));
+      expect(tester.getSize(chip), const Size(44, 44));
+      expect(find.text('默认书源'), findsNothing);
+      expect(find.byIcon(LucideIcons.book_open), findsOneWidget);
+      expect(find.byIcon(LucideIcons.chevron_down), findsOneWidget);
+
+      await LegadoSourceStore.instance.upsertAll(const [
+        LegadoBookSource(
+          bookSourceUrl: 'https://search.example.test',
+          bookSourceName: '社区测试源',
+          enabled: true,
+        ),
+      ]);
+      await LegadoSourceStore.instance.setActiveSource(
+        'https://search.example.test',
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.getSize(chip).height, 44);
+      expect(tester.getSize(chip).width, greaterThan(44));
+      expect(find.text('社区测试源'), findsOneWidget);
+      expect(find.byIcon(LucideIcons.code_xml), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

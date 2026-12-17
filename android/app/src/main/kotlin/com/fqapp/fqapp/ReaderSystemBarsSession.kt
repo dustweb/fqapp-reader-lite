@@ -34,10 +34,13 @@ class ReaderSystemBarsSession {
         showStatusBar: Boolean = false,
         showNavigationBar: Boolean = false,
     ) {
+        val changed = owner != session ||
+            this.showStatusBar != showStatusBar ||
+            this.showNavigationBar != showNavigationBar
         owner = session
         this.showStatusBar = showStatusBar
         this.showNavigationBar = showNavigationBar
-        reapply()
+        if (changed) reapply()
     }
 
     fun close(session: String) {

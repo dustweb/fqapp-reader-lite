@@ -127,7 +127,7 @@ void main() {
     await tester.pumpAndSettle();
     await openCategory(tester, '数据管理');
     expect(find.text('短剧离线缓存'), findsNothing);
-    expect(find.text('小说离线缓存'), findsOneWidget);
+    expect(find.text('离线缓存'), findsOneWidget);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -246,8 +246,8 @@ void main() {
         await tester.pumpAndSettle();
 
         await openCategory(tester, '数据管理');
-        expect(find.text('短剧离线缓存'), findsOneWidget);
-        expect(find.text('管理已下载文件和下载任务'), findsOneWidget);
+        expect(find.text('离线缓存'), findsOneWidget);
+        expect(find.text('统一查看小说、短剧和听书缓存并清理占用'), findsOneWidget);
         Navigator.of(tester.element(find.byType(SettingsCategoryPage))).pop();
         await tester.pumpAndSettle();
 

@@ -1,20 +1,18 @@
 // Legacy presentation from issue #288, fqapp-backup@f329399.
 // Reads the current application stores; no legacy data or networking is copied.
-import '../../services/drama_feature_preferences.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../pages/about_page.dart';
-import '../../pages/cached_books_page.dart';
-import '../../pages/cached_dramas_page.dart';
+import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
+import '../../pages/rss_subscriptions_page.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
-import '../home/home_sheet.dart';
 
-/// 手机「我的」的两个主要工具入口。
+/// 手机「我的」的主要工具入口。
 ///
-/// 复用桌面入口相同的路由与缓存分流（小说 / 短剧两套存储仍先弹层选择）。
+/// 复用桌面入口相同的路由，进入统一离线缓存清单。
 class ClassicMinePrimaryTools extends StatelessWidget {
   const ClassicMinePrimaryTools({super.key});
 
@@ -50,6 +48,14 @@ class ClassicMinePrimaryTools extends StatelessWidget {
                 onTap: () => _push(context, const LibraryBackupPage()),
               ),
             ),
+            Container(width: 0.8, height: 24, color: palette.line),
+            Expanded(
+              child: _PrimaryTool(
+                icon: LucideIcons.rss,
+                label: 'RSS 订阅',
+                onTap: () => _push(context, const RssSubscriptionsPage()),
+              ),
+            ),
           ],
         ),
       ),
@@ -57,7 +63,6 @@ class ClassicMinePrimaryTools extends StatelessWidget {
   }
 }
 
-/// 半格工具：最小 56dp 触控高度，文案在格内折行以免横向溢出。
 class _PrimaryTool extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -79,22 +84,17 @@ class _PrimaryTool extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 56),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: 18, color: palette.ink),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.3,
-                    color: palette.ink,
-                  ),
-                ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, height: 1.3, color: palette.ink),
               ),
             ],
           ),
@@ -122,6 +122,11 @@ class ClassicMineEntries extends StatelessWidget {
           Divider(height: 1, thickness: 0.6, color: palette.line),
           if (showTools) ...[
             ClassicMineEntryRow(
+              icon: LucideIcons.rss,
+              label: 'RSS 订阅',
+              onTap: () => _push(context, const RssSubscriptionsPage()),
+            ),
+            ClassicMineEntryRow(
               icon: LucideIcons.hard_drive_download,
               label: '离线缓存',
               onTap: () => _showCacheChoices(context),
@@ -146,37 +151,8 @@ class ClassicMineEntries extends StatelessWidget {
 void _push(BuildContext context, Widget page) =>
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
 
-/// 小说离线缓存和短剧离线缓存是两套存储，各自有管理页；这里只做分流。
-Future<void> _showCacheChoices(BuildContext context) async {
-  if (!DramaFeaturePreferences.visible) {
-    _push(context, const CachedBooksPage());
-    return;
-  }
-  await showHomeSheet<void>(
-    context: context,
-    title: '离线缓存',
-    contentPadding: EdgeInsets.zero,
-    children: [
-      ClassicMineEntryRow(
-        icon: LucideIcons.book_open,
-        label: '小说离线缓存',
-        onTap: () {
-          Navigator.pop(context);
-          _push(context, const CachedBooksPage());
-        },
-      ),
-      ClassicMineEntryRow(
-        icon: LucideIcons.clapperboard,
-        label: '短剧离线缓存',
-        onTap: () {
-          Navigator.pop(context);
-          _push(context, const CachedDramasPage());
-        },
-      ),
-      const SizedBox(height: 8),
-    ],
-  );
-}
+void _showCacheChoices(BuildContext context) =>
+    _push(context, const CachedLibraryPage());
 
 class ClassicMineEntryRow extends StatelessWidget {
   final IconData icon;

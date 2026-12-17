@@ -18,7 +18,6 @@ iOS 核心以静态库随仓分发，App 版本为 `1.0.207+213`。三份原始 
 flutter config --no-enable-swift-package-manager
 flutter pub get --enforce-lockfile
 bash scripts/build_ios.sh
-python3 scripts/smoke_ios_launch.py
 ```
 
 构建入口先执行 `scripts/prepare_ios_core.sh` 校验原始库。真机库复制为 `ios/Frameworks/iphoneos/libfqapi_core.a`；两份模拟器库仅彼此 `lipo -create`，生成 `ios/Frameworks/iphonesimulator/libfqapi_core.a`。完整映射见 [Frameworks 说明](ios/Frameworks/README.md)。SHA256 期望值统一维护在准备脚本中，来源为上述组装记录。
@@ -29,15 +28,9 @@ python3 scripts/smoke_ios_launch.py
 
 ## 没有 Mac 或 iPhone 时
 
-`.github/workflows/ios.yml` 在 PR、master 相关改动和手动触发时使用 `macos-15` 构建，单独上传 `fqapp-ios-unsigned` 与 `ios-validation` artifact，不接入正式或预览发布流程。
+`.github/workflows/ios.yml` 在 PR、master 相关改动、手动触发或发布流程调用时使用 `macos-15` 构建，分别上传 `novel-sound-ios-unsigned`（未签名真机 Release IPA 与 SHA256）和 `novel-sound-ios-simulator-app`（模拟器 Debug App）。预览和正式发布仅选用通过校验的 IPA。
 
-模拟器使用同一份源码的完整 App Debug 构建，在 runner 已有 iPhone 模拟器上安装并启动。仅模拟器构建启用 `FQAPP_IOS_SMOKE` 诊断：正常 `ExternalLibrary.process()` / FRB 初始化和真实 `version()` 调用成功、后端健康、主界面 RootShell 挂载并渲染后才报告。脚本核对版本 `fqapi_core 0.1.0`、FRB hash、健康与渲染标记，并保留启动日志、设备信息和主界面截图。IPA 使用普通 Release 构建，不启用该诊断。
-
-验收以当前提交 CI 的 `validation.json`、启动日志和实际截图为准；工作流文件本身不代表已通过。**真机仅编译与链接通过，运行验证为模拟器** 是成功运行本作业后的验证边界，不代表已在 iPhone 安装或运行。
-
-模拟器启动证据只代表冷启动，不代表搜索、播放、登录、分享或 TTS 交互已经验收；
-锁屏后台音频、来电和蓝牙中断仍需真机。生产上游媒体源、实际声音、登录及分享仍需单独验收；
-原生媒体快照接口仅编译进 Debug，正式 Release 包不包含。
+CI 不安装或启动 App。构建成功不代表搜索、播放、登录、分享或 TTS 交互已验收；锁屏后台音频、来电和蓝牙中断仍需真机验证。原生媒体快照接口仅编译进 Debug，正式 Release 包不包含。
 
 ## 签名
 

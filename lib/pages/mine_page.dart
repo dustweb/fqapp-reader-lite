@@ -6,6 +6,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../l10n/app_localizations.dart';
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
 import '../services/app_style_tokens.dart';
@@ -315,13 +316,16 @@ class _MinePageState extends State<MinePage> {
           surfaceTintColor: Colors.transparent,
           scrolledUnderElevation: 0,
           actions: [
-            IconButton(
-              key: const ValueKey('classic-mine-settings'),
-              tooltip: '应用设置',
-              icon: const Icon(LucideIcons.settings, size: 21),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+            Tooltip(
+              message: '应用设置',
+              child: TextButton.icon(
+                key: const ValueKey('classic-mine-settings'),
+                icon: const Icon(LucideIcons.settings, size: 19),
+                label: Text(AppLocalizations.of(context).settingsTitle),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+                ),
               ),
             ),
             const SizedBox(width: 4),

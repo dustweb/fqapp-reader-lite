@@ -6,11 +6,13 @@ extension _ReaderPageContent on _ReaderPageState {
     final epubWindow = _epubPreparedWindow;
     if (_nativeEpub && _loading && epubWindow != null) {
       return LayoutBuilder(
-        builder: (context, constraints) => _buildEpubContent(
-          epubWindow.active.chapter.layout,
-          preset,
-          windowPadding,
-          hold: true,
+        builder: (context, constraints) => _withEpubLayoutNotice(
+          _buildEpubContent(
+            epubWindow.active.chapter.layout,
+            preset,
+            windowPadding,
+            hold: true,
+          ),
         ),
       );
     }
@@ -20,7 +22,16 @@ extension _ReaderPageContent on _ReaderPageState {
       // so the boundary slides instead of flashing the loading spinner.
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: _toggleControls,
+        onTapUp: (details) {
+          if (!_preferences.pageTurnStyle.usesPageShader || _controlsVisible) {
+            _toggleControls();
+          } else {
+            _handleTapZone(
+              details.localPosition,
+              BoxConstraints.tight(chapterTurn.spec.viewport),
+            );
+          }
+        },
         child: ImageFiltered(
           key: const ValueKey('reader-negative-brightness-filter'),
           imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
@@ -89,8 +100,17 @@ extension _ReaderPageContent on _ReaderPageState {
     return LayoutBuilder(
       builder: (context, constraints) {
         final layout = _prepareLayout(constraints);
+        // A global custom palette can replace the layout's display preset.
+        // The saved e-ink choice must still suppress ripple and allow swipes.
+        final suppressRipple =
+            _preferences.pageTurnStyle.usesPageShader &&
+            (_preferences.themePreset == ReaderThemePreset.eink ||
+                preset.isEink ||
+                _reduceReaderMotion);
         if (_nativeEpub) {
-          return _buildEpubContent(layout, preset, windowPadding);
+          return _withEpubLayoutNotice(
+            _buildEpubContent(layout, preset, windowPadding),
+          );
         }
         final scope = _marksScopeFor(preset, layout);
         // 桌面端用鼠标中键定位到点中的那一句。Listener 读原始指针事件，
@@ -191,11 +211,14 @@ extension _ReaderPageContent on _ReaderPageState {
                                 // 墨水屏强制零动画翻页：动画帧在墨水屏上全是残影。
                                 // turnStyle == none 时章节边界动画也随之跳过。
                                 instantSwipe: einkEffectiveInstantSwipe(
-                                  eink: einkModeNotifier.value,
+                                  eink:
+                                      einkModeNotifier.value || suppressRipple,
                                   instantSwipeTurn:
                                       _preferences.instantSwipeTurn,
                                 ),
-                                turnStyle: _preferences.instantSwipeTurn
+                                turnStyle:
+                                    _preferences.instantSwipeTurn ||
+                                        suppressRipple
                                     ? ReaderPageTurnStyle.none
                                     : _preferences.pageTurnStyle,
                                 backgroundColor: _effectiveBackgroundColor,
@@ -249,6 +272,51 @@ extension _ReaderPageContent on _ReaderPageState {
     );
   }
 
+  Widget _withEpubLayoutNotice(Widget child) {
+    if (_preferences.textLayoutMode != ReaderTextLayoutMode.vertical) {
+      return child;
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned(
+          top: 8,
+          left: 12,
+          right: 12,
+          child: IgnorePointer(
+            child: Semantics(
+              label: 'EPUB 原书排版已保留；文字方向设置仅适用于重排纯文本。',
+              liveRegion: true,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.surfaceContainerHighest.withValues(alpha: .94),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    'EPUB 原书排版已保留；竖排设置仅适用于重排纯文本。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildScrollContent(
     ReaderChapterLayout layout,
     ReaderSelectionScope scope,
@@ -285,15 +353,18 @@ extension _ReaderPageContent on _ReaderPageState {
           // 顶部为负；到不了的方向不累计，避免陈旧的累计量在反向时
           // 提前触发。
           final overscroll = notification.overscroll;
+          final vertical = spec.isVertical;
           final canAdvance = _index < _chapters.length - 1;
           final canRetreat = _index > 0;
-          if ((overscroll > 0 && canAdvance) ||
-              (overscroll < 0 && canRetreat)) {
+          final advances = vertical ? overscroll < 0 : overscroll > 0;
+          if ((advances && canAdvance) || (!advances && canRetreat)) {
             _scrollOverscroll += overscroll;
-            if (_scrollOverscroll > 32) {
+            if ((vertical ? _scrollOverscroll < -32 : _scrollOverscroll > 32)) {
               _scrollOverscroll = 0;
               unawaited(_next(fromGesture: true));
-            } else if (_scrollOverscroll < -32 &&
+            } else if ((vertical
+                    ? _scrollOverscroll > 32
+                    : _scrollOverscroll < -32) &&
                 !AppUiScope.isClassic(context)) {
               _scrollOverscroll = 0;
               unawaited(_prev(startAtEnd: true, fromGesture: true));
@@ -305,12 +376,21 @@ extension _ReaderPageContent on _ReaderPageState {
       child: ListView.builder(
         key: const ValueKey('reader-paragraph-list'),
         controller: _scrollController,
-        padding: EdgeInsets.fromLTRB(
-          spec.paddingLeft,
-          spec.paddingTop,
-          spec.paddingRight,
-          spec.paddingBottom + 32,
-        ),
+        scrollDirection: spec.isVertical ? Axis.horizontal : Axis.vertical,
+        reverse: spec.isVertical,
+        padding: spec.isVertical
+            ? EdgeInsets.fromLTRB(
+                spec.paddingLeft,
+                0,
+                spec.paddingRight + 32,
+                0,
+              )
+            : EdgeInsets.fromLTRB(
+                spec.paddingLeft,
+                spec.paddingTop,
+                spec.paddingRight,
+                spec.paddingBottom + 32,
+              ),
         itemCount: layout.blocks.length + 1,
         // Exact extents let a distant saved text position restore in one frame;
         // a lazy variable-height list otherwise only estimates its scroll range.
@@ -318,30 +398,42 @@ extension _ReaderPageContent on _ReaderPageState {
             ? layout.blocks[index].lines.isEmpty
                   ? 0
                   : layout.blocks[index].height + spec.paragraphSpacing
+            : spec.isVertical
+            ? spec.viewport.height
             : spec.footerHeight,
         itemBuilder: (context, itemIndex) {
           if (itemIndex < layout.blocks.length) {
             if (layout.blocks[itemIndex].lines.isEmpty) {
               return const SizedBox.shrink();
             }
-            return Padding(
-              padding: EdgeInsets.only(bottom: spec.paragraphSpacing),
-              child: ReaderBlockContent(
-                block: layout.blocks[itemIndex],
-                spec: spec,
-                imageProviderFactory: widget.imageProviderFactory,
-                selectionScope: scope,
-                selection: _paintedSelection,
-                rangeUnderlines: _displayRangeUnderlines,
-                narrationRange: _narrationRange,
-                onParagraphLongPress: (block, position) =>
-                    unawaited(_onParagraphLongPress(block, position)),
-                onParagraphLongPressMoveUpdate: _onParagraphLongPressMoveUpdate,
-                onParagraphLongPressEnd: _onParagraphLongPressEnd,
-              ),
+            final content = ReaderBlockContent(
+              block: layout.blocks[itemIndex],
+              spec: spec,
+              imageProviderFactory: widget.imageProviderFactory,
+              selectionScope: scope,
+              selection: _paintedSelection,
+              rangeUnderlines: _displayRangeUnderlines,
+              narrationRange: _narrationRange,
+              onParagraphLongPress: (block, position) =>
+                  unawaited(_onParagraphLongPress(block, position)),
+              onParagraphLongPressMoveUpdate: _onParagraphLongPressMoveUpdate,
+              onParagraphLongPressEnd: _onParagraphLongPressEnd,
             );
+            return spec.isVertical
+                ? Padding(
+                    padding: EdgeInsets.only(left: spec.paragraphSpacing),
+                    child: SizedBox(
+                      width: layout.blocks[itemIndex].height,
+                      height: spec.viewport.height,
+                      child: content,
+                    ),
+                  )
+                : Padding(
+                    padding: EdgeInsets.only(bottom: spec.paragraphSpacing),
+                    child: content,
+                  );
           }
-          return Padding(
+          final footer = Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -398,6 +490,15 @@ extension _ReaderPageContent on _ReaderPageState {
               ],
             ),
           );
+          return spec.isVertical
+              ? SizedBox(
+                  width: spec.viewport.height,
+                  height: spec.viewport.height,
+                  child: Center(
+                    child: RotatedBox(quarterTurns: 1, child: footer),
+                  ),
+                )
+              : footer;
         },
       ),
     );

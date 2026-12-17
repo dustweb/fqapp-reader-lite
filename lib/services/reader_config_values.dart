@@ -29,6 +29,17 @@ class ReaderConfigValues {
   ReaderConfigValues update(Map<String, dynamic> changes) =>
       ReaderConfigValues(Map.unmodifiable({...values, ...changes}));
 
+  ReaderConfigValues remove(Iterable<String> keys) {
+    final removed = keys.toSet();
+    if (removed.isEmpty || !values.keys.any(removed.contains)) return this;
+    return ReaderConfigValues(
+      Map.unmodifiable({
+        for (final entry in values.entries)
+          if (!removed.contains(entry.key)) entry.key: entry.value,
+      }),
+    );
+  }
+
   Map<String, dynamic> toJson() => Map.of(values);
 
   factory ReaderConfigValues.fromJson(Object? raw) => ReaderConfigValues(

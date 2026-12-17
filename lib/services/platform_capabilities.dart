@@ -27,3 +27,9 @@ bool get supportsVideoPlayback =>
         defaultTargetPlatform == TargetPlatform.iOS ||
         isWindowsDesktop ||
         isMacOSDesktop);
+
+/// Whether the platform supports picking an entire folder for batch local book
+/// import (`ACTION_OPEN_DOCUMENT_TREE` on Android, `getDirectoryPath` on desktop;
+/// `file_selector_ios` does not implement `getDirectoryPath`).
+bool get supportsLocalFolderImport =>
+    !kIsWeb && defaultTargetPlatform != TargetPlatform.iOS;

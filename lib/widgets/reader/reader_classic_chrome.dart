@@ -8,8 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/reader_preferences.dart';
+import '../../services/renderer_capabilities.dart';
 import '../../services/reader_menu_settings.dart';
-import 'reader_listen_capsule.dart';
+import '../theme_backdrop.dart';
 import 'reader_theme.dart';
 
 class ReaderClassicToolbar extends StatelessWidget {
@@ -158,7 +159,7 @@ class ReaderClassicControls extends StatefulWidget {
     required this.onSettings,
     required this.onAi,
     this.autoTurnActive = false,
-    this.playback,
+    this.hasPlayback = false,
     this.aiLabel = 'AI 校对',
     this.menuSettings = const ReaderMenuSettings(),
     this.onToolSelected,
@@ -180,7 +181,7 @@ class ReaderClassicControls extends StatefulWidget {
   final VoidCallback? onListen;
   final VoidCallback onSettings;
   final bool autoTurnActive;
-  final ReaderMenuPlayback? playback;
+  final bool hasPlayback;
   final VoidCallback onAi;
   final String aiLabel;
   final ReaderMenuSettings menuSettings;
@@ -199,9 +200,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
   @override
   void didUpdateWidget(ReaderClassicControls oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.playback == null &&
-        widget.playback != null &&
-        _seek != null) {
+    if (!oldWidget.hasPlayback && widget.hasPlayback && _seek != null) {
       _seek = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _bubble.hide();
@@ -280,43 +279,68 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                     MediaQuery.accessibleNavigationOf(context)
                 ? Duration.zero
                 : const Duration(milliseconds: 220),
-            child: ClipRRect(
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(16),
-              ),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                child: Material(
-                  key: const ValueKey('reader-classic-controls-panel'),
-                  color: preset
-                      .paletteOf(context)
-                      .panelColor
-                      .withValues(alpha: .86),
-                  surfaceTintColor: Colors.transparent,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: MediaQuery.sizeOf(context).height * .62,
-                    ),
-                    child: SingleChildScrollView(
-                      child: SafeArea(
-                        top: false,
-                        minimum: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (widget.menuSettings.flag(
-                              'readMenuShowChapterProgress',
-                            ))
-                              widget.progressControl ?? _chapterSeek(preset),
-                            _actions(),
-                          ],
-                        ),
+            child: () {
+              final panelCustomized =
+                  ThemeContainerSurface.activeSpecOf(
+                    context,
+                    'panel',
+                    enabled: !preset.isEink,
+                  ) !=
+                  null;
+              final panelBody = Material(
+                key: const ValueKey('reader-classic-controls-panel'),
+                color: panelCustomized
+                    ? Colors.transparent
+                    : preset
+                          .paletteOf(context)
+                          .panelColor
+                          .withValues(alpha: .86),
+                surfaceTintColor: Colors.transparent,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * .62,
+                  ),
+                  child: SingleChildScrollView(
+                    child: SafeArea(
+                      top: false,
+                      minimum: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.menuSettings.flag(
+                            'readMenuShowChapterProgress',
+                          ))
+                            widget.progressControl ?? _chapterSeek(preset),
+                          _actions(),
+                        ],
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+              if (panelCustomized) {
+                return ThemeContainerSurface(
+                  slot: 'panel',
+                  enabled: !preset.isEink,
+                  surfaceColor: preset.paletteOf(context).panelColor,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(16),
+                  ),
+                  child: panelBody,
+                );
+              }
+              return ClipRRect(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(16),
+                ),
+                child: usesSoftwareGpuRendering
+                    ? panelBody
+                    : BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                        child: panelBody,
+                      ),
+              );
+            }(),
           ),
         ),
       ),
@@ -524,8 +548,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                   selected:
                       tool == ReaderBottomTool.scroll &&
                           widget.autoTurnActive ||
-                      tool == ReaderBottomTool.readAloud &&
-                          widget.playback != null,
+                      tool == ReaderBottomTool.readAloud && widget.hasPlayback,
                 ),
               for (
                 var empty = tools.skip(start).take(4).length;

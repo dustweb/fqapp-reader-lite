@@ -21,6 +21,11 @@ class _ShelfEntry implements ShelfProjectable {
   /// 加入书架时间，仅书架条目有值。
   @override
   final int addedAt;
+  @override
+  final int? pinnedAt;
+  @override
+  final String note;
+  final Set<String> editedFields;
   final double? progress;
   final int? episode;
 
@@ -44,6 +49,9 @@ class _ShelfEntry implements ShelfProjectable {
     required this.item,
     required this.contentId,
     required this.addedAt,
+    this.pinnedAt,
+    this.note = '',
+    this.editedFields = const <String>{},
     this.readTime,
     this.progress,
     this.episode,
@@ -64,6 +72,9 @@ class _ShelfEntry implements ShelfProjectable {
     item: record.item,
     contentId: record.item.seriesId ?? record.item.id,
     addedAt: record.addedAt.millisecondsSinceEpoch,
+    pinnedAt: record.pinnedAt,
+    note: record.note,
+    editedFields: record.editedFields,
     readTime: _timeOf(history),
     progress: _progressOf(history),
     episode: _episodeOf(history),
@@ -131,6 +142,22 @@ class _ShelfEntry implements ShelfProjectable {
   @override
   String get author => item.author;
 
+  @override
+  String get intro => item.intro;
+
+  @override
+  List<String> get categories => item.categories;
+
+  bool get pinned => pinnedAt != null && pinnedAt! > 0;
+
+  ShelfRecord toShelfRecord() => ShelfRecord(
+    item: item,
+    addedAt: DateTime.fromMillisecondsSinceEpoch(addedAt),
+    pinnedAt: pinnedAt,
+    note: note,
+    editedFields: editedFields,
+  );
+
   bool get isLocal => ImportedBookStore.isLocalBookId(item.id);
 
   /// 是否读到最后一章（含章内进度）。
@@ -197,10 +224,34 @@ class _ShelfEntry implements ShelfProjectable {
       : latestChapterCount;
 
   String? get metaText {
+    if (item.kind == 'book' &&
+        item.source != ShelfIdentity.fanqie &&
+        item.source != shuqiSourceId) {
+      final author = item.author.trim();
+      final source = _sourceLabel;
+      return author.isEmpty ? source : '$author · $source';
+    }
     if (item.author.trim().isNotEmpty) return item.author.trim();
     final relative = _relativeTime(readTime);
     if (relative != null) return relative;
     return bookshelfKindLabel(item.kind);
+  }
+
+  String get _sourceLabel {
+    if (PluginManager.instance.usesCore(item.source)) return '番茄';
+    if (item.source.startsWith('legado_')) {
+      return LegadoSourceStore.instance
+              .findByKey(item.source)
+              ?.bookSourceName ??
+          'Legado';
+    }
+    final plugin = PluginManager.instance.findById(item.source);
+    if (plugin != null) {
+      return plugin.isOfficial ? '${plugin.name} · 官方' : plugin.name;
+    }
+    // Keep a removed or unavailable plugin identifiable instead of collapsing
+    // its shelf badge to the same generic label as every other source.
+    return item.source;
   }
 
   String? get infoText =>
@@ -218,10 +269,15 @@ class _ShelfEntry implements ShelfProjectable {
     fraction: progress,
     chapterLabel: readingText,
     totalChapters: _totalChapterCount,
-    sourceLabel: archiveSourceLabel(item, local: isLocal),
+    sourceLabel: archiveSourceLabel(
+      item,
+      local: isLocal,
+      sourceLabel: _sourceLabel,
+    ),
     local: isLocal,
     cached: cached,
     updated: _hasUpdate,
+    pinned: pinned,
   );
 }
 

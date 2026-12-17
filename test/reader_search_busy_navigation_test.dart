@@ -177,6 +177,88 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('changed full-search source cannot apply a stale hit highlight', (
+    tester,
+  ) async {
+    setSingleChapterPrefs({'reader_page_mode': 'paged'});
+    final style = AppThemeStyleStore();
+    await style.select(AppThemeStyle.classic);
+    final cache = MemoryChapterCache();
+    var changed = false;
+    var targetLoads = 0;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpReaderAndSettle(tester);
+      await tester.pump(const Duration(seconds: 4));
+      style.dispose();
+    });
+    await pumpReaderWidget(
+      tester,
+      AppUiHost(
+        store: style,
+        home: ReaderPage(
+          bookId: 'search-stale-hit-source',
+          title: '过期搜索命中',
+          chapters: [
+            Chapter(itemId: 'a', title: '第一章', volumeName: ''),
+            Chapter(itemId: 'b', title: '第二章', volumeName: ''),
+            for (var i = 2; i < 8; i++)
+              Chapter(itemId: 'extra-$i', title: '第$i章', volumeName: ''),
+          ],
+          startIndex: 0,
+          chapterLoader: (chapter) async {
+            if (chapter.itemId != 'b') return '第一章正文';
+            targetLoads++;
+            return changed
+                ? '前置正文\nneedle 保留段\n更新后的尾部'
+                : '前置正文\nneedle 保留段\n原来的尾部';
+          },
+          chapterCache: cache,
+          readerStore: MemoryReaderStore(),
+          readerDevice: _Device(),
+          ideasLoader: (_) async => ChapterIdeas.empty,
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tapAt(
+      tester.getRect(find.byKey(const ValueKey('reader-page-surface'))).center,
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('classic-reader-full-search')));
+    await pumpReaderAndSettle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-full-search-field')),
+      'needle',
+    );
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 350));
+      await pumpReaderAndSettle(tester);
+    }
+    final result = find.byKey(const ValueKey('reader-full-search-result-1-0'));
+    expect(result, findsOneWidget);
+    expect(targetLoads, 1);
+
+    // The complete scan evicts b from the reader's five-entry memory LRU.
+    // Evict its disk entry too so navigation must read the changed source.
+    cache.content['search-stale-hit-source']!.remove('b');
+    changed = true;
+    await tester.tap(result);
+    await pumpReaderAndSettle(tester);
+
+    final pager = tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
+    expect(targetLoads, 2, reason: '定位必须重新加载已变化的正文，而不是仍命中内存缓存');
+    expect(
+      pager.layout.blocks.map((block) => block.text),
+      contains('needle 保留段'),
+      reason: '目标段落仍然存在，但同章正文版本已经改变',
+    );
+    expect(pager.selection, isNull, reason: '过期的完整搜索命中不能重新高亮仍未变化的单个段落');
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _Device extends ReaderDevice {

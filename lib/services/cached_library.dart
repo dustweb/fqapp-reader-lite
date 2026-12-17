@@ -3,8 +3,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../models/media_item.dart';
+import 'audio_downloader.dart';
 import 'audio_download_store.dart';
+import 'chapter_download.dart';
 import 'chapter_cache_store.dart';
+import 'comic_downloads.dart';
+import 'download_resume_store.dart';
+import 'drama_downloader.dart';
 import 'drama_download_store.dart';
 import 'library_store.dart';
 import 'media_history_store.dart';
@@ -17,6 +22,8 @@ class CachedContent {
     required this.chapters,
     required this.cachedIds,
     required this.bytes,
+    this.pinned = false,
+    this.downloading = false,
     this.toneId,
     this.typeUnknown = false,
   });
@@ -25,12 +32,20 @@ class CachedContent {
   final List<Chapter> chapters;
   final Set<String> cachedIds;
   final int bytes;
+  final bool pinned;
+  final bool downloading;
   final String? toneId;
   final bool typeUnknown;
 
-  String get key => '${item.kind}:${item.id}:${toneId ?? ''}';
+  String get key => item.kind == 'manga'
+      ? '${item.kind}:${item.id}:${item.source}'
+      : '${item.kind}:${item.id}:${toneId ?? ''}';
   String get progress =>
-      '${cachedIds.length} ${isVideoKind(item.kind) ? '集' : '章'}';
+      '${cachedIds.length} ${isVideoKind(item.kind)
+          ? '集'
+          : item.kind == 'manga'
+          ? '话'
+          : '章'}';
   int get firstCachedIndex =>
       chapters.indexWhere((chapter) => cachedIds.contains(chapter.itemId));
 }
@@ -47,21 +62,45 @@ class CachedLibrary {
     ChapterCacheStore? novels,
     DramaDownloadStore? videos,
     HiveAudioDownloadStore? audio,
+    AudioDownloader? audioDownloader,
+    DramaDownloader? dramaDownloader,
+    ComicDownloads? comics,
     Map<String, String> Function()? videoKinds,
   }) : novels = novels ?? ChapterCacheStore.instance,
        videos = videos ?? HiveDramaDownloadStore.instance,
        audio = audio ?? HiveAudioDownloadStore.instance,
+       audioDownloader =
+           audioDownloader ??
+           (audio == null
+               ? AudioDownloader.instance
+               : AudioDownloader(
+                   store: audio,
+                   resumeStore: DownloadResumeStore.memory(),
+                 )),
+       dramaDownloader =
+           dramaDownloader ??
+           (videos == null
+               ? DramaDownloader.instance
+               : DramaDownloader(
+                   store: videos,
+                   resumeStore: DownloadResumeStore.memory(),
+                 )),
+       comics = comics ?? ComicDownloads.instance,
        _videoKinds = videoKinds ?? _savedVideoKinds;
 
   final ChapterCacheStore novels;
   final DramaDownloadStore videos;
   final HiveAudioDownloadStore audio;
+  final AudioDownloader audioDownloader;
+  final DramaDownloader dramaDownloader;
+  final ComicDownloads comics;
   final Map<String, String> Function() _videoKinds;
 
   late final Listenable changes = Listenable.merge([
     novels.changes,
     videos.changes,
     audio.changes,
+    comics.inventoryChanges,
   ]);
 
   static Map<String, String> _savedVideoKinds() {
@@ -104,6 +143,11 @@ class CachedLibrary {
       failedKinds.add('小说');
     }
     try {
+      entries.addAll(await _comics());
+    } catch (_) {
+      failedKinds.add('漫画');
+    }
+    try {
       entries.addAll(await _videos());
     } catch (_) {
       failedKinds.add('短剧/漫剧');
@@ -121,7 +165,17 @@ class CachedLibrary {
 
   Future<List<CachedContent>> _novels() async {
     final entries = <CachedContent>[];
-    for (final summary in await novels.verifiedBooks()) {
+    final summaries = await novels.verifiedBooks();
+    if (summaries.isEmpty) return entries;
+    Map<String, int> imageBytes = const {};
+    try {
+      imageBytes = await novels.offlineIllustrationBytes(
+        summaries.map((summary) => summary.book.id),
+      );
+    } catch (_) {
+      // Keep readable chapter inventory visible if the image index is damaged.
+    }
+    for (final summary in summaries) {
       entries.add(
         CachedContent(
           item: _item(
@@ -132,7 +186,8 @@ class CachedLibrary {
           ),
           chapters: summary.book.chapters,
           cachedIds: await novels.cachedChapterIds(summary.book.id),
-          bytes: summary.stats.byteCount,
+          bytes: summary.stats.byteCount + (imageBytes[summary.book.id] ?? 0),
+          pinned: summary.pinned,
         ),
       );
     }
@@ -142,6 +197,7 @@ class CachedLibrary {
   Future<List<CachedContent>> _videos() async {
     final entries = <CachedContent>[];
     final kinds = _videoKinds();
+    final downloader = dramaDownloader;
     for (final summary in await videos.dramas()) {
       final valid = <CachedEpisode>[];
       var bytes = 0;
@@ -171,6 +227,9 @@ class CachedLibrary {
           ]),
           cachedIds: {for (final e in valid) e.itemId},
           bytes: bytes,
+          downloading: downloader
+              .tasksFor(drama.id)
+              .any((task) => task.status == DramaDownloadStatus.downloading),
           typeUnknown: kind == null,
         ),
       );
@@ -180,6 +239,7 @@ class CachedLibrary {
 
   Future<List<CachedContent>> _audio() async {
     final entries = <CachedContent>[];
+    final downloader = audioDownloader;
     for (final summary in await audio.books()) {
       final valid = <CachedAudioChapter>[];
       var bytes = 0;
@@ -204,6 +264,34 @@ class CachedLibrary {
           cachedIds: {for (final c in valid) c.itemId},
           bytes: bytes,
           toneId: book.toneId,
+          downloading: downloader.value.any(
+            (task) =>
+                task.bookId == book.bookId &&
+                task.toneId == book.toneId &&
+                task.status == AudioDownloadStatus.downloading,
+          ),
+        ),
+      );
+    }
+    return entries;
+  }
+
+  Future<List<CachedContent>> _comics() async {
+    final entries = <CachedContent>[];
+    for (final summary in await comics.store.summaries()) {
+      if (summary.bytes <= 0) continue;
+      entries.add(
+        CachedContent(
+          item: summary.item,
+          chapters: summary.chapters,
+          cachedIds: summary.completed,
+          bytes: summary.bytes,
+          downloading: comics.value.any(
+            (task) =>
+                task.item.id == summary.item.id &&
+                task.item.source == summary.item.source &&
+                task.status == ComicDownloadStatus.downloading,
+          ),
         ),
       );
     }
@@ -231,9 +319,113 @@ class CachedLibrary {
     }
   }
 
-  Future<void> remove(CachedContent entry) => switch (entry.item.kind) {
-    'book' => novels.clear(bookId: entry.item.id),
-    'audio' => audio.removeBook(entry.item.id, toneId: entry.toneId!),
-    _ => videos.removeDrama(entry.item.id),
-  };
+  Future<void> remove(CachedContent entry) async {
+    switch (entry.item.kind) {
+      case 'manga':
+        await comics.removeBookAndWait(entry.item);
+        return;
+      case 'book':
+        await WholeBookDownload.cancelAndWaitForBook(entry.item.id);
+        await novels.clear(bookId: entry.item.id);
+        return;
+      case 'audio':
+        final downloader = audioDownloader;
+        await downloader.removeBookAndWait(
+          bookId: entry.item.id,
+          toneId: entry.toneId!,
+          itemIds: entry.cachedIds,
+          removeStore: () =>
+              audio.removeBook(entry.item.id, toneId: entry.toneId!),
+        );
+        return;
+      default:
+        final downloader = dramaDownloader;
+        await downloader.removeSeriesAndWait(
+          itemIdsBySeries: {entry.item.id: entry.cachedIds},
+          removeStore: () => videos.removeDrama(entry.item.id),
+        );
+        return;
+    }
+  }
+
+  Future<void> clearKind(String kind) async {
+    if (kind == 'manga') {
+      await comics.clearKindAndWait();
+      return;
+    }
+    if (kind == 'book') {
+      final activeBook = WholeBookDownload.active?.book.id;
+      if (activeBook != null) {
+        await WholeBookDownload.cancelAndWaitForBook(activeBook);
+      }
+      await novels.clear();
+      return;
+    }
+    if (kind == 'audio') {
+      final downloader = audioDownloader;
+      await downloader.clearAllAndWait(
+        removeStore: () async {
+          final summaries = await audio.books();
+          for (final summary in summaries) {
+            await audio.removeBook(
+              summary.book.bookId,
+              toneId: summary.book.toneId,
+            );
+          }
+        },
+      );
+      return;
+    }
+    if (kind == 'video' || kind == 'manju') {
+      final summaries = await videos.dramas();
+      final kinds = _videoKinds();
+      final selected = summaries
+          .where((summary) {
+            final savedKind = summary.drama.kind ?? kinds[summary.drama.id];
+            return (savedKind ?? 'video') == kind;
+          })
+          .toList(growable: false);
+      final downloader = dramaDownloader;
+      await downloader.clearKindAndWait(
+        matches: (drama) => (drama.kind ?? kinds[drama.id] ?? 'video') == kind,
+        itemIdsBySeries: {
+          for (final summary in selected)
+            summary.drama.id: summary.episodes.map((episode) => episode.itemId),
+        },
+        removeStore: () async {
+          for (final summary in selected) {
+            await videos.removeDrama(summary.drama.id);
+          }
+        },
+      );
+    }
+  }
+
+  Future<void> clearAll() async {
+    final activeBook = WholeBookDownload.active?.book.id;
+    if (activeBook != null) {
+      await WholeBookDownload.cancelAndWaitForBook(activeBook);
+    }
+    final audioClear = audioDownloader.clearAllAndWait(
+      removeStore: () async {
+        final summaries = await audio.books();
+        for (final summary in summaries) {
+          await audio.removeBook(
+            summary.book.bookId,
+            toneId: summary.book.toneId,
+          );
+        }
+      },
+    );
+    final videoClear = dramaDownloader.clearAllAndWait(
+      removeStore: () async {
+        final summaries = await videos.dramas();
+        for (final summary in summaries) {
+          await videos.removeDrama(summary.drama.id);
+        }
+      },
+    );
+    final comicClear = comics.clearAllAndWait();
+    await Future.wait([audioClear, videoClear, comicClear, novels.clear()]);
+  }
 }

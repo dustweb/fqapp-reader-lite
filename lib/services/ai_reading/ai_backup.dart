@@ -318,8 +318,30 @@ class AiBackupService {
     return prepare(payload);
   }
 
+  Future<void> _ensureWritable(AiBackupPayload payload) async {
+    if (!_store.isAvailable) {
+      throw StateError(_store.status ?? 'AI 数据箱尚未就绪，无法恢复 AI 数据');
+    }
+    final writesSettings =
+        payload.rates.isNotEmpty ||
+        payload.globalPrompt != null ||
+        payload.bookPrompts.entries.any(
+          (entry) =>
+              !entry.key.startsWith('local_') && entry.value.trim().isNotEmpty,
+        );
+    if (writesSettings) {
+      if (!_settings.isWritable) {
+        await _settings.init();
+      }
+      if (!_settings.isWritable) {
+        throw StateError(_settings.status ?? 'AI 设置存储不可用，无法恢复 AI 数据');
+      }
+    }
+  }
+
   /// Phase 1: compute every merge/validation in memory, before the first write.
   Future<AiBackupRestorePlan> prepare(AiBackupPayload payload) async {
+    await _ensureWritable(payload);
     final aggregatePlans = <AiBackupAggregatePlan>[];
     for (final aggregate in payload.feedback) {
       if (aggregate.bookId.startsWith('local_')) continue;
@@ -411,6 +433,7 @@ class AiBackupService {
   /// on malformed input is left for this phase.
   Future<AiBackupRestoreResult> commit(AiBackupRestorePlan plan) async {
     final payload = plan.payload;
+    await _ensureWritable(payload);
     var feedback = 0;
     var prompts = 0;
     var candidates = 0;

@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/renderer_capabilities.dart';
 import '../../services/theme_package.dart';
 import '../../services/app_theme_style.dart';
 import '../../services/app_style_tokens.dart';
@@ -455,13 +456,18 @@ class _WenkuScopeState extends State<WenkuScope>
         const MediaQueryData(size: Size(800, 600));
     final outer = Theme.of(context);
     final eink = einkModeNotifier.value;
+    final softwareGpu = usesSoftwareGpuRendering;
+    final effectivePerformance = softwareGpu
+        ? const PerformancePreferences(enabled: true)
+        : widget.performance;
     final oled = !eink && oledActive(systemBrightness: outer.brightness);
     final highContrast = widget.highContrast ?? media.highContrast;
     final reduceMotion = widget.reduceMotion ?? media.disableAnimations;
     final disableAnimations =
         reduceMotion ||
         eink ||
-        (widget.performance.enabled && !widget.performance.motion);
+        softwareGpu ||
+        (effectivePerformance.enabled && !effectivePerformance.motion);
     final effectiveMedia = media.copyWith(
       disableAnimations: disableAnimations,
       highContrast: highContrast,
@@ -480,12 +486,12 @@ class _WenkuScopeState extends State<WenkuScope>
           radius: AppStyleTokens.of(context).panelRadius,
         ) ??
         baseTheme;
-    final presentation = outer.extension<ThemePresentation>();
+    final presentation = eink ? null : outer.extension<ThemePresentation>();
     final withTypography = presentation?.typography.apply(themed) ?? themed;
     final theme = withTypography.copyWith(
       extensions: [
         ...withTypography.extensions.values,
-        if (!eink && presentation != null) presentation,
+        ?presentation,
         if (colors != null)
           WenkuTonalColors(
             pageStart: colors.background,
@@ -505,7 +511,7 @@ class _WenkuScopeState extends State<WenkuScope>
       child: Theme(
         data: theme,
         child: PerformanceScope(
-          preferences: widget.performance,
+          preferences: effectivePerformance,
           explicitReduceMotion: disableAnimations,
           child: ArchiveMotionScope(
             animation: _entrance,

@@ -18,15 +18,37 @@ extension _DetailPageClassic on _DetailPageState {
         key: const Key('detail_classic_page'),
         backgroundColor: palette.canvas,
         appBar: _classicAppBar(context, palette),
-        body: _classicPhoneBody(context, palette),
+        body: ThemeBackdrop(
+          child: ThemeContainerSurface(
+            slot: 'detail',
+            surfaceColor: palette.canvas,
+            child: _classicPhoneBody(context, palette),
+          ),
+        ),
         bottomNavigationBar: ClassicDetailReadBar(
           label: _readBarLabel,
           opening: _opening,
           enabled: _supported && !_loading && _allChapters.isNotEmpty,
-          actionsEnabled: _supported && _isBook,
+          actionsEnabled:
+              _supported &&
+              (_isBook ||
+                  _isManga && !_loading && _allChapters.isNotEmpty ||
+                  _isAudio && !_loading && _allChapters.isNotEmpty ||
+                  _isVideo &&
+                      supportsVideoPlayback &&
+                      !_loading &&
+                      _allChapters.isNotEmpty),
           onRead: () => unawaited(_openLastPosition()),
           onListen: _isBook ? () => unawaited(_openListening()) : null,
-          onDownload: _isBook ? () => unawaited(_showDownloadSheet()) : null,
+          onDownload: _isBook
+              ? () => unawaited(_showDownloadSheet())
+              : _isManga
+              ? _showComicDownloadSheet
+              : _isVideo
+              ? _showDramaDownloadSheet
+              : _isAudio
+              ? _showAudioDownloadSheet
+              : null,
           download: _isBook ? _downloadProgress : null,
         ),
       );
@@ -46,7 +68,6 @@ extension _DetailPageClassic on _DetailPageState {
     surfaceTintColor: Colors.transparent,
     scrolledUnderElevation: 0,
     elevation: 0,
-    centerTitle: true,
     toolbarHeight: 52,
     leadingWidth: 56,
     leading: Padding(
@@ -93,10 +114,10 @@ extension _DetailPageClassic on _DetailPageState {
               ),
             ),
           ),
-          icon: Icon(LucideIcons.sparkles, size: 19, color: palette.muted),
+          icon: const Icon(LucideIcons.sparkles, size: 20),
         ),
       Padding(
-        padding: const EdgeInsets.only(right: 12),
+        padding: const EdgeInsets.only(right: 10),
         child: Center(
           child: ValueListenableBuilder<int>(
             valueListenable: ShelfStore.instance.listenable,
@@ -139,7 +160,8 @@ extension _DetailPageClassic on _DetailPageState {
                     detail: _bookDetail,
                     onOpenAuthor: _openAuthorAction,
                     lastChapterTitle: _latestChapterTitle,
-                    card: true,
+                    // 标签整宽下移只针对窄屏手机;≥600dp 的经典平板版式保持原样。
+                    tagsBelowCover: MediaQuery.sizeOf(context).width < 600,
                   ),
                 ),
               ),
@@ -172,12 +194,10 @@ extension _DetailPageClassic on _DetailPageState {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 12),
         KeyedSubtree(
           key: contentAnchorKey('synopsis'),
           child: _classicIntroSection(),
         ),
-        const SizedBox(height: 12),
         KeyedSubtree(
           key: contentAnchorKey('directory'),
           child: _classicDirectorySection(),
@@ -188,13 +208,12 @@ extension _DetailPageClassic on _DetailPageState {
             palette,
             hasReviews: hasReviews,
             showEmpty: false,
-            card: true,
           ),
         ),
         KeyedSubtree(
           key: contentAnchorKey('id'),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
             child: DetailIdRow(id: _contentId),
           ),
         ),
@@ -206,39 +225,27 @@ extension _DetailPageClassic on _DetailPageState {
   /// payload has one. The expansion flag lives in the page state, so folding or
   /// unfolding survives the classic ⇄ archive swap.
   Widget _classicIntroSection() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-      child: SurfacePanel(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_detailError != null) ...[
-              Text(
-                '简介',
-                style: TextStyle(
-                  fontSize: 15,
-                  height: 1.3,
-                  fontWeight: FontWeight.w600,
-                  color: HomePalette.of(context).ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              DetailInlineError(message: _detailError!, onRetry: _load),
-            ] else
-              DetailDescription(
-                text: _synopsisText,
-                card: true,
-                expanded: _synopsisExpanded,
-                onExpandedChanged: _setSynopsisExpanded,
-              ),
-            if (_series.cast.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              DetailCastRow(cast: _series.cast),
-            ],
-          ],
-        ),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_detailError != null) ...[
+          const DetailSectionHeader(title: '简介'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            child: DetailInlineError(message: _detailError!, onRetry: _load),
+          ),
+        ] else
+          DetailDescription(
+            text: _synopsisText,
+            expanded: _synopsisExpanded,
+            onExpandedChanged: _setSynopsisExpanded,
+          ),
+        if (_series.cast.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(homeGutter, 18, homeGutter, 0),
+            child: DetailCastRow(cast: _series.cast),
+          ),
+      ],
     );
   }
 

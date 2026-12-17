@@ -46,7 +46,7 @@ void main() {
   );
 
   testWidgets(
-    'Reader Lite shows only novels and audio, with search for a source without home',
+    'Reader Lite shows recommendations, novels and audio, with search for a source without home',
     (tester) async {
       const plugin = InstalledPlugin(
         id: 'org.fqapp.novel_official',
@@ -67,7 +67,7 @@ void main() {
           home: Scaffold(body: PluginSourceHomeBody(plugin: plugin)),
         ),
       );
-      for (final label in ['小说', '听书']) {
+      for (final label in ['推荐', '小说', '听书']) {
         expect(find.text(label), findsOneWidget);
       }
       for (final label in ['短剧', '漫剧', '漫画']) {
@@ -84,7 +84,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('搜索小说'));
       await tester.pumpAndSettle();
-      expect(find.text('小说书源 · 搜索'), findsOneWidget);
+      expect(find.text('小说书源'), findsOneWidget);
       expect(find.byType(TextField), findsOneWidget);
     },
   );

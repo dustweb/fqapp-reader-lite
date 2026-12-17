@@ -56,7 +56,13 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
           ),
         ),
       ),
-      body: _classicBody(context, palette),
+      body: ThemeBackdrop(
+        child: ThemeContainerSurface(
+          slot: 'detail',
+          surfaceColor: palette.canvas,
+          child: _classicBody(context, palette),
+        ),
+      ),
       bottomNavigationBar: showReadBar
           ? _classicReadBar(palette, chapters.isNotEmpty)
           : null,

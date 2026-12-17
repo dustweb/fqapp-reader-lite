@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -27,55 +28,6 @@ class ReaderContentConfig {
       throw StateError('内容偏好保存失败');
     }
     global = next;
-  }
-
-  static ChapterContent transform(
-    ChapterContent content,
-    String title,
-    ReaderConfigValues book,
-  ) {
-    final mode = global.integer('chineseConverterType');
-    final blocks = <ChapterBlock>[];
-    for (final block in content.blocks) {
-      if (block is! ChapterParagraph) {
-        blocks.add(block);
-        continue;
-      }
-      var text = ReaderChineseConverter.convert(block.text, mode);
-      if (book.flag('removeSameTitle', true) &&
-          text.replaceAll(RegExp(r'\s'), '') ==
-              ReaderChineseConverter.convert(
-                title,
-                mode,
-              ).replaceAll(RegExp(r'\s'), '')) {
-        text = '';
-      }
-      if (book.flag('reSegment')) {
-        text = text.replaceAllMapped(
-          RegExp(r'([。！？!?][”」』]?)\s*(?=[^\n])'),
-          (m) => '${m[1]}\n',
-        );
-      }
-      blocks.add(
-        ChapterParagraph(
-          text,
-          paraIndex: block.paraIndex,
-          startMs: block.startMs,
-          isImageCaption: block.isImageCaption,
-          blkSpans: mode == 0 && !book.flag('reSegment')
-              ? block.blkSpans
-              : const [],
-        ),
-      );
-    }
-    return ChapterContent(
-      blocks: blocks,
-      legacyText: content.legacyText,
-      illustrationsChecked: content.illustrationsChecked,
-      paragraphIdsChecked: content.paragraphIdsChecked,
-      timelineChecked: content.timelineChecked,
-      blockTypesChecked: content.blockTypesChecked,
-    );
   }
 
   static TextReplacementResult transformReplacement(
@@ -131,6 +83,18 @@ class ReaderContentConfig {
         ),
       );
     }
+    String? displayTitle = result.displayTitle;
+    TextOffsetMap? titleMap = result.titleMap;
+    if (mode != 0 && displayTitle != null) {
+      final convertedTitle = ReaderChineseConverter.convertMapped(
+        displayTitle,
+        mode,
+      );
+      displayTitle = convertedTitle.$1;
+      titleMap =
+          (titleMap ?? TextOffsetMap.identity(result.displayTitle!.length))
+              .followedBy(convertedTitle.$2);
+    }
     return TextReplacementResult(
       source: result.source,
       content: ChapterContent(
@@ -143,6 +107,8 @@ class ReaderContentConfig {
       ),
       snapshotRevision: result.snapshotRevision,
       paragraphMaps: maps,
+      displayTitle: displayTitle,
+      titleMap: titleMap,
       error: result.error,
     );
   }
@@ -158,37 +124,59 @@ class ReaderChineseConverter {
   static Future<void>? _loading;
   static const _excludedT2s =
       '''槃 划槳 列根 雪梨 雪糕 多士 起司 芝士 沙芬 母音 华乐 民乐 晶元 晶片 映像 明覆 明瞭 新力 新喻 零錢 零钱 離線 碟片 模組 桌球 案頭 機車 電漿 鳳梨 魔戒 載入 菲林 整合 變數 解碼 散钱 插水 房屋 房价 快取 德士 建立 常式 席丹 布殊 布希 巴哈 巨集 夜学 向量 半形 加彭 列印 函式 全形 光碟 介面 乳酪 沈船 永珍 演化 牛油 相容 磁碟 規則 酵素 雷根 饭盒 路易斯 非同步 出租车 周杰倫 马铃薯 馬鈴薯 機械人 電單車 電扶梯 音效卡 飆車族 點陣圖 個入球 顆進球 沃尓沃 晶片集 斯瓦巴 斜角巷 战列舰 快速面 希特拉 太空梭 吐瓦魯 吉布堤 吉布地 史太林 南冰洋 区域网 波札那 解析度 酷洛米 金夏沙 魔獸紀元 高空彈跳 铁达尼号 太空战士 埃及妖后 吉里巴斯 附加元件 魔鬼終結者 純文字檔案 奇幻魔法Melody 列支敦斯登''';
-  static Future<void> load() => _loading ??= _load();
+  static bool get isLoaded => _tries.containsKey(2);
+  static bool isLoadedFor(int mode) => _tries.containsKey(mode);
+  static Future<void> load() =>
+      _loading ??= _load().catchError((Object error, StackTrace stack) {
+        _loading = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+
+  static _ConversionNode _buildTrie(String raw, {bool excludeT2s = false}) {
+    final root = _ConversionNode();
+    void insert(String key, String output) {
+      var node = root;
+      for (final unit in key.codeUnits) {
+        node = node.children.putIfAbsent(unit, _ConversionNode.new);
+      }
+      node.output = output;
+    }
+
+    for (final line in const LineSplitter().convert(raw)) {
+      final equal = line.indexOf('=');
+      if (equal > 0) {
+        insert(
+          line.substring(0, equal),
+          line.substring(equal + 1).split(' ').first,
+        );
+      }
+    }
+    if (excludeT2s) {
+      for (final word in _excludedT2s.split(' ')) {
+        insert(word, word);
+      }
+    }
+    return root;
+  }
+
   static Future<void> _load() async {
     for (final entry in {1: 't2s', 2: 's2t'}.entries) {
-      final root = _ConversionNode();
       final raw = await rootBundle.loadString(
         'assets/reader/chinese/${entry.value}.txt',
       );
-      void insert(String key, String output) {
-        var node = root;
-        for (final unit in key.codeUnits) {
-          node = node.children.putIfAbsent(unit, _ConversionNode.new);
-        }
-        node.output = output;
-      }
-
-      for (final line in const LineSplitter().convert(raw)) {
-        final equal = line.indexOf('=');
-        if (equal > 0) {
-          insert(
-            line.substring(0, equal),
-            line.substring(equal + 1).split(' ').first,
-          );
-        }
-      }
-      if (entry.key == 1) {
-        for (final word in _excludedT2s.split(' ')) {
-          insert(word, word);
-        }
-      }
-      _tries[entry.key] = root;
+      _tries[entry.key] = _buildTrie(raw, excludeT2s: entry.key == 1);
     }
+  }
+
+  @visibleForTesting
+  static void loadTableForTest(int mode, String raw) {
+    _tries[mode] = _buildTrie(raw, excludeT2s: mode == 1);
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _tries.clear();
+    _loading = null;
   }
 
   static String convert(String text, int mode) {

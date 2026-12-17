@@ -5,7 +5,9 @@ part of '../reader_page.dart';
 mixin _ReaderPageFields on State<ReaderPage> {
   var _joinedKey = GlobalKey<ReaderJoinedScrollState>();
   late int _index;
+  late List<Chapter> _sourceChapters;
   late List<Chapter> _chapters;
+  bool _isLocalTxtBook = false;
   int _chapterOrderRevision = 0;
   VoidCallback? _unsubscribeChapterOrder;
   Future<Set<String>>? _tocCachedIdsFuture;
@@ -52,7 +54,12 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final _underlineCache =
       <
         String,
-        ({String version, Set<int> ids, List<ReaderRangeUnderline> ranges})
+        ({
+          String version,
+          Set<int> ids,
+          Map<int, int> paragraphColors,
+          List<ReaderRangeUnderline> ranges,
+        })
       >{};
 
   /// True after entering a chapter backwards. Keeps the chapter end pinned
@@ -97,6 +104,10 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _progressPreviewActive = false;
   bool _readerPanelOpen = false;
   bool _findSheetOpen = false;
+  ReaderFindPanelSelection? _chapterFindSession;
+  ReaderFullSearchPanelSelection? _bookFindSession;
+  ReaderTextSelection? _searchHighlight;
+  int _searchNavigationGeneration = 0;
   final Object _desktopShellOwner = Object();
   final FocusNode _desktopFocusNode = FocusNode(debugLabel: 'reader-desktop');
   bool _desktopCanToggleSidebar = false;
@@ -107,6 +118,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int? _previewLoadGeneration;
   double? _chapterPreviewFraction;
   ReaderTextSelection? _locationHighlight;
+  String _readerSearchQuery = '';
+  ReaderSearchOptions _readerSearchOptions = const ReaderSearchOptions();
   Timer? _locationHighlightTimer;
   ReaderVideoMatch? _videoMatch;
   BackendRequest? _videoMatchRequest;
@@ -175,18 +188,21 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final _cueTrackRequests = <String, Future<SubtitleTrack>>{};
 
   int _loadGeneration = 0;
+  int _chapterPrefetchGeneration = 0;
   // Legado-style reading time: deltas are settled at scroll stops, chapter
   // switches and dispose, so no background timer is needed.
   DateTime _readStart = DateTime.now();
   bool _sessionActive = false;
   bool _appActive = true;
+  // A focused system window can make the reader inactive while still visible.
+  // Keep its native window session until hidden/paused/detached, not focus loss.
+  bool _deviceActive = true;
   bool _routeCurrent = false;
+  ({bool enabled, bool showStatusBar, bool showNavigationBar})?
+  _lastSystemBarsRequest;
   bool _changingChapter = false;
   Completer<void>? _chapterNavigationCompletion;
 
-  /// 墨水屏整屏刷新计数器：每翻一页 +1，达到 [_ReaderState._einkRefreshInterval]
-  /// 阈值（来自 [_preferences.einkRefreshInterval]）就调用一次海信 EPD 全刷压残影，
-  /// 然后归零。仅在全局墨水屏模式开启时累加。
   int _einkPageCounter = 0;
 
   /// 墨水屏软件白闪显隐：[EinkRefreshService] 在厂商接口不可用时发请求，
@@ -198,6 +214,11 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// 每滚够约 3 屏刷一次，避免滚动模式残影只增不减。
   double _einkScrollDistance = 0;
   double _einkLastScrollOffset = 0;
+
+  Timer? _einkScrollSettleTimer;
+  int _einkScrollTurnsInFlight = 0;
+  EinkRefreshMode? _requestedEinkRefreshMode;
+  bool _einkRefreshScheduled = false;
 
   /// 上一次已触发过切章刷新的章节 id：首章打开不闪，只有切章才刷。
   String? _lastEinkRefreshChapterId;
@@ -215,7 +236,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
   final Map<String, Future<_LoadedChapter>> _chapterRequests = {};
   final Map<String, int> _chapterCacheRevisions = {};
   final Map<String, Future<void>> _chapterRefreshes = {};
+  final Set<String> _manualChapterRefreshes = {};
   Future<void>? _catalogFuture;
+  ChapterCacheWriteToken? _catalogWriteToken;
   late final ReaderHistory _history = ReaderHistory(_readerStore);
   late final ReaderDevice _device = widget.readerDevice ?? ReaderDevice();
   late final Future<void> _preferencesFuture;
@@ -258,6 +281,9 @@ mixin _ReaderPageFields on State<ReaderPage> {
 
   /// Paragraph ids of this chapter carrying a locally saved 划线.
   Set<int> _underlines = const {};
+
+  /// Explicit per-paragraph colors; absent ids follow the active theme color.
+  Map<int, int> _paragraphUnderlineColors = const {};
 
   /// Locally saved character-range 划线 of this chapter (the selection-model
   /// records; paragraph ones live in [_underlines]).

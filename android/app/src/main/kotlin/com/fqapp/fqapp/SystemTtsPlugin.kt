@@ -42,6 +42,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     private val main = Handler(Looper.getMainLooper())
     private var sink: EventChannel.EventSink? = null
     private var tts: TextToSpeech? = null
+    private var currentEngine: String? = null
+    private var previewTts: TextToSpeech? = null
     private var pending: MethodChannel.Result? = null
     private var timeout: Runnable? = null
     private var generation = 0
@@ -139,6 +141,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                     "engines" to engines(),
                     "defaultEngine" to Settings.Secure.getString(context.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
                 ))
+                "voices" -> queryVoices(call, result)
+                "preview" -> previewSpeech(call, result)
                 "initialize" -> initialize(call, result)
                 "speak" -> {
                     val text = call.argument<String>("text").orEmpty()
@@ -181,6 +185,22 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                     if (accepted) result.success(null)
                     else result.error("tts_failed", "无法调整朗读语速", null)
                 }
+                "setPitch" -> {
+                    val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
+                    val accepted = tts?.setPitch(pitch) == TextToSpeech.SUCCESS
+                    if (accepted) result.success(null)
+                    else result.error("tts_failed", "无法调整朗读音调", null)
+                }
+                "setVoice" -> {
+                    val voiceName = call.argument<String>("voice")?.takeIf { it.isNotBlank() }
+                    val instance = tts
+                    if (instance == null || !ready) {
+                        result.error("not_ready", "朗读引擎尚未就绪", null)
+                    } else {
+                        applyVoice(instance, voiceName)
+                        result.success(null)
+                    }
+                }
                 // 暂停：停引擎但保住焦点，等 focus_resume 或用户点继续。
                 "pause" -> { pauseKeepingFocus(); result.success(null) }
                 "shutdown" -> { shutdown(); result.success(null) }
@@ -210,6 +230,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
             return
         }
         val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+        val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
+        val voiceName = call.argument<String>("voice")?.takeIf { it.isNotBlank() }
         pending = result
         val token = generation
         timeout = Runnable {
@@ -233,8 +255,11 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                             finishInitError("language_missing", "引擎未提供中文语音，请在引擎中配置中文音色")
                             return@post
                         }
+                        applyVoice(instance, voiceName)
                         instance.setAudioAttributes(attributes)
                         instance.setSpeechRate(rate)
+                        instance.setPitch(pitch)
+                        currentEngine = engine
                         instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(id: String?) = emit(token, id, "start")
                             override fun onDone(id: String?) = emit(token, id, "done")
@@ -259,6 +284,165 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
             }, engine)
         } catch (_: Exception) {
             finishInitError("init_failed", "朗读引擎启动失败，请检查引擎配置")
+        }
+    }
+
+    private fun applyVoice(instance: TextToSpeech, voiceName: String?) {
+        try {
+            if (voiceName.isNullOrBlank()) {
+                instance.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                return
+            }
+            val voices = instance.voices ?: return
+            val matched = voices.firstOrNull { it.name == voiceName } ?: return
+            instance.voice = matched
+        } catch (_: Exception) {
+            // Keep SIMPLIFIED_CHINESE fallback if engine rejects custom voice.
+        }
+    }
+
+    private fun extractVoices(instance: TextToSpeech): List<Map<String, Any>> {
+        return try {
+            val voices = instance.voices ?: return emptyList()
+            voices.map { v ->
+                val localeTag = try { v.locale?.toLanguageTag() ?: "" } catch (_: Exception) { "" }
+                val displayLocale = try { v.locale?.getDisplayName(Locale.SIMPLIFIED_CHINESE) ?: localeTag } catch (_: Exception) { localeTag }
+                mapOf(
+                    "name" to v.name,
+                    "locale" to localeTag,
+                    "label" to if (displayLocale.isNotBlank()) "$displayLocale · ${v.name}" else v.name,
+                    "network" to v.isNetworkConnectionRequired,
+                    "quality" to v.quality
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun queryVoices(call: MethodCall, result: MethodChannel.Result) {
+        val requestedEngine = call.argument<String>("engine")?.takeIf { it.isNotBlank() }
+        val active = tts
+        if (ready && active != null && (requestedEngine == null || requestedEngine == currentEngine)) {
+            result.success(extractVoices(active))
+            return
+        }
+        var replied = false
+        var probe: TextToSpeech? = null
+        val probeTimeout = Runnable {
+            if (!replied) {
+                replied = true
+                try { probe?.shutdown() } catch (_: Exception) {}
+                probe = null
+                result.success(emptyList<Map<String, Any>>())
+            }
+        }
+        main.postDelayed(probeTimeout, 8000)
+        try {
+            probe = TextToSpeech(context, { status ->
+                main.post {
+                    if (replied) {
+                        try { probe?.shutdown() } catch (_: Exception) {}
+                        return@post
+                    }
+                    replied = true
+                    main.removeCallbacks(probeTimeout)
+                    val list = if (status == TextToSpeech.SUCCESS && probe != null) {
+                        extractVoices(probe!!)
+                    } else {
+                        emptyList()
+                    }
+                    try { probe?.shutdown() } catch (_: Exception) {}
+                    probe = null
+                    result.success(list)
+                }
+            }, requestedEngine)
+        } catch (_: Exception) {
+            if (!replied) {
+                replied = true
+                main.removeCallbacks(probeTimeout)
+                result.success(emptyList<Map<String, Any>>())
+            }
+        }
+    }
+
+    private fun releasePreviewTts() {
+        val old = previewTts
+        previewTts = null
+        if (old != null) {
+            try { old.stop() } catch (_: Exception) {}
+            try { old.shutdown() } catch (_: Exception) {}
+        }
+    }
+
+    private fun previewSpeech(call: MethodCall, result: MethodChannel.Result) {
+        val text = call.argument<String>("text")?.takeIf { it.isNotBlank() }
+            ?: "这是一段系统朗读试听，当前语速与音调已生效。"
+        val requestedEngine = call.argument<String>("engine")?.takeIf { it.isNotBlank() }
+        val voiceName = call.argument<String>("voice")?.takeIf { it.isNotBlank() }
+        val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
+        val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
+
+        releasePreviewTts()
+        var replied = false
+        var probe: TextToSpeech? = null
+        val probeTimeout = Runnable {
+            if (!replied) {
+                replied = true
+                releasePreviewTts()
+                result.error("preview_timeout", "试听启动超时，请检查引擎配置", null)
+            }
+        }
+        main.postDelayed(probeTimeout, 10000)
+        try {
+            probe = TextToSpeech(context, { status ->
+                main.post {
+                    if (replied) {
+                        try { probe?.shutdown() } catch (_: Exception) {}
+                        return@post
+                    }
+                    replied = true
+                    main.removeCallbacks(probeTimeout)
+                    val instance = probe
+                    if (status != TextToSpeech.SUCCESS || instance == null) {
+                        releasePreviewTts()
+                        result.error("preview_failed", "试听失败，请检查系统 TTS 引擎", null)
+                        return@post
+                    }
+                    try {
+                        instance.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                        applyVoice(instance, voiceName)
+                        instance.setAudioAttributes(attributes)
+                        instance.setSpeechRate(rate)
+                        instance.setPitch(pitch)
+                        instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(id: String?) {}
+                            override fun onDone(id: String?) { main.post { releasePreviewTts() } }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(id: String?) { main.post { releasePreviewTts() } }
+                            override fun onError(id: String?, errorCode: Int) { main.post { releasePreviewTts() } }
+                        })
+                        if (instance.speak(text, TextToSpeech.QUEUE_FLUSH, null, "preview-sample") == TextToSpeech.SUCCESS) {
+                            main.postDelayed({ if (previewTts === instance) releasePreviewTts() }, 15000)
+                            result.success(null)
+                        } else {
+                            releasePreviewTts()
+                            result.error("preview_failed", "引擎无法试听，请检查中文音色", null)
+                        }
+                    } catch (_: Exception) {
+                        releasePreviewTts()
+                        result.error("preview_failed", "引擎试听异常", null)
+                    }
+                }
+            }, requestedEngine)
+            previewTts = probe
+        } catch (_: Exception) {
+            if (!replied) {
+                replied = true
+                main.removeCallbacks(probeTimeout)
+                releasePreviewTts()
+                result.error("preview_failed", "无法启动试听引擎", null)
+            }
         }
     }
 
@@ -462,6 +646,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         reply?.error("cancelled", "已取消启动朗读", null)
         stop()
         ready = false
+        currentEngine = null
+        releasePreviewTts()
         try { tts?.shutdown() } catch (_: Exception) { }
         tts = null
     }

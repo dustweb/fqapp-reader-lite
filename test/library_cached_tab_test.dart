@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/player_page.dart';
@@ -285,7 +286,14 @@ void main() {
               group.key == kind ? findsNWidgets(2) : findsOneWidget,
             );
           }
-          expect(find.textContaining(' · 25 B'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(ValueKey('cached-$kind:$kind:')),
+              matching: find.textContaining(' · 25 B'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('1 项 · 25 B'), findsOneWidget);
         }
         await tester.tap(cachedChip('manga'));
         await pumpReaderAndSettle(tester);
@@ -364,6 +372,33 @@ void main() {
       await pumpReaderWidget(tester, const SizedBox.shrink());
     },
   );
+
+  testWidgets('standalone cache manager reports the combined inventory', (
+    tester,
+  ) async {
+    library.replace(
+      CachedLibrarySnapshot([
+        entry('book', '离线小说', 64),
+        entry('audio', '离线听书', 36),
+      ]),
+    );
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(home: CachedLibraryPage(library: library)),
+    );
+    await settle(tester);
+
+    expect(find.text('离线缓存'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('library-cached-summary')),
+      findsOneWidget,
+    );
+    expect(find.text('全部缓存 · 2 项 · 100 B'), findsOneWidget);
+    expect(find.byKey(const ValueKey('cached-book:book:')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cached-audio:audio:')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
 
   testWidgets(
     'novel entry renders cached text at the first available chapter',

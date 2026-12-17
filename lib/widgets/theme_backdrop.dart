@@ -4,6 +4,8 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_theme.dart';
+import '../services/renderer_capabilities.dart';
 import '../services/theme_package.dart';
 
 /// One background renderer shared by app surfaces, the reader and the editor.
@@ -25,6 +27,9 @@ class ThemeBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (einkModeNotifier.value && presentation == null && colors == null) {
+      return child;
+    }
     final palette = colors ?? ThemeColors.of(context);
     final options =
         presentation ?? Theme.of(context).extension<ThemePresentation>();
@@ -62,7 +67,7 @@ class ThemeBackdrop extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               ColoredBox(color: palette.background),
-              background.blur > 0
+              background.blur > 0 && !usesSoftwareGpuRendering
                   ? ImageFiltered(
                       imageFilter: ImageFilter.blur(
                         sigmaX: background.blur,
@@ -118,51 +123,91 @@ class ThemeContainerSurface extends StatelessWidget {
     required this.slot,
     required this.child,
     this.borderRadius,
+    this.surfaceColor,
+    this.enabled = true,
   });
 
   final String slot;
   final Widget child;
   final BorderRadius? borderRadius;
+  final Color? surfaceColor;
+  final bool enabled;
+
+  /// Returns the active customized container spec for [slot], or `null` when
+  /// e-ink mode is active, [enabled] is false, or the slot is uncustomized.
+  static ThemeContainerBackgroundSpec? activeSpecOf(
+    BuildContext context,
+    String slot, {
+    bool enabled = true,
+  }) {
+    if (!enabled || einkModeNotifier.value) return null;
+    final presentation = Theme.of(context).extension<ThemePresentation>();
+    final spec = presentation?.containers.forSlot(slot);
+    if (spec == null || !spec.hasCustomization) return null;
+    return spec;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final presentation = Theme.of(context).extension<ThemePresentation>();
-    final spec = presentation?.containers.forSlot(slot);
-    if (spec == null || !spec.hasCustomization) return child;
-    final surface = Theme.of(context).colorScheme.surface;
-    Widget content = Stack(
+    final spec = activeSpecOf(context, slot, enabled: enabled);
+    if (spec == null) return child;
+    final surface = surfaceColor ?? Theme.of(context).colorScheme.surface;
+    final hasImage = spec.path != null && spec.path!.isNotEmpty;
+    final cacheWidth =
+        (MediaQuery.sizeOf(context).width *
+                MediaQuery.devicePixelRatioOf(context))
+            .ceil()
+            .clamp(1, 1440)
+            .toInt();
+    final Widget? bgImage = hasImage
+        ? Image.file(
+            File(spec.path!),
+            key: ValueKey('theme-container-bg-$slot'),
+            fit: BoxFit.cover,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: cacheWidth,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => ColoredBox(color: surface),
+          )
+        : null;
+    final Widget veil = ColoredBox(
+      color: surface.withValues(alpha: spec.opacity),
+    );
+    final Widget content = Stack(
       fit: StackFit.passthrough,
       children: [
-        if (spec.path != null && spec.path!.isNotEmpty)
+        if (bgImage != null)
           Positioned.fill(
             child: IgnorePointer(
-              child: Image.file(
-                File(spec.path!),
-                key: ValueKey('theme-container-bg-$slot'),
-                fit: BoxFit.cover,
-                excludeFromSemantics: true,
-                errorBuilder: (_, _, _) => ColoredBox(color: surface),
-              ),
+              child: spec.blur > 0 && !usesSoftwareGpuRendering
+                  ? ImageFiltered(
+                      imageFilter: ImageFilter.blur(
+                        sigmaX: spec.blur,
+                        sigmaY: spec.blur,
+                      ),
+                      child: bgImage,
+                    )
+                  : bgImage,
             ),
           ),
         Positioned.fill(
           child: IgnorePointer(
-            child: ColoredBox(color: surface.withValues(alpha: spec.opacity)),
+            child: spec.glassBlur > 0 && !usesSoftwareGpuRendering
+                ? BackdropFilter(
+                    key: ValueKey('theme-container-glass-$slot'),
+                    filter: ImageFilter.blur(
+                      sigmaX: spec.glassBlur,
+                      sigmaY: spec.glassBlur,
+                    ),
+                    child: veil,
+                  )
+                : veil,
           ),
         ),
         child,
       ],
     );
-    if (spec.glassBlur > 0) {
-      content = BackdropFilter(
-        key: ValueKey('theme-container-glass-$slot'),
-        filter: ImageFilter.blur(
-          sigmaX: spec.glassBlur,
-          sigmaY: spec.glassBlur,
-        ),
-        child: content,
-      );
-    }
     return borderRadius != null
         ? ClipRRect(borderRadius: borderRadius!, child: content)
         : ClipRect(child: content);

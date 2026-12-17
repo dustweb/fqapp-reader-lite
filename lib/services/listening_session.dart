@@ -54,6 +54,11 @@ class ListeningSession extends ChangeNotifier {
   /// which reports [audioParaRange] instead.
   ({int start, int end})? sentenceRange;
 
+  /// Source-text coordinates of the spoken sentence mapped through the TTS
+  /// replacement map. Allows accurate screen highlighting even when TTS-only
+  /// rules (`scopeTts != scopeContent`) change spoken length relative to screen.
+  ({int start, int end})? sentenceSourceRange;
+
   /// The passage being narrated by 听书 (真人讲书 / 智能朗读), in the backend's
   /// own coordinates: `(paragraph ordinal, offset inside that paragraph)`.
   ///
@@ -189,6 +194,7 @@ class ListeningSession extends ChangeNotifier {
     double? textProgress,
     int? textReplacementRevision,
     ({int start, int end})? sentenceRange,
+    ({int start, int end})? sentenceSourceRange,
     ({
       int startPara,
       int startOff,
@@ -215,6 +221,7 @@ class ListeningSession extends ChangeNotifier {
         this.novelBookId != novelBookId ||
         this.novelChapterId != novelChapterId ||
         this.sentenceRange != sentenceRange ||
+        this.sentenceSourceRange != sentenceSourceRange ||
         this.cue != cue ||
         this.cueEndsAtMs != cueEndsAtMs ||
         this.subtitles != subtitles ||
@@ -240,6 +247,7 @@ class ListeningSession extends ChangeNotifier {
     this.textProgress = textProgress;
     this.textReplacementRevision = textReplacementRevision;
     this.sentenceRange = sentenceRange;
+    this.sentenceSourceRange = sentenceSourceRange;
     this.toneId = toneId;
     this.cue = cue;
     this.cueEndsAtMs = cueEndsAtMs;
@@ -267,6 +275,7 @@ class ListeningSession extends ChangeNotifier {
     textProgress = null;
     textReplacementRevision = null;
     sentenceRange = null;
+    sentenceSourceRange = null;
     cue = null;
     cueEndsAtMs = null;
     toneId = null;

@@ -22,13 +22,20 @@ class PipService {
 
   final MethodChannel _channel;
   final bool Function() _isAndroid;
-  Future<bool>? _supported;
+  bool? _supported;
+  Future<bool>? _supportedRequest;
 
   final ValueNotifier<bool> inPictureInPicture = ValueNotifier<bool>(false);
 
   Future<bool> supported() {
     if (!_isAndroid()) return Future<bool>.value(false);
-    return _supported ??= _querySupported();
+    final cached = _supported;
+    if (cached != null) return Future<bool>.value(cached);
+    return _supportedRequest ??= _querySupported().then((value) {
+      _supported = value;
+      _supportedRequest = null;
+      return value;
+    });
   }
 
   Future<bool> _querySupported() async {
@@ -100,6 +107,13 @@ class PipService {
       return null;
     }
     throw MissingPluginException('Unsupported PiP callback: ${call.method}');
+  }
+
+  @visibleForTesting
+  void resetForTesting() {
+    _supported = null;
+    _supportedRequest = null;
+    inPictureInPicture.value = false;
   }
 
   @visibleForTesting

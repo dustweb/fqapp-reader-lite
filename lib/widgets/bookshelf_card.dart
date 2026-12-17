@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
+import '../services/app_locale_service.dart';
 import '../services/app_style_tokens.dart';
 import 'home/home_design.dart';
 import 'shelf/shelf_cover_image.dart';
@@ -20,6 +21,7 @@ class _ShelfCover extends StatelessWidget {
   final double radius;
   final String? badgeText;
   final bool selected;
+  final bool pinned;
 
   const _ShelfCover({
     required this.item,
@@ -28,6 +30,7 @@ class _ShelfCover extends StatelessWidget {
     required this.radius,
     this.badgeText,
     this.selected = false,
+    this.pinned = false,
   });
 
   @override
@@ -71,10 +74,48 @@ class _ShelfCover extends StatelessWidget {
                 right: ShelfTokens.spaceXS,
                 child: _ProgressBadge(text: badgeText!),
               ),
+            if (pinned && !selected)
+              const Positioned(
+                top: ShelfTokens.spaceXS,
+                left: ShelfTokens.spaceXS,
+                child: _PinBadge(),
+              ),
           ],
         ),
         radius: radius,
         includeOverlay: false,
+      ),
+    );
+  }
+}
+
+/// 左上角置顶角标：紧凑深底白字标签，在非编辑态展示置顶状态。
+class _PinBadge extends StatelessWidget {
+  const _PinBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return DecoratedBox(
+      key: const Key('shelf-pin-badge'),
+      decoration: BoxDecoration(
+        color: palette.eink
+            ? palette.ink
+            : Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+        child: Text(
+          '置顶',
+          maxLines: 1,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 9,
+            height: 1.2,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
     );
   }
@@ -344,9 +385,10 @@ class _DefaultCoverPainter extends CustomPainter {
       }
     }
 
+    final displayTitle = AppLocaleService.instance.convert(title);
     final titlePainter = TextPainter(
       text: TextSpan(
-        text: title,
+        text: displayTitle,
         style: TextStyle(
           color: titleColor,
           fontSize: titleFontSize,
@@ -365,9 +407,10 @@ class _DefaultCoverPainter extends CustomPainter {
     if (author.isNotEmpty && size.height > 85) {
       final authorFontSize = (titleFontSize * 0.78).clamp(8.0, 10.0);
       final authorText = author.length > 8 ? author.substring(0, 8) : author;
+      final displayAuthor = AppLocaleService.instance.convert('$authorText 著');
       authorPainter = TextPainter(
         text: TextSpan(
-          text: '$authorText 著',
+          text: displayAuthor,
           style: TextStyle(
             color: authorColor.withValues(alpha: 0.85),
             fontSize: authorFontSize,
@@ -492,9 +535,10 @@ class _DefaultCoverPainter extends CustomPainter {
   }
 
   void _paintCompact(Canvas canvas, Size size, double spineWidth) {
+    final displayTitle = AppLocaleService.instance.convert(title);
     final titlePainter = TextPainter(
       text: TextSpan(
-        text: title,
+        text: displayTitle,
         style: TextStyle(
           color: titleColor,
           fontSize: 8.5,
@@ -539,6 +583,7 @@ class BookshelfGridCard extends StatelessWidget {
   final String? infoText;
   final bool editing;
   final bool selected;
+  final bool pinned;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -550,6 +595,7 @@ class BookshelfGridCard extends StatelessWidget {
     this.infoText,
     this.editing = false,
     this.selected = false,
+    this.pinned = false,
     this.onLongPress,
   });
 
@@ -587,6 +633,7 @@ class BookshelfGridCard extends StatelessWidget {
                         radius: ShelfTokens.radiusCover,
                         badgeText: editing ? null : badgeText,
                         selected: selected,
+                        pinned: !editing && pinned,
                       ),
                       if (editing)
                         Positioned(
@@ -653,6 +700,7 @@ class BookshelfDoubleCard extends StatelessWidget {
   final String? subtitleText;
   final bool editing;
   final bool selected;
+  final bool pinned;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -664,6 +712,7 @@ class BookshelfDoubleCard extends StatelessWidget {
     this.subtitleText,
     this.editing = false,
     this.selected = false,
+    this.pinned = false,
     this.onLongPress,
   });
 
@@ -727,6 +776,7 @@ class BookshelfDoubleCard extends StatelessWidget {
                             radius: ShelfTokens.radiusCover,
                             badgeText: editing ? null : badgeText,
                             selected: selected,
+                            pinned: !editing && pinned,
                           ),
                           if (editing)
                             Positioned(
@@ -826,6 +876,8 @@ class BookshelfListCard extends StatelessWidget {
   final double? progress;
   final bool editing;
   final bool selected;
+  final bool pinned;
+  final Widget? trailing;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -838,6 +890,8 @@ class BookshelfListCard extends StatelessWidget {
     this.progress,
     this.editing = false,
     this.selected = false,
+    this.pinned = false,
+    this.trailing,
     this.onLongPress,
   });
 
@@ -878,6 +932,7 @@ class BookshelfListCard extends StatelessWidget {
                     height: ShelfTokens.listCoverHeight,
                     radius: ShelfTokens.radiusListCover,
                     selected: selected,
+                    pinned: !editing && pinned,
                   ),
                   const SizedBox(width: ShelfTokens.spaceM),
                   Expanded(
@@ -927,7 +982,10 @@ class BookshelfListCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: ShelfTokens.screenPadding),
+                  ?trailing,
+                  SizedBox(
+                    width: trailing != null ? 6 : ShelfTokens.screenPadding,
+                  ),
                 ],
               ),
             ),

@@ -169,6 +169,22 @@ void main() {
         ChapterContent.fromCacheText(cache.content[bookId]!['a']!).legacyText,
         marker,
       );
+      await completeReaderIo(
+        tester,
+        () => replacements.save(
+          enabled: true,
+          rules: [
+            const TextReplacementRule(
+              id: 'expand',
+              pattern: marker,
+              replacement: '已更新的正文',
+            ),
+          ],
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).selection, isNull);
+      expect(find.byKey(const ValueKey('reader-search-next')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

@@ -4,6 +4,8 @@ part of 'library_page.dart';
 /// 移出书架 / 删除历史。原来都写在 `library_page.dart` 的状态类里，把那个
 /// 文件推过了行数预算，按职责挪到这里。
 mixin _LibraryPageActions on _LibraryPageStateBase {
+  bool _exportingImportedEpub = false;
+
   ShelfTabScope get _scope => _scopeForTab(_tab);
 
   ShelfTabScope _scopeForTab(int tab) => switch (tab) {
@@ -51,6 +53,272 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       _selected.clear();
     });
     if (tab == 0) unawaited(_refreshUpdates());
+  }
+
+  void _toggleShelfSearch() {
+    setState(() {
+      if (_shelfSearchOpen) {
+        _shelfSearchOpen = false;
+        _shelfSearchQuery = '';
+        _shelfSearchController.clear();
+        _shelfSearchFocusNode.unfocus();
+      } else {
+        _shelfSearchOpen = true;
+      }
+    });
+    if (_shelfSearchOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _shelfSearchOpen) _shelfSearchFocusNode.requestFocus();
+      });
+    }
+  }
+
+  void _updateShelfSearch(String query) {
+    if (_shelfSearchQuery == query) return;
+    setState(() => _shelfSearchQuery = query);
+  }
+
+  void _clearShelfSearch() {
+    _shelfSearchController.clear();
+    setState(() => _shelfSearchQuery = '');
+  }
+
+  Future<void> _selectCategory(String category) async {
+    await _persist(
+      () => ShelfViewStore.instance.setCategoryOf(_scope, category),
+      message: '分类已更新，但未能保存',
+    );
+  }
+
+  bool get _hasShelfSearch => _shelfSearchQuery.trim().isNotEmpty;
+
+  String? _groupNameForKey(String contentKey) {
+    final store = ShelfGroupStore.instance;
+    if (!store.isReady) return null;
+    final group = store.groupOfKey(contentKey);
+    if (group == ShelfCategory.unfiled) return null;
+    return store.nameOf(group);
+  }
+
+  bool get _allSelectedPinned {
+    final selected = _selectedShelfEntries;
+    return selected.isNotEmpty && selected.every((entry) => entry.pinned);
+  }
+
+  List<_ShelfEntry> get _selectedShelfEntries {
+    final source = _tab == 2 ? _collection : _shelf;
+    return [
+      for (final entry in source)
+        if (_selected.contains(entry.selectionKey)) entry,
+    ];
+  }
+
+  Future<void> _togglePinSelected() async {
+    final selected = _selectedShelfEntries;
+    if (selected.isEmpty) return;
+    final pin = !selected.every((entry) => entry.pinned);
+    final keys = [for (final entry in selected) ShelfStore.keyOf(entry.item)];
+    try {
+      await ShelfStore.instance.setPinnedKeys(keys, pinned: pin);
+      if (!mounted) return;
+      _exitEdit();
+      _showSnack(
+        pin ? '已置顶 ${selected.length} 本' : '已取消置顶 ${selected.length} 本',
+      );
+    } catch (_) {
+      if (mounted) _showSnack('更新置顶状态失败，请重试');
+    }
+  }
+
+  Future<void> _togglePinSingle(_ShelfEntry entry) async {
+    try {
+      final pinned = await ShelfStore.instance.togglePin(entry.item);
+      if (mounted) {
+        _showSnack(pinned ? '已置顶《${entry.title}》' : '已取消置顶《${entry.title}》');
+      }
+    } catch (_) {
+      if (mounted) _showSnack('更新置顶状态失败，请重试');
+    }
+  }
+
+  Future<void> _editSelectedBookInfo() async {
+    final selected = _selectedShelfEntries;
+    if (selected.length != 1) return;
+    final target = selected.single;
+    _exitEdit();
+    await _editBookInfo(target);
+  }
+
+  Future<void> _editBookInfo(_ShelfEntry entry) async {
+    final record =
+        ShelfStore.instance.recordOf(entry.item) ?? entry.toShelfRecord();
+    try {
+      final saved = await showShelfBookEditSheet(context, record: record);
+      if (saved && mounted) {
+        _load();
+        _showSnack('已保存书籍信息');
+      }
+    } catch (error) {
+      if (mounted) {
+        _showSnack(error is FormatException ? error.message : '保存失败，请重试');
+      }
+    }
+  }
+
+  Future<void> _openBookQuickActions(_ShelfEntry entry) async {
+    if (_editing || _tab == 1) return;
+    final groupName = _groupNameForKey(entry.contentKey);
+    final action = await showShelfBookQuickActions(
+      context,
+      item: entry.item,
+      pinned: entry.pinned,
+      groupName: groupName,
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case ShelfQuickAction.pinToggle:
+        await _togglePinSingle(entry);
+      case ShelfQuickAction.editInfo:
+        await _editBookInfo(entry);
+      case ShelfQuickAction.moveCategory:
+        await _moveSingleToCategory(entry);
+      case ShelfQuickAction.exportEpub:
+        await _exportImportedBookEpub(entry.item.id);
+      case ShelfQuickAction.remove:
+        await _removeSingleFromShelf(entry);
+    }
+  }
+
+  Future<void> _exportImportedBookEpub(String bookId) async {
+    if (_exportingImportedEpub || !ImportedBookStore.isLocalBookId(bookId)) {
+      return;
+    }
+    _exportingImportedEpub = true;
+    _showSnack('正在从本地章节生成 EPUB…');
+    final exporter = BookEpubExport(sink: const PlatformEpubSink());
+    try {
+      final source = await loadImportedBookEpubSource(
+        ImportedBookStore.instance,
+        bookId,
+      );
+      if (source == null) {
+        _showSnack('导出失败：找不到可用的本地 TXT / EPUB 章节');
+        return;
+      }
+      await exporter.start(
+        bookId: source.book.id,
+        title: source.book.title,
+        author: source.book.author,
+        directoryLoader: (_) async => source.chapters,
+        chapterLoader: (chapter) async =>
+            source.chapterBodies[chapter.itemId] ??
+            (throw StateError('本地章节正文不可用')),
+        sourceResources: source.resources,
+        coverBytes: source.coverBytes,
+        coverExtension: source.coverExtension,
+      );
+      final message = exporter.value.message;
+      if (message != null) _showSnack(message);
+    } catch (_) {
+      _showSnack('导出失败：本地书籍读取失败，未写入文件');
+    } finally {
+      exporter.dispose();
+      _exportingImportedEpub = false;
+    }
+  }
+
+  Future<void> _moveSingleToCategory(_ShelfEntry entry) async {
+    final store = ShelfGroupStore.instance;
+    if (!store.isReady) {
+      _showSnack('分类暂不可用，请稍后再试');
+      return;
+    }
+    final category = await chooseShelfCategory(
+      context,
+      store: store,
+      selected: store.groupOfKey(entry.contentKey),
+      reduceMotion: _reduceMotion,
+    );
+    if (!mounted || category == null) return;
+    try {
+      await store.assignKeys([entry.contentKey], category);
+      if (mounted) _showSnack('已移至「${store.nameOf(category)}」');
+    } catch (error) {
+      if (mounted) {
+        _showSnack(error is FormatException ? error.message : '移动分类失败，请重试');
+      }
+    }
+  }
+
+  Future<void> _removeSingleFromShelf(_ShelfEntry entry) async {
+    setState(() {
+      _selected
+        ..clear()
+        ..add(entry.selectionKey);
+    });
+    await _removeFromShelf();
+  }
+
+  Widget _buildShelfGroupStrip(int tab) {
+    final store = ShelfGroupStore.instance;
+    if (tab != 0 ||
+        _editing ||
+        !store.isReady ||
+        (store.groups.isEmpty && _shelf.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+    final counts = <String, int>{};
+    var unfiledCount = 0;
+    for (final entry in _shelf) {
+      if (!DramaFeaturePreferences.allowsKind(entry.item.kind)) continue;
+      final group = store.groupOfKey(entry.contentKey);
+      if (group == ShelfCategory.unfiled) {
+        unfiledCount++;
+      } else {
+        counts[group] = (counts[group] ?? 0) + 1;
+      }
+    }
+    final total = _shelf
+        .where((e) => DramaFeaturePreferences.allowsKind(e.item.kind))
+        .length;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: ShelfGroupStrip(
+        selected: _categoryForTab(tab),
+        groups: store.groups,
+        counts: counts,
+        totalCount: total,
+        unfiledCount: unfiledCount,
+        onSelect: _selectCategory,
+        onManage: _openCategorySheet,
+      ),
+    );
+  }
+
+  Widget _buildShelfSearchBar(int tab) {
+    if (_editing || tab == 1) return const SizedBox.shrink();
+    return ShelfSearchBar(
+      visible: _shelfSearchOpen,
+      controller: _shelfSearchController,
+      focusNode: _shelfSearchFocusNode,
+      onChanged: _updateShelfSearch,
+      onClear: _clearShelfSearch,
+      onClose: _toggleShelfSearch,
+    );
+  }
+
+  Widget? _itemActionButton(_ShelfEntry entry) {
+    if (_editing || _tab == 1) return null;
+    final palette = HomePalette.of(context);
+    return IconButton(
+      key: Key('shelf-item-actions-${entry.contentKey}'),
+      tooltip: '书籍操作',
+      onPressed: () => unawaited(_openBookQuickActions(entry)),
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      padding: EdgeInsets.zero,
+      icon: Icon(Icons.more_vert, size: 18, color: palette.muted),
+    );
   }
 
   void _showSnack(String message) {
@@ -159,6 +427,13 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (mounted && _tab == 0 && _shelfKindFilter != null) {
       setState(() => _shelfKindFilter = null);
     }
+    if (mounted && (_shelfSearchQuery.isNotEmpty || _shelfSearchOpen)) {
+      _shelfSearchController.clear();
+      setState(() {
+        _shelfSearchQuery = '';
+        _shelfSearchOpen = false;
+      });
+    }
   }
 
   Future<void> _openMoreMenu(BuildContext anchor) async {
@@ -195,14 +470,90 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   Future<void> _importLocalBook() async {
     if (_importingBook) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            key: const ValueKey('local-book-import-sheet'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(
+                title: Text(
+                  '导入本地书籍',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '支持 TXT / EPUB / PDF / MOBI / AZW3 批量多选与文件夹扫描导入',
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                key: const ValueKey('local-import-files'),
+                leading: const Icon(LucideIcons.files),
+                title: const Text('选择文件导入（支持多选）'),
+                subtitle: const Text(
+                  '选择 1 本或多本 TXT / EPUB / PDF / MOBI / AZW3 文件',
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'files'),
+              ),
+              if (supportsLocalFolderImport)
+                ListTile(
+                  key: const ValueKey('local-import-folder'),
+                  leading: const Icon(LucideIcons.folder_search),
+                  title: const Text('扫描文件夹导入'),
+                  subtitle: const Text(
+                    '递归扫描文件夹内 TXT / EPUB / PDF / MOBI / AZW3 并自动去重',
+                  ),
+                  onTap: () => Navigator.pop(sheetContext, 'folder'),
+                ),
+              ListTile(
+                key: const ValueKey('local-import-toc-rules'),
+                leading: const Icon(LucideIcons.list_tree),
+                title: const Text('TXT 目录规则设置'),
+                subtitle: const Text('管理内置/自定义分章正则与 Legado 规则'),
+                onTap: () => Navigator.pop(sheetContext, 'rules'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'rules') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(builder: (_) => const TxtTocRulesPage()),
+      );
+      return;
+    }
     setState(() => _importingBook = true);
     try {
-      final book = await ImportedBookStore.instance.pickAndImport();
-      if (book == null || !mounted) return;
-      await ShelfStore.instance.add(book.toMediaItem());
-      if (!mounted) return;
-      _load();
-      _showSnack('已导入《${book.title}》');
+      List<PickedBookDescriptor>? descriptors;
+      var folderTruncated = false;
+      String? folderName;
+      if (choice == 'folder') {
+        final folder = await ImportedBookStore.instance.pickBookFolder();
+        if (folder == null || !mounted) return;
+        folderName = folder.folderName;
+        folderTruncated = folder.truncated;
+        descriptors = folder.files;
+        if (descriptors.isEmpty) {
+          _showSnack('文件夹「$folderName」中未找到 TXT 或 EPUB 文件');
+          return;
+        }
+      } else {
+        descriptors = await ImportedBookStore.instance.pickBookFiles();
+        if (descriptors == null || descriptors.isEmpty || !mounted) return;
+      }
+      await _runBatchImport(
+        descriptors,
+        folderName: folderName,
+        folderTruncated: folderTruncated,
+      );
     } catch (e) {
       if (mounted) {
         final message = e is FormatException ? e.message : '请重试';
@@ -213,11 +564,192 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
   }
 
-  void _openSearch() {
-    Navigator.push(
-      context,
-      SearchRoute.open<void>(context, builder: (_) => const SearchPage()),
+  Future<void> _runBatchImport(
+    List<PickedBookDescriptor> descriptors, {
+    String? folderName,
+    bool folderTruncated = false,
+  }) async {
+    var cancelled = false;
+    final progressNotifier = ValueNotifier<BatchImportProgress>(
+      BatchImportProgress(
+        currentIndex: 0,
+        total: descriptors.length,
+        currentName: descriptors.first.name,
+        importedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+      ),
     );
+    BuildContext? dialogContext;
+    if (descriptors.length > 1 && mounted) {
+      unawaited(
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) {
+            dialogContext = ctx;
+            return ValueListenableBuilder<BatchImportProgress>(
+              valueListenable: progressNotifier,
+              builder: (_, p, _) => AlertDialog(
+                key: const ValueKey('local-batch-import-progress'),
+                title: Text(
+                  folderName != null ? '正在导入文件夹：$folderName' : '正在批量导入书籍',
+                ),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    LinearProgressIndicator(
+                      value: p.total > 0 ? p.currentIndex / p.total : null,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '正在处理 (${p.currentIndex}/${p.total})：${p.currentName}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '成功 ${p.importedCount} · 跳过重复 ${p.skippedCount} · 失败 ${p.failedCount}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    key: const ValueKey('local-batch-import-cancel'),
+                    onPressed: () => cancelled = true,
+                    child: const Text('停止导入'),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+    }
+    BatchImportResult result;
+    try {
+      result = await ImportedBookStore.instance.importBatch(
+        descriptors,
+        onProgress: (p) => progressNotifier.value = p,
+        isCancelled: () => cancelled,
+        onBookImported: (book) async {
+          await ShelfStore.instance.add(book.toMediaItem());
+        },
+        selectTxtEncoding: _selectImportTxtEncoding,
+      );
+    } finally {
+      if (dialogContext != null && dialogContext!.mounted) {
+        Navigator.of(dialogContext!).pop();
+      }
+      progressNotifier.dispose();
+    }
+    if (!mounted) return;
+    if (result.imported.isNotEmpty) _load();
+    if (descriptors.length == 1 &&
+        result.imported.length == 1 &&
+        result.failures.isEmpty) {
+      _showSnack('已导入《${result.imported.first.title}》');
+      return;
+    }
+    if (result.failures.isEmpty &&
+        result.skippedDuplicates.isEmpty &&
+        !folderTruncated) {
+      _showSnack('已批量导入 ${result.imported.length} 本书籍');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('local-batch-import-summary'),
+        title: Text(result.cancelled ? '批量导入已停止' : '批量导入完成'),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '成功导入 ${result.imported.length} 本'
+                  '${result.skippedDuplicates.isNotEmpty ? '，跳过重复 ${result.skippedDuplicates.length} 本' : ''}'
+                  '${result.failures.isNotEmpty ? '，失败 ${result.failures.length} 本' : ''}。',
+                ),
+                if (folderTruncated)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text(
+                      '注：文件夹文件过多，本次最多扫描前 500 本。',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                if (result.failures.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  const Text(
+                    '失败明细：',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  for (final f in result.failures.take(10))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '• ${f.name}：${f.reason}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<TxtEncoding?> _selectImportTxtEncoding(String fileName) =>
+      showDialog<TxtEncoding>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const ValueKey('txt-import-encoding-dialog'),
+          title: const Text('请选择 TXT 编码'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('无法可靠判断「$fileName」的编码，请选择原文件使用的编码。'),
+                for (final encoding in const [
+                  TxtEncoding.utf8,
+                  TxtEncoding.utf16Le,
+                  TxtEncoding.utf16Be,
+                  TxtEncoding.gbk,
+                ])
+                  ListTile(
+                    key: ValueKey('txt-import-encoding-${encoding.name}'),
+                    title: Text(encoding.label),
+                    onTap: () => Navigator.pop(dialogContext, encoding),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消此文件'),
+            ),
+          ],
+        ),
+      );
+
+  void _openSearch() {
+    unawaited(openBookSourceSearch(context));
   }
 
   /// 优先用缓存续读；未命中时保留离线阅读与详情页加载入口。
@@ -239,15 +771,28 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     MediaItem item, {
     required bool importedResume,
   }) async {
+    if (await RssReaderBridge.openFromShelfOrHistory(context, item) ||
+        !mounted) {
+      return;
+    }
+    if (LegadoReaderBridge.isLegadoItem(item)) {
+      await LegadoReaderBridge.openFromShelfOrHistory(context, item);
+      return;
+    }
+    final preferences = BookOpenPreferences.instance;
+    await preferences.load();
+    if (!mounted) return;
+    final directReader = preferences.shelfDirectReader.value;
     if (isShuqiItem(item)) {
-      if (await _openCached(item) || !mounted) return;
-      if (await openRecentBook(
-        context,
-        item,
-        cache: widget.cacheStore,
-        readerStore: widget.readerStore,
-        directoryLoader: widget.directoryLoader,
-      )) {
+      if (directReader && (await _openCached(item) || !mounted)) return;
+      if (directReader &&
+          await openRecentBook(
+            context,
+            item,
+            cache: widget.cacheStore,
+            readerStore: widget.readerStore,
+            directoryLoader: widget.directoryLoader,
+          )) {
         return;
       }
       if (!mounted) return;
@@ -258,31 +803,32 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       await _openLocalBook(item);
       return;
     }
-    final preferences = BookOpenPreferences.instance;
-    await preferences.load();
+    final offlineOnly =
+        item.kind == 'manga' &&
+        !(await (widget.connectivity ?? currentConnectivity)()).online;
     if (!mounted) return;
-    if (item.source == ShelfIdentity.fanqie &&
-        (importedResume || preferences.shelfDirectReader.value) &&
+    if (directReader &&
         await openRecentBook(
           context,
           item,
           cache: widget.cacheStore,
           readerStore: widget.readerStore,
           directoryLoader: widget.directoryLoader,
+          offlineOnly: offlineOnly,
         )) {
       return;
     }
     if (!mounted) return;
-    if (item.source == ShelfIdentity.fanqie && await _openCached(item)) return;
+    if (directReader && await _openCached(item)) return;
     if (!mounted) return;
-    if (importedResume) {
+    if (importedResume && PluginManager.instance.usesCore(item.source)) {
       await Navigator.push(
         context,
         MaterialPageRoute<void>(
           builder: (_) => DetailPage(
             item: item,
             readerStore: widget.readerStore,
-            autoOpenReader: true,
+            autoOpenReader: directReader,
           ),
         ),
       );
@@ -292,62 +838,18 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   Future<void> _openLocalBook(MediaItem item) async {
-    final store = ImportedBookStore.instance;
-    final book = await store.book(item.id);
-    if (!mounted) return;
-    if (book == null || book.chapters.isEmpty) {
-      _showSnack('本地书籍文件不可用');
-      return;
-    }
-    final readerStore = widget.readerStore ?? LibraryStore.instance;
-    Map<String, dynamic>? saved;
-    try {
-      saved = await ReaderHistory(readerStore).load(book.id);
-    } catch (_) {}
-    if (!mounted) return;
-    var startIndex = book.chapters.indexWhere(
-      (chapter) => chapter.itemId == saved?['chapterId']?.toString(),
-    );
-    if (startIndex < 0) {
-      await ReaderChapterOrder.instance.load();
-      if (!mounted) return;
-      final episode = num.tryParse(saved?['episode']?.toString() ?? '');
-      if (episode != null && episode.isFinite) {
-        final clamped = episode.toInt().clamp(0, book.chapters.length - 1);
-        startIndex =
-            ReaderChapterOrder.instance.sourceIndexForOrderedIndex(
-              book.id,
-              book.chapters,
-              clamped,
-            ) ??
-            clamped;
-      } else {
-        startIndex = ReaderChapterOrder.instance.defaultStartIndex(
-          book.id,
-          book.chapters,
-        );
-      }
-    }
-    await Navigator.push<void>(
+    final opened = await openLocalBook(
       context,
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderPage(
-          bookId: book.id,
-          title: book.title,
-          chapters: book.chapters,
-          startIndex: startIndex,
-          localOnly: true,
-          readerStore: readerStore,
-          chapterLoader: (chapter) =>
-              store.chapterText(book.id, chapter.itemId),
-        ),
-      ),
+      item,
+      readerStore: widget.readerStore,
     );
+    if (!opened && mounted) {
+      _showSnack('本地书籍文件不可用');
+    }
   }
 
   /// 仅无网且来源对应的章节缓存可用时，才抢在联网详情页前面。
   Future<bool> _openCached(MediaItem item) async {
-    if (item.source != ShelfIdentity.fanqie && !isShuqiItem(item)) return false;
     final cache = widget.cacheStore ?? ChapterCacheStore.instance;
     final book = await cachedBookForOfflineOpen(
       item,
@@ -409,6 +911,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           category: category,
           facts: facts,
           categories: store,
+          searchQuery: _shelfSearchQuery,
+          groupNameOf: _groupNameForKey,
         );
       default:
         return ShelfProjection.apply(
@@ -427,6 +931,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           category: category,
           facts: facts,
           categories: store,
+          searchQuery: _shelfSearchQuery,
+          groupNameOf: _groupNameForKey,
         );
     }
   }
@@ -558,14 +1064,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         if (_selected.contains(entry.selectionKey)) entry,
     ];
     if (selected.isEmpty) return;
-    // 撤销要按原 addedAt 恢复：移出前把 ShelfRecord 快照留在闭包里。
-    final records = [
-      for (final entry in selected)
-        ShelfRecord(
-          item: entry.item,
-          addedAt: DateTime.fromMillisecondsSinceEpoch(entry.addedAt),
-        ),
-    ];
+    // 撤销要按原 addedAt / pinnedAt / note / editedFields 恢复：移出前把 ShelfRecord 快照留在闭包里。
+    final records = [for (final entry in selected) entry.toShelfRecord()];
     final keys = [for (final entry in selected) ShelfStore.keyOf(entry.item)];
     final localEntries = [
       for (final entry in selected)

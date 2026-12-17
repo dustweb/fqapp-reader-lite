@@ -619,7 +619,7 @@ class ThemeContainerBackgroundSpec {
   const ThemeContainerBackgroundSpec({
     this.path,
     this.blur = 0,
-    this.opacity = 0.92,
+    this.opacity = 1.0,
     this.glassBlur = 0,
   });
 
@@ -629,7 +629,10 @@ class ThemeContainerBackgroundSpec {
   final double glassBlur;
 
   bool get hasCustomization =>
-      (path != null && path!.isNotEmpty) || glassBlur > 0 || opacity < 0.99;
+      (path != null && path!.isNotEmpty) ||
+      glassBlur > 0 ||
+      blur > 0 ||
+      opacity < 0.99;
 
   ThemeContainerBackgroundSpec copyWith({
     String? path,
@@ -654,15 +657,16 @@ class ThemeContainerBackgroundSpec {
   factory ThemeContainerBackgroundSpec.fromJson(Object? raw) {
     if (raw is! Map) return const ThemeContainerBackgroundSpec();
     final path = raw['path'];
+    final resolvedPath = path is String && path.isNotEmpty ? path : null;
     final blur = raw['blur'];
     final opacity = raw['opacity'];
     final glassBlur = raw['glassBlur'];
     return ThemeContainerBackgroundSpec(
-      path: path is String && path.isNotEmpty ? path : null,
+      path: resolvedPath,
       blur: blur is num && blur.isFinite ? blur.toDouble().clamp(0, 24) : 0,
       opacity: opacity is num && opacity.isFinite
           ? opacity.toDouble().clamp(.25, 1)
-          : 0.92,
+          : (resolvedPath != null ? 0.85 : 1.0),
       glassBlur: glassBlur is num && glassBlur.isFinite
           ? glassBlur.toDouble().clamp(0, 24)
           : 0,
@@ -838,18 +842,132 @@ class ThemePresentation extends ThemeExtension<ThemePresentation> {
 
   /// Edits known fields without erasing future keys in nested namespaces.
   Map<String, dynamic> mergeExtensions(Map<String, dynamic> existing) {
-    Map<String, dynamic> merge(Map old, Map<String, dynamic> next) => {
-      for (final entry in old.entries)
-        if (entry.key is String) entry.key as String: entry.value,
-      for (final entry in next.entries)
-        entry.key: entry.value is Map && old[entry.key] is Map
-            ? merge(
-                old[entry.key] as Map,
-                Map<String, dynamic>.from(entry.value as Map),
-              )
-            : entry.value,
+    Map<String, dynamic> mergeSection(
+      Map old,
+      Map<String, dynamic> next,
+      Set<String> managedKeys,
+    ) {
+      final result = <String, dynamic>{};
+      for (final entry in old.entries) {
+        if (entry.key is! String) continue;
+        final key = entry.key as String;
+        if (!managedKeys.contains(key)) result[key] = entry.value;
+      }
+      for (final entry in next.entries) {
+        result[entry.key] = entry.value;
+      }
+      return result;
+    }
+
+    final result = <String, dynamic>{
+      for (final entry in existing.entries) entry.key: entry.value,
     };
-    return merge(existing, {'presentation': toJson()});
+    final oldPresentation = existing['presentation'] is Map
+        ? Map<String, dynamic>.from(existing['presentation'] as Map)
+        : const <String, dynamic>{};
+    final nextPresentation = toJson();
+    final mergedPresentation = <String, dynamic>{};
+    for (final entry in oldPresentation.entries) {
+      if (!const {
+        'dayBackground',
+        'nightBackground',
+        'dock',
+        'navigation',
+        'typography',
+        'covers',
+        'effects',
+        'containers',
+      }.contains(entry.key)) {
+        mergedPresentation[entry.key] = entry.value;
+      }
+    }
+
+    Map<String, dynamic> oldSub(String key) => oldPresentation[key] is Map
+        ? Map<String, dynamic>.from(oldPresentation[key] as Map)
+        : const <String, dynamic>{};
+
+    mergedPresentation['dayBackground'] = mergeSection(
+      oldSub('dayBackground'),
+      dayBackground.toJson(),
+      const {'path', 'blur', 'dim'},
+    );
+    mergedPresentation['nightBackground'] = mergeSection(
+      oldSub('nightBackground'),
+      nightBackground.toJson(),
+      const {'path', 'blur', 'dim'},
+    );
+    mergedPresentation['dock'] = mergeSection(
+      oldSub('dock'),
+      dock.toJson(),
+      const {'floating', 'opacity', 'position', 'bottomInset'},
+    );
+    mergedPresentation['navigation'] = mergeSection(
+      oldSub('navigation'),
+      navigation.toJson(),
+      const {'iconSet', 'customIcons', 'launcherIcon'},
+    );
+    mergedPresentation['typography'] = mergeSection(
+      oldSub('typography'),
+      typography.toJson(),
+      const {'fontFamily', 'customFontPath', 'customFontFamily'},
+    );
+    mergedPresentation['covers'] = mergeSection(
+      oldSub('covers'),
+      covers.toJson(),
+      const {
+        'shape',
+        'overlay',
+        'defaultCoverPath',
+        'albumPaths',
+        'rotateAlbum',
+      },
+    );
+    mergedPresentation['effects'] = mergeSection(
+      oldSub('effects'),
+      effects.toJson(),
+      const {'mode', 'gradient'},
+    );
+
+    final oldContainers = oldSub('containers');
+    final nextContainers =
+        nextPresentation['containers'] as Map<String, dynamic>? ??
+        const <String, dynamic>{};
+    final mergedContainers = <String, dynamic>{};
+    for (final entry in oldContainers.entries) {
+      if (!ThemeContainersSpec.slots.contains(entry.key)) {
+        mergedContainers[entry.key] = entry.value;
+      }
+    }
+    for (final slot in ThemeContainersSpec.slots) {
+      final oldSlot = oldContainers[slot] is Map
+          ? Map<String, dynamic>.from(oldContainers[slot] as Map)
+          : const <String, dynamic>{};
+      final nextSlot = nextContainers[slot] is Map<String, dynamic>
+          ? nextContainers[slot] as Map<String, dynamic>
+          : null;
+      if (nextSlot != null) {
+        mergedContainers[slot] = mergeSection(oldSlot, nextSlot, const {
+          'path',
+          'blur',
+          'opacity',
+          'glassBlur',
+        });
+      } else {
+        final preserved = mergeSection(oldSlot, const {}, const {
+          'path',
+          'blur',
+          'opacity',
+          'glassBlur',
+        });
+        if (preserved.isNotEmpty) mergedContainers[slot] = preserved;
+      }
+    }
+    if (mergedContainers.isNotEmpty) {
+      mergedPresentation['containers'] = mergedContainers;
+    }
+
+    result['presentation'] = mergedPresentation;
+    return result;
   }
 
   @override
