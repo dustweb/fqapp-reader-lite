@@ -38,7 +38,7 @@ class _ClassicTabButton extends StatelessWidget {
 
   /// The reserved width of the tab.
   ///
-  /// A tab label is 18sp when selected and 15sp otherwise. Without a
+  /// A tab label is 16sp when selected and 14sp otherwise. Without a
   /// reserved width the tab would change width the moment the selection
   /// moves, the whole row would shift under the finger, and the tabs would
   /// visibly jump on every swipe. The label is centred inside the reserved
@@ -57,7 +57,7 @@ class _ClassicTabButton extends StatelessWidget {
         child: Padding(
           // 上下 2 → 1、标签与下划线间距 5 → 4（issue #478）：只削掉浮量，
           // 下划线仍占固定 3dp，滑动时的高度基准不变。
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 1),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -67,7 +67,7 @@ class _ClassicTabButton extends StatelessWidget {
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: selected ? 18 : 15,
+                    fontSize: selected ? 16 : 14,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                     letterSpacing: -.3,
                     color: selected ? palette.ink : palette.muted,
@@ -292,27 +292,7 @@ class _ClassicLayoutPicker extends StatelessWidget {
       key: const Key('shelf-layout-picker'),
       palette: palette,
       onTap: () => unawaited(_showLayouts(context)),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            current.menuIcon,
-            size: ShelfTokens.iconInline,
-            color: palette.muted,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            labelOf(current),
-            style: TextStyle(
-              fontSize: ShelfTokens.subtitle,
-              fontWeight: FontWeight.w500,
-              color: palette.ink,
-            ),
-          ),
-          const SizedBox(width: 2),
-          Icon(LucideIcons.chevron_down, size: 13, color: palette.muted),
-        ],
-      ),
+      child: Icon(current.menuIcon, size: 17, color: palette.muted),
     ),
   );
 }
@@ -327,6 +307,7 @@ class _ClassicGroupChip extends StatelessWidget {
     required this.active,
     required this.palette,
     required this.onTap,
+    this.count,
     this.showChevron = false,
   });
 
@@ -334,6 +315,7 @@ class _ClassicGroupChip extends StatelessWidget {
   final bool active;
   final HomePalette palette;
   final VoidCallback onTap;
+  final int? count;
 
   final bool showChevron;
 
@@ -374,6 +356,19 @@ class _ClassicGroupChip extends StatelessWidget {
                   ),
                 ),
               ),
+              if (count != null) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: accent
+                        ? HomePalette.accentOf(context)
+                        : palette.muted,
+                  ),
+                ),
+              ],
               if (showChevron) ...[
                 const SizedBox(width: 2),
                 Icon(

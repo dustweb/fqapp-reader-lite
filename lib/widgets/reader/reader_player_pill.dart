@@ -134,14 +134,20 @@ class ReaderPlayerPillHost extends StatefulWidget {
   final ReaderThemePreset preset;
   final bool animate;
 
+  static double slotHeightFor(BuildContext context) {
+    final height = MediaQuery.textScalerOf(context).scale(20) + 12;
+    return height < 32 ? 32 : height;
+  }
+
   @override
-  State<ReaderPlayerPillHost> createState() => _ReaderPlayerPillHostState();
+  State<ReaderPlayerPillHost> createState() => ReaderPlayerPillHostState();
 }
 
-class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
+class ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
   Timer? _weakening;
   Timer? _resizeRetry;
   late bool _reservePlayerSlot;
+  bool get reservePlayerSlot => _reservePlayerSlot;
   bool _weak = false;
   bool _refreshPending = false;
 
@@ -356,14 +362,14 @@ class _ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
 
   @override
   Widget build(BuildContext context) {
-    final footerHeight = MediaQuery.textScalerOf(context).scale(20) + 12;
+    final slotHeight = ReaderPlayerPillHost.slotHeightFor(context);
     // Reserve the same slot while playing, paused, weak or covered by menus.
     // In particular, an AnimatedSwitcher's empty child must not collapse a
     // custom footer. Both controls stay inside this slot, never over prose.
     final player = _reservePlayerSlot
         ? SizedBox(
             key: const ValueKey('reader-player-slot'),
-            height: footerHeight < 32 ? 32 : footerHeight,
+            height: slotHeight,
             child: Stack(
               fit: StackFit.expand,
               children: [

@@ -388,7 +388,7 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.text('离线缓存'), findsOneWidget);
+    expect(find.text('下载管理'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('library-cached-summary')),
       findsOneWidget,

@@ -7,6 +7,7 @@ import '../../services/imported_book_store.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/txt_toc_rule_store.dart';
 import '../../services/txt_toc_splitter.dart';
+import '../system_insets_scope.dart';
 import 'settings/reader_settings_widgets.dart';
 
 /// Bottom sheet allowing the reader to preview and apply any built-in or custom
@@ -21,10 +22,12 @@ Future<({TxtTocRule? rule, String? customPattern})?> showTxtTocResplitSheet({
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: Colors.transparent,
-  builder: (_) => _TxtTocResplitSheet(
-    bookId: bookId,
-    preset: preset,
-    bookStore: bookStore ?? ImportedBookStore.instance,
+  builder: (_) => RawSystemInsets(
+    child: _TxtTocResplitSheet(
+      bookId: bookId,
+      preset: preset,
+      bookStore: bookStore ?? ImportedBookStore.instance,
+    ),
   ),
 );
 

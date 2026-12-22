@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../services/linux_platform.dart';
 import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
+import '../../system_insets_scope.dart';
 import '../reader_tap_zone_sheet.dart';
 import '../reader_theme.dart';
 import 'reader_settings_state.dart';
@@ -40,13 +41,15 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
-    builder: (context) => ReaderMoreSettingsSheet(
-      initialValue: initialValue,
-      onChanged: onChanged,
-      einkOverride: einkOverride,
-      oledOverride: oledOverride,
-      backgroundLocked: backgroundLocked,
-      showListeningSource: showListeningSource,
+    builder: (context) => RawSystemInsets(
+      child: ReaderMoreSettingsSheet(
+        initialValue: initialValue,
+        onChanged: onChanged,
+        einkOverride: einkOverride,
+        oledOverride: oledOverride,
+        backgroundLocked: backgroundLocked,
+        showListeningSource: showListeningSource,
+      ),
     ),
   );
 }
@@ -225,6 +228,7 @@ class _ReaderMoreSettingsSheetState
           onChanged: (on) =>
               _apply((p) => p.copyWith(showParagraphBubbles: on)),
         ),
+        _paragraphCommentImageModeRow(),
         ReaderSettingsSwitchRow(
           key: const ValueKey('reader-dialogue-highlight'),
           label: '正文对话高亮',
@@ -289,6 +293,27 @@ class _ReaderMoreSettingsSheetState
       ),
     );
   }
+
+  Widget _paragraphCommentImageModeRow() => ReaderSettingsRow(
+    label: '段评图片',
+    child: ReaderSettingsChipRow(
+      children: [
+        for (final mode in ReaderParagraphCommentImageMode.values)
+          ReaderSettingsChip(
+            key: ValueKey('reader-comment-image-mode-${mode.name}'),
+            label: switch (mode) {
+              ReaderParagraphCommentImageMode.automatic => '自动',
+              ReaderParagraphCommentImageMode.show => '显示',
+              ReaderParagraphCommentImageMode.hide => '隐藏',
+            },
+            selected: value.paragraphCommentImageMode == mode,
+            onTap: () => _apply(
+              (current) => current.copyWith(paragraphCommentImageMode: mode),
+            ),
+          ),
+      ],
+    ),
+  );
 
   Widget _dialogueStyleRow() => ReaderSettingsRow(
     label: '对话样式',

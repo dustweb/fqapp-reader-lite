@@ -109,16 +109,66 @@ class TraditionalChineseRenderConverter {
 /// Root [PipelineOwner] that converts/restores [RenderParagraph] spans both
 /// before the initial layout pass and immediately after layout (to catch
 /// lazily-built [SliverList] / [LayoutBuilder] children before paint).
-final class _TraditionalChineseRootPipelineOwner extends PipelineOwner {
-  _TraditionalChineseRootPipelineOwner(this._syncRenderViews)
-    : super(onSemanticsUpdate: _onSemanticsUpdate);
+///
+/// 空闲帧（整棵 PipelineOwner 树都没有待布局节点）直接跳过转换扫描：
+/// drawFrame 每帧都会调用 [flushLayout]，没有布局工作时无需做两次全树 DFS。
+/// 注意 [RenderView] 挂在子 [PipelineOwner] 上，它们自己的
+/// [nodesNeedingLayout] 不会汇总到根节点的列表里，必须沿
+/// [visitChildren] 逐层检查。
+///
+/// 转换状态也会脱离布局独立变化（繁中字典异步加载完成、语言切换），这些
+/// 只发通知、不一定产生布局脏节点；[conversionInvalidation] 变化后即使没有
+/// 待布局节点也要再扫描一次，避免界面停留在未转换的文案上。
+final class TraditionalChineseRootPipelineOwner extends PipelineOwner {
+  TraditionalChineseRootPipelineOwner(
+    this._syncRenderViews, {
+    this.conversionInvalidation,
+  }) : super(onSemanticsUpdate: _onSemanticsUpdate) {
+    conversionInvalidation?.addListener(_onConversionInvalidated);
+  }
 
   final bool Function() _syncRenderViews;
+  final Listenable? conversionInvalidation;
+  bool _conversionDirty = false;
+
+  void _onConversionInvalidated() {
+    _conversionDirty = true;
+  }
+
+  @override
+  void dispose() {
+    conversionInvalidation?.removeListener(_onConversionInvalidated);
+    super.dispose();
+  }
+
+  bool _hasPendingLayout() {
+    if (nodesNeedingLayout.isNotEmpty) return true;
+    var pending = false;
+    void visit(PipelineOwner child) {
+      if (pending) return;
+      if (child.nodesNeedingLayout.isNotEmpty) {
+        pending = true;
+        return;
+      }
+      child.visitChildren(visit);
+    }
+
+    visitChildren(visit);
+    return pending;
+  }
 
   @override
   void flushLayout() {
+    final needsSync = _conversionDirty || _hasPendingLayout();
+    if (!needsSync) {
+      super.flushLayout();
+      return;
+    }
+    _conversionDirty = false;
+    // 先转换已有段落，使其按繁体文本只布局一次。
     _syncRenderViews();
     super.flushLayout();
+    // 布局期间懒构建的段落再补扫一次；有变更才重新布局，避免闪烁。
     if (_syncRenderViews()) {
       super.flushLayout();
     }
@@ -145,10 +195,14 @@ class AppWidgetsFlutterBinding extends WidgetsFlutterBinding {
 
   @override
   PipelineOwner createRootPipelineOwner() {
-    return _TraditionalChineseRootPipelineOwner(
+    return TraditionalChineseRootPipelineOwner(
       () => TraditionalChineseRenderConverter.instance.syncRenderViews(
         renderViews,
       ),
+      conversionInvalidation: Listenable.merge([
+        AppLocaleService.instance.preference,
+        AppLocaleService.instance.dictionaryRevision,
+      ]),
     );
   }
 }

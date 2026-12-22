@@ -58,7 +58,8 @@ class ReaderHighlightRule {
   String get pattern => config.text('pattern');
   bool get enabled => config.flag('enabled', true);
   int get position => config.integer('position');
-  RegExp get expression => RegExp(pattern);
+  late final RegExp _compiledExpression = RegExp(pattern);
+  RegExp get expression => _compiledExpression;
 
   int nightColorMode(String key) {
     final mode = config.values['${key}NightMode'];

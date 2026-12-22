@@ -18,6 +18,7 @@ Future<void> showDetailReviewsSheet(
   required String bookId,
   required String title,
   required BookCommentPage initialComments,
+  String bookAuthorId = '',
   ReviewReplyLoader? replyLoader,
   Future<BookCommentPage> Function(int offset)? loader,
 }) {
@@ -57,6 +58,7 @@ Future<void> showDetailReviewsSheet(
         bookId: bookId,
         title: title,
         initialComments: initialComments,
+        bookAuthorId: bookAuthorId,
         replyLoader: replyLoader,
         loader: loader,
       ),
@@ -68,6 +70,7 @@ class DetailReviewsSheet extends StatefulWidget {
   final String bookId;
   final String title;
   final BookCommentPage initialComments;
+  final String bookAuthorId;
   final ReviewReplyLoader? replyLoader;
   final Future<BookCommentPage> Function(int offset)? loader;
 
@@ -76,6 +79,7 @@ class DetailReviewsSheet extends StatefulWidget {
     required this.bookId,
     required this.title,
     required this.initialComments,
+    this.bookAuthorId = '',
     this.replyLoader,
     this.loader,
   });
@@ -237,6 +241,7 @@ class _DetailReviewsSheetState extends State<DetailReviewsSheet> {
                       return DetailCommentTile(
                         key: ValueKey('sheet_review_${_comments[index].id}'),
                         comment: _comments[index],
+                        bookAuthorId: widget.bookAuthorId,
                         replyLoader: widget.replyLoader,
                       );
                     },

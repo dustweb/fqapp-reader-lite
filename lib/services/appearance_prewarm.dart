@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,6 +16,11 @@ import 'renderer_capabilities.dart';
 ///
 /// 失败不阻塞启动：整包本地数据后面还会再读一次并覆盖。样式键的 `load()`
 /// 自带去重与错误吞掉，这里提前调用只是把样式键也带进首帧。
+///
+/// 渲染能力探测只在后台发起、不参与等待：它的超时上限是
+/// [rendererProbeTimeout]（2s），若与偏好一起 await 会吃光 [primeWithBudget]
+/// 的预算。探测本身幂等去重，结果通过 [softwareGpuRenderingNotifier] 通知
+/// 界面重建，晚到不影响首帧主题的正确性。
 ///
 /// [styleStore] 只给测试用：`AppThemeStyleStore.instance` 是单例，第一次
 /// `load()` 之后就不再读盘，测试没法用它验证样式键这一段。
@@ -52,13 +59,16 @@ Future<void> primeAppearance({
     }
   }
 
-  await Future.wait<void>([runRendererProbe(), loadPreferences()]);
+  // 探测立即发起但不等它：预算只用来等偏好读取，不被平台通道的超时吃掉。
+  unawaited(runRendererProbe());
+  await loadPreferences();
 }
 
 /// 带等待上限的预热：`runApp` 不能为了等偏好而被平台通道无限期挡住。
 ///
 /// 超时就按默认值启动；预热本身继续在后台跑完（幂等，读到的值与整包本地
-/// 数据一致，晚到也不会打架）。抽成独立函数是为了能单测这条超时路径。
+/// 数据一致，晚到也不会打架）。渲染能力探测同样在后台进行，不占这份预算。
+/// 抽成独立函数是为了能单测这条超时路径。
 Future<void> primeWithBudget(
   Duration budget, {
   AppThemeStyleStore? styleStore,

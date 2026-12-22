@@ -166,7 +166,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
       await route.completed;
     }
     if (!mounted) return;
-    _readerPanelOpen = false;
+    _releaseReaderPanelIfCurrent();
     if (_autoRead.isActive) {
       await _showAutoReadSheet();
     } else {
@@ -286,11 +286,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
     if (!_paged) {
       if (!_scrollController.hasClients) return true;
       final position = _scrollController.position;
-      final vertical =
-          _preferences.textLayoutMode == ReaderTextLayoutMode.vertical;
-      final atEnd = vertical
-          ? position.pixels <= position.minScrollExtent + .01
-          : position.pixels >= position.maxScrollExtent - .01;
+      final atEnd = position.pixels >= position.maxScrollExtent - .01;
       if (atEnd) {
         if (_index >= _chapters.length - 1) {
           _stopAutoReadAtBookEnd();
@@ -309,7 +305,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
         return _autoReadDiscretePage();
       }
       _scrollController.jumpTo(
-        (position.pixels + pixels * (vertical ? -1 : 1)).clamp(
+        (position.pixels + pixels).clamp(
           position.minScrollExtent,
           position.maxScrollExtent,
         ),
@@ -356,11 +352,8 @@ extension _ReaderPageAutoRead on _ReaderPageState {
     if (!_paged &&
         _index >= _chapters.length - 1 &&
         _scrollController.hasClients &&
-        (_preferences.textLayoutMode == ReaderTextLayoutMode.vertical
-            ? _scrollController.position.pixels <=
-                  _scrollController.position.minScrollExtent + .01
-            : _scrollController.offset >=
-                  _scrollController.position.maxScrollExtent - .01)) {
+        _scrollController.offset >=
+            _scrollController.position.maxScrollExtent - .01) {
       _stopAutoReadAtBookEnd();
       return false;
     }

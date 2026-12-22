@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -51,16 +52,17 @@ class ReaderPageCurl extends StatelessWidget {
           children: [
             ColoredBox(color: backgroundColor, child: incoming),
             ClipPath(
-              clipper: _CurlPathClipper(geo.visiblePath),
+              clipper: _CurlPathClipper(geo),
               child: ColoredBox(color: backgroundColor, child: outgoing),
             ),
             Transform(
               transform: geo.reflection,
               child: ClipPath(
-                clipper: _CurlPathClipper(geo.flapPath),
+                clipper: _CurlPathClipper(geo, flap: true),
                 child: ColoredBox(
                   color: backgroundColor,
                   child: Stack(
+                    fit: StackFit.expand,
                     children: [
                       outgoing,
                       const Positioned.fill(
@@ -105,7 +107,9 @@ class ReaderPageCurlGeometry {
       : Offset(size.width * progress - _tilt, size.height);
 
   /// 去页仍可见的区域：折线未卷过去的一侧。
-  Path get visiblePath {
+  late final Path visiblePath = _buildVisiblePath();
+
+  Path _buildVisiblePath() {
     final path = Path();
     if (forward) {
       path
@@ -126,7 +130,9 @@ class ReaderPageCurlGeometry {
   }
 
   /// 去页被卷起的区域：镜像翻回折线另一侧当作纸背。
-  Path get flapPath {
+  late final Path flapPath = _buildFlapPath();
+
+  Path _buildFlapPath() {
     final path = Path();
     if (forward) {
       path
@@ -148,7 +154,9 @@ class ReaderPageCurlGeometry {
 
   /// 沿折线做镜像的仿射矩阵：P' = (I - 2nnᵀ)P + 2(n·B)n，其中 n 是折线
   /// 的单位法向量，B 是折线上的任意一点（这里取底端点）。
-  Matrix4 get reflection {
+  late final Matrix4 reflection = _buildReflection();
+
+  Matrix4 _buildReflection() {
     final d = foldTop - foldBottom;
     final length = d.distance;
     if (length < 0.001) return Matrix4.identity();
@@ -186,29 +194,54 @@ class ReaderPageCurlGeometry {
   }
 
   /// 来页侧阴影四边形：沿折线向外延伸 30px，折线处最暗。
-  List<Offset> get incomingShadowQuad {
+  late final List<Offset> incomingShadowQuad = _buildIncomingShadowQuad();
+
+  List<Offset> _buildIncomingShadowQuad() {
     final n = _incomingNormal * 30;
     return [foldTop, foldBottom, foldBottom + n, foldTop + n];
   }
 
   /// 纸背侧阴影四边形：沿折线向内延伸 30px，折线处最暗。
-  List<Offset> get flapShadowQuad {
+  late final List<Offset> flapShadowQuad = _buildFlapShadowQuad();
+
+  List<Offset> _buildFlapShadowQuad() {
     final n = _incomingNormal * 30;
     return [foldTop, foldBottom, foldBottom - n, foldTop - n];
   }
+
+  late final Path incomingShadowPath = _buildShadowPath(incomingShadowQuad);
+  late final Path flapShadowPath = _buildShadowPath(flapShadowQuad);
+
+  static Path _buildShadowPath(List<Offset> quad) =>
+      Path()..addPolygon(quad, true);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReaderPageCurlGeometry &&
+          other.size == size &&
+          other.progress == progress &&
+          other.forward == forward;
+
+  @override
+  int get hashCode => Object.hash(size, progress, forward);
 }
 
 class _CurlPathClipper extends CustomClipper<Path> {
-  final Path path;
+  const _CurlPathClipper(this.geo, {this.flap = false});
 
-  const _CurlPathClipper(this.path);
-
-  @override
-  Path getClip(Size size) => path;
+  final ReaderPageCurlGeometry geo;
+  final bool flap;
 
   @override
-  bool shouldReclip(covariant _CurlPathClipper oldClipper) => true;
+  Path getClip(Size size) => flap ? geo.flapPath : geo.visiblePath;
+
+  @override
+  bool shouldReclip(covariant _CurlPathClipper oldClipper) =>
+      oldClipper.flap != flap || oldClipper.geo != geo;
 }
+
+final Paint _curlShadowPaint = Paint();
 
 class _CurlShadowPainter extends CustomPainter {
   final ReaderPageCurlGeometry geo;
@@ -218,28 +251,21 @@ class _CurlShadowPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    _paintQuad(canvas, size, geo.incomingShadowQuad, 0.32);
-    _paintQuad(canvas, size, geo.flapShadowQuad, 0.28);
+    _paintQuad(canvas, geo.incomingShadowQuad, geo.incomingShadowPath, 0.32);
+    _paintQuad(canvas, geo.flapShadowQuad, geo.flapShadowPath, 0.28);
   }
 
-  void _paintQuad(Canvas canvas, Size size, List<Offset> quad, double alpha) {
+  void _paintQuad(Canvas canvas, List<Offset> quad, Path path, double alpha) {
     final foldMid = (quad[0] + quad[1]) / 2;
     final outerMid = (quad[2] + quad[3]) / 2;
-    final gradient = LinearGradient(
-      colors: [
-        Colors.black.withValues(alpha: alpha),
-        Colors.black.withValues(alpha: 0),
-      ],
-      begin: _align(foldMid, size),
-      end: _align(outerMid, size),
-    );
-    final paint = Paint()..shader = gradient.createShader(Offset.zero & size);
-    canvas.drawPath(Path()..addPolygon(quad, true), paint);
+    _curlShadowPaint.shader = ui.Gradient.linear(foldMid, outerMid, [
+      Color.fromRGBO(0, 0, 0, alpha),
+      const Color.fromRGBO(0, 0, 0, 0),
+    ]);
+    canvas.drawPath(path, _curlShadowPaint);
   }
 
-  Alignment _align(Offset point, Size size) =>
-      Alignment(2 * point.dx / size.width - 1, 2 * point.dy / size.height - 1);
-
   @override
-  bool shouldRepaint(covariant _CurlShadowPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _CurlShadowPainter oldDelegate) =>
+      oldDelegate.geo != geo;
 }

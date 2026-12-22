@@ -50,6 +50,7 @@ class AiProofreadEntry {
     required this.title,
     required this.outcome,
     this.message,
+    this.errorCode,
     this.fromCache = false,
   });
 
@@ -58,10 +59,53 @@ class AiProofreadEntry {
   final AiProofreadOutcome outcome;
   final String? message;
 
+  /// 失败时保留的原始错误码，详情里展示，列表用中文原因。
+  final String? errorCode;
+
   /// 直接命中正式缓存，没有发出新的模型请求。
   final bool fromCache;
 
   bool get retryable => outcome != AiProofreadOutcome.passed;
+}
+
+/// 把 AI 错误码映射成用户能看懂的中文原因；未知错误码返回 null。
+String? aiProofreadFriendlyError(String? code) {
+  final key = (code ?? '').trim().toUpperCase();
+  if (key.isEmpty) return null;
+  if (key.startsWith('HTTP_')) {
+    final status = int.tryParse(key.substring(5));
+    if (status == 401 || status == 403) return '登录或 API Key 无效';
+    if (status == 429) return '请求过于频繁';
+    if (status != null && status >= 500) return '服务商暂时不可用';
+    return '服务商返回错误';
+  }
+  return switch (key) {
+    'TIMEOUT' || 'STREAM_TIMEOUT' => '请求超时',
+    'AUTH_ERROR' => '登录或 API Key 无效',
+    'MISSING_KEY' => '还没有填写 API Key',
+    'MISSING_MODEL' => '还没有选择模型',
+    'PROVIDER_MISSING' => '还没有配置提供商',
+    'NETWORK_ERROR' => '网络连接失败',
+    'REQUEST_ABORTED' => '请求已停止',
+    'RATE_LIMITED' => '请求过于频繁',
+    'SERVER_ERROR' || 'API_ERROR' || 'REQUEST_REJECTED' => '服务商暂时不可用',
+    'OUTPUT_VALIDATION_FAILED' => '校对结果未通过校验',
+    'FINISH_REASON_LENGTH' => '模型输出被长度限制截断',
+    'FINISH_REASON_CONTENT_FILTER' || 'REFUSAL' => '模型拒绝或过滤了内容',
+    'RESPONSE_EMPTY' => '模型未返回内容',
+    'REDIRECT_BLOCKED' => '服务商返回重定向，已阻止',
+    'INSECURE_BASE_URL' || 'INVALID_BASE_URL' => '服务地址不安全或无效',
+    'SCHEMA_UNVERIFIED' => '模型端点未通过能力测试',
+    'MODEL_OR_ENDPOINT_NOT_FOUND' => '模型或端点不存在',
+    'CONSENT_REQUIRED' => '还没有同意云端正文传输',
+    'DISABLED' => 'AI 阅读未开启',
+    'DEVICE_DISABLED' => '本机已停用 AI 请求',
+    'BUDGET_CONFIRM' || 'BUDGET_EXCEEDED' => '已达预算上限',
+    'EXCEPTION' => '请求出现异常',
+    'INTERRUPTED' => '应用异常退出，上次未完成',
+    'STORAGE_FAILED' => '本地存储写入失败',
+    _ => null,
+  };
 }
 
 /// 开始整本/局部校对前用到的校对历史：已通过的缓存章节与上次失败的章节。
@@ -357,6 +401,9 @@ class AiBookProofread extends ChangeNotifier {
   /// 开始前/运行前的整体闸门原因，null 表示可以请求。
   String? get gateBlockedMessage => _gateBlocked();
 
+  /// 已出结果（去重后）的唯一章节数。
+  int get processedCount => _entries.length;
+
   int get passed => _count(AiProofreadOutcome.passed);
   int get failed => _count(AiProofreadOutcome.failed);
   int get skipped => _count(AiProofreadOutcome.skipped);
@@ -391,14 +438,22 @@ class AiBookProofread extends ChangeNotifier {
     _notify();
   }
 
-  /// 剩余要校对的章节：优先沿用上一批的目标与游标；恢复历史缓存后则按
-  /// 目录顺序取还没有结果记录的章节。
+  void _upsertEntry(AiProofreadEntry entry) {
+    _entries.removeWhere((existing) => existing.chapterId == entry.chapterId);
+    _entries.add(entry);
+  }
+
+  /// 剩余要校对的章节：按目录顺序取还没有任何结果记录的章节；正在进行的
+  /// 批次仍从游标处算起，但跳过已经有结果（例如重启后恢复出来的）章节。
   List<Chapter> _remainingTargets() {
+    final seen = _entries.map((entry) => entry.chapterId).toSet();
     if (_runTargets.isNotEmpty) {
       if (_runCursor >= _runTargets.length) return const [];
-      return _runTargets.sublist(_runCursor);
+      return [
+        for (var i = _runCursor; i < _runTargets.length; i++)
+          if (!seen.contains(_runTargets[i].itemId)) _runTargets[i],
+      ];
     }
-    final seen = _entries.map((entry) => entry.chapterId).toSet();
     return [
       for (final chapter in _chapters)
         if (!seen.contains(chapter.itemId)) chapter,
@@ -452,12 +507,14 @@ class AiBookProofread extends ChangeNotifier {
       if (seen.contains(chapter.itemId)) continue;
       if (!failedErrors.containsKey(chapter.itemId)) continue;
       final code = failedErrors[chapter.itemId];
+      final friendly = aiProofreadFriendlyError(code);
       _entries.add(
         AiProofreadEntry(
           chapterId: chapter.itemId,
           title: chapter.title,
           outcome: AiProofreadOutcome.failed,
-          message: (code == null || code.isEmpty) ? '上次校对失败' : '上次校对失败：$code',
+          message: friendly == null ? '上次校对失败' : '上次校对失败：$friendly',
+          errorCode: (code ?? '').trim().isEmpty ? null : code,
         ),
       );
       changed = true;
@@ -629,7 +686,7 @@ class AiBookProofread extends ChangeNotifier {
           _finishRun(halted: true);
           return;
         case _EntryProofread(:final entry):
-          _entries.add(entry);
+          _upsertEntry(entry);
           _runCursor += 1;
           _doneInRun += 1;
           _currentChapterId = null;
@@ -807,12 +864,15 @@ class AiBookProofread extends ChangeNotifier {
       if (!result.ok) {
         final blocked = _gateBlocked();
         if (blocked != null) return _BlockedProofread(blocked);
+        final code = result.errorCodes.isEmpty ? null : result.errorCodes.first;
+        final friendly = aiProofreadFriendlyError(code);
         return _EntryProofread(
           AiProofreadEntry(
             chapterId: chapter.itemId,
             title: chapter.title,
             outcome: AiProofreadOutcome.failed,
-            message: result.error ?? '校对未通过',
+            message: friendly ?? result.error ?? '校对未通过',
+            errorCode: code,
           ),
         );
       }
@@ -829,6 +889,7 @@ class AiBookProofread extends ChangeNotifier {
             title: chapter.title,
             outcome: AiProofreadOutcome.failed,
             message: codes.isEmpty ? '校对未通过' : '校对未通过：$codes',
+            errorCode: codes.isEmpty ? null : codes,
           ),
         );
       }

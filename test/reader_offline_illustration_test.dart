@@ -11,6 +11,7 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/chapter_illustration_download.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/detail_download_preferences.dart';
 import 'package:fqapp/services/legacy_encrypted_hive_migration.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/poster_cache.dart';
@@ -486,6 +487,8 @@ void main() {
     'reopened whole-book sheet shows and retries missing illustrations',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
+      DetailDownloadPreferences.instance.resetForTest();
+      addTearDown(DetailDownloadPreferences.instance.resetForTest);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(800, 900);
       addTearDown(tester.view.reset);
@@ -543,10 +546,22 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(downloadButton);
       await tester.pumpAndSettle();
-      await tapWithImageResponse(
+      expect(
         find.byKey(const Key('detail_download_with_illustrations')),
+        findsNothing,
+      );
+      expect(find.text('整本下载（含插图）'), findsNothing);
+      await tapWithImageResponse(
+        find.byKey(const Key('detail_download_all')),
         404,
       );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('detail_download_include_illustrations')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
+      await tester.pump();
       await _waitFor(tester, () {
         final batch = WholeBookDownload.active;
         return batch != null &&

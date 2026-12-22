@@ -12,6 +12,7 @@ Future<Chapter?> showDetailDirectory(
   required List<Chapter> chapters,
   required String chapterUnit,
   int? currentIndex,
+  String kind = 'book',
 }) {
   final palette = HomePalette.of(context);
   final topRadius = palette.custom != null
@@ -49,6 +50,7 @@ Future<Chapter?> showDetailDirectory(
         chapters: chapters,
         chapterUnit: chapterUnit,
         currentIndex: currentIndex,
+        kind: kind,
       ),
     ),
   );
@@ -58,12 +60,14 @@ class DetailDirectorySheet extends StatefulWidget {
   final List<Chapter> chapters;
   final String chapterUnit;
   final int? currentIndex;
+  final String kind;
 
   const DetailDirectorySheet({
     super.key,
     required this.chapters,
     required this.chapterUnit,
     this.currentIndex,
+    this.kind = 'book',
   });
 
   @override
@@ -374,6 +378,7 @@ class _DetailDirectorySheetState extends State<DetailDirectorySheet> {
                           chapter: chapter,
                           current: index == widget.currentIndex,
                           read: _isRead(index),
+                          kind: widget.kind,
                           onTap: () => Navigator.pop(context, chapter),
                         ),
                       ],

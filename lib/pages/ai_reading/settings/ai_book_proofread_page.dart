@@ -74,6 +74,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   bool _aiReady = false;
   bool _loading = true;
   bool _pauseDialogOpen = false;
+  bool _compactHeader = false;
   String? _loadError;
   Set<String> _priorCachedIds = const <String>{};
   _EntryFilter _filter = _EntryFilter.all;
@@ -773,81 +774,95 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (sheetContext) {
         final palette = HomePalette.of(sheetContext);
         final theme = Theme.of(sheetContext);
         final (label, icon, color) = _outcomeVisual(theme, entry);
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: theme.textTheme.titleMedium),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Icon(icon, size: 18, color: color),
-                    const SizedBox(width: 6),
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Icon(icon, size: 18, color: color),
+                      const SizedBox(width: 6),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: color,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (entry.message != null) ...[
+                    const SizedBox(height: 10),
                     Text(
-                      label,
-                      style: TextStyle(
-                        color: color,
-                        fontWeight: FontWeight.w600,
+                      entry.message!,
+                      style: TextStyle(color: palette.muted, height: 1.5),
+                    ),
+                  ],
+                  if (entry.errorCode != null &&
+                      entry.errorCode!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      '错误码：${entry.errorCode}',
+                      key: const ValueKey('ai_proofread_entry_error_code'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.muted,
                       ),
                     ),
                   ],
-                ),
-                if (entry.message != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    entry.message!,
-                    style: TextStyle(color: palette.muted, height: 1.5),
-                  ),
-                ],
-                if (entry.fromCache) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    '这条结果直接来自已有缓存，没有重新请求模型。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: palette.muted,
+                  if (entry.fromCache) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '这条结果直接来自已有缓存，没有重新请求模型。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.muted,
+                      ),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                if (canRetry) ...[
+                  ],
+                  const SizedBox(height: 16),
+                  if (canRetry) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        key: const ValueKey('ai_proofread_retry_one'),
+                        onPressed: () => Navigator.pop(sheetContext, 'retry'),
+                        icon: const Icon(LucideIcons.rotate_cw, size: 18),
+                        label: const Text('重新校对本章'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  if (chapterIndex != null) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('ai_proofread_open_reader'),
+                        onPressed: () => Navigator.pop(sheetContext, 'read'),
+                        icon: const Icon(LucideIcons.book_open, size: 18),
+                        label: const Text('在阅读器中打开'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   SizedBox(
                     width: double.infinity,
-                    child: FilledButton.icon(
-                      key: const ValueKey('ai_proofread_retry_one'),
-                      onPressed: () => Navigator.pop(sheetContext, 'retry'),
-                      icon: const Icon(LucideIcons.rotate_cw, size: 18),
-                      label: const Text('重新校对本章'),
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(sheetContext),
+                      child: const Text('关闭'),
                     ),
                   ),
-                  const SizedBox(height: 8),
                 ],
-                if (chapterIndex != null) ...[
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('ai_proofread_open_reader'),
-                      onPressed: () => Navigator.pop(sheetContext, 'read'),
-                      icon: const Icon(LucideIcons.book_open, size: 18),
-                      label: const Text('在阅读器中打开'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                SizedBox(
-                  width: double.infinity,
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(sheetContext),
-                    child: const Text('关闭'),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         );
@@ -925,22 +940,66 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     return ordered;
   }
 
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    final collapsed = notification.metrics.pixels > 32;
+    if (collapsed != _compactHeader && mounted) {
+      setState(() => _compactHeader = collapsed);
+    }
+    return false;
+  }
+
+  String _compactStatusText(AiBookProofread? runner) {
+    final processed = runner?.processedCount ?? 0;
+    final total = _chapters.length;
+    final status = runner == null
+        ? ''
+        : switch (runner.phase) {
+            AiProofreadPhase.running => '校对中',
+            AiProofreadPhase.stopping => '正在停止…',
+            AiProofreadPhase.pausedBudget => '等待确认预算',
+            AiProofreadPhase.pausedBlocked => '已暂停',
+            AiProofreadPhase.finished => runner.halted ? '已停止' : '已完成',
+            AiProofreadPhase.idle => runner.entries.isEmpty ? '未开始' : '待继续',
+          };
+    return [
+      widget.title,
+      status,
+      '已处理 $processed/$total 章',
+    ].where((part) => part.isNotEmpty).join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = HomePalette.of(context);
-    final active = _runner?.isActive ?? false;
+    final runner = _runner;
+    final active = runner?.isActive ?? false;
     return PopScope<Object?>(
       onPopInvokedWithResult: _onPopInvokedWithResult,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('全本校对'),
+          title: _compactHeader && runner != null
+              ? FittedBox(
+                  key: const ValueKey('ai_proofread_compact_status'),
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    _compactStatusText(runner),
+                    maxLines: 1,
+                    softWrap: false,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                )
+              : const Text('全本校对'),
           bottom: active
               ? PreferredSize(
                   preferredSize: const Size.fromHeight(2),
                   child: LinearProgressIndicator(
                     key: const ValueKey('ai_proofread_appbar_progress'),
-                    value: _runner!.fraction,
+                    value: runner!.fraction,
                   ),
                 )
               : null,
@@ -955,18 +1014,35 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
                 );
               }
               if (_loadError != null) return _loadErrorView(theme, palette);
-              final runner = _runner;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _header(theme, palette, runner),
-                  if (runner != null && runner.phase != AiProofreadPhase.idle)
-                    _progressCard(theme, palette, runner),
-                  if (runner != null && runner.pausedBlocked)
-                    _blockedCard(theme, palette, runner),
-                  if (runner != null && runner.entries.isNotEmpty)
-                    _filterBar(theme, palette, runner),
-                  Expanded(child: _resultList(theme, palette, runner)),
+                  Expanded(
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onScrollNotification,
+                      child: CustomScrollView(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _header(theme, palette, runner),
+                          ),
+                          if (runner != null &&
+                              runner.phase != AiProofreadPhase.idle)
+                            SliverToBoxAdapter(
+                              child: _progressCard(theme, palette, runner),
+                            ),
+                          if (runner != null && runner.pausedBlocked)
+                            SliverToBoxAdapter(
+                              child: _blockedCard(theme, palette, runner),
+                            ),
+                          if (runner != null && runner.entries.isNotEmpty)
+                            SliverToBoxAdapter(
+                              child: _filterBar(theme, palette, runner),
+                            ),
+                          ..._resultSlivers(theme, palette, runner),
+                        ],
+                      ),
+                    ),
+                  ),
                   _bottomBar(theme, palette, runner),
                 ],
               );
@@ -1008,18 +1084,23 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     final phase = runner?.phase;
     final blocked = _blockedReason();
     final entries = runner?.entries ?? const <AiProofreadEntry>[];
-    final summaryParts = <String>[
-      '共 ${_chapters.length} 章',
-      if (entries.isNotEmpty)
-        '已出结果 ${entries.length}（通过 ${runner!.passed} · 失败 ${runner.failed} · 跳过 ${runner.skipped}）'
-      else
-        '已有缓存 ${_cachedCountInRange(0)} 章',
-    ];
+    final summaryParts = <String>['共 ${_chapters.length} 章'];
+    if (entries.isNotEmpty) {
+      summaryParts.add('已处理 ${entries.length} 章');
+      if (runner!.passed > 0) summaryParts.add('通过 ${runner.passed}');
+      if (runner.failed > 0) summaryParts.add('失败 ${runner.failed}');
+      if (runner.skipped > 0) summaryParts.add('跳过 ${runner.skipped}');
+    } else {
+      summaryParts.add('已有缓存 ${_cachedCountInRange(0)} 章');
+    }
     final hint = switch (true) {
       _ when blocked != null => '完成设置后即可开始逐章校对。',
       _ when runner == null => '逐章校对整本正文（与阅读器里的校对同一套），只记录结果，不覆盖正文。',
       _ when entries.isEmpty => '逐章校对整本正文（与阅读器里的校对同一套），只记录结果，不覆盖正文。',
-      _ when runner.halted => '已停止，已完成的结果保留；可以继续剩余章节。',
+      _ when runner.halted =>
+        runner.remainingCount > 0
+            ? '已完成的结果已保留，可继续剩余 ${runner.remainingCount} 章。'
+            : '已完成的结果已保留。',
       _ => '结果只保存在本机；命中缓存的章节不会重新请求模型。',
     };
     return Padding(
@@ -1114,15 +1195,25 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   ) {
     final currentTitle =
         runner.pausedChapterTitle ?? runner.currentChapterTitle;
+    final active = runner.isActive;
+    final processed = runner.processedCount;
+    final bookTotal = _chapters.length;
+    final overallRatio = bookTotal == 0
+        ? 0.0
+        : (processed / bookTotal).clamp(0.0, 1.0);
     final headline = switch (runner.phase) {
       AiProofreadPhase.running =>
         '正在校对 第 ${(runner.done + 1).clamp(1, runner.total)} / ${runner.total} 章',
       AiProofreadPhase.stopping => '正在停止…',
       AiProofreadPhase.pausedBudget => '等待确认预算',
       AiProofreadPhase.pausedBlocked => '已暂停',
-      AiProofreadPhase.finished => runner.halted ? '已停止' : '本批次已完成',
+      AiProofreadPhase.finished => '已处理 $processed / $bookTotal 章',
       AiProofreadPhase.idle => '',
     };
+    final trailing = active
+        ? '本轮 ${runner.done} / ${runner.total}'
+        : _formatPercent(overallRatio);
+    final progressValue = active ? runner.fraction : overallRatio;
     return Container(
       key: const ValueKey('ai_proofread_progress_card'),
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
@@ -1140,13 +1231,16 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
               Expanded(
                 child: Text(
                   headline,
+                  key: const ValueKey('ai_proofread_progress_title'),
                   style: theme.textTheme.bodyMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
-                '${runner.done} / ${runner.total}',
+                trailing,
+                key: const ValueKey('ai_proofread_progress_trailing'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: palette.muted,
                 ),
@@ -1156,7 +1250,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
           const SizedBox(height: 8),
           LinearProgressIndicator(
             key: const ValueKey('ai_proofread_progress'),
-            value: runner.fraction,
+            value: progressValue,
           ),
           if (currentTitle != null && currentTitle.isNotEmpty) ...[
             const SizedBox(height: 6),
@@ -1180,6 +1274,13 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         ],
       ),
     );
+  }
+
+  String _formatPercent(double ratio) {
+    final percent = ratio * 100;
+    if (percent <= 0) return '0%';
+    if (percent < 1) return '${percent.toStringAsFixed(1)}%';
+    return '${percent.round()}%';
   }
 
   Widget _blockedCard(
@@ -1232,33 +1333,84 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     HomePalette palette,
     AiBookProofread runner,
   ) {
-    final labels = <_EntryFilter, String>{
-      _EntryFilter.all: '全部 ${runner.entries.length}',
-      _EntryFilter.failed: '失败 ${runner.failed}',
-      _EntryFilter.skipped: '跳过 ${runner.skipped}',
-      _EntryFilter.passed: '通过 ${runner.passed}',
-    };
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    final items = <(_EntryFilter, String, int)>[
+      (_EntryFilter.all, '全部', runner.entries.length),
+      (_EntryFilter.failed, '失败', runner.failed),
+      (_EntryFilter.skipped, '跳过', runner.skipped),
+      (_EntryFilter.passed, '通过', runner.passed),
+    ];
+    return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
       child: Row(
         children: [
-          for (final filter in _EntryFilter.values) ...[
-            ChoiceChip(
-              key: ValueKey('ai_proofread_filter_${filter.name}'),
-              label: Text(labels[filter]!),
-              selected: _filter == filter,
-              onSelected: (_) => setState(() => _filter = filter),
-              visualDensity: VisualDensity.compact,
-            ),
-            if (filter != _EntryFilter.values.last) const SizedBox(width: 8),
+          for (var i = 0; i < items.length; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            Expanded(child: _filterSegment(theme, palette, items[i])),
           ],
         ],
       ),
     );
   }
 
-  Widget _resultList(
+  Widget _filterSegment(
+    ThemeData theme,
+    HomePalette palette,
+    (_EntryFilter, String, int) item,
+  ) {
+    final (filter, label, count) = item;
+    final selected = _filter == filter;
+    final accent = theme.colorScheme.primary;
+    final foreground = selected
+        ? accent
+        : count == 0
+        ? palette.muted
+        : palette.ink;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$label $count',
+      child: InkWell(
+        key: ValueKey('ai_proofread_filter_${filter.name}'),
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => setState(() => _filter = filter),
+        child: Container(
+          height: 40,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: palette.eink ? 0 : 0.10)
+                : palette.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? (palette.eink
+                        ? palette.ink
+                        : accent.withValues(alpha: 0.42))
+                  : palette.line,
+              width: selected ? 1 : 0.6,
+            ),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              '$label $count',
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.1,
+                color: foreground,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _resultSlivers(
     ThemeData theme,
     HomePalette palette,
     AiBookProofread? runner,
@@ -1271,17 +1423,22 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
           : _aiReady
           ? '点「开始全本校对」逐章检查整本书'
           : 'AI 阅读未就绪';
-      return Center(
-        key: const ValueKey('ai_proofread_empty'),
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium,
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            key: const ValueKey('ai_proofread_empty'),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                message,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
           ),
         ),
-      );
+      ];
     }
     final filtered = all
         .where((entry) {
@@ -1300,49 +1457,87 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         _EntryFilter.skipped => '跳过',
         _EntryFilter.passed => '通过',
       };
-      return Center(
-        key: const ValueKey('ai_proofread_empty_filter'),
-        child: Text('没有$label的章节', style: theme.textTheme.bodyMedium),
-      );
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Center(
+            key: const ValueKey('ai_proofread_empty_filter'),
+            child: Text('没有$label的章节', style: theme.textTheme.bodyMedium),
+          ),
+        ),
+      ];
     }
-    return ListView.separated(
-      key: const ValueKey('ai_proofread_list'),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      itemCount: filtered.length,
-      separatorBuilder: (_, _) => Divider(height: 1, color: palette.line),
-      itemBuilder: (context, index) {
-        final entry = filtered[index];
-        final title = entry.title;
-        final (label, icon, color) = _outcomeVisual(theme, entry);
-        return ListTile(
-          key: ValueKey('ai_proofread_entry_${entry.chapterId}'),
-          dense: true,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 4,
-            vertical: 2,
-          ),
-          leading: Icon(icon, size: 20, color: color),
-          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          subtitle: entry.message == null
-              ? null
-              : Text(
-                  entry.message!,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-          trailing: AiStatusPill(
-            label: label,
-            tone: switch (entry.outcome) {
-              AiProofreadOutcome.passed => AiStatusTone.ok,
-              AiProofreadOutcome.failed => AiStatusTone.error,
-              AiProofreadOutcome.skipped => AiStatusTone.neutral,
-            },
-          ),
-          onTap: () => unawaited(_showEntrySheet(entry)),
-        );
-      },
-    );
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        sliver: SliverList(
+          key: const ValueKey('ai_proofread_list'),
+          delegate: SliverChildBuilderDelegate((context, index) {
+            if (index.isOdd) {
+              return Divider(height: 1, color: palette.line);
+            }
+            final entry = filtered[index ~/ 2];
+            final (label, icon, color) = _outcomeVisual(theme, entry);
+            return ListTile(
+              key: ValueKey('ai_proofread_entry_${entry.chapterId}'),
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: 2,
+              ),
+              leading: Icon(icon, size: 20, color: color),
+              title: Text(
+                entry.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: entry.message == null
+                  ? null
+                  : Text(
+                      entry.message!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+              trailing: AiStatusPill(
+                label: label,
+                tone: switch (entry.outcome) {
+                  AiProofreadOutcome.passed => AiStatusTone.ok,
+                  AiProofreadOutcome.failed => AiStatusTone.error,
+                  AiProofreadOutcome.skipped => AiStatusTone.neutral,
+                },
+              ),
+              onTap: () => unawaited(_showEntrySheet(entry)),
+            );
+          }, childCount: filtered.length * 2 - 1),
+        ),
+      ),
+    ];
   }
+
+  ButtonStyle _barFilledStyle(ThemeData theme) => FilledButton.styleFrom(
+    minimumSize: const Size.fromHeight(44),
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+  );
+
+  ButtonStyle _barOutlinedStyle(ThemeData theme) => OutlinedButton.styleFrom(
+    minimumSize: const Size.fromHeight(44),
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+    side: BorderSide(color: theme.colorScheme.outline.withValues(alpha: 0.45)),
+  );
+
+  Widget _barLabel(String text) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text(text, maxLines: 1, softWrap: false),
+  );
+
+  Widget _barSlot({required int flex, required Widget child}) => Expanded(
+    flex: flex,
+    child: SizedBox(height: 44, child: child),
+  );
 
   Widget _bottomBar(
     ThemeData theme,
@@ -1350,107 +1545,146 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     AiBookProofread? runner,
   ) {
     final blocked = _blockedReason();
-    final children = <Widget>[];
+    final slots = <Widget>[];
+    Widget filled({
+      required String keyName,
+      required String label,
+      required VoidCallback? onPressed,
+      int flex = 1,
+    }) => _barSlot(
+      flex: flex,
+      child: FilledButton(
+        key: ValueKey(keyName),
+        style: _barFilledStyle(theme),
+        onPressed: onPressed,
+        child: _barLabel(label),
+      ),
+    );
+    Widget outlined({
+      required String keyName,
+      required String label,
+      required VoidCallback? onPressed,
+      int flex = 1,
+    }) => _barSlot(
+      flex: flex,
+      child: OutlinedButton(
+        key: ValueKey(keyName),
+        style: _barOutlinedStyle(theme),
+        onPressed: onPressed,
+        child: _barLabel(label),
+      ),
+    );
+
     if (runner != null && runner.isActive) {
-      children.add(
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_stop'),
+      slots.add(
+        filled(
+          keyName: 'ai_proofread_stop',
+          label: runner.stopping ? '正在停止…' : '停止校对',
           onPressed: runner.stopping ? null : runner.stop,
-          icon: Icon(
-            runner.stopping ? LucideIcons.loader : LucideIcons.circle_stop,
-            size: 18,
-          ),
-          label: Text(runner.stopping ? '正在停止…' : '停止校对'),
         ),
       );
     } else if (blocked != null) {
-      children.add(
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_start'),
-          onPressed: null,
-          icon: const Icon(LucideIcons.book_open_check, size: 18),
-          label: const Text('开始全本校对'),
-        ),
+      slots.add(
+        filled(keyName: 'ai_proofread_start', label: '开始全本校对', onPressed: null),
       );
     } else if (runner != null && runner.canContinue) {
-      children.addAll([
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_continue'),
+      slots.add(
+        filled(
+          keyName: 'ai_proofread_continue',
+          label: '继续校对',
           onPressed: _loading || _chapters.isEmpty
               ? null
               : () => unawaited(_continueRun(runner)),
-          icon: const Icon(LucideIcons.play, size: 18),
-          label: Text('继续校对（剩余 ${runner.remainingCount} 章）'),
+          flex: 4,
         ),
-        if (runner.failed > 0)
-          OutlinedButton.icon(
-            key: const ValueKey('ai_proofread_retry_failed'),
+      );
+      if (runner.failed > 0) {
+        slots.add(const SizedBox(width: 8));
+        slots.add(
+          outlined(
+            keyName: 'ai_proofread_retry_failed',
+            label: '重试失败（${runner.failed}）',
             onPressed: () => unawaited(_retryFailed(runner)),
-            icon: const Icon(LucideIcons.rotate_cw, size: 18),
-            label: Text('重试失败（${runner.failed}）'),
+            flex: 4,
           ),
-        TextButton(
-          key: const ValueKey('ai_proofread_restart'),
+        );
+      }
+      slots.add(const SizedBox(width: 8));
+      slots.add(
+        outlined(
+          keyName: 'ai_proofread_restart',
+          label: '重新校对',
           onPressed: () =>
               unawaited(_openScopeSheet(fromCurrent: false, restart: true)),
-          child: const Text('重新校对全部'),
+          flex: 3,
         ),
-      ]);
+      );
     } else if (runner != null && runner.failed > 0) {
-      children.addAll([
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_retry_failed'),
+      slots.addAll([
+        filled(
+          keyName: 'ai_proofread_retry_failed',
+          label: '重试失败（${runner.failed}）',
           onPressed: () => unawaited(_retryFailed(runner)),
-          icon: const Icon(LucideIcons.rotate_cw, size: 18),
-          label: Text('重试失败章节（${runner.failed}）'),
         ),
-        TextButton(
-          key: const ValueKey('ai_proofread_restart'),
+        const SizedBox(width: 8),
+        outlined(
+          keyName: 'ai_proofread_restart',
+          label: '重新校对',
           onPressed: () =>
               unawaited(_openScopeSheet(fromCurrent: false, restart: true)),
-          child: const Text('重新校对全部'),
         ),
       ]);
     } else if (runner != null && runner.entries.isNotEmpty) {
-      children.addAll([
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_done'),
+      slots.addAll([
+        filled(
+          keyName: 'ai_proofread_done',
+          label: '完成',
           onPressed: () => Navigator.of(context).maybePop(),
-          icon: const Icon(LucideIcons.check, size: 18),
-          label: const Text('完成'),
         ),
-        TextButton(
-          key: const ValueKey('ai_proofread_restart'),
+        const SizedBox(width: 8),
+        outlined(
+          keyName: 'ai_proofread_restart',
+          label: '重新校对',
           onPressed: () =>
               unawaited(_openScopeSheet(fromCurrent: false, restart: true)),
-          child: const Text('重新校对全部'),
         ),
       ]);
     } else {
       final canStart = _aiReady && !_loading && _chapters.isNotEmpty;
-      children.add(
-        FilledButton.icon(
-          key: const ValueKey('ai_proofread_start'),
-          onPressed: canStart
-              ? () => unawaited(
-                  _openScopeSheet(fromCurrent: false, restart: false),
-                )
-              : null,
-          icon: const Icon(LucideIcons.book_open_check, size: 18),
-          label: const Text('开始全本校对'),
-        ),
-      );
       if (_currentIndex > 0) {
-        children.add(
-          OutlinedButton.icon(
-            key: const ValueKey('ai_proofread_from_current'),
+        slots.addAll([
+          filled(
+            keyName: 'ai_proofread_start',
+            label: '开始全本校对',
+            onPressed: canStart
+                ? () => unawaited(
+                    _openScopeSheet(fromCurrent: false, restart: false),
+                  )
+                : null,
+            flex: 5,
+          ),
+          const SizedBox(width: 8),
+          outlined(
+            keyName: 'ai_proofread_from_current',
+            label: '从第 ${_currentIndex + 1} 章开始',
             onPressed: canStart
                 ? () => unawaited(
                     _openScopeSheet(fromCurrent: true, restart: false),
                   )
                 : null,
-            icon: const Icon(LucideIcons.play, size: 18),
-            label: Text('从第 ${_currentIndex + 1} 章开始'),
+            flex: 4,
+          ),
+        ]);
+      } else {
+        slots.add(
+          filled(
+            keyName: 'ai_proofread_start',
+            label: '开始全本校对',
+            onPressed: canStart
+                ? () => unawaited(
+                    _openScopeSheet(fromCurrent: false, restart: false),
+                  )
+                : null,
           ),
         );
       }
@@ -1460,14 +1694,12 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         color: palette.surface,
         border: Border(top: BorderSide(color: palette.line)),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: SafeArea(
         top: false,
-        child: Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: children,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: slots,
         ),
       ),
     );

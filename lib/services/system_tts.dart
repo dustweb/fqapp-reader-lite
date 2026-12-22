@@ -281,6 +281,54 @@ class SystemTtsPreferences {
   }
 }
 
+/// Builds the text the client TTS engines speak for one chapter: the chapter
+/// title first, then the body paragraphs joined by '\n'.
+///
+/// The body has already had a leading title paragraph stripped by
+/// [ChapterContent.withoutLeadingTitle], so a title that still matches the
+/// first transformed body paragraph is not repeated (that paragraph is the
+/// title the listener would hear anyway). A blank title contributes nothing.
+/// [titleLength] is the length of the spoken title prefix inside [text] (0
+/// when no separate title precedes the body); the character right after it is
+/// the '\n' separator when a body follows.
+({String text, int titleLength}) systemTtsSpokenText(
+  String chapterTitle,
+  List<ChapterBlock> bodyBlocks,
+) {
+  final paragraphs = bodyBlocks
+      .whereType<ChapterParagraph>()
+      .map((p) => p.text)
+      .toList();
+  final body = paragraphs.join('\n');
+  final title = chapterTitle.trim();
+  if (title.isEmpty) return (text: body, titleLength: 0);
+  final firstBody = paragraphs
+      .map((text) => text.trim())
+      .firstWhere((text) => text.isNotEmpty, orElse: () => '');
+  if (firstBody.isNotEmpty &&
+      _withoutWhitespace(firstBody) == _withoutWhitespace(title)) {
+    return (text: body, titleLength: 0);
+  }
+  return (
+    text: body.isEmpty ? title : '$title\n$body',
+    titleLength: title.length,
+  );
+}
+
+String _withoutWhitespace(String value) => value.replaceAll(RegExp(r'\s+'), '');
+
+/// Length of the title prefix (the spoken title plus its '\n' separator)
+/// that precedes the body in [systemTtsSpokenText] output, or 0 when the
+/// body starts at offset 0.
+int systemTtsTitlePrefixLength(
+  String chapterTitle,
+  List<ChapterBlock> bodyBlocks,
+) {
+  final spoken = systemTtsSpokenText(chapterTitle, bodyBlocks);
+  if (spoken.titleLength <= 0) return 0;
+  return spoken.text.length > spoken.titleLength ? spoken.titleLength + 1 : 0;
+}
+
 /// All sources are data/store references. No reader State or BuildContext is
 /// retained when loading the following chapter after the reader has closed.
 class SystemTtsBook {
@@ -393,12 +441,11 @@ class SystemTtsBook {
     );
   }
 
-  static String plainText(ChapterContent content, String title) => content
-      .withoutLeadingTitle(title)
-      .blocks
-      .whereType<ChapterParagraph>()
-      .map((p) => p.text)
-      .join('\n');
+  static String plainText(ChapterContent content, String title) =>
+      systemTtsSpokenText(
+        title,
+        content.withoutLeadingTitle(title).blocks,
+      ).text;
 }
 
 // Note: .agents/notes/implemented/feature/2026-10-15-system-tts.md
@@ -664,6 +711,10 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   String _text = '';
+
+  /// Length of the spoken chapter-title prefix at the start of [_text], or 0
+  /// when the chapter has no title (or it is already the first body text).
+  int _spokenTitleLength = 0;
   int _offset = 0;
   int _pieceStart = 0;
   int _pieceEnd = 0;
@@ -871,6 +922,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     error = null;
     index = next;
     _text = '';
+    _spokenTitleLength = 0;
     _displayContent = null;
     // The old piece belongs to the previous chapter's coordinates; keeping it
     // would let the reader paint a range that now points into other text.
@@ -900,11 +952,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           );
       if (closed || token != _generation) return;
       _displayContent = content;
-      _text = content
-          .bodyBlocks(chapter.title)
-          .whereType<ChapterParagraph>()
-          .map((p) => p.text)
-          .join('\n');
+      final spoken = systemTtsSpokenText(
+        chapter.title,
+        content.bodyBlocks(chapter.title),
+      );
+      _text = spoken.text;
+      _spokenTitleLength = spoken.titleLength;
       if (_text.trim().isEmpty) throw StateError('本章没有可朗读的文字');
       _offset = _safeOffset(_offset.clamp(0, _text.length));
       loading = false;
@@ -1456,11 +1509,23 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final display = _displayContent;
     if (display == null || _text.isEmpty) return null;
     final source = display.source;
-    final body = source.withoutLeadingTitle(chapter.title);
-    var sourceStart = chapter.title.isEmpty ? 0 : chapter.title.length + 1;
-    var spokenStart = 0;
+    final rawTitle = chapter.title;
+    final hasTitle = _spokenTitleLength > 0;
+    final body = source.withoutLeadingTitle(rawTitle);
+    var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
+    var spokenStart = hasTitle
+        ? (_text.length > _spokenTitleLength
+              ? _spokenTitleLength + 1
+              : _text.length)
+        : 0;
     var sourceOffset = sourceStart;
     var found = false;
+    if (hasTitle && _offset <= _spokenTitleLength) {
+      sourceOffset = _offset >= _spokenTitleLength
+          ? rawTitle.length
+          : _offset.clamp(0, rawTitle.length);
+      found = true;
+    }
     var sourceCursor = 0;
     for (final block in body.blocks) {
       final sourceLength = block.readerText.length;
@@ -1540,11 +1605,26 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final display = _displayContent;
     if (spoken == null || display == null || _text.isEmpty) return null;
     final source = display.source;
-    final body = source.withoutLeadingTitle(chapter.title);
-    var sourceStart = chapter.title.isEmpty ? 0 : chapter.title.length + 1;
-    var spokenStart = 0;
+    final rawTitle = chapter.title;
+    final hasTitle = _spokenTitleLength > 0;
+    final titleSpokenEnd = !hasTitle
+        ? 0
+        : (_text.length > _spokenTitleLength
+              ? _spokenTitleLength + 1
+              : _spokenTitleLength);
     int? mappedStart;
     int? mappedEnd;
+    if (hasTitle && spoken.end > 0 && spoken.start <= _spokenTitleLength) {
+      mappedStart = spoken.start.clamp(0, rawTitle.length);
+      if (spoken.end <= _spokenTitleLength) {
+        mappedEnd = spoken.end.clamp(0, rawTitle.length);
+      } else if (spoken.end <= titleSpokenEnd) {
+        mappedEnd = rawTitle.length;
+      }
+    }
+    final body = source.withoutLeadingTitle(rawTitle);
+    var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
+    var spokenStart = hasTitle ? titleSpokenEnd : 0;
     var sourceCursor = 0;
     for (final block in body.blocks) {
       final sourceLength = block.readerText.length;
@@ -1563,7 +1643,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         }
         final shown = display.content.blocks[originalIndex] as ChapterParagraph;
         final end = spokenStart + shown.text.length;
-        if (mappedStart == null && spoken.start <= end) {
+        if (mappedStart == null &&
+            spoken.start >= spokenStart &&
+            spoken.start <= end) {
           final local = (spoken.start - spokenStart).clamp(
             0,
             shown.text.length,
@@ -1615,6 +1697,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       textProgress: progress,
       textReplacementRevision: book.replacementSnapshot.revision,
       sentenceRange: spokenRange,
+      spokenTitleLength: _spokenTitleLength,
       sentenceSourceRange: _sourceRangeForSpoken(spokenRange),
     );
     if (completed) ListeningSession.instance.markCompleted();

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/app_theme.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
@@ -11,6 +12,7 @@ import '../services/reader_style_store.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/reader/reader_tap_zone_sheet.dart';
 import '../widgets/reader/reader_theme.dart';
+import '../widgets/reader/reader_turn_motion.dart';
 import '../widgets/reader/reader_value_slider.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
@@ -441,6 +443,33 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   ),
                 ),
               if (_value.pageMode == ReaderPageMode.paged)
+                ValueListenableBuilder<bool>(
+                  valueListenable: einkModeNotifier,
+                  builder: (context, globalEink, _) {
+                    final reason = readerTurnMotionSuppressionReason(
+                      context,
+                      style: _value.pageTurnStyle,
+                      globalEink: globalEink,
+                      einkPreset:
+                          _settingsPreset.isEink || _value.themePreset.isEink,
+                      instantSwipe: _value.instantSwipeTurn,
+                    );
+                    if (reason == null) return const SizedBox.shrink();
+                    return Padding(
+                      key: const ValueKey('reader-turn-motion-reason'),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Text(
+                        reason,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (_value.pageMode == ReaderPageMode.paged)
                 ReaderTurnPreview(
                   value: _value,
                   eink: _settingsPreset.isEink,
@@ -777,6 +806,32 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 _value.showParagraphBubbles,
                 (enabled) => _apply(
                   (value) => value.copyWith(showParagraphBubbles: enabled),
+                ),
+              ),
+              _choiceRow(
+                label: '段评头像与图片',
+                choices: [
+                  _Choice(
+                    '自动',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.automatic,
+                  ),
+                  _Choice(
+                    '显示',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.show,
+                  ),
+                  _Choice(
+                    '隐藏',
+                    _value.paragraphCommentImageMode ==
+                        ReaderParagraphCommentImageMode.hide,
+                  ),
+                ],
+                onSelected: (index) => _apply(
+                  (value) => value.copyWith(
+                    paragraphCommentImageMode:
+                        ReaderParagraphCommentImageMode.values[index],
+                  ),
                 ),
               ),
               _stepperRow(

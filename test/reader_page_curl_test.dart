@@ -370,9 +370,9 @@ void main() {
         },
       );
 
-      for (final mode in [1, 2, 3, 4]) {
+      for (final mode in [1, 2, 3]) {
         testWidgets(
-          'motion policy $mode cancels, turns directly and restores',
+          'motion policy $mode does not downgrade an explicit turn style',
           (tester) async {
             final modes = ValueNotifier<int>(0);
             addTearDown(modes.dispose);
@@ -388,31 +388,43 @@ void main() {
             expect(find.byType(ReaderPageRipple), findsOneWidget);
             modes.value = mode;
             await tester.pump();
-            expect(find.byType(ReaderPageRipple), findsNothing);
-            expect(state.currentPage, 0);
-            expect(state.isTurning, isFalse);
-            await state.turnPage(1);
-            await tester.pump();
-            expect(state.currentPage, 1);
-            expect(find.byType(ReaderPageRipple), findsNothing);
-            modes.value = 0;
-            await tester.pump();
-            unawaited(state.turnPage(-1));
-            await tester.pump();
             expect(find.byType(ReaderPageRipple), findsOneWidget);
+            expect(state.isTurning, isTrue);
             await _settleRipple(tester, state);
-            expect(state.currentPage, 0);
-            expect(pages, [1, 0]);
-            expect(
-              tester
-                  .widget<ReaderPagedView>(find.byType(ReaderPagedView))
-                  .turnStyle,
-              style,
-            );
+            expect(state.currentPage, 1);
+            expect(pages, [1]);
+            expect(find.byType(ReaderPageRipple), findsNothing);
             await tester.pumpWidget(const SizedBox.shrink());
           },
         );
       }
+
+      testWidgets('instant swipe still cancels the effect and turns directly', (
+        tester,
+      ) async {
+        final modes = ValueNotifier<int>(0);
+        addTearDown(modes.dispose);
+        final pages = <int>[];
+        final state = await _pumpRipple(
+          tester,
+          pages,
+          style: style,
+          motionMode: modes,
+        );
+        unawaited(state.turnPage(1));
+        await tester.pump();
+        expect(find.byType(ReaderPageRipple), findsOneWidget);
+        modes.value = 4;
+        await tester.pump();
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        expect(state.currentPage, 0);
+        expect(state.isTurning, isFalse);
+        await state.turnPage(1);
+        await tester.pump();
+        expect(state.currentPage, 1);
+        expect(find.byType(ReaderPageRipple), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
       testWidgets('enabling e-ink cancels an in-flight ripple', (tester) async {
         final pages = <int>[];
         final state = await _pumpRipple(tester, pages, style: style);

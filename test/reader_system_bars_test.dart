@@ -11,11 +11,15 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/text_replacement_store.dart';
+import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
+import 'package:fqapp/widgets/system_insets_scope.dart';
 import 'support/fakes.dart';
 import 'support/reader_settings_nav.dart';
 
@@ -560,6 +564,207 @@ void main() {
       });
     }
   }
+
+  testWidgets(
+    'popping reader releases system bars on frame 0 and preserves predictive back canPop',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final navigator = GlobalKey<NavigatorState>();
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(navigatorKey: navigator, home: const Scaffold()),
+      );
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => _reader()),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+
+      // Normal reading keeps PopScope.canPop == true for Android predictive back.
+      final popScope = tester.widget<PopScope<Object?>>(
+        find.byType(PopScope<Object?>),
+      );
+      expect(popScope.canPop, isTrue);
+
+      calls.clear();
+      navigator.currentState!.pop();
+      // Frame 0 (before the reverse transition finishes and before dispose/stop):
+      await tester.pump();
+      expect(immersiveRequests(), [false]);
+      expect(calls.where((call) => call.method == 'stop'), isEmpty);
+
+      await pumpReaderAndSettle(tester);
+      expect(calls.where((call) => call.method == 'stop'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'reader inside StableSystemInsetsScope stays immersive (0 bottom) while underlying bar stays steady',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'reader_page_mode': 'paged',
+        'reader_show_reading_info': false,
+      });
+      await tester.binding.setSurfaceSize(const Size(390, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = SystemBottomInsetController(connectPlatform: false);
+      addTearDown(controller.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+      final rawBottom = ValueNotifier<double>(24);
+      addTearDown(rawBottom.dispose);
+
+      await pumpReaderWidget(
+        tester,
+        ValueListenableBuilder<double>(
+          valueListenable: rawBottom,
+          builder: (_, bottom, _) => MediaQuery(
+            data: MediaQueryData(
+              size: const Size(390, 800),
+              devicePixelRatio: 2.0,
+              padding: EdgeInsets.only(top: 32, bottom: bottom),
+              viewPadding: EdgeInsets.only(top: 32, bottom: bottom),
+            ),
+            child: StableSystemInsetsScope(
+              controller: controller,
+              child: MaterialApp(
+                navigatorKey: navigator,
+                home: Scaffold(
+                  bottomNavigationBar: SafeArea(
+                    key: const ValueKey('detail-bottom-bar'),
+                    top: false,
+                    child: const SizedBox(height: 56),
+                  ),
+                  body: const SizedBox.shrink(),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
+        56 + 24,
+      );
+
+      // Push reader and simulate Android hiding the navigation bar (raw -> 0).
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => _reader()),
+      );
+      await tester.pump();
+      rawBottom.value = 0;
+      await pumpReaderAndSettle(tester);
+
+      // Reader itself opts out via RawSystemInsets and keeps full bottom edge.
+      final viewport = tester.getRect(_surface);
+      expect(viewport.bottom, greaterThan(800 - 24));
+
+      // Pop back while Android has NOT restored the nav bar yet (raw still 0).
+      navigator.currentState!.pop();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
+        56 + 24,
+      );
+      await pumpReaderAndSettle(tester);
+      // Even after Android restores nav bar (raw -> 24), height stays identical!
+      rawBottom.value = 24;
+      await tester.pump();
+      expect(
+        tester.getSize(find.byKey(const ValueKey('detail-bottom-bar'))).height,
+        56 + 24,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'failed full-search store load does not leak _readerPanelOpen or delay system bar release',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final styleStore = AppThemeStyleStore(
+        missingStyle: AppThemeStyle.classic,
+      );
+      final replacementStore = _FailingReplacementStore();
+      final navigator = GlobalKey<NavigatorState>();
+      await pumpReaderWidget(
+        tester,
+        AppUiScope(
+          store: styleStore,
+          child: MaterialApp(
+            navigatorKey: navigator,
+            home: _reader(replacementStore: replacementStore),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+
+      // Fail the next store load triggered by full-book search.
+      replacementStore.failLoad = true;
+      // Tap center to show classic controls -> More -> Full search (fails in load()).
+      await tester.tapAt(tester.getRect(_surface).center);
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('classic-reader-full-search')),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('替换设置暂时无法读取，请重试'), findsOneWidget);
+
+      // Pushing a normal route now must immediately release system bars.
+      calls.clear();
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [false]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'opening book details from reader classic more restores system bars immediately',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final styleStore = AppThemeStyleStore(
+        missingStyle: AppThemeStyle.classic,
+      );
+      final navigator = GlobalKey<NavigatorState>();
+      await pumpReaderWidget(
+        tester,
+        AppUiScope(
+          store: styleStore,
+          child: MaterialApp(navigatorKey: navigator, home: _reader()),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests(), [true]);
+
+      await tester.tapAt(tester.getRect(_surface).center);
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+      await pumpReaderAndSettle(tester);
+
+      calls.clear();
+      await tester.tap(find.byKey(const ValueKey('classic-reader-details')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(immersiveRequests(), [false]);
+
+      // Pop detail route back to reader -> immersive turns back on cleanly.
+      navigator.currentState!.pop();
+      await pumpReaderAndSettle(tester);
+      expect(immersiveRequests().last, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
 
 final _surface = find.byKey(const ValueKey('reader-page-surface'));
@@ -601,13 +806,26 @@ ReaderPage _readerWithIdeas() => ReaderPage(
   ),
 );
 
-ReaderPage _reader({bool empty = false}) => ReaderPage(
+ReaderPage _reader({
+  bool empty = false,
+  TextReplacementStore? replacementStore,
+}) => ReaderPage(
   bookId: 'system-bars-test',
   title: '安全区测试',
   chapters: empty ? [] : [Chapter(itemId: 'c1', title: '第一章', volumeName: '')],
   startIndex: 0,
   readerStore: MemoryReaderStore(),
   chapterCache: MemoryChapterCache(),
+  replacementStore: replacementStore,
   chapterLoader: (_) async =>
       List.generate(45, (index) => '第 $index 段阅读正文。').join('\n\n'),
 );
+
+class _FailingReplacementStore extends TextReplacementStore {
+  bool failLoad = false;
+
+  @override
+  Future<void> load() async {
+    if (failLoad) throw StateError('load failed');
+  }
+}

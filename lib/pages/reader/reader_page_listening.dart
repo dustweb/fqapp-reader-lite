@@ -133,7 +133,11 @@ extension _ReaderPageListening on _ReaderPageState {
     if (ttsRange != null &&
         session.textReplacementRevision ==
             (_replacement?.snapshotRevision ?? 0)) {
-      final translated = narrationLayoutRange(layout, ttsRange);
+      final translated = narrationLayoutRange(
+        layout,
+        ttsRange,
+        spokenTitleLength: session.spokenTitleLength,
+      );
       if (translated != null) return (translated.start, translated.end);
     }
     // 逐句搜索兜底：句尾落到下一页这类跨页情形索引对不上，但正文里能找到。
@@ -321,9 +325,7 @@ extension _ReaderPageListening on _ReaderPageState {
     }
     final joined = _joinedKey.currentState?.position;
     if (_joined && joined?.index != _index) return;
-    final vertical = layout.spec.isVertical;
-    final scroll =
-        joined?.scroll ?? (vertical ? -position.pixels : position.pixels);
+    final scroll = joined?.scroll ?? position.pixels;
     final viewport = position.viewportDimension;
     // 正在读的行还在阅读区域内时，让正文停在原处。
     if (offset >= layout.textOffsetAtScroll(scroll) &&
@@ -335,7 +337,7 @@ extension _ReaderPageListening on _ReaderPageState {
       leadingInset: viewport / 3,
     );
     final logicalPosition = (joined?.start ?? 0) + target;
-    final pixels = (vertical ? -logicalPosition : logicalPosition).clamp(
+    final pixels = logicalPosition.clamp(
       position.minScrollExtent,
       position.maxScrollExtent,
     );

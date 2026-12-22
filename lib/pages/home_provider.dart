@@ -622,6 +622,17 @@ class HomeNotifier extends Notifier<HomeState> {
     // Stale-while-revalidate: show the last rendered cards while the network
     // refresh runs. Cursors stay reset; grids replace page one, while videos
     // may append it after the resumed card.
+    // 启动闸门已不等可选缓存：预热在途时先等它结束再读快照，保持冷启动
+    // 仍先展示缓存页，而不是被骨架/网络结果抢跑。
+    final pendingWarmUp = _feedCache?.pendingWarmUp;
+    if (pendingWarmUp != null) {
+      await pendingWarmUp;
+      if (!ref.mounted ||
+          generation != _generation ||
+          state.tabIndex != tabIndex) {
+        return;
+      }
+    }
     final snapshot = manualRefresh ? null : _feedCache?.load(tabIndex);
     if (snapshot != null) {
       final resumeIndex = !canResume || snapshot.lastVid == null
@@ -1710,5 +1721,6 @@ final dramaProvider = NotifierProvider<HomeNotifier, HomeState>(
     initialTabIndex: dramaTabIndex,
     usesLocalTabs: true,
     resumeVideoFeed: true,
+    keepManjuInVideoFeed: true,
   ),
 );

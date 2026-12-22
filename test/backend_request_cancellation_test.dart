@@ -25,6 +25,9 @@ class _RecordingTransport implements BackendTransport {
   String get capability => '';
 
   @override
+  int get routeEpoch => 0;
+
+  @override
   Future<BackendResponse> send(
     String method,
     Uri url, {

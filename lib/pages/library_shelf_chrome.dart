@@ -375,6 +375,22 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
                     ],
                   ),
                 ),
+              if (removing)
+                GlassTextButton(
+                  key: const Key('shelf-export-action'),
+                  compact: true,
+                  onPressed: !_canExportSingleSelected || _assigningCategory
+                      ? null
+                      : () => unawaited(_exportSelectedBook()),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ArchiveIcon(CupertinoIcons.cloud_download, size: 18),
+                      SizedBox(width: 6),
+                      AppText('导出'),
+                    ],
+                  ),
+                ),
               GlassTextButton(
                 key: const Key('shelf-move-category-action'),
                 compact: true,

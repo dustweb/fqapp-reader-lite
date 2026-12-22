@@ -270,6 +270,7 @@ extension ReaderThemeColors on ReaderThemePreset {
             ]
           : null,
       colorScheme: scheme,
+      disabledColor: textColor.withValues(alpha: 0.38),
       scaffoldBackgroundColor: backgroundColor,
       // Chip 的半透明选中色绘在默认 Material 画布上，底色也须跟随阅读预设。
       canvasColor: backgroundColor,

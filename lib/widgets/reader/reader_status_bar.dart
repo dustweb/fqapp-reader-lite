@@ -30,6 +30,7 @@ class ReaderStatusBar extends StatelessWidget {
   final bool compact;
   final bool showProgress;
   final Widget? playerControl;
+  final bool includeKeys;
 
   const ReaderStatusBar({
     super.key,
@@ -44,6 +45,7 @@ class ReaderStatusBar extends StatelessWidget {
     this.compact = false,
     this.showProgress = true,
     this.playerControl,
+    this.includeKeys = true,
   });
 
   @override
@@ -72,7 +74,9 @@ class ReaderStatusBar extends StatelessWidget {
                 Text(
                   '第 ${chapterIndex + 1} / $chapterCount 章 · '
                   '本章 ${pageIndex == null ? '—' : pageIndex! + 1} / ${pageCount ?? '—'} 页',
-                  key: const ValueKey('reader-page-number'),
+                  key: includeKeys
+                      ? const ValueKey('reader-page-number')
+                      : null,
                   textAlign: TextAlign.center,
                   style: textStyle,
                 ),
@@ -116,7 +120,7 @@ class ReaderStatusBar extends StatelessWidget {
             child: _progressText(
               Text(
                 '全书 ${(progress.clamp(0, 1) * 100).toStringAsFixed(1)}%',
-                key: const ValueKey('reader-progress'),
+                key: includeKeys ? const ValueKey('reader-progress') : null,
                 textAlign: TextAlign.end,
                 style: textStyle,
               ),
@@ -149,7 +153,7 @@ class ReaderStatusBar extends StatelessWidget {
           Flexible(
             child: Text(
               time,
-              key: const ValueKey('reader-clock'),
+              key: includeKeys ? const ValueKey('reader-clock') : null,
               style: textStyle,
             ),
           ),
@@ -172,7 +176,7 @@ class ReaderStatusBar extends StatelessWidget {
             const SizedBox(width: 4),
             Text(
               '${status.battery}%',
-              key: const ValueKey('reader-battery'),
+              key: includeKeys ? const ValueKey('reader-battery') : null,
               style: textStyle,
             ),
           ],

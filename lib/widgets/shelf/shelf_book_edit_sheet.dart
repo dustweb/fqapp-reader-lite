@@ -72,12 +72,12 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.moveCategory),
             ),
-            if (ImportedBookStore.isLocalBookId(item.id))
+            if (item.kind == 'book' || ImportedBookStore.isLocalBookId(item.id))
               ListTile(
                 key: const Key('shelf-quick-export-epub'),
-                leading: const Icon(LucideIcons.download),
-                title: const Text('导出 EPUB'),
-                subtitle: const Text('使用本地章节和可用 EPUB 插图生成副本'),
+                leading: const Icon(LucideIcons.hard_drive_download),
+                title: const Text('导出书籍'),
+                subtitle: const Text('导出为 TXT 或 EPUB，可选章节范围与保存目录'),
                 onTap: () =>
                     Navigator.pop(sheetContext, ShelfQuickAction.exportEpub),
               ),

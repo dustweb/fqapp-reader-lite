@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/cached_library.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/download_manager.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/reader_chapter_order.dart';
+import '../widgets/cache/download_task_card.dart';
+import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/shelf/shelf_empty.dart';
@@ -22,12 +26,14 @@ class LibraryCachedView extends StatefulWidget {
   const LibraryCachedView({
     super.key,
     required this.library,
+    this.downloadManager,
     this.active = true,
     this.onBrowse,
     this.readerStore,
     this.emptyBuilder,
   });
   final CachedLibrary library;
+  final DownloadManager? downloadManager;
   final bool active;
   final VoidCallback? onBrowse;
   final ReaderStore? readerStore;
@@ -39,6 +45,8 @@ class LibraryCachedView extends StatefulWidget {
 
 class _LibraryCachedViewState extends State<LibraryCachedView>
     with WidgetsBindingObserver {
+  late DownloadManager _downloads =
+      widget.downloadManager ?? DownloadManager.fromLibrary(widget.library);
   CachedLibrarySnapshot? _snapshot;
   String? _kind;
   bool _failed = false;
@@ -47,12 +55,14 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   bool _opening = false;
   bool _clearing = false;
   final Set<String> _deleting = {};
+  final Set<String> _busyTasks = {};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.library.changes.addListener(_changed);
+    _downloads.changes.addListener(_downloadsChanged);
     _pending = true;
   }
 
@@ -70,6 +80,18 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   @override
   void didUpdateWidget(covariant LibraryCachedView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.library, oldWidget.library)) {
+      oldWidget.library.changes.removeListener(_changed);
+      widget.library.changes.addListener(_changed);
+    }
+    if (!identical(widget.downloadManager, oldWidget.downloadManager) ||
+        (widget.downloadManager == null &&
+            !identical(widget.library, oldWidget.library))) {
+      _downloads.changes.removeListener(_downloadsChanged);
+      _downloads =
+          widget.downloadManager ?? DownloadManager.fromLibrary(widget.library);
+      _downloads.changes.addListener(_downloadsChanged);
+    }
     if (widget.active && !oldWidget.active) {
       _kind = null;
       unawaited(_reload());
@@ -81,9 +103,14 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     if (_visible && !_opening) unawaited(_reload());
   }
 
+  void _downloadsChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     widget.library.changes.removeListener(_changed);
+    _downloads.changes.removeListener(_downloadsChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -122,10 +149,92 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
 
   void _message(String message) {
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+
+  Future<void> _runTaskAction(
+    DownloadTaskItem task,
+    Future<void> Function() action, {
+    required String errorMessage,
+    String? successMessage,
+    bool reloadAfter = false,
+  }) async {
+    if (_busyTasks.contains(task.id)) return;
+    setState(() => _busyTasks.add(task.id));
+    try {
+      await action();
+      if (reloadAfter) await _reload();
+      if (successMessage != null) _message(successMessage);
+    } catch (_) {
+      _message(errorMessage);
+    } finally {
+      if (mounted) setState(() => _busyTasks.remove(task.id));
+    }
+  }
+
+  void _pauseTask(DownloadTaskItem task) {
+    if (_busyTasks.contains(task.id)) return;
+    _downloads.pause(task);
+  }
+
+  void _resumeTask(DownloadTaskItem task) {
+    unawaited(
+      _runTaskAction(
+        task,
+        () => _downloads.resume(task),
+        errorMessage: '继续下载失败，请重试',
+      ),
+    );
+  }
+
+  void _retryTask(DownloadTaskItem task) {
+    unawaited(
+      _runTaskAction(
+        task,
+        () => _downloads.retry(task),
+        errorMessage: '重试失败，请检查网络后再试',
+      ),
+    );
+  }
+
+  void _cancelTask(DownloadTaskItem task) {
+    unawaited(
+      _runTaskAction(
+        task,
+        () => _downloads.cancel(task),
+        errorMessage: '取消下载失败，请重试',
+        successMessage: '已取消《${task.title}》下载，已保存内容会保留',
+        reloadAfter: true,
+      ),
+    );
+  }
+
+  void _dismissTask(DownloadTaskItem task) {
+    if (_busyTasks.contains(task.id)) return;
+    _downloads.dismiss(task);
+  }
+
+  String _tasksSummaryText(List<DownloadTaskItem> tasks) {
+    final active = tasks.where((t) => t.isActive).length;
+    final paused = tasks
+        .where((t) => t.status == DownloadTaskStatus.paused)
+        .length;
+    final failed = tasks
+        .where((t) => t.status == DownloadTaskStatus.failed)
+        .length;
+    final completed = tasks
+        .where((t) => t.status == DownloadTaskStatus.completed)
+        .length;
+    final parts = <String>[
+      if (active > 0) '进行中 $active',
+      if (paused > 0) '已暂停 $paused',
+      if (failed > 0) '失败 $failed',
+      if (completed > 0) '已完成 $completed',
+    ];
+    return parts.join(' · ');
   }
 
   Future<void> _delete(CachedContent entry) async {
@@ -317,7 +426,12 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
 
   @override
   Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
     final snapshot = _snapshot;
+    final tasks = _downloads.tasks
+        .where((task) => DramaFeaturePreferences.allowsKind(task.kind))
+        .toList(growable: false);
+    final hasFinishedTasks = tasks.any((task) => task.isTerminal);
     final entries =
         snapshot?.entries
             .where(
@@ -327,6 +441,21 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
             )
             .toList() ??
         const <CachedContent>[];
+    final cachedByKey = snapshot == null
+        ? const <String, CachedContent>{}
+        : {for (final entry in snapshot.entries) entry.key: entry};
+    final groups = <({String kind, String label, List<CachedContent> items})>[
+      if (snapshot != null)
+        for (final group in ShelfKindFilter.labels.entries)
+          if (group.key != null)
+            (() {
+              final items = entries
+                  .where((e) => e.item.kind == group.key)
+                  .toList(growable: false);
+              return (kind: group.key!, label: group.value, items: items);
+            })(),
+    ].where((group) => group.items.isNotEmpty).toList(growable: false);
+
     return RefreshIndicator(
       onRefresh: _reload,
       child: CustomScrollView(
@@ -335,117 +464,202 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         slivers: [
           if (_failed)
             SliverToBoxAdapter(
-              child: TextButton(
-                onPressed: _reload,
-                child: const Text('无法读取缓存，点击重试'),
-              ),
+              child: _buildRetryBanner(palette, '无法读取缓存，点击重试'),
             ),
           if (snapshot != null && snapshot.failedKinds.isNotEmpty)
             SliverToBoxAdapter(
-              child: TextButton(
-                onPressed: _reload,
-                child: Text('${snapshot.failedKinds.join('、')}缓存读取失败，点击重试'),
+              child: _buildRetryBanner(
+                palette,
+                '${snapshot.failedKinds.join('、')}缓存读取失败，点击重试',
               ),
             ),
-          if (snapshot == null)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(
-                child: _failed
-                    ? const Text('离线缓存暂不可用')
-                    : const CircularProgressIndicator(),
-              ),
-            )
-          else ...[
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-              sliver: SliverToBoxAdapter(
-                child: ShelfKindFilter(
-                  selected: _kind,
-                  onChanged: (kind) => setState(() => _kind = kind),
-                ),
-              ),
-            ),
+          if (tasks.isNotEmpty) ...[
             SliverToBoxAdapter(
               child: Padding(
-                key: const ValueKey('library-cached-summary'),
-                padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
-                child: Text(
-                  '全部缓存 · ${snapshot.entries.length} 项 · ${formatCacheBytes(snapshot.bytes)}',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-              ),
-            ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                child: Wrap(
-                  spacing: 8,
+                key: const ValueKey('download-tasks-section'),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    if (_kind != null)
-                      OutlinedButton.icon(
-                        onPressed: _clearing ? null : _clearSelectedKind,
-                        icon: const Icon(Icons.delete_outline),
-                        label: Text('清空${ShelfKindFilter.labels[_kind]}'),
+                    Text(
+                      '下载任务',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: palette.ink,
                       ),
-                    TextButton.icon(
-                      onPressed: _clearing ? null : _clearAll,
-                      icon: const Icon(Icons.delete_sweep_outlined),
-                      label: const Text('清空全部缓存'),
                     ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _tasksSummaryText(tasks),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: palette.muted),
+                      ),
+                    ),
+                    if (hasFinishedTasks)
+                      _buildTextAction(
+                        key: const ValueKey('download-tasks-clear-finished'),
+                        label: '清除记录',
+                        color: palette.muted,
+                        onTap: _downloads.clearFinished,
+                      ),
                   ],
                 ),
               ),
             ),
-            if (_kind != null && entries.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Text('暂无已缓存的${ShelfKindFilter.labels[_kind]}'),
+            SliverList.builder(
+              itemCount: tasks.length,
+              itemBuilder: (context, index) {
+                final task = tasks[index];
+                final cachedEntry = cachedByKey[task.cachedContentKey];
+                return DownloadTaskCard(
+                  task: task,
+                  busy: _busyTasks.contains(task.id) || _clearing,
+                  onPause: task.canPause ? () => _pauseTask(task) : null,
+                  onResume: task.canResume ? () => _resumeTask(task) : null,
+                  onCancel: task.canCancel ? () => _cancelTask(task) : null,
+                  onRetry: task.canRetry ? () => _retryTask(task) : null,
+                  onOpen: cachedEntry == null
+                      ? null
+                      : () => unawaited(_open(cachedEntry)),
+                  onDismiss: task.canDismiss ? () => _dismissTask(task) : null,
+                );
+              },
+            ),
+          ],
+          if (snapshot == null)
+            tasks.isEmpty
+                ? SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: _failed
+                          ? Text(
+                              '离线缓存暂不可用',
+                              style: TextStyle(color: palette.muted),
+                            )
+                          : const CircularProgressIndicator(),
+                    ),
+                  )
+                : SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: _failed
+                            ? Text(
+                                '离线缓存暂不可用',
+                                style: TextStyle(color: palette.muted),
+                              )
+                            : const CircularProgressIndicator(),
+                      ),
+                    ),
+                  )
+          else ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  tasks.isEmpty ? 10 : 8,
+                  16,
+                  10,
                 ),
-              )
+                child: _buildCacheHeaderCard(palette, snapshot),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              sliver: SliverToBoxAdapter(
+                child: ShelfKindFilter(
+                  selected: _kind,
+                  scrollable: true,
+                  onChanged: (kind) => setState(() => _kind = kind),
+                ),
+              ),
+            ),
+            if (_kind != null && entries.isEmpty)
+              tasks.isEmpty
+                  ? SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Text(
+                          '暂无已缓存的${ShelfKindFilter.labels[_kind]}',
+                          style: TextStyle(fontSize: 13, color: palette.muted),
+                        ),
+                      ),
+                    )
+                  : SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 28, 24, 16),
+                        child: Center(
+                          child: Text(
+                            '暂无已缓存的${ShelfKindFilter.labels[_kind]}',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
             else if (entries.isEmpty &&
                 !_failed &&
                 snapshot.failedKinds.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child:
-                    widget.emptyBuilder?.call(context) ??
-                    ShelfCachedEmptyState(onBrowse: widget.onBrowse),
-              )
-            else
-              for (final group in ShelfKindFilter.labels.entries)
-                if (group.key != null &&
-                    entries.any((e) => e.item.kind == group.key)) ...[
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            group.value,
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          Text(
-                            '${snapshot.entries.where((entry) => entry.item.kind == group.key).length} 项 · ${formatCacheBytes(snapshot.entries.where((entry) => entry.item.kind == group.key).fold<int>(0, (sum, entry) => sum + entry.bytes))}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
+              tasks.isEmpty
+                  ? SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 72),
+                        child:
+                            widget.emptyBuilder?.call(context) ??
+                            ShelfCachedEmptyState(onBrowse: widget.onBrowse),
                       ),
+                    )
+                  : SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+                        child: Center(
+                          child: Text(
+                            '暂无已缓存内容，下载完成后会显示在这里',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+            else
+              for (final group in groups) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          group.label,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: palette.ink,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${snapshot.entries.where((entry) => entry.item.kind == group.kind).length} 项 · ${formatCacheBytes(snapshot.entries.where((entry) => entry.item.kind == group.kind).fold<int>(0, (sum, entry) => sum + entry.bytes))}',
+                          style: TextStyle(fontSize: 12, color: palette.muted),
+                        ),
+                      ],
                     ),
                   ),
-                  SliverList.builder(
-                    itemCount: entries
-                        .where((e) => e.item.kind == group.key)
-                        .length,
-                    itemBuilder: (context, index) => _row(
-                      entries
-                          .where((e) => e.item.kind == group.key)
-                          .elementAt(index),
-                    ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: _buildCachedGroupCard(palette, group.items),
                   ),
-                ],
+                ),
+              ],
             SliverToBoxAdapter(
               child: SizedBox(height: DockLayout.scrollPaddingOf(context) + 24),
             ),
@@ -455,27 +669,259 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     );
   }
 
-  Widget _row(CachedContent entry) => ListTile(
-    key: ValueKey('cached-${entry.key}'),
-    contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
-    leading: ShelfCoverImage(
-      item: entry.item,
-      width: 42,
-      height: 56,
-      radius: 5,
-    ),
-    title: Text(entry.item.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-    subtitle: Text(
-      '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}',
-    ),
-    onTap: _clearing ? null : () => _open(entry),
-    trailing: IconButton(
-      key: ValueKey('delete-cached-${entry.key}'),
-      tooltip: '删除缓存',
-      icon: const Icon(Icons.delete_outline),
-      onPressed: _clearing || _deleting.contains(entry.key)
-          ? null
-          : () => _delete(entry),
+  Widget _buildRetryBanner(HomePalette palette, String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.line, width: 0.6),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: _reload,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Icon(
+                LucideIcons.circle_alert,
+                size: 15,
+                color: palette.accentText,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  text,
+                  style: TextStyle(fontSize: 12.5, color: palette.ink),
+                ),
+              ),
+              Icon(LucideIcons.rotate_cw, size: 14, color: palette.muted),
+            ],
+          ),
+        ),
+      ),
     ),
   );
+
+  Widget _buildCacheHeaderCard(
+    HomePalette palette,
+    CachedLibrarySnapshot snapshot,
+  ) {
+    final summaryText =
+        '全部缓存 · ${snapshot.entries.length} 项 · ${formatCacheBytes(snapshot.bytes)}';
+    final hasEntries = snapshot.entries.isNotEmpty;
+    return DecoratedBox(
+      key: const ValueKey('library-cached-summary'),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.line, width: 0.6),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: palette.soft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                LucideIcons.hard_drive,
+                size: 18,
+                color: palette.accentText,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '本地缓存',
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                      color: palette.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    summaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.3,
+                      color: palette.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (hasEntries) ...[
+              const SizedBox(width: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (_kind != null)
+                    _buildCompactClearChip(
+                      palette: palette,
+                      label: '清空${ShelfKindFilter.labels[_kind]}',
+                      onTap: _clearing ? null : _clearSelectedKind,
+                    ),
+                  _buildCompactClearChip(
+                    palette: palette,
+                    label: '清空全部缓存',
+                    destructive: true,
+                    onTap: _clearing ? null : _clearAll,
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactClearChip({
+    required HomePalette palette,
+    required String label,
+    required VoidCallback? onTap,
+    bool destructive = false,
+  }) {
+    final fg = destructive ? palette.accentText : palette.ink;
+    final bg = destructive
+        ? (palette.eink
+              ? Colors.white
+              : palette.accentFill.withValues(alpha: 0.09))
+        : palette.soft;
+    final border = destructive
+        ? (palette.eink
+              ? Colors.black
+              : palette.accentFill.withValues(alpha: 0.22))
+        : palette.line;
+    return Material(
+      color: bg,
+      shape: StadiumBorder(side: BorderSide(color: border, width: 0.7)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.2,
+              fontWeight: FontWeight.w600,
+              color: onTap == null ? fg.withValues(alpha: 0.45) : fg,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextAction({
+    Key? key,
+    required String label,
+    required Color color,
+    required VoidCallback? onTap,
+  }) => InkWell(
+    key: key,
+    borderRadius: BorderRadius.circular(8),
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: color,
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildCachedGroupCard(
+    HomePalette palette,
+    List<CachedContent> items,
+  ) => Material(
+    color: palette.surface,
+    clipBehavior: Clip.antiAlias,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: BorderSide(color: palette.line, width: 0.6),
+    ),
+    child: Column(
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) Divider(height: 1, indent: 68, color: palette.line),
+          _row(palette, items[i]),
+        ],
+      ],
+    ),
+  );
+
+  Widget _row(HomePalette palette, CachedContent entry) {
+    final subtitle =
+        '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
+    return InkWell(
+      key: ValueKey('cached-${entry.key}'),
+      onTap: _clearing ? null : () => _open(entry),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 11, 8, 11),
+        child: Row(
+          children: [
+            ShelfCoverImage(item: entry.item, width: 42, height: 56, radius: 6),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.item.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      height: 1.3,
+                      fontWeight: FontWeight.w600,
+                      color: palette.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      color: palette.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              key: ValueKey('delete-cached-${entry.key}'),
+              tooltip: '删除缓存',
+              icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
+              onPressed: _clearing || _deleting.contains(entry.key)
+                  ? null
+                  : () => _delete(entry),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

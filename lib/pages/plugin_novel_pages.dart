@@ -11,8 +11,10 @@ import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
 import '../services/plugin_media_router.dart';
 import '../services/reader_history.dart';
+import '../services/reading_progress.dart';
 import '../services/search_history_store.dart';
 import '../services/shelf_store.dart';
+import '../widgets/book_export_dialog.dart';
 import '../widgets/book_source_error.dart';
 import '../widgets/book_source_switcher.dart';
 import '../widgets/detail/classic_detail_directory_section.dart';
@@ -528,6 +530,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   bool _inShelf = false;
   bool _expandIntro = false;
   int? _resumeIndex;
+  Map<String, dynamic>? _resumeHistory;
   Object? _error;
 
   String get _scopedBookId =>
@@ -656,12 +659,16 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       if (savedId != null && savedId.isNotEmpty) {
         idx = chapters.indexWhere((c) => c.chapterId == savedId);
       }
-      if (idx < 0 && saved['chapterIndex'] is int) {
-        final raw = saved['chapterIndex'] as int;
+      final rawIndex = saved['episode'] ?? saved['chapterIndex'];
+      if (idx < 0 && rawIndex is num && rawIndex.isFinite) {
+        final raw = rawIndex.toInt();
         if (raw >= 0 && raw < chapters.length) idx = raw;
       }
       if (idx >= 0) {
-        setState(() => _resumeIndex = idx);
+        setState(() {
+          _resumeIndex = idx;
+          _resumeHistory = saved;
+        });
       }
     } catch (_) {
       // Optional history must not block detail page rendering.
@@ -972,6 +979,21 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
         actions: [
           if (_kind == 'book' && chapters.isNotEmpty)
             IconButton(
+              key: const Key('detail_action_export'),
+              tooltip: '导出书籍',
+              onPressed: () => unawaited(
+                showBookExportFlow(
+                  context,
+                  item: media,
+                  authorOverride: author,
+                  coverOverride: media.cover,
+                  initialChapters: chapters,
+                ),
+              ),
+              icon: const Icon(LucideIcons.hard_drive_download, size: 20),
+            ),
+          if (_kind == 'book' && chapters.isNotEmpty)
+            IconButton(
               key: const Key('detail_action_ai'),
               tooltip: '本书 AI 阅读优化',
               onPressed: () => Navigator.push(
@@ -1085,6 +1107,17 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
                                   ),
                                   resumeIndex: _resumeIndex,
                                   chapterCount: chapters.length,
+                                  kind: _kind,
+                                  progressPercent:
+                                      _resumeIndex != null &&
+                                          chapters.isNotEmpty
+                                      ? computeReadingProgress(
+                                          kind: _kind,
+                                          history: _resumeHistory,
+                                          episodeOverride: _resumeIndex,
+                                          totalUnits: chapters.length,
+                                        ).percent
+                                      : null,
                                   emptyMessage: widget.plugin.supportsChapters
                                       ? '暂无章节目录'
                                       : '当前书源不提供章节目录',

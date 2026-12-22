@@ -8,7 +8,9 @@ import 'package:hive_ce/hive.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
+import 'package:fqapp/services/book_updates.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -464,6 +466,239 @@ void main() {
       expect(find.text(_book.title), findsNothing);
       expect(ShelfStore.instance.records(), isEmpty);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('批量更新探测失败时记日志并自动回退逐本探测，刷新过期封面且保护手动封面', (tester) async {
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 11));
+      });
+      AppLog.instance.clear();
+      final expiredSecs =
+          DateTime.now()
+              .toUtc()
+              .subtract(const Duration(days: 10))
+              .millisecondsSinceEpoch ~/
+          1000;
+      final freshSecs =
+          DateTime.now()
+              .toUtc()
+              .add(const Duration(days: 60))
+              .millisecondsSinceEpoch ~/
+          1000;
+      final expiredCover =
+          'https://p3-reading-sign.fqnovelpic.com/book/updated.heic?x-expires=$expiredSecs&x-signature=old';
+      final freshCover =
+          'https://p3-reading-sign.fqnovelpic.com/book/updated.heic?x-expires=$freshSecs&x-signature=new';
+      const customCover = 'https://user.example/manual-cover.png';
+
+      final refreshedBook = MediaItem(
+        id: 'updated-book',
+        title: '连载测试',
+        cover: expiredCover,
+        author: '作者A',
+        badge: '',
+        ep: '',
+        kind: 'book',
+      );
+      final editedBook = MediaItem(
+        id: 'edited-book',
+        title: '手动封面书',
+        cover: expiredCover,
+        author: '作者B',
+        badge: '',
+        ep: '',
+        kind: 'book',
+      );
+      await tester.runAsync(() async {
+        await ShelfStore.instance.add(refreshedBook);
+        await ShelfStore.instance.add(editedBook);
+        final editedRecord = ShelfStore.instance.recordOf(editedBook)!;
+        await ShelfStore.instance.updateRecord(
+          editedRecord.copyWith(
+            item: MediaItem(
+              id: editedBook.id,
+              title: editedBook.title,
+              cover: customCover,
+              author: editedBook.author,
+              badge: editedBook.badge,
+              ep: editedBook.ep,
+              kind: editedBook.kind,
+            ),
+            editedFields: const {'cover'},
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': refreshedBook.id,
+          'kind': 'book',
+          'title': refreshedBook.title,
+          'chapterId': '2',
+          'episode': 1,
+          'chapterCount': 2,
+          'progress': 1.0,
+        });
+      });
+
+      var batchCalls = 0;
+      final singleIds = <String>[];
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (ids) async {
+              batchCalls++;
+              throw StateError('parse upstream json: EOF');
+            },
+            updateSnapshotLoader: (bookId) async {
+              singleIds.add(bookId);
+              if (bookId == refreshedBook.id) {
+                return BookUpdateSnapshot(
+                  chapterCount: 5,
+                  title: refreshedBook.title,
+                  cover: freshCover,
+                  author: refreshedBook.author,
+                );
+              }
+              return BookUpdateSnapshot(
+                chapterCount: 1,
+                title: editedBook.title,
+                cover:
+                    'https://p3-reading-sign.fqnovelpic.com/book/edited-new.heic?x-expires=$freshSecs',
+                author: editedBook.author,
+              );
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await pumpReaderAndSettle(tester);
+
+      expect(batchCalls, 1);
+      expect(singleIds, containsAll([refreshedBook.id, editedBook.id]));
+      expect(find.text('更新'), findsOneWidget);
+      expect(
+        ShelfStore.instance.recordOf(refreshedBook)!.item.cover,
+        freshCover,
+      );
+      expect(ShelfStore.instance.recordOf(editedBook)!.item.cover, customCover);
+      expect(
+        AppLog.instance.entries.any(
+          (e) =>
+              e.level == LogLevel.warn &&
+              e.tag == 'shelf' &&
+              e.message.contains('回退逐本探测'),
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('批量更新探测返回空映射时记日志并自动回退逐本探测', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      AppLog.instance.clear();
+      await _seedShelf(tester);
+      var singleCalls = 0;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (_) async => const {},
+            updateSnapshotLoader: (id) async {
+              singleCalls++;
+              return const BookUpdateSnapshot(chapterCount: 4);
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+
+      expect(singleCalls, 1);
+      expect(find.text('更新'), findsOneWidget);
+      expect(
+        AppLog.instance.entries.any(
+          (e) =>
+              e.level == LogLevel.warn &&
+              e.tag == 'shelf' &&
+              e.message.contains('返回空结果'),
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('逐本回退单本失败时记日志且不阻塞同批其余书籍更新，多批时短路不再重复调批量接口', (tester) async {
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 11));
+      });
+      AppLog.instance.clear();
+      await tester.runAsync(() async {
+        // Seed 101 books first so total > 100 spans 2 batch chunks and `_book`
+        // (added last) appears at the top of the shelf viewport.
+        for (var i = 0; i < 101; i++) {
+          await ShelfStore.instance.add(
+            MediaItem(
+              id: 'bulk-$i',
+              title: '批量书 $i',
+              cover: 'https://example.com/bulk-$i.jpg',
+              author: '作者',
+              badge: '',
+              ep: '',
+              kind: 'book',
+            ),
+          );
+        }
+      });
+      await _seedShelf(tester);
+
+      var batchCalls = 0;
+      var singleCalls = 0;
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            updateBatchLoader: (_) async {
+              batchCalls++;
+              throw StateError('500 upstream EOF');
+            },
+            updateSnapshotLoader: (id) async {
+              singleCalls++;
+              if (id == 'bulk-0') throw StateError('single timeout');
+              if (id == _book.id) {
+                return const BookUpdateSnapshot(chapterCount: 6);
+              }
+              return const BookUpdateSnapshot(chapterCount: 1);
+            },
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      // Advance past the per-64-book local scan yield timer (`Future.delayed(Duration.zero)`).
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(Duration.zero);
+        await pumpReaderAndSettle(tester);
+      }
+
+      // Only the first chunk tries batch; the second chunk short-circuits directly.
+      expect(batchCalls, 1);
+      expect(singleCalls, 102);
+      expect(find.text('更新'), findsOneWidget);
+      expect(
+        AppLog.instance.entries.any(
+          (e) =>
+              e.level == LogLevel.warn &&
+              e.tag == 'shelf' &&
+              e.message.contains('单本更新探测失败: bulk-0'),
+        ),
+        isTrue,
+      );
     });
   });
 }

@@ -15,6 +15,7 @@ import '../services/shuqi_reader_source.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/app_ui/content_anchor.dart';
+import '../widgets/book_export_dialog.dart';
 import '../widgets/copyable_text.dart';
 import '../widgets/detail/detail_archive.dart';
 import '../widgets/detail/detail_states.dart';
@@ -282,6 +283,19 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       ? _book!.name
       : (widget.initialTitle.isEmpty ? '书旗' : widget.initialTitle);
 
+  Future<void> _openExportDialog() async {
+    final book = _book;
+    final toc = _toc;
+    if (book == null || toc == null || toc.chapters.isEmpty) return;
+    await showBookExportFlow(
+      context,
+      item: book.toMediaItem(),
+      authorOverride: book.author,
+      coverOverride: book.coverUrl,
+      initialChapters: toc.toReaderChapters(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
@@ -290,6 +304,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     if (style != AppThemeStyle.archive) {
       return _buildClassicPage(context, palette);
     }
+    final canExport = _book != null && (_toc?.chapters.isNotEmpty ?? false);
     return WenkuPage(
       header: ArchiveHeaderBar(
         leading: GlassIconButton(
@@ -308,6 +323,15 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
             ),
           ),
         ),
+        actions: [
+          if (canExport)
+            GlassIconButton(
+              key: const Key('detail_action_export'),
+              icon: CupertinoIcons.cloud_download,
+              label: '导出书籍',
+              onPressed: () => unawaited(_openExportDialog()),
+            ),
+        ],
       ),
       child: Builder(
         builder: (context) => ThemeContainerSurface(

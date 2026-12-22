@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +10,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
@@ -251,6 +253,115 @@ void main() {
       // 章序号能直接看出还剩多少。
       expect(find.text('第100章 · 共380章'), findsWidgets);
       expect(find.text('共380章·已读完'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('五频道单位与动词区分，短剧/漫剧不把单集进度当整剧进度，漫剧旧 video 收藏能匹配 manju 历史', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        // 1) 漫剧：第 93/93 集看到 97%（>=95%）→ 已看完（不显示第93章 · 97%）。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manju-done',
+            seriesId: 'manju-done',
+            title: '女帝闺女漫剧',
+            cover: '',
+            author: '',
+            badge: '漫剧',
+            ep: '全93集',
+            kind: 'manju',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manju-done',
+          'seriesId': 'manju-done',
+          'kind': 'manju',
+          'title': '女帝闺女漫剧',
+          'episode': 92,
+          'progress': 0.97,
+          'time': DateTime.now().millisecondsSinceEpoch,
+        });
+
+        // 2) 漫剧：旧移动端收藏误存为 kind='video'，播放历史是 kind='manju'，
+        //    第 134/134 集看到 10% → 未看完，显示「第134集 · 共134集」，绝不显示 10%。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manju-mid',
+            seriesId: 'manju-mid',
+            title: '机械飞升第二季',
+            cover: '',
+            author: '',
+            badge: '短剧',
+            ep: '全134集',
+            kind: 'video',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manju-mid',
+          'seriesId': 'manju-mid',
+          'kind': 'manju',
+          'title': '机械飞升第二季',
+          'episode': 133,
+          'progress': 0.10,
+          'time': DateTime.now().millisecondsSinceEpoch - 1000,
+        });
+
+        // 3) 听书：最后一章看到 95% → 共20章·已听完。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'audio-done',
+            title: '有声书',
+            cover: '',
+            author: '',
+            badge: '',
+            ep: '',
+            kind: 'audio',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'audio-done',
+          'kind': 'audio',
+          'title': '有声书',
+          'episode': 19,
+          'chapterCount': 20,
+          'progress': 0.95,
+          'time': DateTime.now().millisecondsSinceEpoch - 2000,
+        });
+
+        // 4) 漫画：第 10/10 话第 1 页 → 第10话 · 共10话（单位「话」）。
+        await ShelfStore.instance.add(
+          MediaItem(
+            id: 'manga-mid',
+            title: '测试漫画',
+            cover: '',
+            author: '',
+            badge: '',
+            ep: '',
+            kind: 'manga',
+          ),
+        );
+        await LibraryStore.instance.addHistory({
+          'id': 'manga-mid',
+          'kind': 'manga',
+          'title': '测试漫画',
+          'episode': 9,
+          'chapterCount': 10,
+          'progress': 0.90,
+          'time': DateTime.now().millisecondsSinceEpoch - 3000,
+        });
+      });
+
+      await pumpReaderWidget(tester, _app());
+      await pumpReaderAndSettle(tester);
+
+      expect(find.text('共93集·已看完'), findsWidgets);
+      expect(find.text('第93章 · 97%'), findsNothing);
+      expect(find.text('第134集 · 共134集'), findsWidgets);
+      expect(find.text('第134章 · 10%'), findsNothing);
+      expect(find.text('10%'), findsNothing);
+      expect(find.text('共20章·已听完'), findsWidgets);
+      expect(find.text('第10话 · 共10话'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
@@ -887,6 +998,145 @@ void main() {
   });
 
   group('离线缓存扫描状态', () {
+    testWidgets('5000 本书架按需构建，干净返回复用投影/滚动/封面且真实变化失效', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() async {
+        await tester.binding.setSurfaceSize(null);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+
+      setSingleChapterPrefs({'shelfLayout': 'grid'});
+      ShelfViewStore.instance.resetForTest();
+      final cover = File('${directory.path}/shelf-cover.png')
+        ..writeAsBytesSync(base64Decode(_testCoverPng));
+      const totalBooks = 5000;
+      await tester.runAsync(() async {
+        await Hive.box<dynamic>(ShelfStore.boxName).putAll({
+          for (var index = 0; index < totalBooks; index++)
+            ShelfStore.keyFor(
+              'book',
+              'book-${index.toString().padLeft(5, '0')}',
+              source: 'shuqi',
+            ): {
+              'id': 'book-${index.toString().padLeft(5, '0')}',
+              'kind': 'book',
+              'title': '书名 ${index.toString().padLeft(5, '0')}',
+              'cover': cover.path,
+              'author': '测试作者',
+              'badge': '',
+              'ep': '120',
+              'source': 'shuqi',
+              'seriesId': null,
+              'episodeId': null,
+              'addedAt': index + 1,
+            },
+        });
+      });
+
+      final visibleProjectionBuilds = ValueNotifier<int>(0);
+      final shellIndex = ValueNotifier<int>(0);
+      addTearDown(visibleProjectionBuilds.dispose);
+      addTearDown(shellIndex.dispose);
+      final cache = _ScanCache(() async => const []);
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: ValueListenableBuilder<int>(
+            valueListenable: shellIndex,
+            builder: (context, index, child) => LazyIndexedStack(
+              index: index,
+              children: [
+                LibraryPage(
+                  shellIndex: 0,
+                  cacheStore: cache,
+                  updateCheckInterval: const Duration(days: 1),
+                  debugVisibleProjectionBuildCount: visibleProjectionBuilds,
+                ),
+                const SizedBox.expand(child: Text('其他 tab')),
+              ],
+            ),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(ShelfStore.instance.records(), hasLength(totalBooks));
+      expect(find.byType(ShelfBookGridTile).evaluate().length, lessThan(50));
+      expect(visibleProjectionBuilds.value, lessThan(4));
+
+      final shelfScroll = find.descendant(
+        of: find.byKey(const PageStorageKey<String>('shelf-0')),
+        matching: find.byType(Scrollable),
+      );
+      final scrollable = tester.state<ScrollableState>(shelfScroll);
+      scrollable.position.jumpTo(700);
+      await tester.pump();
+      final offsetBeforeHide = scrollable.position.pixels;
+      final coverTile = find.byType(ShelfBookGridTile).first;
+      final coverImage = find.descendant(
+        of: coverTile,
+        matching: find.byType(Image),
+      );
+      final loadedCoverElement = tester.element(coverImage);
+
+      final buildsBeforeHide = visibleProjectionBuilds.value;
+      shellIndex.value = 1;
+      await pumpReaderAndSettle(tester);
+      await tester.runAsync(() async {
+        // The today-read pill does not change the 5000-book shelf projection.
+        await LibraryStore.instance.accumulateReadTime(
+          'history-only',
+          'book',
+          60,
+        );
+      });
+      await tester.pump();
+      shellIndex.value = 0;
+      await pumpReaderAndSettle(tester);
+
+      expect(visibleProjectionBuilds.value, buildsBeforeHide);
+      final restoredScrollable = tester.state<ScrollableState>(shelfScroll);
+      expect(restoredScrollable.position.pixels, offsetBeforeHide);
+      final restoredCoverImage = find.descendant(
+        of: find.byType(ShelfBookGridTile).first,
+        matching: find.byType(Image),
+      );
+      expect(tester.element(restoredCoverImage), same(loadedCoverElement));
+
+      final buildsBeforeSort = visibleProjectionBuilds.value;
+      await tester.runAsync(
+        () => ShelfViewStore.instance.setSort(ShelfSort.title),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(visibleProjectionBuilds.value, buildsBeforeSort + 1);
+
+      final buildsBeforeShelfWrite = visibleProjectionBuilds.value;
+      await tester.runAsync(
+        () => ShelfStore.instance.add(_item('new-real-shelf-item')),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(visibleProjectionBuilds.value, buildsBeforeShelfWrite + 1);
+
+      final buildsBeforeBulkHistory = visibleProjectionBuilds.value;
+      await tester.runAsync(
+        () => LibraryStore.instance.mergeFanqie([
+          for (var index = 0; index < totalBooks; index++)
+            {
+              'id': 'history-$index',
+              'kind': 'book',
+              'title': '批量阅读记录 $index',
+              'cover': '',
+              'author': '',
+              'time': index + 1,
+              'fanqieImported': true,
+            },
+        ]),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(LibraryStore.instance.historySnapshot(), hasLength(totalBooks));
+      expect(visibleProjectionBuilds.value, buildsBeforeBulkHistory + 1);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('#527 首次挂载共用进行中的扫描且只构建一次历史快照', (tester) async {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       final pending = Completer<List<CachedBookSummary>>();
@@ -1836,9 +2086,11 @@ class _ScanCache extends ChapterCacheStore {
   _ScanCache(this.scan);
 
   final Future<List<CachedBookSummary>> Function() scan;
-
   @override
   Future<List<CachedBookSummary>> books() => scan();
+
+  @override
+  Future<CachedBook?> savedCatalogue(String bookId) async => null;
 }
 
 class _DelayedOpenCache extends MemoryChapterCache {
@@ -1860,3 +2112,6 @@ class _OpenRouteCounter extends NavigatorObserver {
     if (previousRoute != null) pushes++;
   }
 }
+
+const _testCoverPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';

@@ -48,11 +48,16 @@ class ListeningSession extends ChangeNotifier {
   int? textReplacementRevision;
 
   /// The sentence currently being spoken, in TTS-text coordinates (offsets
-  /// into SystemTtsBook.plainText: body paragraphs joined by '\n', title
-  /// stripped, images excluded). The reader translates it into layout
-  /// coordinates to paint the 句高亮 wash. Null for audiobook playback,
-  /// which reports [audioParaRange] instead.
+  /// into SystemTtsBook.plainText: the chapter title and body paragraphs
+  /// joined by '\n', images excluded; [spokenTitleLength] is the length of
+  /// the spoken title prefix, or 0 when no title precedes the body). The
+  /// reader translates it into layout coordinates to paint the 句高亮 wash.
+  /// Null for audiobook playback, which reports [audioParaRange] instead.
   ({int start, int end})? sentenceRange;
+
+  /// Length of the spoken chapter-title prefix in [sentenceRange] coordinates
+  /// (the title plus its '\n' separator), or 0 when the body is spoken first.
+  int spokenTitleLength = 0;
 
   /// Source-text coordinates of the spoken sentence mapped through the TTS
   /// replacement map. Allows accurate screen highlighting even when TTS-only
@@ -194,6 +199,7 @@ class ListeningSession extends ChangeNotifier {
     double? textProgress,
     int? textReplacementRevision,
     ({int start, int end})? sentenceRange,
+    int spokenTitleLength = 0,
     ({int start, int end})? sentenceSourceRange,
     ({
       int startPara,
@@ -221,6 +227,7 @@ class ListeningSession extends ChangeNotifier {
         this.novelBookId != novelBookId ||
         this.novelChapterId != novelChapterId ||
         this.sentenceRange != sentenceRange ||
+        this.spokenTitleLength != spokenTitleLength ||
         this.sentenceSourceRange != sentenceSourceRange ||
         this.cue != cue ||
         this.cueEndsAtMs != cueEndsAtMs ||
@@ -247,6 +254,7 @@ class ListeningSession extends ChangeNotifier {
     this.textProgress = textProgress;
     this.textReplacementRevision = textReplacementRevision;
     this.sentenceRange = sentenceRange;
+    this.spokenTitleLength = spokenTitleLength;
     this.sentenceSourceRange = sentenceSourceRange;
     this.toneId = toneId;
     this.cue = cue;
@@ -275,6 +283,7 @@ class ListeningSession extends ChangeNotifier {
     textProgress = null;
     textReplacementRevision = null;
     sentenceRange = null;
+    spokenTitleLength = 0;
     sentenceSourceRange = null;
     cue = null;
     cueEndsAtMs = null;

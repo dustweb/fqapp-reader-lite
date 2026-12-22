@@ -7,7 +7,57 @@ import '../../services/reader_config_values.dart';
 import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/renderer_capabilities.dart';
+import '../wenku/wenku_ui.dart' show PerformanceScope;
 import 'reader_theme.dart';
+
+final ImageFilter _readerFloatingRailBlurFilter = ImageFilter.blur(
+  sigmaX: 12,
+  sigmaY: 12,
+);
+
+/// Maps [ReaderPreferences] to the floating rail's `pageAnim` option index:
+/// 0 覆盖 / 1 平移 / 2 仿真 / 3 滚动 / 4 无动画 / 5 水墨消散 / 6 柔边扫过 / 7 云雾消散.
+int readerFloatingPageAnimIndex(ReaderPreferences preferences) {
+  if (preferences.pageMode == ReaderPageMode.scroll) return 3;
+  if (preferences.instantSwipeTurn ||
+      preferences.pageTurnStyle == ReaderPageTurnStyle.none) {
+    return 4;
+  }
+  return switch (preferences.pageTurnStyle) {
+    ReaderPageTurnStyle.cover => 0,
+    ReaderPageTurnStyle.slide => 1,
+    ReaderPageTurnStyle.curl => 2,
+    ReaderPageTurnStyle.none => 4,
+    ReaderPageTurnStyle.ink => 5,
+    ReaderPageTurnStyle.softWipe => 6,
+    ReaderPageTurnStyle.cloud => 7,
+  };
+}
+
+/// Applies a floating rail `pageAnim` index onto [preferences].
+ReaderPreferences applyReaderFloatingPageAnim(
+  ReaderPreferences preferences,
+  int index,
+) {
+  if (index == 3) {
+    return preferences.copyWith(pageMode: ReaderPageMode.scroll);
+  }
+  final style = switch (index) {
+    0 => ReaderPageTurnStyle.cover,
+    1 => ReaderPageTurnStyle.slide,
+    2 => ReaderPageTurnStyle.curl,
+    4 => ReaderPageTurnStyle.none,
+    5 => ReaderPageTurnStyle.ink,
+    6 => ReaderPageTurnStyle.softWipe,
+    7 => ReaderPageTurnStyle.cloud,
+    _ => ReaderPageTurnStyle.cover,
+  };
+  return preferences.copyWith(
+    pageMode: ReaderPageMode.paged,
+    pageTurnStyle: style,
+    instantSwipeTurn: false,
+  );
+}
 
 class ReaderFloatingColors {
   const ReaderFloatingColors({
@@ -286,7 +336,9 @@ class _ReaderFloatingRailState extends State<ReaderFloatingRail> {
     final glass =
         widget.settings.flag('readFloatingLiquidGlass.v1') &&
         !widget.preset.isEink &&
-        !usesSoftwareGpuRendering;
+        !usesSoftwareGpuRendering &&
+        PerformanceScope.of(context).edgeBlur &&
+        !MediaQuery.highContrastOf(context);
     final colors = _colors(context);
     final surface = Material(
       color: Colors.transparent,
@@ -308,7 +360,7 @@ class _ReaderFloatingRailState extends State<ReaderFloatingRail> {
       borderRadius: BorderRadius.circular(20),
       child: glass
           ? BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+              filter: _readerFloatingRailBlurFilter,
               child: surface,
             )
           : surface,

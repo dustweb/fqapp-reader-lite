@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../l10n/app_localizations.dart';
 import '../../pages/settings_category_page.dart';
 import '../../services/app_locale_service.dart';
 import '../../services/app_theme_style.dart';
@@ -17,6 +18,7 @@ class SettingsHomeList extends StatelessWidget {
     required this.onSearchChanged,
     required this.onOpen,
     this.selectedTitle,
+    this.selectedId,
   });
 
   final List<SettingsCategory> categories;
@@ -24,6 +26,12 @@ class SettingsHomeList extends StatelessWidget {
   final ValueChanged<String> onSearchChanged;
   final void Function(SettingsCategory category, String? itemTitle) onOpen;
   final String? selectedTitle;
+  final String? selectedId;
+
+  bool _isSelected(SettingsCategory category) {
+    if (selectedId != null) return category.stableId == selectedId;
+    return category.title == selectedTitle;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -34,15 +42,31 @@ class SettingsHomeList extends StatelessWidget {
     if (query.isNotEmpty) {
       for (final category in categories) {
         if (category.pageBuilder != null) {
-          if (_matches(category.title, category.subtitle, query)) {
+          if (_matches(
+            category.title,
+            category.subtitle,
+            category.keywords,
+            query,
+          )) {
             results.add((category, null));
           }
         } else {
-          for (final item
-              in category.itemsBuilder?.call(context) ?? category.items) {
-            if (_matches(item.title, item.subtitle, query)) {
+          final items = category.resolveItems(context);
+          var matchedItem = false;
+          for (final item in items) {
+            if (_matches(item.title, item.subtitle, item.keywords, query)) {
               results.add((category, item));
+              matchedItem = true;
             }
+          }
+          if (!matchedItem &&
+              _matches(
+                category.title,
+                category.subtitle,
+                category.keywords,
+                query,
+              )) {
+            results.add((category, null));
           }
         }
       }
@@ -53,14 +77,14 @@ class SettingsHomeList extends StatelessWidget {
         Padding(
           padding: polished
               ? const EdgeInsets.fromLTRB(16, 8, 16, 12)
-              : const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              : const EdgeInsets.fromLTRB(12, 12, 12, 10),
           child: TextField(
             key: const ValueKey('settings-search'),
             controller: search,
             onChanged: onSearchChanged,
             textInputAction: TextInputAction.search,
             style: TextStyle(
-              fontSize: 15,
+              fontSize: polished ? 15 : 13.5,
               height: polished ? 1.3 : null,
               color: palette.ink,
             ),
@@ -143,73 +167,49 @@ class SettingsHomeList extends StatelessWidget {
   }
 
   InputDecoration _desktopSearchDecoration(HomePalette palette) {
-    if (palette.isMinimal || palette.isArchive) {
-      final radius = palette.isMinimal ? 14.0 : 4.0;
-      final border = OutlineInputBorder(
-        borderRadius: BorderRadius.circular(radius),
-        borderSide: BorderSide(
-          color: palette.line,
-          width: palette.eink ? 1.0 : 0.6,
-        ),
-      );
-      return InputDecoration(
-        hintText: '搜索设置项...',
-        hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
-        isDense: true,
-        prefixIcon: Icon(LucideIcons.search, color: palette.muted, size: 18),
-        suffixIcon: search.text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: '清空搜索',
-                icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
-                onPressed: () {
-                  search.clear();
-                  onSearchChanged('');
-                },
-              ),
-        filled: true,
-        fillColor: palette.surface,
-        contentPadding: const EdgeInsets.symmetric(
-          vertical: 11,
-          horizontal: 12,
-        ),
-        border: border,
-        enabledBorder: border,
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(radius),
-          borderSide: BorderSide(
-            color: palette.isArchive
-                ? palette.ink.withValues(alpha: 0.7)
-                : palette.accentText.withValues(alpha: 0.6),
-            width: 1.0,
-          ),
-        ),
-      );
-    }
+    final radius = switch (palette.style) {
+      AppThemeStyle.classic => 12.0,
+      AppThemeStyle.minimal => 14.0,
+      AppThemeStyle.study => 10.0,
+      AppThemeStyle.archive => 4.0,
+    };
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(radius),
+      borderSide: BorderSide(
+        color: palette.line,
+        width: palette.eink ? 1.0 : 0.6,
+      ),
+    );
     return InputDecoration(
       hintText: '搜索设置项...',
-      hintStyle: TextStyle(color: palette.muted),
-      prefixIcon: Icon(Icons.search, color: palette.muted, size: 22),
+      hintStyle: TextStyle(fontSize: 13.5, color: palette.muted),
+      isDense: true,
+      prefixIcon: Icon(LucideIcons.search, color: palette.muted, size: 18),
       suffixIcon: search.text.isEmpty
           ? null
           : IconButton(
               tooltip: '清空搜索',
-              icon: const Icon(Icons.close, size: 20),
+              icon: Icon(LucideIcons.x, size: 16, color: palette.muted),
               onPressed: () {
                 search.clear();
                 onSearchChanged('');
               },
             ),
       filled: true,
-      fillColor: palette.soft,
-      contentPadding: const EdgeInsets.symmetric(vertical: 14),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(28),
-        borderSide: BorderSide.none,
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(28),
-        borderSide: BorderSide.none,
+      fillColor: palette.surface,
+      contentPadding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+      border: border,
+      enabledBorder: border,
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(radius),
+        borderSide: BorderSide(
+          color: palette.eink
+              ? Colors.black
+              : palette.isArchive
+              ? palette.ink.withValues(alpha: 0.7)
+              : palette.accentText.withValues(alpha: 0.6),
+          width: 1.0,
+        ),
       ),
     );
   }
@@ -243,6 +243,7 @@ class SettingsHomeList extends StatelessWidget {
                   subtitle: item == null
                       ? category.subtitle
                       : '${category.title}${item.subtitle == null ? '' : ' · ${item.subtitle}'}',
+                  showValue: false,
                   onTap: () => onOpen(category, item?.title),
                 ),
             ],
@@ -256,7 +257,21 @@ class SettingsHomeList extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
       children: [
         for (var i = 0; i < groups.length; i++) ...[
-          if (i > 0) const SizedBox(height: 12),
+          if (_groupLabel(context, groups[i].first.group) case final label?)
+            Padding(
+              padding: EdgeInsets.fromLTRB(6, i == 0 ? 2 : 16, 6, 6),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.3,
+                  fontWeight: FontWeight.w600,
+                  color: palette.muted,
+                ),
+              ),
+            )
+          else if (i > 0)
+            const SizedBox(height: 14),
           SettingsGroupCard(
             indent: dividerIndent,
             children: [
@@ -265,7 +280,7 @@ class SettingsHomeList extends StatelessWidget {
                   key: ValueKey('settings-entry-${category.title}'),
                   category: category,
                   subtitle: isClassicStyle ? category.subtitle : null,
-                  selected: category.title == selectedTitle,
+                  selected: _isSelected(category),
                   onTap: () => onOpen(category, null),
                 ),
             ],
@@ -302,6 +317,7 @@ class SettingsHomeList extends StatelessWidget {
               subtitle: results[i].$2 == null
                   ? results[i].$1.subtitle
                   : '${results[i].$1.title}${results[i].$2!.subtitle == null ? '' : ' · ${results[i].$2!.subtitle}'}',
+              showValue: false,
               onTap: () => onOpen(results[i].$1, results[i].$2?.title),
             ),
           ],
@@ -314,18 +330,24 @@ class SettingsHomeList extends StatelessWidget {
       padding: EdgeInsets.only(top: 4, bottom: bottom),
       children: [
         for (var g = 0; g < groups.length; g++) ...[
-          Padding(
-            padding: EdgeInsets.fromLTRB(16, g == 0 ? 4 : 18, 16, 4),
-            child: Text(
-              _archiveGroupLabel(groups[g].first.group),
-              style: TextStyle(
-                fontSize: 11.5,
-                height: 1.3,
-                letterSpacing: 0.6,
-                color: palette.muted,
+          if (_groupLabel(context, groups[g].first.group) case final label?)
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, g == 0 ? 4 : 18, 16, 4),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.3,
+                  letterSpacing: 0.6,
+                  color: palette.muted,
+                ),
               ),
+            )
+          else if (g > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Divider(height: 1, color: palette.line),
             ),
-          ),
           for (var i = 0; i < groups[g].length; i++) ...[
             if (i > 0)
               Divider(
@@ -337,7 +359,7 @@ class SettingsHomeList extends StatelessWidget {
             SettingsCategoryRow(
               key: ValueKey('settings-entry-${groups[g][i].title}'),
               category: groups[g][i],
-              selected: groups[g][i].title == selectedTitle,
+              selected: _isSelected(groups[g][i]),
               onTap: () => onOpen(groups[g][i], null),
             ),
           ],
@@ -360,12 +382,18 @@ class SettingsHomeList extends StatelessWidget {
     return groups;
   }
 
-  static String _archiveGroupLabel(SettingsCategoryGroup group) =>
-      switch (group) {
-        SettingsCategoryGroup.experience => '核心偏好',
-        SettingsCategoryGroup.dataAndNetwork => '数据与连接',
-        SettingsCategoryGroup.system => '系统',
-      };
+  static String? _groupLabel(
+    BuildContext context,
+    SettingsCategoryGroup group,
+  ) {
+    final l10n = AppLocalizations.of(context);
+    return switch (group) {
+      SettingsCategoryGroup.experience => l10n.settingsGroupPreferences,
+      SettingsCategoryGroup.dataAndExtensions =>
+        l10n.settingsGroupDataAndExtensions,
+      SettingsCategoryGroup.system => null,
+    };
+  }
 
   Widget _buildDesktopList(
     BuildContext context,
@@ -373,70 +401,45 @@ class SettingsHomeList extends StatelessWidget {
     String query,
     List<(SettingsCategory, SettingsItem?)> results,
   ) {
-    if (palette.isMinimal || palette.isArchive) {
-      final groups = _groupCategories(categories);
-      return ListView(
-        key: ValueKey(query.isEmpty ? 'categories' : 'search'),
-        padding: EdgeInsets.fromLTRB(
-          12,
-          2,
-          12,
-          MediaQuery.paddingOf(context).bottom + 16,
-        ),
-        children: [
-          if (query.isEmpty)
-            for (var g = 0; g < groups.length; g++) ...[
-              if (g > 0)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  child: Divider(
-                    height: 1,
-                    thickness: 0.6,
-                    color: palette.line,
-                  ),
-                ),
-              for (final category in groups[g])
-                SettingsCategoryRow(
-                  key: ValueKey('settings-entry-${category.title}'),
-                  category: category,
-                  selected: category.title == selectedTitle,
-                  onTap: () => onOpen(category, null),
-                ),
-            ]
-          else
-            for (final (category, item) in results)
-              SettingsCategoryRow(
-                category: category,
-                title: item?.title,
-                subtitle: item == null
-                    ? category.subtitle
-                    : '${category.title}${item.subtitle == null ? '' : ' · ${item.subtitle}'}',
-                onTap: () => onOpen(category, item?.title),
-              ),
-        ],
-      );
-    }
+    final groups = _groupCategories(categories);
     return ListView(
       key: ValueKey(query.isEmpty ? 'categories' : 'search'),
       padding: EdgeInsets.fromLTRB(
-        16,
-        0,
-        16,
+        12,
+        2,
+        12,
         MediaQuery.paddingOf(context).bottom + 16,
       ),
       children: [
-        Divider(height: 1, thickness: 0, color: palette.line),
         if (query.isEmpty)
-          for (final category in categories)
-            SettingsCategoryRow(
-              key: ValueKey('settings-entry-${category.title}'),
-              category: category,
-              selected: category.title == selectedTitle,
-              onTap: () => onOpen(category, null),
-            )
+          for (var g = 0; g < groups.length; g++) ...[
+            if (_groupLabel(context, groups[g].first.group) case final label?)
+              Padding(
+                padding: EdgeInsets.fromLTRB(10, g == 0 ? 4 : 14, 10, 4),
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    letterSpacing: palette.isArchive ? 0.6 : 0.2,
+                    fontWeight: FontWeight.w600,
+                    color: palette.muted,
+                  ),
+                ),
+              )
+            else if (g > 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                child: Divider(height: 1, thickness: 0.6, color: palette.line),
+              ),
+            for (final category in groups[g])
+              SettingsCategoryRow(
+                key: ValueKey('settings-entry-${category.title}'),
+                category: category,
+                selected: _isSelected(category),
+                onTap: () => onOpen(category, null),
+              ),
+          ]
         else
           for (final (category, item) in results)
             SettingsCategoryRow(
@@ -445,16 +448,27 @@ class SettingsHomeList extends StatelessWidget {
               subtitle: item == null
                   ? category.subtitle
                   : '${category.title}${item.subtitle == null ? '' : ' · ${item.subtitle}'}',
+              showValue: false,
               onTap: () => onOpen(category, item?.title),
             ),
       ],
     );
   }
 
-  static bool _matches(String title, String? subtitle, String query) =>
-      AppLocaleService.instance.matchesQuery(title, query) ||
-      (subtitle != null &&
-          AppLocaleService.instance.matchesQuery(subtitle, query));
+  static bool _matches(
+    String title,
+    String? subtitle,
+    List<String> keywords,
+    String query,
+  ) {
+    final locale = AppLocaleService.instance;
+    if (locale.matchesQuery(title, query)) return true;
+    if (subtitle != null && locale.matchesQuery(subtitle, query)) return true;
+    for (final keyword in keywords) {
+      if (locale.matchesQuery(keyword, query)) return true;
+    }
+    return false;
+  }
 }
 
 class SettingsCategoryRow extends StatelessWidget {
@@ -465,6 +479,7 @@ class SettingsCategoryRow extends StatelessWidget {
     this.title,
     this.subtitle,
     this.selected = false,
+    this.showValue = true,
   });
 
   final SettingsCategory category;
@@ -472,86 +487,58 @@ class SettingsCategoryRow extends StatelessWidget {
   final String? title;
   final String? subtitle;
   final bool selected;
+  final bool showValue;
+
+  IconData _resolvedIcon() => settingsPresentationIcon(
+    category.id ?? category.title,
+    settingsPresentationIcon(category.title, category.icon),
+  );
+
+  Widget? _buildValueWidget(BuildContext context, HomePalette palette) {
+    if (!showValue || title != null) return null;
+    if (category.valueBuilder case final builder?) {
+      return DefaultTextStyle.merge(
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12.5, color: palette.muted),
+        child: builder(context),
+      );
+    }
+    if (category.value case final text? when text.isNotEmpty) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12.5, color: palette.muted),
+      );
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final polished = SettingsPresentation.of(context);
     if (polished) {
-      return _buildPolishedRow(palette);
+      return _buildPolishedRow(context, palette);
     }
-    if (palette.isMinimal || palette.isArchive) {
-      return _buildDesktopThemedRow(palette);
-    }
-    final color = palette.eink
-        ? palette.ink
-        : palette.custom != null
-        ? palette.accentText
-        : _categoryColor(category.title);
-    return Material(
-      color: selected ? color.withValues(alpha: .07) : Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: palette.line, width: 0)),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 68),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              child: Row(
-                children: [
-                  Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: palette.dark ? .18 : .09),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(category.icon, size: 21, color: color),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title ?? category.title,
-                          style: TextStyle(
-                            color: palette.ink,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 4),
-                          Text(
-                            subtitle!,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: palette.muted,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(Icons.chevron_right, size: 22, color: palette.muted),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
+    return _buildDesktopRow(context, palette);
   }
 
-  Widget _buildDesktopThemedRow(HomePalette palette) {
-    final radius = BorderRadius.circular(palette.isMinimal ? 12 : 4);
-    final selectedBg = palette.isMinimal ? palette.surface : palette.soft;
-    final selectedColor = palette.isMinimal ? palette.accentText : palette.ink;
+  Widget _buildDesktopRow(BuildContext context, HomePalette palette) {
+    final radius = BorderRadius.circular(switch (palette.style) {
+      AppThemeStyle.classic => 10.0,
+      AppThemeStyle.minimal => 12.0,
+      AppThemeStyle.study => 10.0,
+      AppThemeStyle.archive => 4.0,
+    });
+    final selectedBg = palette.isArchive ? palette.soft : palette.surface;
+    final selectedColor = palette.eink
+        ? palette.ink
+        : palette.isArchive
+        ? palette.ink
+        : palette.accentText;
+    final valueWidget = _buildValueWidget(context, palette);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Material(
@@ -568,13 +555,13 @@ class SettingsCategoryRow extends StatelessWidget {
           borderRadius: radius,
           splashColor: palette.accentText.withValues(alpha: 0.08),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: subtitle == null ? 44 : 56),
+            constraints: BoxConstraints(minHeight: subtitle == null ? 42 : 54),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
                   Icon(
-                    settingsPresentationIcon(category.title, category.icon),
+                    _resolvedIcon(),
                     size: 18,
                     color: selected ? selectedColor : palette.muted,
                   ),
@@ -589,7 +576,7 @@ class SettingsCategoryRow extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: selected ? palette.ink : palette.ink,
+                            color: palette.ink,
                             fontSize: 14,
                             fontWeight: selected
                                 ? FontWeight.w600
@@ -612,6 +599,13 @@ class SettingsCategoryRow extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (valueWidget != null) ...[
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 84),
+                      child: valueWidget,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -621,10 +615,11 @@ class SettingsCategoryRow extends StatelessWidget {
     );
   }
 
-  Widget _buildPolishedRow(HomePalette palette) {
+  Widget _buildPolishedRow(BuildContext context, HomePalette palette) {
     if (palette.style == AppThemeStyle.classic) {
-      return _buildClassicRow(palette);
+      return _buildClassicRow(context, palette);
     }
+    final valueWidget = _buildValueWidget(context, palette);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -640,9 +635,9 @@ class SettingsCategoryRow extends StatelessWidget {
             child: Row(
               children: [
                 Icon(
-                  settingsPresentationIcon(category.title, category.icon),
+                  _resolvedIcon(),
                   size: 20,
-                  color: palette.muted,
+                  color: palette.eink ? palette.ink : palette.muted,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -675,7 +670,14 @@ class SettingsCategoryRow extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: 12),
+                if (valueWidget != null) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 112),
+                    child: valueWidget,
+                  ),
+                ],
+                const SizedBox(width: 8),
                 Icon(
                   LucideIcons.chevron_right,
                   size: 18,
@@ -692,84 +694,81 @@ class SettingsCategoryRow extends StatelessWidget {
   }
 
   /// 经典主题设置行：与经典二级页 `SettingsRow(iconTile: true)` 同款的
-  /// 40dp soft 图标砖 + 强调色图标 + w600 标题 + 副标题。
-  Widget _buildClassicRow(HomePalette palette) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      onTap: onTap,
-      splashColor: palette.accentText.withValues(alpha: .08),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: subtitle == null ? 56 : 64),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: palette.soft,
-                  borderRadius: BorderRadius.circular(10),
-                  border: palette.eink
-                      ? Border.all(color: Colors.black, width: 0.6)
-                      : null,
+  /// 40dp soft 图标砖 + 强调色图标 + w600 标题 + 精简单行副标题 + 可选状态值。
+  Widget _buildClassicRow(BuildContext context, HomePalette palette) {
+    final valueWidget = _buildValueWidget(context, palette);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        splashColor: palette.accentText.withValues(alpha: .08),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: subtitle == null ? 54 : 60),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: palette.soft,
+                    borderRadius: BorderRadius.circular(10),
+                    border: palette.eink
+                        ? Border.all(color: Colors.black, width: 0.6)
+                        : null,
+                  ),
+                  child: Icon(
+                    _resolvedIcon(),
+                    size: 19,
+                    color: palette.eink ? palette.ink : palette.accentText,
+                  ),
                 ),
-                child: Icon(
-                  settingsPresentationIcon(category.title, category.icon),
-                  size: 20,
-                  color: palette.accentText,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title ?? category.title,
-                      style: TextStyle(
-                        color: palette.ink,
-                        fontSize: 15,
-                        height: 1.3,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 3),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        subtitle!,
-                        maxLines: title == null ? 1 : 2,
-                        overflow: TextOverflow.ellipsis,
+                        title ?? category.title,
                         style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.4,
-                          color: palette.muted,
+                          color: palette.ink,
+                          fontSize: 15,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle!,
+                          maxLines: title == null ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.35,
+                            color: palette.muted,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
-            ],
+                if (valueWidget != null) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 104),
+                    child: valueWidget,
+                  ),
+                ],
+                const SizedBox(width: 6),
+                Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
-
-  static Color _categoryColor(String title) => switch (title) {
-    '外观设置' => const Color(0xFF009688),
-    '阅读设置' => const Color(0xFFFF5722),
-    '听书设置' => const Color(0xFF2979A8),
-    '短剧设置' => const Color(0xFFE05279),
-    '网络设置' => const Color(0xFF607D8B),
-    '功能设置' => const Color(0xFF673AB7),
-    '数据管理' => const Color(0xFF795548),
-    '同步设置' => const Color(0xFF7B4CB4),
-    '核心库' => const Color(0xFFB78616),
-    _ => const Color(0xFF3F51B5),
-  };
+    );
+  }
 }

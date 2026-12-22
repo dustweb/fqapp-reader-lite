@@ -272,7 +272,13 @@ class LibraryBackup {
       if (!historyKeys.add(historyIdentity(clean))) {
         throw const FormatException('备份中有重复的进度');
       }
-      for (final key in ['time', 'episode', 'positionVersion', 'textOffset']) {
+      for (final key in [
+        'time',
+        'episode',
+        'chapterCount',
+        'positionVersion',
+        'textOffset',
+      ]) {
         if (record[key] != null) {
           clean[key] = _integer(
             record[key],

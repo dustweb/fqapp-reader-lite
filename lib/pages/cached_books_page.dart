@@ -23,10 +23,11 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/media_item.dart';
 import '../models/text_replacement_rule.dart';
-import '../services/api_client.dart';
 import '../services/book_txt_export.dart';
 import '../services/book_epub_export.dart';
+import '../services/export_directory_preferences.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/chapter_download_source.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/library_store.dart';
 import '../services/book_updates.dart';
@@ -103,12 +104,14 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   final _anchor = CacheListAnchor(debugLabel: 'cached-books');
   bool? _layoutClassic;
   bool? _appliedClassic;
+  bool _startingEpubExport = false;
 
   @override
   void initState() {
     super.initState();
     _store.changes.addListener(_reload);
     _store.offlineImageChanges.addListener(_reload);
+    unawaited(ExportDirectoryPreferences.instance.load());
     _reload();
   }
 
@@ -285,7 +288,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         );
         return res.paragraphs.join('\n');
       }
-      return ApiClient.instance.contentText(chapter.itemId);
+      return loadChapterForDownload(chapter);
     }
     return loadShuqiChapter(
       shuqiId,
@@ -318,6 +321,8 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
       return;
     }
     if (_export != null || _epubExport != null) return;
+    await ExportDirectoryPreferences.instance.load();
+    if (!mounted || _export != null || _epubExport != null) return;
     final shuqiId = shuqiBookIdFromReaderId(book.id);
     if (book.id.startsWith('shuqi:') && shuqiId == null) {
       _snack('书旗缓存标识无效，请删除后重新缓存');
@@ -357,7 +362,11 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
         if (result.error case final err?) throw StateError(err);
         return result.content;
       },
-      sink: widget.exportSink ?? const PlatformTxtSink(),
+      sink:
+          widget.exportSink ??
+          PlatformTxtSink(
+            directoryUri: ExportDirectoryPreferences.instance.value.uri,
+          ),
     );
     export.addListener(_onExportChanged);
     _export = export;
@@ -460,41 +469,56 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
 
   void _cancelExport() => _export?.cancel();
 
-  void _startEpubExport(CachedBook book) {
-    if (_export != null || _epubExport != null) return;
-    final shuqiId = shuqiBookIdFromReaderId(book.id);
-    if (book.id.startsWith('shuqi:') && shuqiId == null) {
-      _snack('书旗缓存标识无效，请删除后重新缓存');
-      return;
+  Future<void> _startEpubExport(CachedBook book) async {
+    if (_export != null || _epubExport != null || _startingEpubExport) return;
+    _startingEpubExport = true;
+    try {
+      await ExportDirectoryPreferences.instance.load();
+      if (!mounted || _export != null || _epubExport != null) return;
+      final shuqiId = shuqiBookIdFromReaderId(book.id);
+      if (book.id.startsWith('shuqi:') && shuqiId == null) {
+        _snack('书旗缓存标识无效，请删除后重新缓存');
+        return;
+      }
+      late final BookEpubExport export;
+      export = BookEpubExport(
+        sink:
+            widget.exportEpubSink ??
+            PlatformEpubSink(
+              directoryUri: ExportDirectoryPreferences.instance.value.uri,
+            ),
+      );
+      export.addListener(_onEpubExportChanged);
+      _epubExport = export;
+      _epubExportBookId = book.id;
+      setState(() {});
+      export.start(
+        bookId: book.id,
+        title: book.title,
+        directoryLoader: (bookId) async {
+          final source = await (shuqiId == null
+              ? (widget.exportDirectoryLoader ?? _loadExportDirectory)(bookId)
+              : loadShuqiDirectory(
+                  shuqiId,
+                  loader: widget.exportShuqiTocLoader,
+                ));
+          await ReaderChapterOrder.instance.load();
+          return ReaderChapterOrder.instance.chapters(bookId, source);
+        },
+        chapterLoader: (chapter) => _loadExportChapter(
+          book,
+          chapter,
+          shuqiId: shuqiId,
+          isActive: () =>
+              identical(_epubExport, export) && export.value.running,
+          forEpub: true,
+        ),
+        imageLoader: (chapterId, url) =>
+            _store.offlineIllustration(book.id, chapterId, url),
+      );
+    } finally {
+      _startingEpubExport = false;
     }
-    late final BookEpubExport export;
-    export = BookEpubExport(
-      sink: widget.exportEpubSink ?? const PlatformEpubSink(),
-    );
-    export.addListener(_onEpubExportChanged);
-    _epubExport = export;
-    _epubExportBookId = book.id;
-    setState(() {});
-    export.start(
-      bookId: book.id,
-      title: book.title,
-      directoryLoader: (bookId) async {
-        final source = await (shuqiId == null
-            ? (widget.exportDirectoryLoader ?? _loadExportDirectory)(bookId)
-            : loadShuqiDirectory(shuqiId, loader: widget.exportShuqiTocLoader));
-        await ReaderChapterOrder.instance.load();
-        return ReaderChapterOrder.instance.chapters(bookId, source);
-      },
-      chapterLoader: (chapter) => _loadExportChapter(
-        book,
-        chapter,
-        shuqiId: shuqiId,
-        isActive: () => identical(_epubExport, export) && export.value.running,
-        forEpub: true,
-      ),
-      imageLoader: (chapterId, url) =>
-          _store.offlineIllustration(book.id, chapterId, url),
-    );
   }
 
   void _cancelEpubExport() => _epubExport?.cancel();

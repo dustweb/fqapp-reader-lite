@@ -98,7 +98,9 @@ class CachedAudioChapter {
   /// 并用同一把 key 解密。
   AudioSource toSource() => AudioSource(
     itemId: itemId,
-    url: 'file://$filePath',
+    url: Platform.isWindows
+        ? Uri.file(filePath).toString()
+        : 'file://$filePath',
     toneId: toneId,
     duration: durationMs == null ? null : Duration(milliseconds: durationMs!),
     keyHex: keyHex,

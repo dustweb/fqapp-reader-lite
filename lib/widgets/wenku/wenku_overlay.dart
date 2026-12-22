@@ -44,6 +44,7 @@ import '../../services/app_style_tokens.dart';
 import '../../services/app_theme.dart';
 import '../../services/theme_package.dart';
 import '../app_ui/app_ui_scope.dart';
+import '../system_insets_scope.dart';
 import '../theme_backdrop.dart';
 
 import 'src/app_text.dart';
@@ -67,6 +68,7 @@ Future<T?> showJellySheet<T>({
   Widget Function(Widget)? surfaceWrapper,
   Rect? anchor,
   BuildContext? sourceContext,
+  bool useRawSystemInsets = false,
 }) => _showGlassOverlay<T>(
   context: context,
   builder: builder,
@@ -80,6 +82,7 @@ Future<T?> showJellySheet<T>({
   surfaceWrapper: surfaceWrapper,
   anchor: anchor,
   sourceContext: sourceContext,
+  useRawSystemInsets: useRawSystemInsets,
 );
 
 /// The trigger holds its layout slot while its material stretches into the
@@ -163,6 +166,7 @@ Future<T?> showGlassMenu<T>({
   // in the tree (hidden by `GlassMenuAnchor`) and the route does not paint a
   // second copy of its foreground. Archive menus keep the upstream morph.
   bool captureSource = true,
+  bool useRawSystemInsets = false,
 }) async {
   if (!context.mounted) return null;
   if (_activeGlassOverlays[context] == true) return null;
@@ -203,6 +207,7 @@ Future<T?> showGlassMenu<T>({
     kind: GlassOverlayKind.menu,
     preferBelow: preferBelow,
     compactWidth: compactWidth,
+    useRawSystemInsets: useRawSystemInsets,
     // Layout, stretching and hit testing all use the owning Overlay's space.
     // A global offset is wrong for an inset/scaled/nested Navigator.
     anchor: MatrixUtils.transformRect(
@@ -238,6 +243,7 @@ Future<T?> _showGlassOverlay<T>({
   double maxWidth = 440,
   double? maxHeight,
   Widget Function(Widget)? surfaceWrapper,
+  bool useRawSystemInsets = false,
 }) async {
   if (!context.mounted) return null;
   if (_activeGlassOverlays[context] == true) return null;
@@ -272,6 +278,7 @@ Future<T?> _showGlassOverlay<T>({
     maxHeight: maxHeight,
     surfaceWrapper: surfaceWrapper,
     guardDragDismiss: guardDragDismiss,
+    useRawSystemInsets: useRawSystemInsets,
   );
   _activeGlassOverlays[context] = true;
   owner?.setOpen(true);
@@ -656,6 +663,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     this.preferBelow = false,
     this.guardDragDismiss = false,
     this.compactWidth = false,
+    this.useRawSystemInsets = false,
   }) : _classicForBarrier = classicAtOpen;
   final WidgetBuilder builder;
   final GlassOverlayKind kind;
@@ -699,6 +707,7 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
   final bool preferBelow;
   final bool guardDragDismiss;
   final bool compactWidth;
+  final bool useRawSystemInsets;
 
   @override
   void install() {
@@ -897,10 +906,13 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
               type: MaterialType.transparency,
               child: LayoutBuilder(
                 builder: (context, constraints) {
+                  final media = useRawSystemInsets
+                      ? StableSystemInsetsScope.rawMediaQueryOf(context)
+                      : MediaQuery.of(context);
                   final safe = _popupSafeRect(
                     overlay,
                     constraints.biggest,
-                    MediaQuery.of(context),
+                    media,
                   );
                   if (kind == GlassOverlayKind.menu) {
                     return CustomSingleChildLayout(

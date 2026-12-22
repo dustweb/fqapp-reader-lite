@@ -651,11 +651,17 @@ class AiStore {
       }
       if (doomed.isNotEmpty) await box.deleteAll(doomed);
     }
+    // Reading the trials box decodes every trial, so index it once instead of
+    // re-reading it for each result.
+    final bookByTrialId = <String, String>{};
+    for (final trial in await trials()) {
+      // Match the previous `where(...).first` behavior.
+      bookByTrialId.putIfAbsent(trial.trialId, () => trial.bookId);
+    }
     final results = await trialResults();
     final byBook = <String, List<AiTrialResultRecord>>{};
     for (final result in results) {
-      final trial = (await trials()).where((t) => t.trialId == result.trialId);
-      final bookId = trial.isEmpty ? '' : trial.first.bookId;
+      final bookId = bookByTrialId[result.trialId] ?? '';
       byBook.putIfAbsent(bookId, () => []).add(result);
     }
     for (final entry in byBook.entries) {

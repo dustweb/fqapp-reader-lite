@@ -80,6 +80,25 @@ class MediaItem {
   /// 官方播放页信息层按它渲染声明行）。
   final bool aiGenerated;
 
+  /// 上游 `VideoContentType`（`content_type`）：1 = 真人短剧，
+  /// 1004 = 漫剧 / AI 仿真人短剧（上游二者共用 1004），1007 = 预约漫剧。
+  final int? contentType;
+
+  static const int contentTypeShortPlay = 1;
+  static const int contentTypeMotionComic = 1004;
+  static const int contentTypeUpcomingMotionComic = 1007;
+
+  /// 是否属于漫剧或 AI 生成剧目（`kind == 'manju'`、`aiGenerated` 或
+  /// `content_type == 1004 / 1007`）。
+  bool get isManjuOrAi =>
+      kind == 'manju' ||
+      aiGenerated ||
+      contentType == contentTypeMotionComic ||
+      contentType == contentTypeUpcomingMotionComic;
+
+  /// 是否属于可播放的真人短剧（视频类且非漫剧/AI）。
+  bool get isLiveActionDrama => isVideoKind(kind) && !isManjuOrAi;
+
   /// Server-authored pill copy (`style.episode_list_text`, e.g.
   /// 「观看完整漫剧·全153集」). The feed card's pill builds its own
   /// 「观看全集·N集」 from the episode count, so this is informational.
@@ -113,6 +132,7 @@ class MediaItem {
     this.recTags = const [],
     this.episodeListText = '',
     this.aiGenerated = false,
+    this.contentType,
     this.source = 'fanqie',
   });
 
@@ -146,6 +166,7 @@ class MediaItem {
     List<MediaRecTag>? recTags,
     String? episodeListText,
     bool? aiGenerated,
+    int? contentType,
     String? source,
   }) => MediaItem(
     id: id ?? this.id,
@@ -169,6 +190,7 @@ class MediaItem {
     recTags: recTags ?? this.recTags,
     episodeListText: episodeListText ?? this.episodeListText,
     aiGenerated: aiGenerated ?? this.aiGenerated,
+    contentType: contentType ?? this.contentType,
     source: source ?? this.source,
   );
 
@@ -258,8 +280,8 @@ class MediaItem {
     // category_schema 里的 name 列表。style 骑在模板 cell 本体上。
     final followedCount =
         _asInt(item['followed_cnt']) ?? _asInt(bd['followed_cnt']) ?? 0;
-    final aiUsageType =
-        _asInt(item['ai_usage_type']) ?? _asInt(bd['ai_usage_type']) ?? 0;
+    final aiUsageType = _extractAiUsageType(item, bd);
+    final contentType = _extractContentType(item, bd);
     final styleInfo = _mapFrom(item['style']) ?? _mapFrom(bd['style']);
     final episodeListText =
         _firstString(styleInfo ?? const {}, ['episode_list_text']) ?? '';
@@ -362,6 +384,7 @@ class MediaItem {
       recTags: recTags,
       episodeListText: episodeListText,
       aiGenerated: aiUsageType > 0,
+      contentType: contentType,
     );
   }
 
@@ -475,9 +498,43 @@ class MediaItem {
     return false;
   }
 
+  static int? _extractContentType(
+    Map<String, dynamic> item,
+    Map<String, dynamic> bd,
+  ) {
+    final itemDetail = _mapFrom(item['video_detail']);
+    final bdDetail = _mapFrom(bd['video_detail']);
+    for (final map in [itemDetail, bdDetail, item, bd]) {
+      if (map == null) continue;
+      final value = _asInt(map['content_type']);
+      if (value != null && value != 0) return value;
+    }
+    return null;
+  }
+
+  static int _extractAiUsageType(
+    Map<String, dynamic> item,
+    Map<String, dynamic> bd,
+  ) {
+    final itemDetail = _mapFrom(item['video_detail']);
+    final bdDetail = _mapFrom(bd['video_detail']);
+    for (final map in [itemDetail, bdDetail, item, bd]) {
+      if (map == null) continue;
+      final value = _asInt(map['ai_usage_type']);
+      if (value != null && value > 0) return value;
+    }
+    return 0;
+  }
+
   // Note: 漫剧的类型证据与视频接口复用，见
   // .agents/notes/implemented/feature/2026-09-09-manju.md
   static bool _isManjuItem(Map<String, dynamic> item, Map<String, dynamic> bd) {
+    final contentType = _extractContentType(item, bd);
+    if (contentType == contentTypeMotionComic ||
+        contentType == contentTypeUpcomingMotionComic) {
+      return true;
+    }
+
     bool hasTag(dynamic value) {
       if (value is Map) return hasTag(value['text']);
       if (value is Iterable) return value.any(hasTag);
@@ -1377,11 +1434,29 @@ List<MediaItem> parseMediaItems(Map<String, dynamic> payload, {String? kind}) {
           // 扁平卡则直接放在 `video_data[]` 上。这里把 detail 也提上来，让
           // `MediaItem.fromRaw` 只在一个平面里找字段。
           final detail = child['video_detail'];
+          final detailMap = detail is Map
+              ? Map<String, dynamic>.from(detail)
+              : const <String, dynamic>{};
+          final childMap = Map<String, dynamic>.from(child);
           final merged = Map<String, dynamic>.from(map)
-            ..addAll(
-              detail is Map ? Map<String, dynamic>.from(detail) : const {},
-            )
-            ..addAll(Map<String, dynamic>.from(child));
+            ..addAll(detailMap)
+            ..addAll(childMap);
+          // 防止 child 上空的/0 的 content_type 或 ai_usage_type 覆盖掉
+          // video_detail 里的真实类型标记（如 content_type=1004, ai_usage_type=1）。
+          final detailContentType = _asInt(detailMap['content_type']);
+          final childContentType = _asInt(childMap['content_type']);
+          if ((childContentType == null || childContentType == 0) &&
+              detailContentType != null &&
+              detailContentType != 0) {
+            merged['content_type'] = detailContentType;
+          }
+          final detailAiUsage = _asInt(detailMap['ai_usage_type']);
+          final childAiUsage = _asInt(childMap['ai_usage_type']);
+          if ((childAiUsage == null || childAiUsage <= 0) &&
+              detailAiUsage != null &&
+              detailAiUsage > 0) {
+            merged['ai_usage_type'] = detailAiUsage;
+          }
           add(merged);
         }
       }
@@ -1701,6 +1776,7 @@ extension MediaItemJson on MediaItem {
     if (recTags.isNotEmpty) 'recTags': [for (final t in recTags) t.toJson()],
     if (episodeListText.isNotEmpty) 'episodeListText': episodeListText,
     if (aiGenerated) 'aiGenerated': true,
+    if (contentType != null) 'contentType': contentType,
     // The promotional badge must survive a round-trip; the keys reuse
     // [MediaTag.fromRaw]'s payload shape so both paths stay lossless.
     if (tag != null)
@@ -1753,6 +1829,7 @@ extension MediaItemJson on MediaItem {
       ],
       episodeListText: field('episodeListText'),
       aiGenerated: map['aiGenerated'] == true,
+      contentType: _asInt(map['contentType']),
     );
   }
 }

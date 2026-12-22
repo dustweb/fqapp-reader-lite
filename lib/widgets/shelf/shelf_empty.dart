@@ -129,16 +129,17 @@ class ShelfCachedEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _archiveNotice(
     context,
-    icon: LucideIcons.book_open,
+    icon: LucideIcons.download,
     title: '暂无已缓存内容',
-    message: '去书城发现故事，缓存后可离线阅读或收听',
+    message: '在详情页点击下载后，可在此查看下载进度并管理离线内容',
     actions: [
-      GlassPillButton(
-        key: const Key('cached-browse-button'),
-        icon: LucideIcons.compass,
-        label: '去书城找书',
-        onPressed: onBrowse,
-      ),
+      if (onBrowse != null)
+        GlassPillButton(
+          key: const Key('cached-browse-button'),
+          icon: LucideIcons.compass,
+          label: '去书城找书',
+          onPressed: onBrowse,
+        ),
     ],
   );
 }

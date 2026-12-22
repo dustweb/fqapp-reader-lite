@@ -23,8 +23,12 @@ import '../services/book_open_preferences.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
+import '../services/chapter_download_source.dart';
+import '../services/detail_download_preferences.dart';
+import '../services/last_read_launcher.dart';
 import '../services/reader_chapter_order.dart';
 import '../services/connectivity_status.dart';
+import '../services/imported_book_store.dart';
 import '../services/legado_reader_bridge.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
@@ -33,16 +37,19 @@ import '../services/platform_capabilities.dart';
 import '../services/plugin_manager.dart';
 import '../services/plugin_media_router.dart';
 import '../services/reader_history.dart';
+import '../services/reading_progress.dart';
 import '../services/shelf_store.dart';
 import '../services/user_facing_error.dart';
 import '../services/video_catalogue.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/app_ui/content_anchor.dart';
+import '../widgets/book_export_dialog.dart';
 import '../widgets/detail/classic_detail_directory_section.dart';
 import '../widgets/detail/classic_detail_read_bar.dart';
 import '../widgets/detail/detail_archive.dart';
 import '../widgets/detail/detail_description.dart';
 import '../widgets/detail/detail_directory_sheet.dart';
+import '../widgets/detail/detail_download_confirm_dialog.dart';
 import '../widgets/detail/desktop_detail_directory.dart';
 import '../widgets/detail/detail_hero.dart';
 import '../widgets/detail/detail_id_row.dart';
@@ -64,6 +71,7 @@ import '../widgets/wenku/wenku_ui.dart';
 import 'audio_page.dart';
 import 'author_page.dart';
 import 'cached_book_reader.dart';
+import 'cached_library_page.dart';
 import 'comic_reader_page.dart';
 import 'comic_download_sheet.dart';
 import '../services/comic_downloads.dart';
@@ -178,11 +186,13 @@ class _DetailPageState extends State<DetailPage> {
   int _openGeneration = 0;
   int _historyGeneration = 0;
   int? _resumeIndex;
+  Map<String, dynamic>? _resumeHistory;
 
   /// When the saved place was recorded, for the resume row's muted `3 天前`.
   int? _resumeTime;
   bool _opening = false;
   bool _autoOpened = false;
+  bool _confirmingDownload = false;
   ChapterDownload? _download;
 
   /// 目录联网失败时查到的本地整本缓存；非空即给出「从缓存阅读」入口。
@@ -295,7 +305,13 @@ class _DetailPageState extends State<DetailPage> {
   /// 是否已在本地书架。以 [ShelfStore] 为准，写入后由它的 listenable 触发重绘；
   /// 短剧/漫剧官方用的是「追剧」，这里统一沿用「加入书架」，与听书页和书架页
   /// 的文案保持一致。
-  bool get _inShelf => ShelfStore.instance.containsItem(widget.item);
+  MediaItem get _siblingVideoItem => widget.item.copyWith(
+    kind: widget.item.kind == 'manju' ? 'video' : 'manju',
+  );
+
+  bool get _inShelf =>
+      ShelfStore.instance.containsItem(widget.item) ||
+      (_isVideo && ShelfStore.instance.containsItem(_siblingVideoItem));
 
   Future<void> _toggleShelf() async {
     if (!ShelfStore.instance.isReady) {
@@ -304,27 +320,46 @@ class _DetailPageState extends State<DetailPage> {
       ).showSnackBar(const SnackBar(content: Text('本地书架暂不可用，请重试')));
       return;
     }
-    final detail = _bookDetail;
-    // Persist the resolved metadata, without replacing the source or identity
-    // carried by the entry (notably series/episode ids for video results).
-    final item = detail == null
-        ? widget.item
-        : widget.item.copyWith(
-            title: detail.title.isNotEmpty ? detail.title : null,
-            author: detail.author.name.isNotEmpty ? detail.author.name : null,
-            cover: detail.cover.isNotEmpty ? detail.cover : null,
-            intro: detail.abstract.isNotEmpty ? detail.abstract : null,
-            categories: detail.tags.isNotEmpty
-                ? detail.tags
-                : detail.category.isNotEmpty
-                ? [detail.category]
-                : null,
-            creationStatus: detail.creationStatus >= 0
-                ? detail.creationStatus
-                : null,
-            wordNumber: detail.wordNumber > 0 ? detail.wordNumber : null,
-          );
-    final added = await ShelfStore.instance.toggle(item);
+    final bool added;
+    if (_isVideo &&
+        !ShelfStore.instance.containsItem(widget.item) &&
+        ShelfStore.instance.containsItem(_siblingVideoItem)) {
+      await ShelfStore.instance.removeKeys([
+        ShelfStore.keyOf(_siblingVideoItem),
+      ]);
+      added = false;
+    } else {
+      final detail = _bookDetail;
+      final resolvedEp =
+          _isVideo &&
+              hasCompleteEpisodeCatalogue(_allChapters) &&
+              widget.item.ep.trim().isEmpty
+          ? '${_allChapters.length}'
+          : null;
+      // Persist the resolved metadata, without replacing the source or identity
+      // carried by the entry (notably series/episode ids for video results).
+      final item = detail == null
+          ? (resolvedEp == null
+                ? widget.item
+                : widget.item.copyWith(ep: resolvedEp))
+          : widget.item.copyWith(
+              title: detail.title.isNotEmpty ? detail.title : null,
+              author: detail.author.name.isNotEmpty ? detail.author.name : null,
+              cover: detail.cover.isNotEmpty ? detail.cover : null,
+              ep: resolvedEp,
+              intro: detail.abstract.isNotEmpty ? detail.abstract : null,
+              categories: detail.tags.isNotEmpty
+                  ? detail.tags
+                  : detail.category.isNotEmpty
+                  ? [detail.category]
+                  : null,
+              creationStatus: detail.creationStatus >= 0
+                  ? detail.creationStatus
+                  : null,
+              wordNumber: detail.wordNumber > 0 ? detail.wordNumber : null,
+            );
+      added = await ShelfStore.instance.toggle(item);
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -343,7 +378,7 @@ class _DetailPageState extends State<DetailPage> {
     // same batch instead of starting a second one.
     final active = WholeBookDownload.active;
     if (active != null) {
-      if (!active.value.running) {
+      if (!active.value.running && !active.value.paused) {
         WholeBookDownload.release(active);
       } else if (active.book.id == _readerId) {
         _download = active;
@@ -352,6 +387,9 @@ class _DetailPageState extends State<DetailPage> {
     }
     if (DramaFeaturePreferences.allowsKind(widget.item.kind)) _load();
     unawaited(_loadCatalogueOrder());
+    if (_offersIllustrationDownload) {
+      unawaited(DetailDownloadPreferences.instance.load());
+    }
   }
 
   @override
@@ -543,6 +581,29 @@ class _DetailPageState extends State<DetailPage> {
     unawaited(_loadCachedChapterIds(generation));
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
+    final completeVideoEp =
+        _isVideo && hasCompleteEpisodeCatalogue(_allChapters)
+        ? '${_allChapters.length}'
+        : null;
+    final shelfTarget = ShelfStore.instance.isReady
+        ? (ShelfStore.instance.containsItem(widget.item)
+              ? widget.item
+              : _isVideo && ShelfStore.instance.containsItem(_siblingVideoItem)
+              ? _siblingVideoItem
+              : null)
+        : null;
+    if ((nextBook != null || completeVideoEp != null) && shelfTarget != null) {
+      unawaited(
+        ShelfStore.instance.backfillMetadata(
+          shelfTarget,
+          title: nextBook?.title,
+          cover: nextBook?.cover,
+          author: nextBook?.author.name,
+          ep: completeVideoEp,
+          refreshCover: true,
+        ),
+      );
+    }
 
     await _applyExtras(extrasFuture, generation);
     if (!mounted || generation != _loadGeneration) return;
@@ -552,6 +613,15 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || generation != _loadGeneration) return;
     if (series.value case final SeriesDetail loaded) {
       setState(() => _series = loaded);
+      if (loaded.cover.isNotEmpty && shelfTarget != null) {
+        unawaited(
+          ShelfStore.instance.backfillMetadata(
+            shelfTarget,
+            cover: loaded.cover,
+            refreshCover: true,
+          ),
+        );
+      }
     }
   }
 
@@ -840,6 +910,15 @@ class _DetailPageState extends State<DetailPage> {
             label: '听书',
             onPressed: _openListening,
           ),
+        if (_isBook &&
+            (_allChapters.isNotEmpty || _cachedBook != null) &&
+            constraints.maxWidth >= 420)
+          GlassIconButton(
+            key: const Key('detail_action_export'),
+            icon: CupertinoIcons.share,
+            label: '导出书籍',
+            onPressed: () => unawaited(_openExportDialog()),
+          ),
         if (_isBook)
           GlassIconButton(
             key: const Key('detail_action_下载'),
@@ -850,19 +929,26 @@ class _DetailPageState extends State<DetailPage> {
             onPressed: _showDownloadSheet,
           ),
         if (_downloadProgress case final progress?)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: SizedBox.square(
-              key: const Key('detail_download_progress'),
-              dimension: 16,
-              // Determinate: a running whole-book batch must not keep an endless
-              // animation (and pumpAndSettle) alive.
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                value: progress.total == 0
-                    ? 0
-                    : progress.completed / progress.total,
-                color: Theme.of(context).colorScheme.onSurface,
+          Tooltip(
+            message: '查看下载进度',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: _openDownloadManager,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: SizedBox.square(
+                  key: const Key('detail_download_progress'),
+                  dimension: 16,
+                  // Determinate: a running whole-book batch must not keep an endless
+                  // animation (and pumpAndSettle) alive.
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    value: progress.total == 0
+                        ? 0
+                        : progress.completed / progress.total,
+                    color: Theme.of(context).colorScheme.onSurface,
+                  ),
+                ),
               ),
             ),
           ),
@@ -1133,13 +1219,21 @@ class _DetailPageState extends State<DetailPage> {
 
   void _showComicDownloadSheet() {
     if (!_isManga || _contentId.isEmpty || _allChapters.isEmpty) return;
-    unawaited(
-      ComicDownloadSheet.show(
-        context,
-        item: widget.item,
-        chapters: _allChapters,
-        currentIndex: _resumeIndex ?? 0,
-      ),
+    unawaited(_openComicDownloadSheet());
+  }
+
+  Future<void> _openComicDownloadSheet() async {
+    final enqueued = await ComicDownloadSheet.show(
+      context,
+      item: widget.item,
+      chapters: _allChapters,
+      currentIndex: _resumeIndex ?? 0,
+    );
+    if (!mounted || enqueued == null || enqueued <= 0) return;
+    _snack(
+      '已加入下载队列（$enqueued话）',
+      actionLabel: '查看进度',
+      onAction: _openDownloadManager,
     );
   }
 
@@ -1238,25 +1332,40 @@ class _DetailPageState extends State<DetailPage> {
     return '${volumes > 0 ? '$volumes 卷 · ' : ''}${_allChapters.length} $_chapterUnit';
   }
 
-  /// fqapp keeps its readout (`23 / 146` + `已读 16% · 3 天前`) beside the
-  /// ported heading; upstream's separate resume box would duplicate it.
-  Widget? get _archiveProgress {
+  /// Shared whole-work progress projection used by both classic and archive
+  /// detail progress sections so percentages match the bookshelf cards.
+  ReadingProgressSnapshot? get _detailProgressSnapshot {
     final index = _resumeIndex;
     if (index == null ||
         _allChapters.isEmpty ||
         (_isVideo && !hasCompleteEpisodeCatalogue(_allChapters))) {
       return null;
     }
+    return computeReadingProgress(
+      kind: widget.item.kind,
+      history: _resumeHistory,
+      episodeOverride: index,
+      totalUnits: _allChapters.length,
+    );
+  }
+
+  /// fqapp keeps its readout (`23 / 146` + `已读 16% · 3 天前`) beside the
+  /// ported heading; upstream's separate resume box would duplicate it.
+  Widget? get _archiveProgress {
+    final snapshot = _detailProgressSnapshot;
+    final index = _resumeIndex;
+    if (snapshot == null || index == null) return null;
     final number = (index + 1).clamp(1, _allChapters.length);
-    final percent = (number / _allChapters.length * 100).round();
+    final percent = snapshot.percent ?? 0;
+    final verb = snapshot.verb;
     final time = _resumeTimeLabel();
     return DetailArchiveProgress(
       number: number,
       total: _allChapters.length,
       percent: percent,
       label: time == null || time.isEmpty
-          ? '已读 $percent%'
-          : '已读 $percent% · $time',
+          ? '$verb $percent%'
+          : '$verb $percent% · $time',
     );
   }
 
@@ -1289,6 +1398,7 @@ class _DetailPageState extends State<DetailPage> {
         title: chapter.title,
         current: _resumeIndex == index,
         cached: _cachedChapterIds.contains(chapter.itemId),
+        currentLabel: lastActionLabelFor(widget.item.kind),
         onTap: () => _openChapter(chapter),
       ),
     );
@@ -1403,7 +1513,13 @@ class _DetailPageState extends State<DetailPage> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          index == null ? '尚未开始' : '接着上次读到的地方',
+          index == null
+              ? '尚未开始'
+              : _isVideo
+              ? '接着上次看到的地方'
+              : _isAudio
+              ? '接着上次听到的地方'
+              : '接着上次读到的地方',
           style: TextStyle(
             color: palette.muted,
             fontSize: 11,
@@ -1643,6 +1759,7 @@ class _DetailPageState extends State<DetailPage> {
   Widget _desktopWorkspaceDirectory() => DesktopDetailDirectory(
     chapters: _allChapters,
     currentIndex: _resumeIndex,
+    kind: widget.item.kind,
     countLabel: _directoryCountLabel,
     reversed: _catalogueReversed,
     orderSaving: _catalogueOrderSaving,
@@ -2283,6 +2400,7 @@ class _DetailPageState extends State<DetailPage> {
       chapters: _allChapters,
       chapterUnit: _chapterUnit,
       currentIndex: _resumeIndex,
+      kind: widget.item.kind,
     );
     if (mounted && chapter != null) _openChapter(chapter);
   }
@@ -2293,6 +2411,7 @@ class _DetailPageState extends State<DetailPage> {
       bookId: _contentId,
       title: _bookDetail?.title ?? widget.item.title,
       initialComments: _comments,
+      bookAuthorId: _bookDetail?.author.id ?? '',
       replyLoader: _replyLoader(_contentId),
       loader: _commentsLoader(),
     );
@@ -2366,10 +2485,30 @@ class _DetailPageState extends State<DetailPage> {
       (widget.chapterCache ?? ChapterCacheStore.instance) is ChapterCacheStore;
 
   void _startDesktopDownload() {
-    if (_offersIllustrationDownload && _downloadProgress == null) {
+    if (_downloadProgress == null) {
       unawaited(_showDownloadSheet());
     } else {
       _toggleDownload();
+    }
+  }
+
+  Future<void> _openExportDialog() async {
+    if (!_isBook) return;
+    final cache = widget.chapterCache ?? ChapterCacheStore.instance;
+    final freshCachedIds = await cache.cachedChapterIds(_readerId);
+    if (!mounted) return;
+    await showBookExportFlow(
+      context,
+      item: widget.item,
+      authorOverride: _bookDetail?.author.name,
+      coverOverride: _bookDetail?.cover,
+      initialChapters: _allChapters.isNotEmpty ? _allChapters : null,
+      initialCachedChapterIds: freshCachedIds,
+    );
+    if (!mounted) return;
+    final updatedCachedIds = await cache.cachedChapterIds(_readerId);
+    if (mounted) {
+      setState(() => _cachedChapterIds = updatedCachedIds);
     }
   }
 
@@ -2429,23 +2568,60 @@ class _DetailPageState extends State<DetailPage> {
           cover: widget.item.cover,
           chapters: _allChapters,
         ),
-        loader:
-            widget.chapterLoader ??
-            (chapter) => ApiClient.instance.contentText(chapter.itemId),
+        // Same illustrated source as the reader, never the legacy plain-text
+        // route; see [loadChapterForDownload].
+        loader: widget.chapterLoader ?? loadChapterForDownload,
         startIndex: startIndex,
         count: count,
         readingOrder: ordered,
         includeIllustrations: includeIllustrations,
       ),
     );
+    _snack(
+      '已开始下载，共 $count$_chapterUnit',
+      actionLabel: '查看进度',
+      onAction: _openDownloadManager,
+    );
   }
 
-  /// 底栏「下载」：整本下载与离线缓存收进同一个弹层，手机上不再多摆按钮。
+  void _openDownloadManager() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    unawaited(_push(const CachedLibraryPage()));
+  }
+
+  String _downloadManagerSubtitle(
+    ({int completed, int total})? progress,
+    ChapterDownload? bookTask,
+  ) {
+    if (progress != null) {
+      return '正在下载 ${progress.completed}/${progress.total}$_chapterUnit，点击查看进度';
+    }
+    final state = bookTask?.value;
+    if (state != null) {
+      if (state.paused) {
+        return '已暂停 ${state.completed}/${state.total}$_chapterUnit，点击继续或管理';
+      }
+      if (state.failed) {
+        return '下载失败，前往查看原因或重试';
+      }
+      if (state.isCompleted && state.missingIllustrationChapters.isNotEmpty) {
+        return '有 ${state.missingIllustrationChapters.length} 章插图未下载完，点击管理';
+      }
+    }
+    return '查看下载进度与管理已缓存内容';
+  }
+
+  /// 底栏「下载」：整本下载、下载管理与离线缓存收进同一个弹层，手机上不再多摆按钮。
   Future<void> _showDownloadSheet() async {
     final palette = HomePalette.of(context);
     final progress = _downloadProgress;
     final cached = _cachedBook != null;
     final active = WholeBookDownload.active;
+    final bookTask = WholeBookDownload.taskForBook(_readerId);
+    final pausedTask = bookTask != null && bookTask.value.paused
+        ? bookTask
+        : null;
     final panelCustomized =
         ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
     final sheetRadius = palette.custom != null
@@ -2478,27 +2654,31 @@ class _DetailPageState extends State<DetailPage> {
                   title: '整本下载',
                   subtitle: progress != null
                       ? '下载中 ${progress.completed}/${progress.total}'
+                      : pausedTask != null
+                      ? '已暂停 ${pausedTask.value.completed}/${pausedTask.value.total}，点击继续'
                       : (_allChapters.isEmpty
                             ? '目录加载中'
                             : '缓存全部 ${_allChapters.length}$_chapterUnit'),
                   enabled: _allChapters.isNotEmpty,
                   onTap: () {
                     Navigator.pop(sheetContext);
-                    _toggleDownload();
+                    if (progress != null) {
+                      if (_downloadProgress != null) {
+                        _toggleDownload();
+                      }
+                    } else if (pausedTask != null && pausedTask.value.paused) {
+                      _attachDownload(pausedTask);
+                      unawaited(WholeBookDownload.resume(_readerId));
+                      _snack(
+                        '已继续下载',
+                        actionLabel: '查看进度',
+                        onAction: _openDownloadManager,
+                      );
+                    } else if (_downloadProgress == null) {
+                      unawaited(_confirmAndStartWholeBookDownload());
+                    }
                   },
                 ),
-                if (_offersIllustrationDownload && progress == null)
-                  DetailSheetOption(
-                    key: const Key('detail_download_with_illustrations'),
-                    icon: LucideIcons.image,
-                    title: '整本下载（含插图）',
-                    subtitle: '保存正文和图片，可断网阅读',
-                    enabled: _allChapters.isNotEmpty,
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      _toggleDownload(includeIllustrations: true);
-                    },
-                  ),
                 if (active != null &&
                     active.book.id == _readerId &&
                     !active.value.running &&
@@ -2516,6 +2696,17 @@ class _DetailPageState extends State<DetailPage> {
                     },
                   ),
                 DetailSheetOption(
+                  key: const Key('detail_download_manager'),
+                  icon: LucideIcons.list_checks,
+                  title: '下载管理',
+                  subtitle: _downloadManagerSubtitle(progress, bookTask),
+                  enabled: true,
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _openDownloadManager();
+                  },
+                ),
+                DetailSheetOption(
                   key: const Key('detail_download_cached'),
                   icon: LucideIcons.book_open,
                   title: '离线缓存',
@@ -2526,12 +2717,76 @@ class _DetailPageState extends State<DetailPage> {
                     unawaited(_readCached());
                   },
                 ),
+                if (_isBook)
+                  DetailSheetOption(
+                    key: const Key('detail_export_book'),
+                    icon: LucideIcons.hard_drive_download,
+                    title: '导出书籍',
+                    subtitle: '导出为 TXT 或 EPUB，可选章节范围与保存目录',
+                    enabled: _allChapters.isNotEmpty || cached,
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      unawaited(_openExportDialog());
+                    },
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  /// 点「整本下载」先弹确认弹窗（含「包含插图」勾选项，记住上次选择），确认后再启动。
+  Future<void> _confirmAndStartWholeBookDownload() async {
+    if (_confirmingDownload ||
+        _allChapters.isEmpty ||
+        _downloadProgress != null) {
+      return;
+    }
+    _confirmingDownload = true;
+    try {
+      final showIllustrationOption = _offersIllustrationDownload;
+      final initialIncludeIllustrations = showIllustrationOption
+          ? await DetailDownloadPreferences.instance.load()
+          : false;
+      if (!mounted || _allChapters.isEmpty || _downloadProgress != null) {
+        return;
+      }
+      final confirmedIncludeIllustrations =
+          await showDetailDownloadConfirmDialog(
+            context,
+            chapterCount: _allChapters.length,
+            chapterUnit: _chapterUnit,
+            showIllustrationOption: showIllustrationOption,
+            initialIncludeIllustrations: initialIncludeIllustrations,
+          );
+      if (!mounted ||
+          confirmedIncludeIllustrations == null ||
+          _allChapters.isEmpty ||
+          _downloadProgress != null) {
+        return;
+      }
+      if (showIllustrationOption) {
+        await DetailDownloadPreferences.instance.save(
+          confirmedIncludeIllustrations,
+        );
+        if (!mounted || _allChapters.isEmpty || _downloadProgress != null) {
+          return;
+        }
+      }
+      final cache = widget.chapterCache ?? ChapterCacheStore.instance;
+      try {
+        await _startWholeBookDownload(
+          cache,
+          includeIllustrations: confirmedIncludeIllustrations,
+        );
+      } catch (_) {
+        if (mounted) _snack('缓存未能开始，请重试');
+      }
+    } finally {
+      _confirmingDownload = false;
+    }
   }
 
   /// The running batch as the read bar renders it; null while idle.
@@ -2554,21 +2809,34 @@ class _DetailPageState extends State<DetailPage> {
     final download = _download;
     if (download == null) return;
     final state = download.value;
-    if (!state.running) {
+    if (!state.running && !state.paused) {
       download.removeListener(_onDownloadChanged);
       _download = null;
       WholeBookDownload.release(download);
       final message = state.message;
-      if (message != null) _snack(message);
+      if (message != null) {
+        _snack(
+          message,
+          actionLabel: state.cancelled ? null : '下载管理',
+          onAction: state.cancelled ? null : _openDownloadManager,
+        );
+      }
     }
     if (mounted) setState(() {});
   }
 
-  void _snack(String message) {
+  void _snack(String message, {String? actionLabel, VoidCallback? onAction}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: actionLabel != null && onAction != null
+              ? SnackBarAction(label: actionLabel, onPressed: onAction)
+              : null,
+        ),
+      );
   }
 
   Future<Map<String, dynamic>?> _readSavedRecord() async {
@@ -2632,10 +2900,15 @@ class _DetailPageState extends State<DetailPage> {
       final num value when value > 0 => value.toInt(),
       _ => null,
     };
-    if (next == _resumeIndex && time == _resumeTime) return;
+    if (next == _resumeIndex &&
+        time == _resumeTime &&
+        saved == _resumeHistory) {
+      return;
+    }
     setState(() {
       _resumeIndex = next;
       _resumeTime = time;
+      _resumeHistory = saved;
       _expandResumeVolume();
     });
   }
@@ -2906,6 +3179,18 @@ Future<void> openBookDetail(
   BookOpenEntry entry = BookOpenEntry.discover,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
+  // 本地导入书没有远端详情页可加载；我的页记录、统计页、首页继续阅读和
+  // 浏览历史都汇到这里，直接进入本地阅读器。移出书架后文件仍保留，因此
+  // 这些入口不会变成点不进去的死记录（issue #778）。
+  if (ImportedBookStore.isLocalBookId(item.id)) {
+    final opened = await openLocalBook(context, item);
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('本地书籍文件不可用')));
+    }
+    return;
+  }
   if (LegadoReaderBridge.isLegadoItem(item)) {
     await LegadoReaderBridge.openFromShelfOrHistory(context, item);
     return;

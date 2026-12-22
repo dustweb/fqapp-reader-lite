@@ -127,7 +127,11 @@ class _LegadoHttpTtsPageState extends State<LegadoHttpTtsPage> {
     try {
       final file = await openFile(
         acceptedTypeGroups: const [
-          XTypeGroup(label: 'JSON', extensions: ['json']),
+          XTypeGroup(
+            label: 'JSON',
+            extensions: ['json'],
+            uniformTypeIdentifiers: ['public.json', 'public.plain-text'],
+          ),
         ],
       );
       if (file == null) return;

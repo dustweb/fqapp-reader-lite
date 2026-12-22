@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/desktop_platform.dart';
+import 'package:fqapp/services/playback_issue.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
@@ -31,6 +34,69 @@ void main() {
     QualityMemory.clearForTesting();
   });
   tearDown(QualityMemory.clearForTesting);
+
+  test(
+    'Windows mpv decoder failure swaps once before the first frame',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      NativePlaybackException mpv(String text) =>
+          NativePlaybackException.fromEvent(desktopPlaybackFailure(text));
+      const unknown = "Failed to initialize a decoder for codec ''.";
+      expect(PlaybackIssue.needsCodecFallback(mpv(unknown)), isFalse);
+      final failure = NativePlaybackException.fromEvent(
+        desktopPlaybackFailure(unknown, videoDecoderLog: unknown),
+      );
+      expect(PlaybackIssue.needsCodecFallback(failure), isTrue);
+      expect(failure.message, isNot(contains('bvc2')));
+      expect(
+        PlaybackIssue.needsCodecFallback(mpv('tcp: connection failed')),
+        isFalse,
+      );
+      expect(
+        PlaybackIssue.needsCodecFallback(
+          mpv('Failed to initialize an audio decoder'),
+        ),
+        isFalse,
+      );
+      final players = <ControlledNativePlayer>[];
+      var swaps = 0;
+      final session = InlineVideoPlayback(
+        directoryLoader: (id, tab) async => [
+          [Chapter(itemId: '$id-1', title: '1', volumeName: '')],
+        ],
+        sources: EpisodeSourceCache(
+          loader: (_, {required bool prefetch}) async =>
+              const EpisodeSource('https://example.invalid/failed.mp4'),
+          codecFallbackLoader: (chapter) async {
+            swaps++;
+            return const EpisodeSource('https://example.invalid/recovered.mp4');
+          },
+        ),
+        playerFactory: () {
+          final player = ControlledNativePlayer(hasFirstFrame: false);
+          players.add(player);
+          return player;
+        },
+        historyStore: MemoryReaderStore(),
+      );
+      addTearDown(session.dispose);
+      await session.activate(_series('a'));
+      players.single.errors.add(failure);
+      await Future<void>.delayed(Duration.zero);
+      expect(swaps, 1);
+      expect(
+        players.last.calls,
+        contains('create:https://example.invalid/recovered.mp4'),
+      );
+      players.last.errors.add(failure);
+      await Future<void>.delayed(Duration.zero);
+      expect(swaps, 1);
+      expect(session.error.value, PlaybackIssue.decoding.title);
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      expect(PlaybackIssue.needsCodecFallback(failure), isFalse);
+    },
+  );
 
   test('迟到 create 被丢弃：超前激活的播放器不被接管', () async {
     final gateA = Completer<void>();

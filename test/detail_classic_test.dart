@@ -1013,6 +1013,8 @@ void main() {
       await tester.tap(find.byKey(const Key('detail_action_下载')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('detail_download_all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 10));
 

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'native_player.dart';
+import 'desktop_platform.dart' show isWindowsDesktop;
 
 /// User-facing explanations only. Raw exceptions can contain signed video URLs
 /// or backend response bodies and must never become the on-screen message.
@@ -75,6 +76,14 @@ enum PlaybackIssue {
 
   /// 结论是确定的：换地址、换档位重试都拿不到能解码的流。
   bool get retryable => this != unsupportedCodec;
+
+  /// A Windows decoder failure before the first frame can use the existing
+  /// silent retry to ask VOD for a different codec. Network errors cannot.
+  static bool needsCodecFallback(Object error) =>
+      isWindowsDesktop &&
+      error is NativePlaybackException &&
+      error.isVideoDecoderError &&
+      fromError(error) == decoding;
 
   static PlaybackIssue fromError(Object error) {
     if (error is ApiException && error.message == unsupportedCodecError) {

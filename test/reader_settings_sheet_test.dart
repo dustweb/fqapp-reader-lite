@@ -590,6 +590,12 @@ void main() {
       });
     }
 
+    const systemMotionModes = {
+      'system reduced motion',
+      'accessibility',
+      'lightweight',
+      'explicit reduced motion',
+    };
     for (final mode in [
       'none',
       'instant swipe',
@@ -600,8 +606,11 @@ void main() {
       'lightweight',
       'explicit reduced motion',
     ]) {
+      final systemMotion = systemMotionModes.contains(mode);
       testWidgets(
-        '$mode shows static sample without shader or preference rewrite',
+        systemMotion
+            ? '$mode keeps the explicit turn preview animated without preference rewrite'
+            : '$mode shows static sample without shader or preference rewrite',
         (tester) async {
           const saved = ReaderPreferences(
             pageTurnStyle: ReaderPageTurnStyle.cloud,
@@ -625,13 +634,21 @@ void main() {
             lightweight: mode == 'lightweight',
             explicitReduceMotion: mode == 'explicit reduced motion',
           );
-          expect(find.text('当前已关闭翻页动效'), findsOneWidget);
+          expect(
+            find.text('当前已关闭翻页动效'),
+            systemMotion ? findsNothing : findsOneWidget,
+          );
           await tester.tap(
             find.byKey(const ValueKey('reader-turn-preview-open')),
           );
           await tester.pump();
-          expect(find.byType(ReaderPageRipple), findsNothing);
-          expect(find.text('第一页 · 风从纸页间来'), findsOneWidget);
+          if (systemMotion) {
+            expect(find.byType(ReaderPageRipple), findsOneWidget);
+            await _finishTurnPreview(tester);
+          } else {
+            expect(find.byType(ReaderPageRipple), findsNothing);
+            expect(find.text('第一页 · 风从纸页间来'), findsOneWidget);
+          }
           expect(tester.hasRunningAnimations, isFalse);
           expect(
             value.pageTurnStyle,

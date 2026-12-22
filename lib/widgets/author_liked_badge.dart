@@ -15,16 +15,19 @@ class AuthorLikedBadge extends StatelessWidget {
     constraints: minHeight == null
         ? null
         : BoxConstraints(minHeight: minHeight!),
-    alignment: Alignment.center,
     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
     decoration: BoxDecoration(
       color: mutedColor.withValues(alpha: 0.12),
       borderRadius: BorderRadius.circular(3),
     ),
-    child: Text(
-      '作者赞过',
-      textAlign: TextAlign.center,
-      style: TextStyle(color: mutedColor, fontSize: 10.5, height: 1),
+    child: Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: Text(
+        '作者赞过',
+        textAlign: TextAlign.center,
+        style: TextStyle(color: mutedColor, fontSize: 10.5, height: 1),
+      ),
     ),
   );
 }

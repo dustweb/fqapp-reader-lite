@@ -9,8 +9,11 @@ import 'package:path_provider/path_provider.dart';
 
 import 'backend_transport.dart';
 import 'core_library_manager.dart';
+import 'failover_backend_transport.dart';
 import 'lan_share_preferences.dart';
 import 'network_proxy_preferences.dart';
+import 'vps_backend_transport.dart';
+import 'vps_fallback_preferences.dart';
 
 /// Manages the local backend core.
 ///
@@ -34,7 +37,12 @@ class BackendService {
     this.shutdownTimeout = const Duration(seconds: 3),
   }) : _assets = assets ?? rootBundle,
        _supportDirectory = supportDirectory ?? getApplicationSupportDirectory,
-       _transport = transport ?? RustBackendTransport(),
+       _transport =
+           transport ??
+           FailoverBackendTransport(
+             localTransport: RustBackendTransport(),
+             vpsTransport: VpsBackendTransport(),
+           ),
        _createStopwatch = createStopwatch ?? Stopwatch.new;
 
   static final BackendService instance = BackendService();
@@ -54,6 +62,7 @@ class BackendService {
   Future<void>? _startFuture;
   Future<void>? _stopFuture;
   bool _running = false;
+  bool _localCoreRunning = false;
   bool _coreStarted = false;
   int? _coreGeneration;
   int _generation = 0;
@@ -67,15 +76,31 @@ class BackendService {
   /// The transport business calls go through.
   BackendTransport get transport => _transport;
 
+  /// The failover wrapper when dual-path routing is active; null when a custom
+  /// transport was injected directly (e.g. unit tests).
+  FailoverBackendTransport? get failoverTransport =>
+      _transport is FailoverBackendTransport ? _transport : null;
+
+  /// The underlying local transport (bypasses VPS failover).
+  BackendTransport get localTransport =>
+      failoverTransport?.localTransport ?? _transport;
+
+  RustBackendTransport? get _rustTransport =>
+      failoverTransport?.localRustTransport ??
+      (_transport is RustBackendTransport ? _transport : null);
+
   /// Base URL used to resolve backend-relative resources.
   String get baseUrl =>
       _transport.baseUrl.isNotEmpty ? _transport.baseUrl : fallbackBaseUrl;
 
   /// Whether the Rust FFI transport is in use (as opposed to the HTTP adapter).
-  bool get usesRustTransport => _transport is RustBackendTransport;
+  bool get usesRustTransport => _rustTransport != null;
 
-  /// Whether the backend core is currently running.
+  /// Whether the backend (local core or active VPS fallback) is running.
   bool get isRunning => _running;
+
+  /// Whether the local Rust core itself started and passed its health check.
+  bool get isLocalCoreRunning => _localCoreRunning;
 
   /// Recent backend log lines (for diagnostics).
   List<String> get logLines => List.unmodifiable(_logLines);
@@ -154,7 +179,7 @@ class BackendService {
             )
             as Map<String, dynamic>;
     config['network_proxy'] =
-        (Platform.isWindows || Platform.isLinux
+        (Platform.isWindows || Platform.isLinux || Platform.isMacOS
                 ? await NetworkProxyPreferences.instance.load()
                 : const NetworkProxyConfig())
             .toJson();
@@ -209,6 +234,51 @@ class BackendService {
     final active = _startFuture;
     if (active != null) return active;
     if (_running) return Future<void>.value();
+    return _launchStart(allowVpsBypass: true, keepRunningOnFailure: false);
+  }
+
+  /// Ensures the local Rust core is actually initialized even when the
+  /// service is already "running" through the VPS-only path or after an
+  /// automatic startup failover to VPS.
+  Future<void> ensureLocalCoreRunning() async {
+    while (!_localCoreRunning) {
+      final stopping = _stopFuture;
+      if (stopping != null) {
+        try {
+          await stopping;
+        } catch (_) {
+          // Stop failures are handled by the stopping operation itself.
+        }
+        continue;
+      }
+      final active = _startFuture;
+      if (active != null) {
+        try {
+          await active;
+        } catch (_) {
+          // Re-check below; a failed start must not leave local core skipped.
+        }
+        continue;
+      }
+      if (_localCoreRunning) return;
+      if (_stopFuture != null || _startFuture != null) continue;
+      final keepRunning = _running;
+      await _launchStart(
+        allowVpsBypass: false,
+        keepRunningOnFailure: keepRunning,
+      );
+      if (!_localCoreRunning) {
+        throw StateError('local core failed to start');
+      }
+    }
+  }
+
+  Future<void> _launchStart({
+    required bool allowVpsBypass,
+    required bool keepRunningOnFailure,
+  }) {
+    final active = _startFuture;
+    if (active != null) return active;
     final generation = ++_generation;
     final clock = _createStopwatch()..start();
     _startupTimer?.cancel();
@@ -217,9 +287,11 @@ class BackendService {
     timer = Timer(startupTimeout, () {
       if (_generation == generation) {
         ++_generation;
-        _running = false;
+        final preserveRunning = keepRunningOnFailure && _running;
+        _localCoreRunning = false;
+        if (!preserveRunning) _running = false;
         _log('startup deadline expired; physical cleanup may still be pending');
-        unawaited(_stopRunningBackend());
+        unawaited(_stopRunningBackend(keepRunning: preserveRunning));
       }
       if (!timeout.isCompleted) {
         timeout.completeError(
@@ -233,13 +305,22 @@ class BackendService {
     // 还没被拉起，但首页已经可能发请求了——首页不再等后端就绪。先告诉传输层
     // 「核心即将启动」，让它把这些请求挂到核心就绪为止，而不是打到一个还没
     // 监听的端口上（#318）。
-    final rustTransport = _transport;
-    final coreGate = rustTransport is RustBackendTransport
-        ? rustTransport
-        : null;
-    coreGate?.announceStart();
+    final coreGate = _rustTransport;
+    final vpsPrefs = VpsFallbackPreferences.instance;
+    final skipLocalStartup =
+        vpsPrefs.config.value.mode == BackendRouteMode.vpsOnly &&
+        vpsPrefs.isVpsReady;
+    if (!skipLocalStartup) {
+      coreGate?.announceStart();
+    }
     late final Future<void> tracked;
-    final operation = _startInternal(generation, clock, stopping);
+    final operation = _startInternal(
+      generation,
+      clock,
+      _stopFuture,
+      allowVpsBypass: allowVpsBypass,
+      keepRunningOnFailure: keepRunningOnFailure,
+    );
     tracked = Future.any<void>([operation, timeout.future])
         .catchError((Object error) {
           // 启动链没走到核心就失败了：挂起的请求立刻拿到失败原因，而不是
@@ -275,11 +356,33 @@ class BackendService {
   Future<void> _startInternal(
     int generation,
     Stopwatch clock,
-    Future<void>? stopping,
-  ) async {
+    Future<void>? stopping, {
+    bool allowVpsBypass = true,
+    bool keepRunningOnFailure = false,
+  }) async {
     try {
       await stopping;
       _checkGeneration(generation, clock);
+
+      final failover = failoverTransport;
+      if (failover != null) {
+        await VpsFallbackPreferences.instance.ensureLoaded();
+        _checkGeneration(generation, clock);
+        final vpsPrefs = VpsFallbackPreferences.instance;
+        if (allowVpsBypass &&
+            vpsPrefs.config.value.mode == BackendRouteMode.vpsOnly &&
+            vpsPrefs.isVpsReady) {
+          _localCoreRunning = false;
+          _running = true;
+          failover.resetFailoverState();
+          _rustTransport?.settleCore(
+            failure: StateError('local core skipped in vpsOnly mode'),
+          );
+          _log('backend ready in vpsOnly mode (local core skipped)');
+          return;
+        }
+      }
+
       final deployment = _deploymentTail.then((_) async {
         _checkGeneration(generation, clock);
         await _deploy();
@@ -304,8 +407,8 @@ class BackendService {
       } catch (_) {}
       _logFile = File(logPath);
 
-      final rustTransport = _transport;
-      if (rustTransport is RustBackendTransport) {
+      final rustTransport = _rustTransport;
+      if (rustTransport != null) {
         _log('initializing Rust core...');
         final result = await rustTransport.start(
           configPath: '${dir.path}/config/config.json',
@@ -327,10 +430,20 @@ class BackendService {
       }
 
       final importedStartup =
-          rustTransport is RustBackendTransport &&
+          rustTransport != null &&
           CoreLibraryManager.instance.startupUsesImportedCore;
+      final vpsPrefs = VpsFallbackPreferences.instance;
+      final reserveVpsFailover =
+          failover != null &&
+          allowVpsBypass &&
+          vpsPrefs.config.value.mode == BackendRouteMode.auto &&
+          vpsPrefs.isVpsReady;
       final ok = await _waitHealthy(
-        _healthCheckBudget(clock, importedStartup: importedStartup),
+        _healthCheckBudget(
+          clock,
+          importedStartup: importedStartup,
+          reserveVpsStartupFailover: reserveVpsFailover,
+        ),
         generation,
         clock,
       );
@@ -344,40 +457,76 @@ class BackendService {
           'logs: ${_logLines.join('\n')}',
         );
       }
+      _localCoreRunning = true;
       _running = true;
       final coreLibrary = CoreLibraryManager.instance;
-      if (_transport is RustBackendTransport &&
-          coreLibrary.startupUsesImportedCore) {
+      if (_rustTransport != null && coreLibrary.startupUsesImportedCore) {
         await coreLibrary.markStartupHealthy();
       }
+      failoverTransport?.resetFailoverState();
       _log('backend healthy');
     } catch (e, stack) {
       final ownsGeneration = _generation == generation;
+      final keepRunning = keepRunningOnFailure && _running;
       if (ownsGeneration) {
-        _running = false;
+        _localCoreRunning = false;
+        if (!keepRunning) _running = false;
         _log('start error: $e');
       }
       if (_coreStarted && _coreGeneration == generation) {
-        await _stopRunningBackend();
+        await _stopRunningBackend(keepRunning: keepRunning);
       }
       Object failure = e;
       StackTrace failureStack = stack;
-      final transport = _transport;
+      final rustTransport = _rustTransport;
       if (ownsGeneration &&
+          allowVpsBypass &&
           clock.elapsed < startupTimeout &&
-          transport is RustBackendTransport) {
+          rustTransport != null) {
         try {
-          if (await transport.fallbackToBundledCore() &&
+          if (await rustTransport.fallbackToBundledCore() &&
               _generation == generation &&
               clock.elapsed < startupTimeout) {
             _log('imported core failed startup; retrying bundled core');
-            await _startInternal(generation, clock, null);
+            await _startInternal(
+              generation,
+              clock,
+              null,
+              allowVpsBypass: allowVpsBypass,
+              keepRunningOnFailure: keepRunningOnFailure,
+            );
             return;
           }
         } catch (fallbackError, fallbackStack) {
           failure = fallbackError;
           failureStack = fallbackStack;
           _log('bundled core fallback failed: $fallbackError');
+        }
+      }
+      final failover = failoverTransport;
+      final vpsPrefs = VpsFallbackPreferences.instance;
+      if (ownsGeneration &&
+          _generation == generation &&
+          allowVpsBypass &&
+          failover != null &&
+          vpsPrefs.config.value.mode == BackendRouteMode.auto &&
+          vpsPrefs.isVpsReady) {
+        final remaining = _startupRemaining(clock);
+        final probeTimeout = remaining > const Duration(seconds: 5)
+            ? const Duration(seconds: 5)
+            : (remaining > Duration.zero
+                  ? remaining
+                  : const Duration(seconds: 2));
+        final probe = await failover.vpsTransport.probeHealth(
+          timeout: probeTimeout,
+        );
+        if (probe.isHealthy && _generation == generation) {
+          failover.markLocalUnavailable('本地核心启动失败：$failure');
+          _localCoreRunning = false;
+          _running = true;
+          _rustTransport?.settleCore(failure: failure);
+          _log('local core failed; fell back to VPS (${probe.summary})');
+          return;
         }
       }
       if (ownsGeneration && _generation == generation) ++_generation;
@@ -428,12 +577,22 @@ class BackendService {
   Duration _healthCheckBudget(
     Stopwatch clock, {
     required bool importedStartup,
+    bool reserveVpsStartupFailover = false,
   }) {
     final remaining = _startupRemaining(clock);
-    if (!importedStartup || remaining <= Duration.zero) return remaining;
-    final half = Duration(microseconds: remaining.inMicroseconds ~/ 2);
-    const retryReserve = Duration(seconds: 5);
-    return half < retryReserve ? half : retryReserve;
+    if (remaining <= Duration.zero) return remaining;
+    if (importedStartup) {
+      final half = Duration(microseconds: remaining.inMicroseconds ~/ 2);
+      const retryReserve = Duration(seconds: 5);
+      return half < retryReserve ? half : retryReserve;
+    }
+    if (!reserveVpsStartupFailover) return remaining;
+    // Leave room for the startup VPS failover probe before the 15s deadline.
+    const vpsProbeReserve = Duration(seconds: 4);
+    const minHealthBudget = Duration(seconds: 3);
+    final reserved = remaining - vpsProbeReserve;
+    if (reserved >= minHealthBudget) return reserved;
+    return remaining < minHealthBudget ? remaining : minHealthBudget;
   }
 
   /// Polls `/health` until the backend responds or [timeout] elapses.
@@ -454,9 +613,12 @@ class BackendService {
                 : const Duration(seconds: 2))
           : const Duration(milliseconds: 50);
       try {
-        final response = await _transport.send(
+        final localBase = localTransport.baseUrl.isNotEmpty
+            ? localTransport.baseUrl
+            : fallbackBaseUrl;
+        final response = await localTransport.send(
           'GET',
-          Uri.parse('$baseUrl/health'),
+          Uri.parse('$localBase/health'),
           timeout: attemptTimeout,
         );
         _checkGeneration(generation, clock);
@@ -483,6 +645,7 @@ class BackendService {
   Future<void> stop() {
     cancelStartupTimeout();
     _running = false;
+    _localCoreRunning = false;
     final active = _stopFuture;
     if (active != null) return active;
     late final Future<void> tracked;
@@ -515,14 +678,15 @@ class BackendService {
     }
   }
 
-  Future<void> _stopRunningBackend() async {
-    final transport = _transport;
-    if (!_coreStarted || transport is! RustBackendTransport) return;
+  Future<void> _stopRunningBackend({bool keepRunning = false}) async {
+    final rustTransport = _rustTransport;
+    if (!_coreStarted || rustTransport == null) return;
     _coreStarted = false;
     _coreGeneration = null;
-    _running = false;
+    if (!keepRunning) _running = false;
+    _localCoreRunning = false;
     try {
-      await transport.stop().timeout(shutdownTimeout);
+      await rustTransport.stop().timeout(shutdownTimeout);
     } catch (e) {
       _log('shutdown failed or physical cleanup still pending: $e');
     }

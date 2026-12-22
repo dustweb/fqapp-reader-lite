@@ -40,7 +40,7 @@ class MineEntries extends StatelessWidget {
         FeatureEntry(
           key: const ValueKey('mine-cache'),
           title: '离线缓存',
-          subtitle: '管理已下载的离线内容',
+          subtitle: '查看下载进度与管理离线内容',
           icon: CupertinoIcons.tray_arrow_down,
           onTap: () => _showCacheChoices(context),
         ),

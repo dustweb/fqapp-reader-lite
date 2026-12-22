@@ -300,6 +300,9 @@ class _TurnPreviewRunState extends State<_TurnPreviewRun>
     _controller = AnimationController(
       vsync: this,
       duration: ReaderPageRipple.tapDuration(widget.style),
+      // The preview mirrors an explicit page turn; the system "remove
+      // animations" flag must not turn it into a 5%-duration flick.
+      animationBehavior: AnimationBehavior.preserve,
     );
     // Bound a slow/abandoned shader load too; a late capture disposes itself.
     _deadline = Timer(const Duration(seconds: 5), _finish);

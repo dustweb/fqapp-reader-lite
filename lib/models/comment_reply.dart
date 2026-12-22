@@ -8,6 +8,8 @@
 /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
 library;
 
+import 'book_comment.dart';
+import 'comment_identity.dart';
 import 'comment_image.dart';
 
 class CommentReply {
@@ -46,6 +48,40 @@ class CommentReply {
 
   bool get isEmpty => text.trim().isEmpty && imageUrls.isEmpty;
 
+  bool isByCommenter(BookComment comment) {
+    if (sameCommentAccount(userId, comment.userId)) return true;
+    // Legacy paragraph lists can mask the poster's ID while replies use
+    // numeric IDs. Only a masked parent may fall back to identical nickname
+    // and private avatar; two explicit accounts never get overridden.
+    if (!isMaskedCommentAccount(comment.userId) ||
+        !isNumericCommentAccount(userId) ||
+        userName.isEmpty ||
+        userName != comment.userName) {
+      return false;
+    }
+    final avatar = _avatarAsset(userAvatar);
+    return avatar != null && avatar == _avatarAsset(comment.userAvatar);
+  }
+
+  // Signed CDN URLs vary in host, size suffix and query. Require the same
+  // full resource path with a content key, and reject shared default-avatar
+  // paths (e.g. /img/novel-static/<32hex>, /tos-cn-i-0000/<32hex>).
+  static final _avatarKey = RegExp(r'/[a-fA-F0-9]{32}$');
+  static final _sharedAvatarPath = RegExp(
+    r'/(?:novel-static|tos-cn-i-0000|static|default|placeholder)/',
+    caseSensitive: false,
+  );
+
+  static String? _avatarAsset(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasAuthority || uri.scheme != 'https') return null;
+    final path = uri.normalizePath().path.split('~').first;
+    if (!_avatarKey.hasMatch(path) || _sharedAvatarPath.hasMatch(path)) {
+      return null;
+    }
+    return path;
+  }
+
   String replyTargetLabel(
     String commentAuthor, {
     String commentAuthorId = '',
@@ -63,11 +99,13 @@ class CommentReply {
       }
     }
     if (_validId(replyToUserId)) {
-      if (replyToUserId == commentAuthorId && commentAuthor.trim().isNotEmpty) {
+      if (sameCommentAccount(replyToUserId, commentAuthorId) &&
+          commentAuthor.trim().isNotEmpty) {
         return '回复 @${commentAuthor.trim()}';
       }
       for (final reply in loadedReplies) {
-        if (reply.userId == replyToUserId && reply.userName.trim().isNotEmpty) {
+        if (sameCommentAccount(reply.userId, replyToUserId) &&
+            reply.userName.trim().isNotEmpty) {
           return '回复 @${reply.userName.trim()}';
         }
       }
@@ -124,9 +162,7 @@ class CommentReply {
       text: text,
       imageUrls: imageUrls,
       userName: _string(baseMap['user_name']),
-      userId: _string(
-        baseMap['user_id'] ?? (user is Map ? user['user_id'] : null),
-      ),
+      userId: commentUserId(baseMap, user is Map ? user : const {}),
       userAvatar: parseCommentAvatarUrl(baseMap['user_avatar']),
       diggCount: _int(statMap['digg_count']),
       createdAt: _timestamp(common['create_timestamp']),
@@ -147,7 +183,8 @@ String _replyToUserId(dynamic raw) {
   final user = raw['user_info'];
   final userMap = user is Map ? user : raw;
   final base = userMap['base_info'];
-  return _string(userMap['user_id'] ?? (base is Map ? base['user_id'] : null));
+  final baseMap = base is Map ? base : const {};
+  return commentUserId(baseMap, userMap);
 }
 
 /// A page of replies plus whether more remain.
@@ -168,6 +205,23 @@ class CommentReplyPage {
 
   bool get isEmpty => replies.isEmpty;
   bool get isNotEmpty => replies.isNotEmpty;
+
+  /// A later page may reveal that two accounts share a display profile.
+  /// In that case only a direct account match can establish ownership.
+  String? threadOwnerId(BookComment comment) {
+    String? candidate;
+    var ambiguous = false;
+    for (final reply in replies) {
+      if (!reply.isByCommenter(comment)) continue;
+      final accountId = commentAccountId(reply.userId);
+      if (sameCommentAccount(reply.userId, comment.userId)) return accountId;
+      if (candidate != null && !sameCommentAccount(candidate, accountId)) {
+        ambiguous = true;
+      }
+      candidate = accountId;
+    }
+    return ambiguous ? null : candidate;
+  }
 
   String get headerLabel => totalCount > 0 ? '共 $totalCount 条回复' : '回复';
 

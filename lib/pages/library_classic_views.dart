@@ -16,7 +16,7 @@ const Duration _classicTabRowCollapseDuration = Duration(milliseconds: 220);
 
 /// Old three-layout presentation, sharing the current page's entries, actions
 /// and edit state. No archive mode/density/3D preference participates here.
-mixin _LibraryClassicViews on _LibraryClassicChrome {
+mixin _LibraryClassicViews on _LibraryClassicHeader {
   /// 一级 tab 行是否已收起（issue #478 第二步：下滑收起、上滑露出）。
   ///
   /// 只监听 **用户拖动**（[UserScrollNotification]）：`jumpTo`、布局变化

@@ -16,7 +16,8 @@ flutter pub get --enforce-lockfile
 revision=$(git rev-parse HEAD 2>/dev/null || true)
 flutter build macos --release --no-pub \
   --dart-define="FQAPP_BUILD_CHANNEL=${FQAPP_BUILD_CHANNEL:-local}" \
-  --dart-define="FQAPP_BUILD_SHA=$revision"
+  --dart-define="FQAPP_BUILD_SHA=$revision" \
+  --dart-define="FQAPP_VPS_HMAC_SECRET=${FQAPP_VPS_HMAC_SECRET:-}"
 source_app="$ROOT/build/macos/Build/Products/Release/fqapp.app"
 [[ -d "$source_app" ]] || { echo 'Flutter app bundle missing' >&2; exit 1; }
 mkdir -p dist

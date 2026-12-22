@@ -7,12 +7,13 @@ import '../models/media_item.dart';
 import '../services/drama_cache_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../widgets/drama_group_picker.dart';
+import '../services/cached_library.dart';
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
 import '../services/connectivity_status.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
-import 'cached_dramas_page.dart';
+import 'cached_library_page.dart';
 
 /// 选集下载弹窗（官方 `lm3.q0`/ShortSeriesDownloadDialog 形态）：30 集一组
 /// 的区间 tab + 集数网格复选 + 全选 + 下载按钮；已缓存集置灰打勾，任务
@@ -365,10 +366,14 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
           onPressed: () => Navigator.push(
             context,
             MaterialPageRoute<void>(
-              builder: (_) => CachedDramasPage(
-                store: widget.store,
-                downloader: widget.downloader,
-              ),
+              builder: (_) => widget.store == null && widget.downloader == null
+                  ? const CachedLibraryPage()
+                  : CachedLibraryPage(
+                      library: CachedLibrary(
+                        videos: widget.store,
+                        dramaDownloader: widget.downloader,
+                      ),
+                    ),
             ),
           ),
           child: const Text('管理'),

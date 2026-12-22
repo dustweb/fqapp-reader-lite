@@ -5,7 +5,11 @@ part of 'player_page.dart';
 /// Unknown catalogue ordinals are omitted; stable identity and seconds still
 /// round-trip through the same history record.
 extension _PlayerPageProgress on _PlayerPageState {
-  Map<String, dynamic> _historyEntry(int index, NativePlayer player) {
+  Map<String, dynamic> _historyEntry(
+    int index,
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -15,6 +19,11 @@ extension _PlayerPageProgress on _PlayerPageState {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
       'id': widget.bookId,
       'kind': _historyKind,
@@ -24,7 +33,10 @@ extension _PlayerPageProgress on _PlayerPageState {
       'episodeId': widget.eps[index].itemId,
       'chapterId': widget.eps[index].itemId,
       if (widget.eps[index].hasKnownIndex) 'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      if (hasCompleteEpisodeCatalogue(widget.eps))
+        'chapterCount': widget.eps.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,

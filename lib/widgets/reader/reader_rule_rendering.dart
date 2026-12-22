@@ -8,22 +8,22 @@ import '../../services/reader_characters.dart';
 import '../../services/reader_preferences.dart';
 import 'reader_theme.dart';
 
-class _RuleMatch {
-  const _RuleMatch(this.start, this.end, this.rule);
+class ReaderRuleMatch {
+  const ReaderRuleMatch(this.start, this.end, this.rule);
   final int start;
   final int end;
   final ReaderHighlightRule rule;
   bool get character => rule.config.text('_characterMode').isNotEmpty;
 }
 
-List<_RuleMatch> _decorationMatches(List<_RuleMatch> matches) {
+List<ReaderRuleMatch> _decorationMatches(List<ReaderRuleMatch> matches) {
   final rules = matches.where((match) => !match.character).toList();
   final edges = <int>{};
   for (final match in rules) {
     edges.addAll([match.start, match.end]);
   }
   final sorted = edges.toList()..sort();
-  final result = <_RuleMatch>[];
+  final result = <ReaderRuleMatch>[];
   for (var i = 0; i < sorted.length - 1; i++) {
     final start = sorted[i];
     final end = sorted[i + 1];
@@ -35,38 +35,124 @@ List<_RuleMatch> _decorationMatches(List<_RuleMatch> matches) {
         identical(result.last.rule, active.rule) &&
         result.last.end == start) {
       final previous = result.removeLast();
-      result.add(_RuleMatch(previous.start, end, active.rule));
+      result.add(ReaderRuleMatch(previous.start, end, active.rule));
     } else {
-      result.add(_RuleMatch(start, end, active.rule));
+      result.add(ReaderRuleMatch(start, end, active.rule));
     }
   }
   return [...result, ...matches.where((match) => match.character)];
 }
 
-List<_RuleMatch> _matches(
-  String text,
-  ReaderPreferences preferences, {
-  required bool title,
-  required int sourceStart,
-  String? documentText,
-}) {
-  final matches = <_RuleMatch>[];
-  for (final rule in [
-    ...ReaderHighlightRuleStore.instance.effective(preferences.style),
-    ...ReaderCharacterStore.instance.generatedRules(),
-  ]) {
-    if (!rule.appliesTo(title)) continue;
-    final across =
-        rule.config.flag('matchAcrossParagraphs') && documentText != null;
-    final source = across ? documentText : text;
-    final offset = across ? sourceStart : 0;
-    for (final match in rule.expression.allMatches(source)) {
-      final from = math.max(0, match.start - offset);
-      final to = math.min(text.length, match.end - offset);
-      if (to > from) matches.add(_RuleMatch(from, to, rule));
+/// Same precedence and coalescing as the decoration renderer, shared with the
+/// vertical layout geometry builder.
+List<ReaderRuleMatch> readerRuleDecorationMatches(
+  List<ReaderRuleMatch> matches,
+) => _decorationMatches(matches);
+
+/// Captures one rule snapshot per chapter layout and reuses cross-paragraph
+/// matches across every paragraph of the same paragraph group.
+class ReaderRuleResolver {
+  ReaderRuleResolver({
+    required ReaderPreferences preferences,
+    List<ReaderHighlightRule>? rules,
+  }) : highlightRuleRevision = ReaderHighlightRuleStore.instance.revision,
+       characterRuleRevision = ReaderCharacterStore.instance.revision,
+       rules = List.unmodifiable(
+         rules ??
+             [
+               ...ReaderHighlightRuleStore.instance.effective(
+                 preferences.style,
+               ),
+               ...ReaderCharacterStore.instance.generatedRules(),
+             ],
+       );
+
+  final List<ReaderHighlightRule> rules;
+  final int highlightRuleRevision;
+  final int characterRuleRevision;
+  final Map<(ReaderHighlightRule, String), List<RegExpMatch>> _crossMatches =
+      {};
+
+  List<RegExpMatch> _crossMatchesFor(ReaderHighlightRule rule, String source) =>
+      _crossMatches.putIfAbsent(
+        (rule, source),
+        () =>
+            List<RegExpMatch>.unmodifiable(rule.expression.allMatches(source)),
+      );
+
+  List<ReaderRuleMatch> matches(
+    String text, {
+    required bool title,
+    required int sourceStart,
+    String? documentText,
+  }) {
+    if (text.isEmpty) return const [];
+    final matches = <ReaderRuleMatch>[];
+    for (final rule in rules) {
+      if (!rule.appliesTo(title)) continue;
+      final across =
+          rule.config.flag('matchAcrossParagraphs') && documentText != null;
+      if (!across) {
+        for (final match in rule.expression.allMatches(text)) {
+          if (match.end > match.start) {
+            matches.add(ReaderRuleMatch(match.start, match.end, rule));
+          }
+        }
+        continue;
+      }
+      final all = _crossMatchesFor(rule, documentText);
+      final endOffset = sourceStart + text.length;
+      // Matches are non-overlapping and ordered: skip every match that ends
+      // before this block, then stop at the first match starting past it.
+      var low = 0;
+      var high = all.length;
+      while (low < high) {
+        final middle = (low + high) >> 1;
+        if (all[middle].end <= sourceStart) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      for (var i = low; i < all.length && all[i].start < endOffset; i++) {
+        final match = all[i];
+        final from = math.max(0, match.start - sourceStart);
+        final to = math.min(text.length, match.end - sourceStart);
+        if (to > from) matches.add(ReaderRuleMatch(from, to, rule));
+      }
+    }
+    return matches;
+  }
+}
+
+/// Whether two rule snapshots match the same text with the same glyph metrics.
+///
+/// Paint-only edits (colours, backgrounds, underlines) keep this signature so
+/// an existing measured layout can be restyled in place. Any change to which
+/// text matches, precedence or font metrics requires laying text out again.
+bool sameReaderRuleMatchPlan(
+  List<ReaderHighlightRule> first,
+  List<ReaderHighlightRule> second,
+) {
+  if (identical(first, second)) return true;
+  if (first.length != second.length) return false;
+  for (var i = 0; i < first.length; i++) {
+    final a = first[i];
+    final b = second[i];
+    if (a.pattern != b.pattern ||
+        a.appliesTo(true) != b.appliesTo(true) ||
+        a.appliesTo(false) != b.appliesTo(false) ||
+        a.config.flag('matchAcrossParagraphs') !=
+            b.config.flag('matchAcrossParagraphs') ||
+        a.config.integer('fontWeight', 400) !=
+            b.config.integer('fontWeight', 400) ||
+        a.config.flag('isItalic') != b.config.flag('isItalic') ||
+        a.config.text('fontPath') != b.config.text('fontPath') ||
+        a.config.text('_characterMode') != b.config.text('_characterMode')) {
+      return false;
     }
   }
-  return matches;
+  return true;
 }
 
 /// Used for both pagination measurement and the visible paragraph's span.
@@ -77,14 +163,24 @@ TextSpan buildReaderRuleSpan(
   required bool title,
   required int sourceStart,
   String? documentText,
+  ReaderRuleResolver? resolver,
 }) {
-  final matches = _matches(
-    text,
-    preferences,
-    title: title,
-    sourceStart: sourceStart,
-    documentText: documentText,
-  );
+  final matches = (resolver ?? ReaderRuleResolver(preferences: preferences))
+      .matches(
+        text,
+        title: title,
+        sourceStart: sourceStart,
+        documentText: documentText,
+      );
+  return buildReaderRuleSpanFromMatches(text, style, preferences, matches);
+}
+
+TextSpan buildReaderRuleSpanFromMatches(
+  String text,
+  TextStyle style,
+  ReaderPreferences preferences,
+  List<ReaderRuleMatch> matches,
+) {
   if (matches.isEmpty) return TextSpan(text: text, style: style);
   final edges = <int>{0, text.length};
   for (final match in matches) {
@@ -183,15 +279,13 @@ List<Map<String, dynamic>> resolveReaderRuleDecorations(
       }),
     );
   }
-  for (final match in _decorationMatches(
-    _matches(
-      text,
-      preferences,
-      title: title,
-      sourceStart: sourceStart,
-      documentText: documentText,
-    ),
-  )) {
+  final matches = ReaderRuleResolver(preferences: preferences).matches(
+    text,
+    title: title,
+    sourceStart: sourceStart,
+    documentText: documentText,
+  );
+  for (final match in _decorationMatches(matches)) {
     final rule = match.rule;
     final background = rule.color('bgColor', night);
     final imagePath = rule.config.text('bgImage');
@@ -264,6 +358,118 @@ String _readerRuleCssColor(int color) {
   return '#${argb.substring(2)}${argb.substring(0, 2)}';
 }
 
+@immutable
+class ReaderRuleBoxDecoration {
+  const ReaderRuleBoxDecoration({
+    required this.rule,
+    required this.character,
+    required this.boxes,
+  });
+
+  final ReaderHighlightRule rule;
+  final bool character;
+  final List<Rect> boxes;
+}
+
+typedef ReaderRuleLineMetric = ({
+  double baseline,
+  double ascent,
+  double descent,
+});
+
+/// A vertical column's underline span in block-local coordinates.
+typedef ReaderRuleVerticalLine = ({
+  double left,
+  double width,
+  double top,
+  double bottom,
+});
+
+/// Geometry resolved once against the laid-out painter during measurement,
+/// so painting only executes canvas commands.
+@immutable
+class ReaderRuleDecorations {
+  const ReaderRuleDecorations({
+    this.decorations = const [],
+    this.underlineGlyphs = const [],
+    this.underlineLines = const [],
+    this.underlineVerticalLines = const [],
+  });
+
+  final List<ReaderRuleBoxDecoration> decorations;
+  final List<Rect> underlineGlyphs;
+  final List<ReaderRuleLineMetric> underlineLines;
+  final List<ReaderRuleVerticalLine> underlineVerticalLines;
+
+  bool get isEmpty =>
+      decorations.isEmpty &&
+      underlineGlyphs.isEmpty &&
+      underlineLines.isEmpty &&
+      underlineVerticalLines.isEmpty;
+  bool get isNotEmpty => !isEmpty;
+}
+
+ReaderRuleDecorations buildReaderRuleDecorations({
+  required TextPainter painter,
+  required List<ReaderRuleMatch> matches,
+  required ReaderPreferences preferences,
+  required bool title,
+  required int textLength,
+}) {
+  final underline = !title && preferences.style.flag('underline');
+  if (matches.isEmpty && !underline) return const ReaderRuleDecorations();
+  final leading = title ? 0 : 1;
+  final decorations = <ReaderRuleBoxDecoration>[];
+  for (final match in _decorationMatches(matches)) {
+    final boxes = painter
+        .getBoxesForSelection(
+          TextSelection(
+            baseOffset: match.start + leading,
+            extentOffset: match.end + leading,
+          ),
+          boxHeightStyle: ui.BoxHeightStyle.tight,
+        )
+        .map((box) => box.toRect())
+        .toList(growable: false);
+    decorations.add(
+      ReaderRuleBoxDecoration(
+        rule: match.rule,
+        character: match.character,
+        boxes: List.unmodifiable(boxes),
+      ),
+    );
+  }
+  var glyphs = const <Rect>[];
+  var lines = const <ReaderRuleLineMetric>[];
+  if (underline) {
+    glyphs = List.unmodifiable(
+      painter
+          .getBoxesForSelection(
+            TextSelection(
+              baseOffset: leading,
+              extentOffset: textLength + leading,
+            ),
+            boxHeightStyle: ui.BoxHeightStyle.tight,
+          )
+          .map((box) => box.toRect()),
+    );
+    lines = List.unmodifiable(
+      painter.computeLineMetrics().map(
+        (metric) => (
+          baseline: metric.baseline,
+          ascent: metric.ascent,
+          descent: metric.descent,
+        ),
+      ),
+    );
+  }
+  return ReaderRuleDecorations(
+    decorations: List.unmodifiable(decorations),
+    underlineGlyphs: glyphs,
+    underlineLines: lines,
+  );
+}
+
 /// Decorations are painted beneath glyphs, without inserting placeholders or
 /// changing source offsets used by selection, narration and chapter anchors.
 void paintReaderRuleDecorations(
@@ -277,69 +483,69 @@ void paintReaderRuleDecorations(
   Offset offset = Offset.zero,
   double? fullWidth,
 }) {
+  final matches = ReaderRuleResolver(preferences: preferences).matches(
+    text,
+    title: title,
+    sourceStart: sourceStart,
+    documentText: documentText,
+  );
+  final decorations = buildReaderRuleDecorations(
+    painter: painter,
+    matches: matches,
+    preferences: preferences,
+    title: title,
+    textLength: text.length,
+  );
+  paintReaderRuleDecorationLayout(
+    canvas,
+    decorations,
+    preferences,
+    offset: offset,
+    fullWidth: fullWidth ?? painter.width,
+  );
+}
+
+void paintReaderRuleDecorationLayout(
+  Canvas canvas,
+  ReaderRuleDecorations decorations,
+  ReaderPreferences preferences, {
+  Offset offset = Offset.zero,
+  double? fullWidth,
+}) {
+  if (decorations.isEmpty) return;
   final config = preferences.style;
-  final leading = title ? 0 : 1;
-  final decorations =
-      _decorationMatches(
-            _matches(
-              text,
-              preferences,
-              title: title,
-              sourceStart: sourceStart,
-              documentText: documentText,
-            ),
-          )
-          .map(
-            (match) => (
-              match: match,
-              boxes: painter.getBoxesForSelection(
-                TextSelection(
-                  baseOffset: match.start + leading,
-                  extentOffset: match.end + leading,
-                ),
-                boxHeightStyle: ui.BoxHeightStyle.tight,
-              ),
-            ),
-          )
-          .toList();
   canvas.save();
   canvas.translate(offset.dx, offset.dy);
-  if (!title && config.flag('underline')) {
+  if (decorations.underlineGlyphs.isNotEmpty && config.flag('underline')) {
     final raw = preferences.themePreset.isDark
         ? config.values['underlineColorNight'] ?? '#ADADAD'
         : config.values['underlineColor'] ?? '#3E3D3B';
     final paint = Paint()
       ..color = readerRuleColor(raw, preferences.effectiveTextColor)
       ..strokeWidth = config.number('underlineHeight', 1).clamp(1, 20);
-    final textBoxes = painter.getBoxesForSelection(
-      TextSelection(baseOffset: leading, extentOffset: text.length + leading),
-      boxHeightStyle: ui.BoxHeightStyle.tight,
-    );
-    for (final line in painter.computeLineMetrics()) {
-      bool inLine(ui.TextBox box) =>
-          box.toRect().center.dy >= line.baseline - line.ascent &&
-          box.toRect().center.dy <= line.baseline + line.descent;
-      final glyphs = textBoxes.where(inLine).toList();
+    final textBoxes = decorations.underlineGlyphs;
+    bool inLine(Rect rect, ReaderRuleLineMetric line) =>
+        rect.center.dy >= line.baseline - line.ascent &&
+        rect.center.dy <= line.baseline + line.descent;
+    for (final line in decorations.underlineLines) {
+      final glyphs = textBoxes.where((rect) => inLine(rect, line)).toList();
       if (glyphs.isEmpty) continue;
       final x = config.flag('underlineExtend')
           ? 0.0
-          : glyphs.map((box) => box.left).reduce(math.min);
+          : glyphs.map((rect) => rect.left).reduce(math.min);
       final end = config.flag('underlineExtend')
-          ? (fullWidth ?? painter.width)
-          : glyphs.map((box) => box.right).reduce(math.max);
+          ? (fullWidth ?? 0.0)
+          : glyphs.map((rect) => rect.right).reduce(math.max);
       final y =
           line.baseline +
           line.descent +
           config.number('underlinePadding', 10).clamp(0, 20) -
           10;
       final blocked =
-          decorations
-              .where(
-                (item) => item.match.rule.config.integer('underlineMode') != 0,
-              )
+          decorations.decorations
+              .where((item) => item.rule.config.integer('underlineMode') != 0)
               .expand((item) => item.boxes)
-              .where(inLine)
-              .map((box) => box.toRect())
+              .where((rect) => inLine(rect, line))
               .toList()
             ..sort((a, b) => a.left.compareTo(b.left));
       void draw(double start, double stop) {
@@ -368,10 +574,9 @@ void paintReaderRuleDecorations(
     }
   }
   final night = preferences.themePreset.isDark;
-  for (final item in decorations) {
-    final rule = item.match.rule;
-    for (final box in item.boxes) {
-      final rect = box.toRect();
+  for (final item in decorations.decorations) {
+    final rule = item.rule;
+    for (final rect in item.boxes) {
       if (rect.isEmpty) continue;
       final background = rule.color('bgColor', night);
       if (background != null) {
@@ -435,6 +640,173 @@ void paintReaderRuleDecorations(
     }
   }
   canvas.restore();
+}
+
+/// Vertical-text counterpart of [paintReaderRuleDecorationLayout]: rule boxes
+/// are column-local rects and underlines run down each column's left edge.
+void paintReaderVerticalRuleDecorations(
+  Canvas canvas,
+  ReaderRuleDecorations decorations,
+  ReaderPreferences preferences, {
+  double fullHeight = 0,
+  Offset offset = Offset.zero,
+}) {
+  if (decorations.isEmpty) return;
+  final config = preferences.style;
+  canvas.save();
+  canvas.translate(offset.dx, offset.dy);
+  if (decorations.underlineVerticalLines.isNotEmpty &&
+      config.flag('underline')) {
+    final raw = preferences.themePreset.isDark
+        ? config.values['underlineColorNight'] ?? '#ADADAD'
+        : config.values['underlineColor'] ?? '#3E3D3B';
+    final paint = Paint()
+      ..color = readerRuleColor(raw, preferences.effectiveTextColor)
+      ..strokeWidth = config.number('underlineHeight', 1).clamp(1, 20);
+    final padOffset = config.number('underlinePadding', 10).clamp(0, 20) - 10.0;
+    final dashed =
+        config.flag('dottedLine') &&
+        preferences.themePreset != ReaderThemePreset.eink;
+    final dash = config.number('dottedBase', 6).clamp(1, 20).toDouble();
+    final gap = config.number('dottedRatio', 6).clamp(1, 20).toDouble();
+    final blockedBoxes = decorations.decorations
+        .where((item) => item.rule.config.integer('underlineMode') != 0)
+        .expand((item) => item.boxes)
+        .toList(growable: false);
+    for (final line in decorations.underlineVerticalLines) {
+      final x = line.left - padOffset;
+      final top = config.flag('underlineExtend') ? 0.0 : line.top;
+      final bottom = config.flag('underlineExtend') ? fullHeight : line.bottom;
+      if (bottom <= top) continue;
+      final blocked =
+          blockedBoxes
+              .where(
+                (rect) =>
+                    rect.center.dx >= line.left &&
+                    rect.center.dx <= line.left + line.width,
+              )
+              .toList()
+            ..sort((a, b) => a.top.compareTo(b.top));
+      void draw(double start, double stop) {
+        if (stop <= start) return;
+        _paintVerticalLine(
+          canvas,
+          x,
+          start,
+          stop,
+          paint,
+          dashed: dashed,
+          dash: dash,
+          gap: gap,
+        );
+      }
+
+      var cursor = top;
+      for (final rect in blocked) {
+        final start = rect.top.clamp(top, bottom);
+        final stop = rect.bottom.clamp(top, bottom);
+        if (stop <= cursor) continue;
+        draw(cursor, start);
+        cursor = math.max(cursor, stop);
+      }
+      draw(cursor, bottom);
+    }
+  }
+  final night = preferences.themePreset.isDark;
+  for (final item in decorations.decorations) {
+    final rule = item.rule;
+    for (final rect in item.boxes) {
+      if (rect.isEmpty) continue;
+      final background = rule.color('bgColor', night);
+      if (background != null) {
+        canvas.drawRect(rect, Paint()..color = Color(background));
+      }
+      final image = ReaderHighlightRuleStore.instance.image(
+        rule.config.text('bgImage'),
+      );
+      if (image != null) _paintImage(canvas, rect, image, rule);
+      final mode = rule.config.integer('underlineMode');
+      if (mode == 0) continue;
+      final color =
+          rule.color('underlineColor', night) ??
+          rule.color('textColor', night) ??
+          preferences.effectiveTextColor.toARGB32();
+      final paint = Paint()
+        ..color = Color(color)
+        ..strokeWidth = rule.config.number('underlineWidth', 1).clamp(.1, 10)
+        ..style = PaintingStyle.stroke;
+      final x =
+          rect.left - rule.config.number('underlineOffset', 2).clamp(0, 20);
+      if (mode == 5) {
+        final picture = ReaderHighlightRuleStore.instance.svgPicture(
+          rule.config.text('underlineSvgPath'),
+          width: paint.strokeWidth,
+        );
+        if (picture != null) {
+          canvas.saveLayer(
+            Rect.fromLTWH(x - 50, rect.top, 100, rect.height),
+            Paint()
+              ..colorFilter = ColorFilter.mode(paint.color, BlendMode.srcIn),
+          );
+          canvas.translate(x + 50, rect.top);
+          canvas.rotate(math.pi / 2);
+          canvas.scale(rect.height / 100, 1);
+          canvas.drawPicture(picture.picture);
+          canvas.restore();
+          continue;
+        }
+      }
+      if (mode == 3) {
+        final path = Path()..moveTo(x, rect.top);
+        var leftward = true;
+        for (var y = rect.top; y < rect.bottom; y += 6) {
+          final next = math.min(y + 6, rect.bottom);
+          path.quadraticBezierTo(
+            x + (leftward ? -3 : 3),
+            (y + next) / 2,
+            x,
+            next,
+          );
+          leftward = !leftward;
+        }
+        canvas.drawPath(path, paint);
+      } else {
+        _paintVerticalLine(
+          canvas,
+          x,
+          rect.top,
+          rect.bottom,
+          paint,
+          dashed: mode == 2,
+          dash: 8,
+          gap: 5,
+        );
+        if (mode == 4) {
+          _paintVerticalLine(canvas, x - 3, rect.top, rect.bottom, paint);
+        }
+      }
+    }
+  }
+  canvas.restore();
+}
+
+void _paintVerticalLine(
+  Canvas canvas,
+  double x,
+  double top,
+  double bottom,
+  Paint paint, {
+  bool dashed = false,
+  double dash = 6,
+  double gap = 6,
+}) {
+  if (!dashed) {
+    canvas.drawLine(Offset(x, top), Offset(x, bottom), paint);
+    return;
+  }
+  for (var y = top; y < bottom; y += dash + gap) {
+    canvas.drawLine(Offset(x, y), Offset(x, math.min(y + dash, bottom)), paint);
+  }
 }
 
 void _paintLine(

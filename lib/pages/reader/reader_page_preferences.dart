@@ -13,6 +13,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
   bool get _ownsDesktopShell =>
       isWindowsDesktop &&
       mounted &&
+      !_poppingRoute &&
+      !_leavingForChildRoute &&
       _chapters.isNotEmpty &&
       (_routeCurrent || _ideasSheetOpen || _readerPanelOpen);
 
@@ -189,10 +191,37 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
+  void _releaseReaderPanelIfCurrent() {
+    if (!mounted || !_readerPanelOpen) return;
+    if (_routeCurrent) {
+      _readerPanelOpen = false;
+      _syncDesktopShell();
+      _syncSystemBars();
+    }
+  }
+
+  void _releaseSystemBarsForChildRoute() {
+    _readerPanelOpen = false;
+    _leavingForChildRoute = true;
+    _syncDesktopShell();
+    _syncSystemBars();
+  }
+
+  void _finishChildRouteNavigation() {
+    if (!mounted || !_leavingForChildRoute) return;
+    if (_routeCurrent) {
+      _leavingForChildRoute = false;
+      _syncDesktopShell();
+      _syncSystemBars();
+    }
+  }
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
       enabled:
+          !_poppingRoute &&
+          !_leavingForChildRoute &&
           _deviceActive &&
           (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
           _chapters.isNotEmpty,
@@ -577,6 +606,8 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.einkRefreshMode != _preferences.einkRefreshMode;
     final joinChanged =
         preferences.scrollChapterMode != _preferences.scrollChapterMode;
+    final commentsChanged =
+        preferences.showParagraphBubbles != _preferences.showParagraphBubbles;
     final autoReadModeChanged =
         preferences.autoReadPageMode != _preferences.autoReadPageMode;
     if (autoReadModeChanged) _resetAutoRead();
@@ -588,6 +619,13 @@ extension _ReaderPagePreferences on _ReaderPageState {
       }
       // 刷新间隔或刷新模式改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged || refreshModeChanged) _einkPageCounter = 0;
+      if (commentsChanged && !_preferences.showParagraphBubbles) {
+        // 段评开关关闭：丢掉已加载段评和预取缓存，加载/预取/重排分支随开关跳过。
+        _ideas = ChapterIdeas.empty;
+        _pendingTurnIdeas = null;
+        _ideasCache.clear();
+        ++_ideasRevision;
+      }
     });
     _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
@@ -608,20 +646,26 @@ extension _ReaderPagePreferences on _ReaderPageState {
     if (titleFontChanged) {
       unawaited(_loadTitleFont(preferences.style.text('titleFont')));
     }
+    if (commentsChanged && _preferences.showParagraphBubbles) {
+      // Re-enabled: the ideas were dropped on the way off, fetch them again.
+      unawaited(_loadIdeas(_chapter, _loadGeneration));
+    }
     if (_controlsVisible) unawaited(_loadVideoMatch());
   }
 
   Future<void> _showTextReplacement() async {
     _pauseAutoTurn();
-    _readerPanelOpen = false;
-    _syncDesktopShell();
-    _syncSystemBars();
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TextReplacementPage(store: _replacementStore),
-      ),
-    );
+    _releaseSystemBarsForChildRoute();
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TextReplacementPage(store: _replacementStore),
+        ),
+      );
+    } finally {
+      _finishChildRouteNavigation();
+    }
   }
 
   Future<void> _showAppearanceSettings({
@@ -684,6 +728,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     } finally {
       if (mounted) {
         _setSettingsPreview(false);
+        _releaseReaderPanelIfCurrent();
         // didChangeDependencies releases panel ownership after reverse motion.
         _maybeEinkRefresh();
         await _savePreferences();
@@ -769,19 +814,21 @@ extension _ReaderPagePreferences on _ReaderPageState {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
-        builder: (context) => ChapterCacheSheet(
-          book: _cachedBook,
-          readingOrder: _chapters,
-          currentIndex: _index,
-          cache: _diskCache,
-          loader: _fetchChapter,
-          onContentAvailable: _onChapterContentAvailable,
-          shell: ChapterCacheShell.reader,
-          readerPreset: preset,
+        builder: (context) => RawSystemInsets(
+          child: ChapterCacheSheet(
+            book: _cachedBook,
+            readingOrder: _chapters,
+            currentIndex: _index,
+            cache: _diskCache,
+            loader: _fetchChapter,
+            onContentAvailable: _onChapterContentAvailable,
+            shell: ChapterCacheShell.reader,
+            readerPreset: preset,
+          ),
         ),
       );
     } finally {
-      _readerPanelOpen = false;
+      _releaseReaderPanelIfCurrent();
       _tocCachedIdsFuture = null;
       if (mounted) _setState(() {});
     }

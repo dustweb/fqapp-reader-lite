@@ -16,11 +16,17 @@ import 'secure_key_provider.dart';
 /// business contract - including "HTTP 200 with a business error code" - is
 /// expressed that way by the Rust core.
 class BackendResponse {
-  const BackendResponse(this.statusCode, this.body, this.contentType);
+  const BackendResponse(
+    this.statusCode,
+    this.body,
+    this.contentType, {
+    this.resourceBase,
+  });
 
   final int statusCode;
   final Uint8List body;
   final String contentType;
+  final String? resourceBase;
 }
 
 /// Raised when a call was cancelled, or exceeded its deadline.
@@ -120,6 +126,11 @@ abstract class BackendTransport {
   /// Only callers that cross the socket must present it - FFI calls stay in
   /// process and are never gated.
   String get capability => '';
+
+  /// Monotonic routing generation bumped whenever the active backend route or
+  /// fallback configuration changes so request de-duplication never shares an
+  /// in-flight response across a route flip.
+  int get routeEpoch => 0;
 
   Future<BackendResponse> send(
     String method,
@@ -345,6 +356,9 @@ class RustBackendTransport implements BackendTransport {
 
   @override
   String get capability => _capability;
+
+  @override
+  int get routeEpoch => 0;
 
   /// Process-wide monotonic id source.
   ///
@@ -733,6 +747,9 @@ class HttpBackendTransport implements BackendTransport {
   /// Mutable because the FFI transport only learns it once the core is up.
   @override
   String capability;
+
+  @override
+  int get routeEpoch => 0;
 
   @override
   Future<BackendResponse> send(

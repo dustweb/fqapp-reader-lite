@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/comic_downloads.dart';
 import '../widgets/home/home_design.dart';
+import 'cached_library_page.dart';
 
 class ComicDownloadSheet extends StatefulWidget {
   const ComicDownloadSheet({
@@ -20,13 +21,14 @@ class ComicDownloadSheet extends StatefulWidget {
   final int currentIndex;
   final ComicDownloads? downloads;
 
-  static Future<void> show(
+  /// Returns the number of newly queued chapters, or `null` when dismissed.
+  static Future<int?> show(
     BuildContext context, {
     required MediaItem item,
     required List<Chapter> chapters,
     int currentIndex = 0,
     ComicDownloads? downloads,
-  }) => showModalBottomSheet<void>(
+  }) => showModalBottomSheet<int>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -102,13 +104,16 @@ class _ComicDownloadSheetState extends State<ComicDownloadSheet> {
       _submitting = true;
       _error = null;
     });
+    final selectedChapters = widget.chapters
+        .where((chapter) => _selected.contains(chapter.itemId))
+        .toList(growable: false);
     try {
       await _downloads.enqueue(
         widget.item,
-        widget.chapters.where((chapter) => _selected.contains(chapter.itemId)),
+        selectedChapters,
         catalogue: widget.chapters,
       );
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(selectedChapters.length);
     } catch (error) {
       if (mounted) setState(() => _error = '加入下载队列失败：$error');
     } finally {
@@ -143,6 +148,19 @@ class _ComicDownloadSheetState extends State<ComicDownloadSheet> {
                         color: palette.ink,
                       ),
                     ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('comic-download-open-management'),
+                    onPressed: () {
+                      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => const CachedLibraryPage(),
+                        ),
+                      );
+                    },
+                    child: const Text('管理'),
                   ),
                   TextButton(
                     onPressed: available.isEmpty || _loading || _submitting

@@ -464,7 +464,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
     super.didUpdateWidget(oldWidget);
     final textChanged =
         !identical(oldWidget.block, widget.block) ||
-        oldWidget.spec != widget.spec;
+        oldWidget.spec.differsForRender(widget.spec);
     if (textChanged) {
       _painter?.dispose();
       _painter = null;
@@ -1020,7 +1020,7 @@ class ReaderBlockMarkPainter extends CustomPainter {
   @override
   bool shouldRepaint(ReaderBlockMarkPainter old) =>
       !identical(old.block, block) ||
-      old.spec != spec ||
+      old.spec.differsForRender(spec) ||
       !identical(old.painter, painter) ||
       !listEquals(old.dialogueRanges, dialogueRanges) ||
       old.dialogueColor != dialogueColor ||

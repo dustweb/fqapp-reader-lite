@@ -213,12 +213,12 @@ void main() {
   );
 
   testWidgets(
-    'SettingsPage exposes startup default page and auto-open last read in 功能设置',
+    'SettingsPage exposes startup default page and auto-open last read in 通用与安全',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('功能设置'));
+      await tester.tap(find.text('通用与安全'));
       await tester.pumpAndSettle();
 
       expect(find.text('启动默认页'), findsOneWidget);

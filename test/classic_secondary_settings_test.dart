@@ -448,12 +448,12 @@ void main() {
       // The network category is the pane root; its API page is a secondary
       // route with its own classic AppBar and a working back affordance.
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsCategoryRow, '网络设置').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '网络与服务').hitTestable(),
         100,
         scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络设置'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络与服务'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(SettingsRow, '接口服务'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
@@ -476,12 +476,12 @@ void main() {
       expect(find.byTooltip('返回'), findsNothing);
 
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsCategoryRow, '数据管理').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '数据与同步').hitTestable(),
         -150,
         scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsCategoryRow, '数据管理'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '数据与同步'));
       await tester.pumpAndSettle();
       expect(find.text('备份与导入'), findsOneWidget);
       expect(find.byType(AppBar), findsOneWidget);

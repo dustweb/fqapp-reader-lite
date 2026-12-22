@@ -26,7 +26,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (block is! ChapterParagraph) continue;
       if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
           textId) {
-        return offset;
+        // Starting at the chapter's first body paragraph keeps offset 0 so
+        // narration opens with the chapter title, like smart audio does.
+        if (offset == 0) return 0;
+        return offset + systemTtsTitlePrefixLength(_chapter.title, body);
       }
       offset += block.text.length + 1;
     }
@@ -195,21 +198,26 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   ///
   /// 面板骨架走 ReaderSettingsSheetFrame；路由透明，底色 / 圆角由 frame
   /// 按阅读 preset 画出。
-  Future<int?> _showListeningSourceSheet() {
+  Future<int?> _showListeningSourceSheet() async {
     _readerPanelOpen = true;
     final preset = _effectivePreset;
-    return showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      clipBehavior: Clip.antiAlias,
-      // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (_) => _ListeningSourceSheet(preset: preset),
-    );
+    try {
+      return await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        clipBehavior: Clip.antiAlias,
+        // 与 ReaderSettingsSheetFrame 的顶部圆角一致，只用于裁掉越界内容。
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        builder: (_) =>
+            RawSystemInsets(child: _ListeningSourceSheet(preset: preset)),
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
   }
 
   /// [fromMs] is the pressed paragraph's place on the spoken timeline the
@@ -343,12 +351,15 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         historyStore: widget.readerStore,
       );
       if (openPage) {
-        _readerPanelOpen = false;
-        _syncSystemBars();
-        // 「听书」：跳转听书详情页。会话由 scope 持有，页面只是视图。
-        await Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: (_) => request));
+        _releaseSystemBarsForChildRoute();
+        try {
+          // 「听书」：跳转听书详情页。会话由 scope 持有，页面只是视图。
+          await Navigator.of(
+            context,
+          ).push(MaterialPageRoute<void>(builder: (_) => request));
+        } finally {
+          _finishChildRouteNavigation();
+        }
         return;
       }
       // 「从本页播放」：后台起播，阅读页留在原处跟随。

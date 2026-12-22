@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/app_theme.dart';
 import '../../../services/reader_preferences.dart';
 import '../reader_scroll_mode_setting.dart';
 import '../reader_theme.dart';
+import '../reader_turn_motion.dart';
 import 'reader_settings_widgets.dart';
 import 'reader_turn_preview.dart';
 
@@ -25,6 +27,32 @@ class ReaderTurnSettings extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _turnRow(),
+        if (value.pageMode == ReaderPageMode.paged)
+          ValueListenableBuilder<bool>(
+            valueListenable: einkModeNotifier,
+            builder: (context, globalEink, _) {
+              final reason = readerTurnMotionSuppressionReason(
+                context,
+                style: value.pageTurnStyle,
+                globalEink: globalEink,
+                einkPreset: preset.isEink || value.themePreset.isEink,
+                instantSwipe: value.instantSwipeTurn,
+              );
+              if (reason == null) return const SizedBox.shrink();
+              return Padding(
+                key: const ValueKey('reader-turn-motion-reason'),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Text(
+                  reason,
+                  style: TextStyle(
+                    color: preset.paletteOf(context).mutedTextColor,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+              );
+            },
+          ),
         ReaderSettingsRow(
           label: '文字方向',
           child: ReaderSettingsChipRow(

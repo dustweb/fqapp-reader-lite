@@ -42,9 +42,20 @@ class _LiquidGlassScrollEdgeState extends State<LiquidGlassScrollEdge> {
   Widget? _featherCache;
   bool? _featherCacheTop;
   Curve? _featherCacheCurve;
+  ui.ImageFilter? _filterCache;
+  double? _filterCacheSigma;
 
   double _sigma(bool top) =>
       top ? widget.blur : widget.blur + _kBottomSigmaNudge;
+
+  /// Reuses the same [ui.ImageFilter] instance for an unchanged sigma so the
+  /// backdrop render object can skip repainting when only the tint animates.
+  ui.ImageFilter _filterFor(double sigma) {
+    final cached = _filterCache;
+    if (cached != null && _filterCacheSigma == sigma) return cached;
+    _filterCacheSigma = sigma;
+    return _filterCache = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma);
+  }
 
   LinearGradient _rampGradient(Color color, bool top, Curve falloff) {
     const int stopsCount = 8;
@@ -84,8 +95,8 @@ class _LiquidGlassScrollEdgeState extends State<LiquidGlassScrollEdge> {
   }
 
   Widget _blurPass(bool top) {
-    final filter =
-        ui.ImageFilter.blur(sigmaX: _sigma(top), sigmaY: _sigma(top));
+    final sigma = _sigma(top);
+    final filter = _filterFor(sigma);
     final mask = widget.style == LiquidGlassScrollEdgeStyle.soft
         ? _featherMask(top)
         : const SizedBox.expand();
@@ -93,7 +104,7 @@ class _LiquidGlassScrollEdgeState extends State<LiquidGlassScrollEdge> {
       child: LiquidGlassScrollEdgeGroup.contains(context)
           ? LiquidGlassEdgeBackdrop(
               filter: filter,
-              sigma: _sigma(top),
+              sigma: sigma,
               bottom: !top,
               child: mask,
             )

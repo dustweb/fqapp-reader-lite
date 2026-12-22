@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - .github/workflows/reader-lite-upstream.yml
+      - .github/reader-lite-upstream.sha
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:

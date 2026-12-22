@@ -11,7 +11,13 @@ import '../../services/reader_preferences.dart';
 import '../../services/renderer_capabilities.dart';
 import '../../services/reader_menu_settings.dart';
 import '../theme_backdrop.dart';
+import '../wenku/wenku_ui.dart' show PerformanceScope;
 import 'reader_theme.dart';
+
+final ImageFilter _readerClassicPanelBlurFilter = ImageFilter.blur(
+  sigmaX: 12,
+  sigmaY: 12,
+);
 
 class ReaderClassicToolbar extends StatelessWidget {
   const ReaderClassicToolbar({
@@ -19,10 +25,11 @@ class ReaderClassicToolbar extends StatelessWidget {
     required this.preset,
     required this.showCache,
     required this.showComments,
+    required this.commentsEnabled,
     required this.inShelf,
     required this.onBack,
     required this.onCache,
-    required this.onComments,
+    required this.onToggleComments,
     required this.onShelf,
     required this.onShare,
     required this.onMore,
@@ -31,10 +38,11 @@ class ReaderClassicToolbar extends StatelessWidget {
   final ReaderThemePreset preset;
   final bool showCache;
   final bool showComments;
+  final bool commentsEnabled;
   final bool inShelf;
   final VoidCallback onBack;
   final VoidCallback onCache;
-  final VoidCallback onComments;
+  final VoidCallback onToggleComments;
   final VoidCallback onShelf;
   final VoidCallback? onShare;
   final VoidCallback onMore;
@@ -91,9 +99,11 @@ class ReaderClassicToolbar extends StatelessWidget {
                     _action(
                       context,
                       'reader-toolbar-chapter-comments',
-                      LucideIcons.message_circle,
-                      '本章评论',
-                      onComments,
+                      commentsEnabled
+                          ? LucideIcons.message_circle
+                          : LucideIcons.message_circle_off,
+                      commentsEnabled ? '段评开关：已开启' : '段评开关：已关闭',
+                      onToggleComments,
                     ),
                   if (onShare != null)
                     _action(
@@ -210,7 +220,9 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
         (oldWidget.chapterIndex != widget.chapterIndex ||
             oldWidget.chapterCount != widget.chapterCount)) {
       _seek = null;
-      _bubble.hide();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _seek == null) _bubble.hide();
+      });
     }
   }
 
@@ -310,7 +322,11 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                           if (widget.menuSettings.flag(
                             'readMenuShowChapterProgress',
                           ))
-                            widget.progressControl ?? _chapterSeek(preset),
+                            _progressRow(
+                              preset,
+                              widget.progressControl ??
+                                  _chapterSeekSlider(preset),
+                            ),
                           _actions(),
                         ],
                       ),
@@ -333,10 +349,13 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(16),
                 ),
-                child: usesSoftwareGpuRendering
+                child:
+                    usesSoftwareGpuRendering ||
+                        !PerformanceScope.of(context).edgeBlur ||
+                        MediaQuery.highContrastOf(context)
                     ? panelBody
                     : BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                        filter: _readerClassicPanelBlurFilter,
                         child: panelBody,
                       ),
               );
@@ -347,97 +366,116 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     );
   }
 
-  Widget _chapterSeek(ReaderThemePreset preset) {
+  Widget _chapterStepButton(
+    ReaderThemePreset preset, {
+    required Key key,
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback? onPressed,
+  }) => IconButton(
+    key: key,
+    tooltip: tooltip,
+    onPressed: onPressed,
+    style: IconButton.styleFrom(
+      foregroundColor: preset.paletteOf(context).textColor,
+      disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
+      minimumSize: const Size(48, 48),
+    ),
+    icon: Icon(icon, size: 24),
+  );
+
+  VoidCallback? _chapterStepAction(VoidCallback? action) {
+    if (action == null) return null;
+    return () {
+      if (_seek != null) {
+        _bubble.hide();
+        setState(() => _seek = null);
+      }
+      action();
+    };
+  }
+
+  Widget _progressRow(ReaderThemePreset preset, Widget progress) => Row(
+    children: [
+      _chapterStepButton(
+        preset,
+        key: const ValueKey('reader-classic-previous-chapter'),
+        tooltip: '上一章',
+        icon: LucideIcons.chevron_first,
+        onPressed: _chapterStepAction(widget.onPrevious),
+      ),
+      Expanded(child: progress),
+      _chapterStepButton(
+        preset,
+        key: const ValueKey('reader-classic-next-chapter'),
+        tooltip: '下一章',
+        icon: LucideIcons.chevron_last,
+        onPressed: _chapterStepAction(widget.onNext),
+      ),
+    ],
+  );
+
+  Widget _chapterSeekSlider(ReaderThemePreset preset) {
     final count = widget.chapterCount;
     final enabled = count > 1;
     final index = _seekIndex;
-    return Row(
-      children: [
-        IconButton(
-          key: const ValueKey('reader-classic-previous-chapter'),
-          tooltip: '上一章',
-          onPressed: widget.onPrevious,
-          style: IconButton.styleFrom(
-            foregroundColor: preset.paletteOf(context).textColor,
-            disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
-            minimumSize: const Size(48, 48),
-          ),
-          icon: const Icon(LucideIcons.chevron_first, size: 24),
-        ),
-        Expanded(
-          child: Semantics(
-            key: const ValueKey('reader-classic-chapter-seek-semantics'),
-            label: '整书选章',
-            value: count == 0 ? '没有章节' : '第 ${index + 1} 章 / 共 $count 章',
-            increasedValue: count == 0
-                ? null
-                : '第 ${(index + 2).clamp(1, count)} 章 / 共 $count 章',
-            decreasedValue: count == 0
-                ? null
-                : '第 ${index.clamp(1, count)} 章 / 共 $count 章',
-            slider: true,
-            enabled: enabled,
-            onIncrease: enabled && index < count - 1
-                ? () => _commitSeek(_seekValue + 1)
-                : null,
-            onDecrease: enabled && index > 0
-                ? () => _commitSeek(_seekValue - 1)
-                : null,
-            child: ExcludeSemantics(
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 20,
-                  activeTrackColor: preset
-                      .paletteOf(context)
-                      .mutedTextColor
-                      .withValues(alpha: .25),
-                  inactiveTrackColor: preset
-                      .paletteOf(context)
-                      .mutedTextColor
-                      .withValues(alpha: .08),
-                  thumbColor: preset.paletteOf(context).panelColor,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 12,
-                    elevation: 3,
-                  ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 18,
-                  ),
-                  showValueIndicator: ShowValueIndicator.never,
-                  trackShape: const RoundedRectSliderTrackShape(),
-                ),
-                child: Slider(
-                  key: const ValueKey('reader-chapter-seek'),
-                  min: 0,
-                  max: _seekMax,
-                  value: _seekValue,
-                  onChangeStart: enabled
-                      ? (value) {
-                          setState(() => _seek = value);
-                          _bubble.show();
-                        }
-                      : null,
-                  onChanged: enabled
-                      ? (value) => setState(() => _seek = value)
-                      : null,
-                  onChangeEnd: enabled ? _commitSeek : null,
-                ),
-              ),
+    return Semantics(
+      key: const ValueKey('reader-classic-chapter-seek-semantics'),
+      label: '整书选章',
+      value: count == 0 ? '没有章节' : '第 ${index + 1} 章 / 共 $count 章',
+      increasedValue: count == 0
+          ? null
+          : '第 ${(index + 2).clamp(1, count)} 章 / 共 $count 章',
+      decreasedValue: count == 0
+          ? null
+          : '第 ${index.clamp(1, count)} 章 / 共 $count 章',
+      slider: true,
+      enabled: enabled,
+      onIncrease: enabled && index < count - 1
+          ? () => _commitSeek(_seekValue + 1)
+          : null,
+      onDecrease: enabled && index > 0
+          ? () => _commitSeek(_seekValue - 1)
+          : null,
+      child: ExcludeSemantics(
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 20,
+            activeTrackColor: preset
+                .paletteOf(context)
+                .mutedTextColor
+                .withValues(alpha: .25),
+            inactiveTrackColor: preset
+                .paletteOf(context)
+                .mutedTextColor
+                .withValues(alpha: .08),
+            thumbColor: preset.paletteOf(context).panelColor,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 12,
+              elevation: 3,
             ),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+            showValueIndicator: ShowValueIndicator.never,
+            trackShape: const RoundedRectSliderTrackShape(),
+          ),
+          child: Slider(
+            key: const ValueKey('reader-chapter-seek'),
+            min: 0,
+            max: _seekMax,
+            value: _seekValue,
+            onChangeStart: enabled
+                ? (value) {
+                    setState(() => _seek = value);
+                    _bubble.show();
+                  }
+                : null,
+            onChanged: enabled
+                ? (value) => setState(() => _seek = value)
+                : null,
+            onChangeEnd: enabled ? _commitSeek : null,
           ),
         ),
-        IconButton(
-          key: const ValueKey('reader-classic-next-chapter'),
-          tooltip: '下一章',
-          onPressed: widget.onNext,
-          style: IconButton.styleFrom(
-            foregroundColor: preset.paletteOf(context).textColor,
-            disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
-            minimumSize: const Size(48, 48),
-          ),
-          icon: const Icon(LucideIcons.chevron_last, size: 24),
-        ),
-      ],
+      ),
     );
   }
 

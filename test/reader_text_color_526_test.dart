@@ -54,7 +54,7 @@ void main() {
   });
 
   test(
-    'manual text color persists across save/load and updates scroll/paged layout specs',
+    'manual text color persists across save/load and updates scroll/paged paint specs without remeasuring',
     () async {
       const targetColor = Color(0xFF1F3552);
       final initial = const ReaderPreferences(
@@ -80,7 +80,8 @@ void main() {
           preferences: customized.copyWith(pageMode: mode),
           fontFamily: null,
         );
-        expect(specAfter, isNot(equals(specBefore)));
+        expect(specAfter, equals(specBefore));
+        expect(specAfter.sameVisual(specBefore), isFalse);
         expect(specAfter.bodyStyle.color, targetColor);
         expect(specAfter.titleStyle.color, targetColor);
       }

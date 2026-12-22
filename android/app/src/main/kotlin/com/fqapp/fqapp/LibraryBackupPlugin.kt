@@ -32,6 +32,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         val requestCode: Int,
         val bytes: ByteArray?,
         val parts: List<String>? = null,
+        var token: Int? = null,
     )
     @Volatile private var pending: Pending? = null
 
@@ -106,33 +107,26 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
         } else null
         val requestedName = call.argument<String>("name")
         val savingZip = exporting || (saving && requestedName != null && requestedName.matches(ZIP_NAME))
-        val intent = Intent(if (saving) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = if (savingZip) "application/zip" else if (saving) "application/json" else "*/*"
-            if (saving) {
-                val name = requestedName
-                    ?.takeIf { it.matches(if (savingZip) ZIP_NAME else Regex("[a-zA-Z0-9_.-]{1,100}\\.json")) }
-                    ?: if (exporting) "fqapp-fanqie-capture.zip" else "fqapp-backup.json"
-                putExtra(Intent.EXTRA_TITLE, name)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            } else {
-                // Some providers report JSON as plain text or octet-stream,
-                // external Legado theme packages are ZIP files, and bundled
-                // theme fonts are TTF/OTF binaries.
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                    "application/json", "text/json", "text/plain",
-                    "application/zip", "application/x-zip-compressed",
-                    "font/ttf", "font/otf", "font/sfnt",
-                    "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt",
-                    "application/octet-stream",
-                ))
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
+        val intents = DocumentPickerBridge.buildBackupPickerIntents(
+            saving = saving,
+            savingZip = savingZip,
+            exporting = exporting,
+            requestedName = requestedName,
+        )
         val request = Pending(result, nextRequest.getAndUpdate { if (it >= 62000) 54000 else it + 1 }, bytes, parts)
         pending = request
         try {
-            activity.startActivityForResult(intent, request.requestCode)
+            request.token = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = intents,
+                grantFlags = if (saving) {
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                } else {
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                },
+            ) { outcome ->
+                handleOutcome(request, outcome)
+            }
         } catch (_: Exception) {
             pending = null
             result.error("BACKUP_PICKER_UNAVAILABLE", "无法打开系统文件选择器", null)
@@ -142,51 +136,72 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         val request = pending ?: return false
         if (requestCode != request.requestCode) return false
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+        handleOutcome(request, DocumentPickerBridge.Outcome(resultCode, data))
+        return true
+    }
+
+    private fun handleOutcome(request: Pending, outcome: DocumentPickerBridge.Outcome) {
+        if (pending !== request) {
+            outcome.release()
+            return
+        }
+        request.token = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
             pending = null
+            outcome.release()
+            request.result.error("BACKUP_PICKER_UNAVAILABLE", "无法打开系统文件选择器", null)
+            return
+        }
+        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
+        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
+            pending = null
+            outcome.release()
             request.result.success(if (request.bytes == null) null else false)
-            return true
+            return
         }
         ioExecutor.execute {
-            val completed = runCatching {
-                require(uri.scheme == "content") { "不支持的文件来源" }
-                if (request.bytes == null) readDocument(uri) else {
-                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                        if (request.parts != null) {
-                            ZipOutputStream(output).use { zip ->
-                                check(pending === request && !Thread.currentThread().isInterrupted)
-                                zip.putNextEntry(ZipEntry("manifest.json"))
-                                zip.write(request.bytes)
-                                zip.closeEntry()
-                                val directory = captureDirectory()
-                                val buffer = ByteArray(16 * 1024)
-                                for (name in request.parts) {
+            val completed = try {
+                runCatching {
+                    require(uri.scheme == "content") { "不支持的文件来源" }
+                    if (request.bytes == null) readDocument(uri) else {
+                        appContext.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                            if (request.parts != null) {
+                                ZipOutputStream(output).use { zip ->
                                     check(pending === request && !Thread.currentThread().isInterrupted)
-                                    val part = capturePart(directory, name)
-                                    zip.putNextEntry(ZipEntry(name))
-                                    part.inputStream().use { input ->
-                                        var total = 0
-                                        while (true) {
-                                            check(pending === request && !Thread.currentThread().isInterrupted)
-                                            val count = input.read(buffer)
-                                            if (count < 0) break
-                                            total += count
-                                            check(total <= MAX_BYTES)
-                                            zip.write(buffer, 0, count)
-                                        }
-                                        check(total > 0)
-                                    }
+                                    zip.putNextEntry(ZipEntry("manifest.json"))
+                                    zip.write(request.bytes)
                                     zip.closeEntry()
+                                    val directory = captureDirectory()
+                                    val buffer = ByteArray(16 * 1024)
+                                    for (name in request.parts) {
+                                        check(pending === request && !Thread.currentThread().isInterrupted)
+                                        val part = capturePart(directory, name)
+                                        zip.putNextEntry(ZipEntry(name))
+                                        part.inputStream().use { input ->
+                                            var total = 0
+                                            while (true) {
+                                                check(pending === request && !Thread.currentThread().isInterrupted)
+                                                val count = input.read(buffer)
+                                                if (count < 0) break
+                                                total += count
+                                                check(total <= MAX_BYTES)
+                                                zip.write(buffer, 0, count)
+                                            }
+                                            check(total > 0)
+                                        }
+                                        zip.closeEntry()
+                                    }
                                 }
+                            } else {
+                                output.write(request.bytes)
+                                output.flush()
                             }
-                        } else {
-                            output.write(request.bytes)
-                            output.flush()
-                        }
-                    } ?: error("无法写入所选文件")
-                    true
+                        } ?: error("无法写入所选文件")
+                        true
+                    }
                 }
+            } finally {
+                outcome.release()
             }
             mainHandler.post {
                 if (pending !== request) return@post
@@ -205,7 +220,6 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
                 )
             }
         }
-        return true
     }
 
     private fun readDocument(uri: Uri): ByteArray =
@@ -303,6 +317,7 @@ class LibraryBackupPlugin : FlutterPlugin, ActivityAware,
 
     private fun cancelPending() {
         val request = pending ?: return
+        DocumentPickerBridge.cancel(request.token)
         pending = null
         request.result.error("BACKUP_INTERRUPTED", "文件操作已中断，请重新操作", null)
     }

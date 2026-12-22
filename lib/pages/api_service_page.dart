@@ -154,7 +154,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
     var ok = false;
     try {
       final base = BackendService.instance.baseUrl;
-      final response = await BackendService.instance.transport.send(
+      final response = await BackendService.instance.localTransport.send(
         'GET',
         Uri.parse('$base/health'),
         timeout: const Duration(seconds: 3),
@@ -192,7 +192,7 @@ class _ApiServicePageState extends State<ApiServicePage> {
     var ok = false;
     try {
       final base = BackendService.instance.baseUrl;
-      final response = await BackendService.instance.transport.send(
+      final response = await BackendService.instance.localTransport.send(
         'GET',
         Uri.parse('$base/health'),
         timeout: const Duration(seconds: 5),

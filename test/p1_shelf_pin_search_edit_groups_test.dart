@@ -176,6 +176,77 @@ void main() {
   );
 
   test(
+    'ShelfStore.mergeFanqie preserves existing title over placeholder and backfillMetadata fills missing fields',
+    () async {
+      final existing = _book('201', '凡人修仙，开局看守废丹房', author: '枫舟问禅');
+      await ShelfStore.instance.add(existing);
+
+      // Re-importing without book_detail passes placeholder '未知作品' and empty cover/author.
+      await ShelfStore.instance.mergeFanqie([
+        ShelfRecord(
+          item: MediaItem(
+            id: '201',
+            title: '未知作品',
+            cover: '',
+            author: '',
+            ep: '',
+            kind: 'book',
+            badge: '',
+          ),
+          addedAt: DateTime.now(),
+        ),
+        ShelfRecord(
+          item: MediaItem(
+            id: '202',
+            title: '未知作品',
+            cover: '',
+            author: '',
+            ep: '',
+            kind: 'book',
+            badge: '',
+          ),
+          addedAt: DateTime.now(),
+        ),
+      ]);
+
+      final kept = ShelfStore.instance.recordOf(existing)!;
+      expect(kept.item.title, '凡人修仙，开局看守废丹房');
+      expect(kept.item.author, '枫舟问禅');
+
+      final missingItem = MediaItem(
+        id: '202',
+        title: '未知作品',
+        cover: '',
+        author: '',
+        ep: '',
+        kind: 'book',
+        badge: '',
+      );
+      final filled = await ShelfStore.instance.backfillMetadata(
+        missingItem,
+        title: '十日终焉',
+        cover: 'https://example.com/202.jpg',
+        author: '杀虫队队员',
+      );
+      expect(filled, isTrue);
+      final afterBackfill = ShelfStore.instance.recordOf(missingItem)!;
+      expect(afterBackfill.item.title, '十日终焉');
+      expect(afterBackfill.item.cover, 'https://example.com/202.jpg');
+      expect(afterBackfill.item.author, '杀虫队队员');
+
+      // Second backfill must not overwrite already-populated values.
+      final second = await ShelfStore.instance.backfillMetadata(
+        missingItem,
+        title: '不应该覆盖',
+        cover: 'https://example.com/other.jpg',
+        author: '其他作者',
+      );
+      expect(second, isFalse);
+      expect(ShelfStore.instance.recordOf(missingItem)!.item.title, '十日终焉');
+    },
+  );
+
+  test(
     'ShelfProjection sorts pinned entries first across all sort modes and filters by multi-field search',
     () {
       final rows = [
@@ -303,15 +374,21 @@ void main() {
       await pumpReaderWidget(tester, _host(const LibraryPage()));
       await pumpReaderAndSettle(tester);
 
-      // 1. Top-bar group strip switches group directly.
-      expect(find.byKey(const Key('shelf-group-strip')), findsOneWidget);
-      await tester.tap(find.byKey(Key('shelf-group-tab-$groupId')));
+      // 1. The compact group chip opens the existing group sheet.
+      expect(find.byKey(const Key('shelf-group-chip')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('shelf-group-chip')));
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(ValueKey('shelf-category-option-$groupId')));
       await pumpReaderAndSettle(tester);
       expect(find.text('青莲剑歌'), findsOneWidget);
       expect(find.text('星辰变'), findsNothing);
 
       // Switch back to All.
-      await tester.tap(find.byKey(const Key('shelf-group-tab-_all')));
+      await tester.tap(find.byKey(const Key('shelf-group-chip')));
+      await pumpReaderAndSettle(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('shelf-category-option-_all')),
+      );
       await pumpReaderAndSettle(tester);
       expect(find.text('青莲剑歌'), findsOneWidget);
       expect(find.text('星辰变'), findsOneWidget);

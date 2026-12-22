@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,5 +60,33 @@ void main() {
     expect(oledModeNotifier.value, isFalse);
     expect(themeTransitionEnabledNotifier.value, isTrue);
     expect(store.value, AppThemeStyle.archive);
+  });
+
+  test('渲染能力探测挂起或失败都不阻塞外观预热', () async {
+    SharedPreferences.setMockInitialValues({
+      themeModeKey: 'dark',
+      einkModeKey: true,
+    });
+    final store = AppThemeStyleStore(missingStyle: AppThemeStyle.archive);
+
+    // 探测返回永不完成的 Future：不传预算也必须立即完成，证明探测不在等待链上。
+    final pending = Completer<void>();
+    addTearDown(() {
+      if (!pending.isCompleted) pending.complete();
+    });
+    await primeAppearance(
+      styleStore: store,
+      probeRenderer: () => pending.future,
+    );
+    expect(themeModeNotifier.value, ThemeMode.dark);
+    expect(einkModeNotifier.value, isTrue);
+
+    // 探测抛错同样被吞掉，偏好仍照常写入。
+    themeModeNotifier.value = ThemeMode.system;
+    await primeAppearance(
+      styleStore: store,
+      probeRenderer: () async => throw StateError('renderer channel down'),
+    );
+    expect(themeModeNotifier.value, ThemeMode.dark);
   });
 }

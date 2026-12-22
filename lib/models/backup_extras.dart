@@ -57,6 +57,7 @@ const Set<String> portableSettingsAllowlist = {
   'reader_show_paragraph_bubbles',
   'reader_paragraph_comment_count',
   'reader_comment_reply_batch_count',
+  'reader_paragraph_comment_image_mode',
   'reader_show_video_button',
   'reader_video_chapter_sync',
   'reader_desktop_sidebar_open',
@@ -73,6 +74,7 @@ const Set<String> portableSettingsAllowlist = {
   'shelfFeaturedCount',
   'shelfRepeatFill',
   'classic_bookshelf_layout',
+  'classic_shelf_header_style',
   // Startup & interaction preferences.
   'startup_default_page',
   'startup_auto_open_last_read',

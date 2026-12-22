@@ -3,7 +3,10 @@ import 'dart:ui' show Size;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/backup_extras.dart';
+import 'package:fqapp/services/portable_settings_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/sync/sync_snapshot.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -369,6 +372,125 @@ void main() {
         'reader_desktop_sidebar_open': 'invalid',
       });
       expect((await ReaderPreferences.load()).desktopSidebarOpen, isTrue);
+    },
+  );
+
+  test(
+    'paragraph comment image mode defaults automatic, resolves by preset, persists and enters portable backup',
+    () async {
+      final defaults = await ReaderPreferences.load();
+      expect(
+        defaults.paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.automatic,
+      );
+
+      for (final preset in ReaderThemePreset.values) {
+        expect(
+          defaults.hideParagraphCommentImagesFor(preset),
+          preset == ReaderThemePreset.eink,
+        );
+        expect(
+          defaults
+              .copyWith(
+                paragraphCommentImageMode: ReaderParagraphCommentImageMode.hide,
+              )
+              .hideParagraphCommentImagesFor(preset),
+          isTrue,
+        );
+        expect(
+          defaults
+              .copyWith(
+                paragraphCommentImageMode: ReaderParagraphCommentImageMode.show,
+              )
+              .hideParagraphCommentImagesFor(preset),
+          isFalse,
+        );
+      }
+
+      final hidden = defaults.copyWith(
+        paragraphCommentImageMode: ReaderParagraphCommentImageMode.hide,
+      );
+      expect(
+        hidden.normalized().paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.hide,
+      );
+      expect(
+        hidden.copyWith(fontSize: 22).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.hide,
+      );
+      await hidden.save();
+      expect(
+        (await ReaderPreferences.load()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.hide,
+      );
+      expect(
+        ReaderPreferences.fromJson(hidden.toJson()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.hide,
+      );
+
+      // Portable backup allowlist, applySettings & SyncSnapshot round-trip.
+      expect(
+        portableSettingsAllowlist,
+        contains('reader_paragraph_comment_image_mode'),
+      );
+      final sp = await SharedPreferences.getInstance();
+      final captured = PortableSettingsStore.captureSettings(sp);
+      expect(captured.values['reader_paragraph_comment_image_mode'], 'hide');
+      expect(
+        () => SyncSnapshot.validateKey(
+          'st|reader_paragraph_comment_image_mode',
+          {'v': 'hide'},
+        ),
+        returnsNormally,
+      );
+      final snap = SyncSnapshot({
+        'st|reader_paragraph_comment_image_mode': {'v': 'hide'},
+      });
+      final backup = snap.toBackup();
+      expect(
+        backup.settings?.values['reader_paragraph_comment_image_mode'],
+        'hide',
+      );
+      final roundTripped = SyncSnapshot.fromBackup(backup);
+      expect(roundTripped.values['st|reader_paragraph_comment_image_mode'], {
+        'v': 'hide',
+      });
+      // Merge mode (replace: false) fills missing keys & replace mode (replace: true) overwrites.
+      await sp.remove('reader_paragraph_comment_image_mode');
+      await PortableSettingsStore.applySettings(sp, captured, replace: false);
+      expect(
+        (await ReaderPreferences.load()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.hide,
+      );
+      await sp.setString('reader_paragraph_comment_image_mode', 'show');
+      await PortableSettingsStore.applySettings(
+        sp,
+        const PortableSettingsBackup(
+          values: {'reader_paragraph_comment_image_mode': 'automatic'},
+        ),
+        replace: true,
+      );
+      expect(
+        (await ReaderPreferences.load()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.automatic,
+      );
+
+      final shown = hidden.copyWith(
+        paragraphCommentImageMode: ReaderParagraphCommentImageMode.show,
+      );
+      await shown.save();
+      expect(
+        (await ReaderPreferences.load()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.show,
+      );
+
+      SharedPreferences.setMockInitialValues({
+        'reader_paragraph_comment_image_mode': 'unknown_value',
+      });
+      expect(
+        (await ReaderPreferences.load()).paragraphCommentImageMode,
+        ReaderParagraphCommentImageMode.automatic,
+      );
     },
   );
 }

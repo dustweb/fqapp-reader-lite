@@ -34,6 +34,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         val result: MethodChannel.Result,
         val requestCode: Int,
         val kind: PickKind,
+        var token: Int? = null,
     )
 
     private data class AuthorizedEntry(
@@ -47,6 +48,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private var pending: Pending? = null
     private val nextRequestCode = AtomicInteger(REQUEST_CODE_BASE)
     private val authorizedTokens = ConcurrentHashMap<String, AuthorizedEntry>()
+    private val persistedBatchUris = ConcurrentHashMap.newKeySet<Uri>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -78,6 +80,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         cancelPending("应用已关闭")
+        releasePersistedBatchUris()
         authorizedTokens.clear()
         channel.setMethodCallHandler(null)
         ioExecutor.shutdownNow()
@@ -90,6 +93,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             "pickBookFolder" -> launchPicker(PickKind.FOLDER, result)
             "readPickedBook" -> readPickedBook(call, result)
             "releasePickedBooks" -> {
+                releasePersistedBatchUris()
                 authorizedTokens.clear()
                 result.success(null)
             }
@@ -108,34 +112,21 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             return
         }
         val code = nextRequestCode.getAndIncrement()
-        val intent = when (kind) {
-            PickKind.SINGLE, PickKind.MULTIPLE -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf(
-                        "text/plain",
-                        "application/epub+zip",
-                        "application/pdf",
-                        "application/x-mobipocket-ebook",
-                        "application/vnd.amazon.ebook",
-                        "application/zip",
-                        "application/octet-stream",
-                    ),
-                )
-                if (kind == PickKind.MULTIPLE) {
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            PickKind.FOLDER -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
-        pending = Pending(result, code, kind)
+        val intents = DocumentPickerBridge.buildBookPickerIntents(
+            multiple = kind == PickKind.MULTIPLE,
+            folder = kind == PickKind.FOLDER,
+        )
+        val current = Pending(result, code, kind)
+        pending = current
         try {
-            activity.startActivityForResult(intent, code)
+            current.token = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = intents,
+                grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                persistable = kind != PickKind.SINGLE,
+            ) { outcome ->
+                handleOutcome(current, outcome)
+            }
         } catch (error: Exception) {
             pending = null
             result.error("PICKER_UNAVAILABLE", error.message ?: "无法打开文件选择器", null)
@@ -165,21 +156,44 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         val current = pending ?: return false
         if (requestCode != current.requestCode) return false
-        if (resultCode != Activity.RESULT_OK || data == null) {
+        handleOutcome(current, DocumentPickerBridge.Outcome(resultCode, data))
+        return true
+    }
+
+    private fun handleOutcome(current: Pending, outcome: DocumentPickerBridge.Outcome) {
+        if (pending !== current) {
+            outcome.release()
+            return
+        }
+        current.token = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
             pending = null
+            outcome.release()
+            current.result.error("PICKER_UNAVAILABLE", "无法打开文件选择器", null)
+            return
+        }
+        val data = outcome.data
+        if (outcome.resultCode != Activity.RESULT_OK || data == null) {
+            pending = null
+            outcome.release()
             current.result.success(null)
-            return true
+            return
         }
         when (current.kind) {
             PickKind.SINGLE -> {
-                val uri = data.data
+                val uri = DocumentPickerBridge.extractSingleUri(data)
                 if (uri == null) {
                     pending = null
+                    outcome.release()
                     current.result.success(null)
-                    return true
+                    return
                 }
                 ioExecutor.execute {
-                    val loaded = runCatching { readDocument(uri) }
+                    val loaded = try {
+                        runCatching { readDocument(uri) }
+                    } finally {
+                        outcome.release()
+                    }
                     mainHandler.post {
                         if (pending !== current) return@post
                         pending = null
@@ -197,22 +211,21 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                 }
             }
             PickKind.MULTIPLE -> {
-                val uris = ArrayList<Uri>()
-                val clip = data.clipData
-                if (clip != null && clip.itemCount > 0) {
-                    for (i in 0 until clip.itemCount) {
-                        clip.getItemAt(i)?.uri?.let { uris.add(it) }
-                    }
-                } else {
-                    data.data?.let { uris.add(it) }
-                }
+                val uris = DocumentPickerBridge.extractMultipleUris(data)
                 if (uris.isEmpty()) {
                     pending = null
+                    outcome.release()
                     current.result.success(null)
-                    return true
+                    return
                 }
                 ioExecutor.execute {
-                    val descriptors = runCatching { registerBatchUris(uris) }
+                    val descriptors = try {
+                        releasePersistedBatchUris()
+                        persistedBatchUris.addAll(outcome.persistedUris)
+                        runCatching { registerBatchUris(uris) }
+                    } finally {
+                        outcome.release()
+                    }
                     mainHandler.post {
                         if (pending !== current) return@post
                         pending = null
@@ -230,14 +243,21 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                 }
             }
             PickKind.FOLDER -> {
-                val treeUri = data.data
+                val treeUri = DocumentPickerBridge.extractSingleUri(data)
                 if (treeUri == null) {
                     pending = null
+                    outcome.release()
                     current.result.success(null)
-                    return true
+                    return
                 }
                 ioExecutor.execute {
-                    val scanned = runCatching { scanFolderTree(treeUri) }
+                    val scanned = try {
+                        releasePersistedBatchUris()
+                        persistedBatchUris.addAll(outcome.persistedUris)
+                        runCatching { scanFolderTree(treeUri) }
+                    } finally {
+                        outcome.release()
+                    }
                     mainHandler.post {
                         if (pending !== current) return@post
                         pending = null
@@ -255,7 +275,19 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                 }
             }
         }
-        return true
+    }
+
+    private fun releasePersistedBatchUris() {
+        val uris = persistedBatchUris.toList()
+        persistedBatchUris.clear()
+        for (uri in uris) {
+            runCatching {
+                appContext.contentResolver.releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
     }
 
     private fun registerBatchUris(uris: List<Uri>): List<Map<String, Any?>> {
@@ -394,6 +426,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
 
     private fun cancelPending(message: String) {
         val current = pending ?: return
+        DocumentPickerBridge.cancel(current.token)
         pending = null
         current.result.error("PICKER_CANCELED", message, null)
     }

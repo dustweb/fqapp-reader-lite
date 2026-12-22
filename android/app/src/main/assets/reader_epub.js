@@ -13,7 +13,7 @@
   const paintImages = new Map();
   const publisherViewportStyles = new Map(), publisherViewportMedia = new Map();
   let pointerDown = false, downX = 0, downY = 0, downAt = 0, moved = false, suppressClick = false;
-  let lastTapAt = 0, lastTapX = 0, lastTapY = 0;
+  let lastTapAt = 0, lastTapX = 0, lastTapY = 0, applyTimer;
   const byText = new Map();
   const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
   const number = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -91,7 +91,7 @@
     return result;
   }
   function applyProjectedStyles() {
-    const f=options.features||{}, publisher=f.publisher!==false, off=key=>!publisher||f[key]===false;
+    const f=options.features||{}, publisher=f.publisher===true, off=key=>!publisher||f[key]===false;
     const allow=key=>!publisher||(key==='font-size'?off('size'):/^font/.test(key)?off('font'):/decoration|shadow|background|border/.test(key)?off('decoration'):/color/.test(key)?off('color'):off('paragraph'));
     const next=[];
     for (const entry of baseEntries) {
@@ -280,7 +280,8 @@
     const scrolling = document.scrollingElement || document.documentElement;
     const maxScroll = Math.max(0, options.embedded ? contentHeight() - height : options.paged ? scrolling.scrollWidth - width : scrolling.scrollHeight - height);
     pages = Math.max(1, Math.ceil((maxScroll - .5) / (options.paged ? width : height)) + 1);
-    page = clamp(options.paged ? Math.round(scrollX / width) : Math.floor((options.embedded ? clipTop : scrollY) / height), 0, pages - 1);
+    const scrollPos = options.embedded ? clipTop : scrollY;
+    page = clamp(options.paged ? Math.round(scrollX / width) : (maxScroll > 0 && scrollPos >= maxScroll - 1 ? pages - 1 : Math.floor(scrollPos / height)), 0, pages - 1);
     return maxScroll;
   }
   function contentHeight() {
@@ -423,7 +424,7 @@
     }
   }
   function readerStyles() {
-    const o = options, f = o.features || {}, off = key => f.publisher === false || f[key] === false;
+    const o = options, f = o.features || {}, off = key => f.publisher !== true || f[key] === false;
     const overrideColor = off('color') || o.forceColor === true;
     releasePaintBody();
     restoreProjectedStyles();
@@ -431,7 +432,9 @@
     const set = (el, key, value) => el.style.setProperty(key, String(value), 'important');
     const root = document.documentElement, body = document.body;
     const family = o.fontPath ? 'fq-reader-body' : o.fontFamily || 'sans-serif', titleFamily = o.titleFontPath ? 'fq-reader-title' : family;
-    let css = '@font-face{font-family:fq-reader-body;src:url("/__reader_font/body")}@font-face{font-family:fq-reader-title;src:url("/__reader_font/title")}';
+    const bodyFontUrl = '/__reader_font/body?f=' + encodeURIComponent(o.fontPath || '');
+    const titleFontUrl = '/__reader_font/title?f=' + encodeURIComponent(o.titleFontPath || '');
+    let css = `@font-face{font-family:fq-reader-body;src:url(${JSON.stringify(bodyFontUrl)})}@font-face{font-family:fq-reader-title;src:url(${JSON.stringify(titleFontUrl)})}`;
     for(const [family,url] of projectionFonts)css+=`@font-face{font-family:${JSON.stringify(family)};src:url(${JSON.stringify(url)})}`;
     set(root, 'margin', 0); set(root, 'padding', 0); set(root, 'background-color', o.transparentBackground ? 'transparent' : o.background || 'transparent');
     set(body, 'box-sizing', 'border-box'); set(body, 'margin', 0);
@@ -515,7 +518,7 @@
       readerStyles();adaptPublisherViewport();applyProjectedStyles();applyBubbles();
       try { await Promise.race([document.fonts.ready, new Promise(resolve => setTimeout(resolve, 2500))]); } catch (_) {}
       if(document.fonts)for(const face of document.fonts)if(face.status==='error'&&(projectionFonts.has(face.family.replace(/^['"]|['"]$/g,''))||/^fq-reader-(body|title)$/.test(face.family.replace(/^['"]|['"]$/g,''))))throw new Error('阅读字体加载失败: '+face.family);
-      await Promise.all(Array.from(document.images).filter(image => !image.complete).map(image => new Promise(resolve => {
+      if (reason !== 'style') await Promise.all(Array.from(document.images).filter(image => !image.complete).map(image => new Promise(resolve => {
         image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); setTimeout(resolve, 1500);
       })));
       await raf(); await raf(); if (mine !== generation) return;
@@ -699,7 +702,7 @@
         if(moved&&Math.abs(dx)>Math.max(24,number(options.pageTouchSlop,8)*3)&&Math.abs(dx)>Math.abs(dy)*1.5){suppressClick=true;send({type:'turnRequest',direction:dx<0?1:-1});setTimeout(()=>{suppressClick=false;},350);}
       },{passive:true});
       document.addEventListener('touchcancel',()=>{pointerDown=false;gesture(false);},{passive:true});
-      document.addEventListener('click',event=>{const target=event.target instanceof Element?event.target:null;if(target&&target.closest('a[href]'))event.preventDefault();clearTimeout(clickTimer);clickTimer=setTimeout(()=>clickAt(event,'tap'),310);});
+      document.addEventListener('click',event=>{const target=event.target instanceof Element?event.target:null;if(target&&target.closest('a[href]'))event.preventDefault();clearTimeout(clickTimer);if(options.doubleTap)clickTimer=setTimeout(()=>clickAt(event,'tap'),310);else clickAt(event,'tap');});
       document.addEventListener('dblclick',event=>{event.preventDefault();clearTimeout(clickTimer);clickAt(event,'doubleTap');});
       const offset = number(value.offset, 0);
       savedOffset = offset < 0 ? -1 : clamp(offset, 0, sourceLength);
@@ -772,7 +775,7 @@
       }
       const scroll=clamp(-box.top,0,chapterMax),count=Math.max(1,Math.ceil((chapterMax-.5)/viewport)+1);
       const point=child(item).measure(bounds.offset,bounds.offset).rect,anchorRect=translateRect(point,box.top);
-      const result=emit(Object.assign({type:type||'position',authoritative:true,moving:!!moving,requestId:id||null,scroll,maxScroll:chapterMax,viewportHeight:viewport,viewportWidth:innerWidth,viewportY:anchorRect?anchorRect.top:box.top,anchorRect,pageIndex:clamp(Math.floor(scroll/viewport),0,count-1),pageCount:count},bounds),item);
+      const result=emit(Object.assign({type:type||'position',authoritative:true,moving:!!moving,requestId:id||null,scroll,maxScroll:chapterMax,viewportHeight:viewport,viewportWidth:innerWidth,viewportY:anchorRect?anchorRect.top:box.top,anchorRect,pageIndex:clamp(chapterMax>0&&scroll>=chapterMax-1?count-1:Math.floor(scroll/viewport),0,count-1),pageCount:count},bounds),item);
       state.lastAnchor={docKey:item.docKey,offset:bounds.offset,viewportY:anchorRect?anchorRect.top:Math.max(0,box.top)};
       if(scrollY<viewport*.65&&state.hasPrevious)requestEdge(-1);
       if(maxScroll()-scrollY<viewport*.65&&state.hasNext)requestEdge(1);
@@ -865,7 +868,7 @@
           const delta=name==='scrollAdvance'?number(value.delta,number(value.amount,innerHeight*.1)):direction*innerHeight*.85;
           if(delta>0?scrollY>=max-1:scrollY<=1){requestEdge(delta>0?1:-1,id);return;}
           scrollTo(0,clamp(scrollY+delta,0,max));
-        }else if(name==='page')scrollTo(0,clamp(item.host.offsetTop+Math.max(0,Math.floor(number(value.index,0)))*innerHeight,0,max));
+        }else if(name==='page')scrollTo(0,clamp(item.host.offsetTop+Math.min(Math.max(0,item.height-innerHeight),Math.max(0,Math.floor(number(value.index,0)))*innerHeight),0,max));
         else if(name==='fraction')scrollTo(0,clamp(item.host.offsetTop+Math.max(0,item.height-innerHeight)*clamp(number(value.fraction,0),0,1),0,max));
         else{
           const offset=value.fragment?child(item).fragmentSource(value.fragment):number(value.offset,0);
@@ -904,8 +907,12 @@
       emit({type:'error',code:'UNSUPPORTED_COMMAND',message:'不支持的 EPUB 命令: '+value.name,requestId:value.requestId},item);
     }
     function applyWindow(next){
-      beginLayout(captureAnchor()||state.lastAnchor,'style');state.options=next||state.options;applyBackground();
-      for(const item of state.documents){if(child(item)){item.ready=false;child(item).apply(childOptions());}}
+      state.options=next||state.options;
+      clearTimeout(applyTimer);
+      applyTimer=setTimeout(()=>{
+        beginLayout(captureAnchor()||state.lastAnchor,'style');applyBackground();
+        for(const item of state.documents){if(child(item)){item.ready=false;child(item).apply(childOptions());}}
+      },24);
     }
     addEventListener('scroll',()=>{
       if(state.busy)return;
@@ -917,6 +924,12 @@
     prepareWindow(value);
   }
   window.__fqEpub={boot,bootWindow,prepareWindow:bootWindow,measure,view,fragmentSource,
-    apply(next){if(windowController)windowController.apply(next);else{options=next||options;settle(savedOffset,'style');}},
+    apply(next){
+      if(windowController)windowController.apply(next);
+      else{
+        options=next||options;clearTimeout(applyTimer);
+        applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,'style');},24);
+      }
+    },
     command(value){if(windowController)windowController.command(value);else command(value);}};
 })();

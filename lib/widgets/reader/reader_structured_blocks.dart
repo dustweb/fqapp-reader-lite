@@ -145,7 +145,7 @@ class _ReaderTableState extends State<_ReaderTable> {
   void didUpdateWidget(_ReaderTable oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selection != widget.selection ||
-        oldWidget.spec != widget.spec) {
+        oldWidget.spec.differsForRender(widget.spec)) {
       _revealSelection();
     }
   }

@@ -45,7 +45,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('设置首页使用平铺十分类与搜索框', (tester) async {
+  testWidgets('设置首页使用平铺八分类与搜索框', (tester) async {
     await pumpSettings(tester);
 
     expect(find.byType(ArchiveMasthead), findsNothing);
@@ -58,15 +58,13 @@ void main() {
       matching: find.byType(Scrollable),
     );
     for (final title in [
-      '外观设置',
+      '外观与显示',
       '阅读设置',
-      '听书设置',
-      '短剧设置',
-      '功能设置',
-      '数据管理',
-      '同步设置',
-      '网络设置',
-      '核心库',
+      '听书与短剧',
+      '通用与安全',
+      '数据与同步',
+      '书源与扩展',
+      '网络与服务',
       '关于',
     ]) {
       await tester.scrollUntilVisible(
@@ -78,11 +76,11 @@ void main() {
     }
 
     await tester.scrollUntilVisible(
-      find.byKey(const ValueKey('settings-entry-外观设置')).hitTestable(),
+      find.byKey(const ValueKey('settings-entry-外观与显示')).hitTestable(),
       -150,
       scrollable: categoriesScrollable,
     );
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(SettingsArchivePage), findsNothing);
@@ -101,6 +99,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(themeTransitionEnabledNotifier.value, isFalse);
     expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
+  });
+
+  testWidgets('设置首页搜索关键词可跨收敛分类直达子设置并高亮', (tester) async {
+    await pumpSettings(tester);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('settings-search')),
+      'WebDAV',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('多端同步'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('settings-search')),
+      'Legado',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Legado 书源'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('settings-search')),
+      '墨水屏',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('主题模式'), findsOneWidget);
+    await tester.tap(find.text('主题模式'));
+    await tester.pumpAndSettle();
+    expect(find.text('外观与显示'), findsOneWidget);
+    expect(find.text('主题模式'), findsOneWidget);
   });
 
   testWidgets('设置首页可滚动到「关于」并打开关于页', (tester) async {
@@ -128,7 +155,7 @@ void main() {
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     expect(scaffold.backgroundColor, Colors.white);
     // 平铺行保持透明，画布白底、分类文字与图标均为纯黑。
-    final entry = find.byKey(const ValueKey('settings-entry-外观设置'));
+    final entry = find.byKey(const ValueKey('settings-entry-外观与显示'));
     final rowMaterial = tester.widget<Material>(
       find.descendant(of: entry, matching: find.byType(Material)).first,
     );
@@ -137,7 +164,7 @@ void main() {
     final iconColor = tester.widget<Icon>(icon).color!;
     expect([iconColor.r, iconColor.g, iconColor.b], [0, 0, 0]);
     expect(iconColor.a, greaterThan(.8));
-    expect(tester.widget<Text>(find.text('外观设置')).style?.color, Colors.black);
+    expect(tester.widget<Text>(find.text('外观与显示')).style?.color, Colors.black);
 
     await tester.tap(entry);
     await tester.pumpAndSettle();
@@ -155,7 +182,7 @@ void main() {
 
   testWidgets('清空历史使用破坏性确认框，确认键不再是红色文字按钮', (tester) async {
     await pumpSettings(tester);
-    final data = find.byKey(const ValueKey('settings-entry-数据管理'));
+    final data = find.byKey(const ValueKey('settings-entry-数据与同步'));
     await tester.scrollUntilVisible(
       data.hitTestable(),
       100,
@@ -266,12 +293,12 @@ void main() {
         matching: find.byType(Scrollable),
       );
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsCategoryRow, '网络设置').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '网络与服务').hitTestable(),
         100,
         scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络设置'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络与服务'));
       await tester.pumpAndSettle();
       expect(find.text('接口服务'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
@@ -281,12 +308,12 @@ void main() {
       expect(find.byTooltip('返回'), findsOneWidget);
 
       await tester.scrollUntilVisible(
-        find.widgetWithText(SettingsCategoryRow, '外观设置').hitTestable(),
+        find.widgetWithText(SettingsCategoryRow, '外观与显示').hitTestable(),
         -150,
         scrollable: categoriesScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观设置'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观与显示'));
       await tester.pumpAndSettle();
       expect(find.text('主题模式'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);

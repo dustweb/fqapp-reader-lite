@@ -3,6 +3,7 @@ import 'dart:io' show Platform, stderr;
 import 'services/tablet_preferences.dart';
 import 'widgets/tablet_layout.dart';
 import 'widgets/liquid_theme_reveal.dart';
+import 'widgets/system_insets_scope.dart';
 import 'services/audio_downloader.dart';
 import 'widgets/desktop_app_frame.dart';
 import 'widgets/desktop_shell_scope.dart';
@@ -36,6 +37,7 @@ import 'pages/library_page.dart';
 import 'pages/mine_page.dart';
 import 'pages/plugin_source_pages.dart';
 import 'pages/theme_page.dart';
+import 'pages/vps_fallback_settings_page.dart';
 import 'services/app_log.dart';
 import 'services/chinese_render_binding.dart';
 import 'services/logging/application_exit_info.dart';
@@ -47,6 +49,7 @@ import 'services/appearance_prewarm.dart';
 import 'services/renderer_capabilities.dart';
 import 'widgets/wenku/src/performance_preferences.dart';
 import 'services/app_style_tokens.dart';
+import 'services/classic_shelf_header_preferences.dart';
 import 'services/api_client.dart';
 import 'services/ai_reading/ai_controller.dart';
 import 'services/sync/multi_device_sync_service.dart';
@@ -64,6 +67,7 @@ import 'services/boss_key_preferences.dart';
 import 'services/boss_key_service.dart';
 import 'services/playback_hotkey_service.dart';
 import 'services/network_proxy_preferences.dart';
+import 'services/vps_fallback_preferences.dart';
 import 'services/digg_store.dart';
 import 'services/legacy_encrypted_hive_migration.dart';
 import 'services/drama_channel_preferences.dart';
@@ -92,6 +96,7 @@ import 'services/secure_key_provider.dart';
 import 'services/startup_failure.dart';
 import 'services/startup_preferences.dart';
 import 'services/windows_hive_data_migration.dart';
+import 'services/windows_portable_profile.dart';
 import 'services/swipe_guide_store.dart';
 import 'services/third_party_licenses.dart';
 import 'widgets/lazy_indexed_stack.dart';
@@ -106,6 +111,7 @@ import 'widgets/home/home_skeleton.dart';
 import 'widgets/home/classic_home_skeleton.dart';
 
 Future<void> main() async {
+  if (WindowsPortableProfile.enabled) WindowsPortableProfile.install();
   // 绑定初始化与 runApp 必须处在同一个 Zone：此前 `ensureInitialized` 在
   // Zone 外、`runApp` 在 `runZonedGuarded` 里，Flutter 每次冷启动都会断言
   // 「Zone mismatch」并把它当成框架异常抛出来（真机 app.log 每次启动一条
@@ -233,7 +239,12 @@ Future<void> _initializeLocalData() {
 
 Future<void> _loadLocalData() async {
   await StartupFailure.run(StartupStage.hive, _initializeHive);
-  await StartupFailure.run(StartupStage.hive, LegacyEncryptedHiveMigration.run);
+  if (!WindowsPortableProfile.enabled) {
+    await StartupFailure.run(
+      StartupStage.hive,
+      LegacyEncryptedHiveMigration.run,
+    );
+  }
   // 以下初始化互相独立（各开各的 box / 各读各的配置），串行等只会把
   // 磁盘 I/O 叠加到冷启动里；并行发起，失败语义与串行时一致：必需项
   // （书架/历史）失败仍使启动失败，可选项各自吞错退化。
@@ -256,6 +267,46 @@ Future<void> _loadLocalData() async {
   );
   final themeStyleFuture = AppThemeStyleStore.instance.load();
 
+  // 渲染能力探测不留在闸门里：它自带 2s 超时（rendererProbeTimeout），
+  // 通道挂起时会把 AppBootstrap 就绪多挡这么久。先发起、不等待，失败仍由
+  // optional() 吞错留日志，结果晚到会经 softwareGpuRenderingNotifier 触发
+  // FqApp 重建。
+  unawaited(optional(probeRendererCapabilities));
+
+  // 以下四项与必需项并行发起，但不参与启动闸门等待，避免开箱与解码 I/O
+  // 拖住 RootShell 挂载：
+  // - HomeFeedCache / RankCache：未就绪时页面按「无缓存」降级；首页与榜单
+  //   首次读取缓存前会 await 在途的 warmUp（见 pendingWarmUp），冷启动仍能
+  //   拿到缓存快照，不会被骨架/网络结果抢跑。
+  // - 短剧 / 听书离线记录箱：播放器与下载页只在 isReady 时才查离线命中，
+  //   未就绪按「无离线」处理，完成前不会阻塞界面。
+  // PluginManager / LegadoSourceStore 不在此列：启动后首帧内就有同步读取方
+  // （自动打开上次阅读按书源分发、书架/首页的首帧分类），必须留在闸门内。
+  // 每项仍经 optional() 包裹，失败照常吞错留日志，不会产生未处理异步错误。
+  unawaited(
+    Future.wait<void>([
+      // 首页 feed 的冷启动缓存也是可选数据：打不开就当没有缓存，
+      // 首页退化为先加载再显示，其余行为不变。
+      optional(() async {
+        HomeFeedCache.hiveReady = true;
+        await HomeFeedCache.instance.warmUp();
+        // HomeFeedCache 自己把「不可用」当成「没有缓存」处理。
+      }),
+      // 榜单缓存同理：开箱失败只是退化为每次现拉。
+      optional(() async {
+        RankCache.hiveReady = true;
+        await RankCache.instance.warmUp();
+        // RankCache 自己把「不可用」当成「没有缓存」处理。
+      }),
+      // 离线缓存的记录箱：播放器的离线命中只在 box 就绪时才查
+      // （避免运行中途首次 openBox 失败产生游离异步错误）。可选数据，失败
+      // 只退化为「本会话不查离线」。
+      optional(HiveDramaDownloadStore.instance.warmUp),
+      // 听书音频离线记录箱：与短剧箱分开，同样只在就绪时才查离线命中。
+      optional(HiveAudioDownloadStore.instance.warmUp),
+    ]),
+  );
+
   await Future.wait<void>([
     // Load before interactive pages mount, so a saved opt-out applies at launch.
     optional(HapticPreferences.instance.load),
@@ -266,6 +317,7 @@ Future<void> _loadLocalData() async {
     // 打不开时页面退化为「全部 / 默认版式」而不是拖住启动。
     optional(ShelfGroupStore.instance.init),
     optional(ShelfViewStore.instance.load),
+    optional(ClassicShelfHeaderPreferences.instance.load),
     // 短剧 feed 的 点赞 也是可选本地数据，与书架同一处理：开箱失败不能让
     // 启动失败，否则一个纯装饰性的集合会拖住短剧页之外的所有功能。
     optional(() async {
@@ -278,19 +330,6 @@ Future<void> _loadLocalData() async {
       await SwipeGuideStore.instance.init();
       // SwipeGuideStore 自己把「不可用」当成「未显示」处理。
     }),
-    // 首页 feed 的冷启动缓存也是可选数据：打不开就当没有缓存，
-    // 首页退化为先加载再显示，其余行为不变。
-    optional(() async {
-      HomeFeedCache.hiveReady = true;
-      await HomeFeedCache.instance.warmUp();
-      // HomeFeedCache 自己把「不可用」当成「没有缓存」处理。
-    }),
-    // 榜单缓存同理：开箱失败只是退化为每次现拉。
-    optional(() async {
-      RankCache.hiveReady = true;
-      await RankCache.instance.warmUp();
-      // RankCache 自己把「不可用」当成「没有缓存」处理。
-    }),
     // 官方播放页开关（PlayerBottomStyleConfig / 清屏反转 / 横屏锁）随同一份
     // 运行时配置读取；读不到就用默认值，不能拖住启动。
     PlayerStyleConfig.load(),
@@ -301,22 +340,17 @@ Future<void> _loadLocalData() async {
     optional(DecoderPreferenceCache.load),
     // 播放器独立音量同理：起播与解除静音直接读内存里的档位。
     optional(PlayerPanelPreferences.loadVolumeLevel),
-    // 离线缓存的记录箱启动即打开：播放器的离线命中只在 box 就绪时才查
-    // （避免运行中途首次 openBox 失败产生游离异步错误）。可选数据，失败
-    // 只退化为「本会话不查离线」。
-    optional(HiveDramaDownloadStore.instance.warmUp),
-    // 听书音频离线记录箱：与短剧箱分开，同样只在就绪时才查离线命中。
-    optional(HiveAudioDownloadStore.instance.warmUp),
-    // AI 设置/缓存/反馈箱：失败只让 AI 功能退化，不能拖住阅读。
-    optional(AiReadingController.instance.init),
+    // 书源/插件是启动后同步分发路径的输入（自动打开上次阅读、书架条目
+    // 分类），必须等 init 完成再挂载 RootShell，避免首帧按空列表误判。
     optional(PluginManager.instance.init),
     optional(LegadoSourceStore.instance.init),
+    // AI 设置/缓存/反馈箱：失败只让 AI 功能退化，不能拖住阅读。
+    optional(AiReadingController.instance.init),
     // 主题样式与 SharedPreferences 一并并行：两者都是启动链上的必要项，
     // 不该排在并行段之后串行等。prefs 读失败即启动失败(失败页 + 重试);
     // 样式 store 是可选外观偏好,内部吞错,读失败只回落默认外观(#421)。
     spFuture,
     optional(() async => TabletPreferences.instance.load(await spFuture)),
-    optional(probeRendererCapabilities),
     themeStyleFuture,
   ]);
   unawaited(optional(AudioPreferences.instance.load));
@@ -395,10 +429,19 @@ Future<void> _loadLocalData() async {
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);
+    // VPS 兜底后端线路配置：同步加载避免首帧请求读到默认值。
+    VpsFallbackPreferences.instance.loadFrom(sp);
   });
+  if (VpsFallbackPreferences.instance.hasCustomSecretHint) {
+    unawaited(VpsFallbackPreferences.instance.loadSecret());
+  }
 }
 
 Future<void> _initializeHive() async {
+  if (WindowsPortableProfile.enabled) {
+    await Hive.initFlutter(WindowsPortableProfile.current.hive);
+    return;
+  }
   if (!Platform.isWindows) {
     await Hive.initFlutter();
     return;
@@ -445,6 +488,7 @@ class _FqAppState extends State<FqApp> {
     defaultBottomInset: isWindowsDesktop ? 0 : 72,
   );
   final _desktopRoutes = DesktopRouteObserver();
+  final _systemInsets = SystemBottomInsetController();
   // Desktop fullscreen reparents the content; keep the playback owner alive.
   final _audioScopeKey = GlobalKey();
   final _navigatorKey = isMediaDesktop
@@ -471,6 +515,7 @@ class _FqAppState extends State<FqApp> {
     if (!_localDataReady.isCompleted) _localDataReady.complete();
     BackendService.instance.cancelStartupTimeout();
     _audioRoutes.dispose();
+    _systemInsets.dispose();
     super.dispose();
   }
 
@@ -526,39 +571,47 @@ class _FqAppState extends State<FqApp> {
                         // entry read the same discrete style. It is installed in
                         // the builder (not in a page) on purpose; see
                         // [AppUiScope].
-                        Widget app = LiquidThemeReveal(
-                          brightness: Theme.of(context).brightness,
-                          enabled:
-                              themeTransitionEnabledNotifier.value &&
-                              !softwareGpu,
-                          eink: eink,
-                          child: AppUiScope(
-                            store: _styleStore,
-                            child: AnnotatedRegion<SystemUiOverlayStyle>(
-                              // Routes without an AppBar need a live fallback above
-                              // the Navigator; the covered root route cannot paint
-                              // its style. Reader/video annotations still override
-                              // this default.
-                              value:
-                                  (palette.dark
-                                          ? SystemUiOverlayStyle.light
-                                          : SystemUiOverlayStyle.dark)
-                                      .copyWith(
-                                        statusBarColor: palette.canvas,
-                                        systemNavigationBarColor:
-                                            palette.canvas,
-                                        systemNavigationBarDividerColor:
-                                            palette.canvas,
-                                        systemNavigationBarIconBrightness:
-                                            palette.dark
-                                            ? Brightness.light
-                                            : Brightness.dark,
-                                      ),
-                              child: AudioFloatingRouteScope(
-                                routes: _audioRoutes,
-                                child: isWindowsDesktop
-                                    ? DesktopAppFrame(child: playback)
-                                    : playback,
+                        // Keep a stable bottom navigation-bar floor above the
+                        // Navigator and root Overlay so bottom bars never jump
+                        // when immersive pages hide/restore system bars. Placed
+                        // inside the softwareGpu MediaQuery so disableAnimations
+                        // is preserved.
+                        Widget app = StableSystemInsetsScope(
+                          controller: _systemInsets,
+                          child: LiquidThemeReveal(
+                            brightness: Theme.of(context).brightness,
+                            enabled:
+                                themeTransitionEnabledNotifier.value &&
+                                !softwareGpu,
+                            eink: eink,
+                            child: AppUiScope(
+                              store: _styleStore,
+                              child: AnnotatedRegion<SystemUiOverlayStyle>(
+                                // Routes without an AppBar need a live fallback above
+                                // the Navigator; the covered root route cannot paint
+                                // its style. Reader/video annotations still override
+                                // this default.
+                                value:
+                                    (palette.dark
+                                            ? SystemUiOverlayStyle.light
+                                            : SystemUiOverlayStyle.dark)
+                                        .copyWith(
+                                          statusBarColor: palette.canvas,
+                                          systemNavigationBarColor:
+                                              palette.canvas,
+                                          systemNavigationBarDividerColor:
+                                              palette.canvas,
+                                          systemNavigationBarIconBrightness:
+                                              palette.dark
+                                              ? Brightness.light
+                                              : Brightness.dark,
+                                        ),
+                                child: AudioFloatingRouteScope(
+                                  routes: _audioRoutes,
+                                  child: isWindowsDesktop
+                                      ? DesktopAppFrame(child: playback)
+                                      : playback,
+                                ),
                               ),
                             ),
                           ),
@@ -1198,6 +1251,17 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     });
     try {
       await (widget.backendStarter ?? BackendService.instance.start)();
+      if (WindowsPortableProfile.enabled) {
+        await WidgetsBinding.instance.endOfFrame;
+        await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
+        if (!mounted ||
+            !BackendService.instance.isRunning ||
+            !LibraryStore.instance.isInitialized ||
+            !ShelfStore.instance.isReady) {
+          throw StateError('便携版启动检查未完成');
+        }
+        WindowsPortableProfile.current.confirm();
+      }
       // 成功路径不再有整屏闸门，界面不需要为此重建；只有失败才要换屏。
       if (mounted) _scheduleLegacyUiNotice();
     } catch (e) {
@@ -1515,6 +1579,21 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                   ),
                   icon: const Icon(LucideIcons.settings),
                   label: const Text('服务面板'),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const VpsFallbackSettingsPage(),
+                      ),
+                    );
+                    if (mounted && VpsFallbackPreferences.instance.isVpsReady) {
+                      unawaited(_startBackend());
+                    }
+                  },
+                  icon: const Icon(LucideIcons.server),
+                  label: const Text('配置 VPS 兜底后端'),
                 ),
                 if (isWindowsDesktop || isLinuxDesktop)
                   TextButton(

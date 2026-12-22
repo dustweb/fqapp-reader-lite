@@ -88,7 +88,7 @@ void main() {
     _failPreferenceWrites(failClear: true);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
-    final dataEntry = find.byKey(const ValueKey('settings-entry-数据管理'));
+    final dataEntry = find.byKey(const ValueKey('settings-entry-数据与同步'));
     await tester.scrollUntilVisible(
       dataEntry,
       240,
@@ -145,7 +145,7 @@ void main() {
       themeModeNotifier.value = originalMode;
     });
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
     // 深色是「主题模式」里的一个选项，不再是独立的「深色模式」开关。
     await tester.tap(find.text('主题模式'));

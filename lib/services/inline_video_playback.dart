@@ -54,6 +54,9 @@ class InlineVideoPlayback {
     _sources =
         sources ??
         EpisodeSourceCache(
+          codecFallbackLoader: (chapter) async => EpisodeSource.fromResponse(
+            await _content(chapter.itemId, codecFallback: true),
+          ),
           loader: (chapter, {required bool prefetch}) async =>
               EpisodeSource.fromResponse(
                 await _content(chapter.itemId, prefetch: prefetch),
@@ -167,10 +170,6 @@ class InlineVideoPlayback {
 
   final Map<String, List<Chapter>> _directories = {};
 
-  /// 入池那一刻每部剧正在播的目录与集号，键与 [PlayerPool] 一致。复用
-  /// 出池时还原——否则 `_episodes`/`_activeIndex` 还停留在新激活的剧上，
-  /// 之后一次进度持久化就会把别的剧的 episodeId 写进这部剧的历史。
-  final Map<String, ({List<Chapter> episodes, int index})> _parkedPlayback = {};
   final List<StreamSubscription<dynamic>> _subs = [];
   Future<void> _releases = Future<void>.value();
 
@@ -249,6 +248,7 @@ class InlineVideoPlayback {
   Future<Map<String, dynamic>> _content(
     String itemId, {
     bool prefetch = false,
+    bool codecFallback = false,
   }) async {
     final loader = contentLoader;
     if (loader != null) return loader(itemId, _tab);
@@ -257,7 +257,9 @@ class InlineVideoPlayback {
       tab: _tab,
       mode: 'stream',
       // 装了内置转码器就声明自己吃 bytevc2(#466);否则核心维持原拒绝结论。
-      transcode: await Bytevc2TranscodeService.instance.available(),
+      transcode:
+          !codecFallback && await Bytevc2TranscodeService.instance.available(),
+      codecFallback: codecFallback,
       purpose: prefetch ? PlaybackPurpose.prefetch : PlaybackPurpose.foreground,
     );
   }
@@ -323,6 +325,7 @@ class InlineVideoPlayback {
     int? startEpisodeIndex,
     Duration? startPosition,
     bool preservePlayIntent = false,
+    DecoderRetry? decoderRetry,
   }) async {
     if (_disposed) return;
     if (!isVideoKind(series.kind)) {
@@ -369,6 +372,7 @@ class InlineVideoPlayback {
       _retire(previous);
     }
 
+    _currentSource = null;
     // Reuse path: the pool still holds this drama's paused decoder.
     final parked = pool.acquire(contentId);
     if (parked != null) {
@@ -381,12 +385,16 @@ class InlineVideoPlayback {
       if (!_current(generation) || !player.isCreated) {
         // The entry went stale while the request was in flight.
         await player.dispose();
+        if (!_current(generation)) return;
       } else {
         _player = player;
         _reusedFromPool = true;
         // 还原这部剧入池时的目录与集号：`_persistProgress` 要靠它们把
-        // 进度写到正确的 episodeId 下（见 [_parkedPlayback]）。
-        final restored = _parkedPlayback.remove(contentId);
+        // 进度写到正确的 episodeId 下（见 [_ParkedPlayback]）。
+        final restored = parked.payload is _ParkedPlayback
+            ? parked.payload as _ParkedPlayback
+            : null;
+        _currentSource = restored?.source;
         _episodes = restored?.episodes ?? const [];
         _activeIndex = restored?.index;
         activeVid.value = activeEpisode?.itemId;
@@ -460,12 +468,18 @@ class InlineVideoPlayback {
         position.value = Duration(milliseconds: startMs);
       }
       activeVid.value = episodes[index].itemId;
-      var source = await _sourceFor(episodes[index]);
+      var source = await _sourceFor(
+        episodes[index],
+        decoderRetry: decoderRetry,
+      );
+      if (!_current(generation)) return;
       // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
       // 的 variants 里找，找到就用，找不到回默认。记忆由
       // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
       // variant 对象——variant 的 URL 属于它自己的集。
-      final chosenName = QualityMemory.nameFor(contentId);
+      final chosenName = decoderRetry == null
+          ? QualityMemory.nameFor(contentId)
+          : null;
       if (chosenName != null) {
         for (final variant in source.variants) {
           if (variant.name == chosenName) {
@@ -475,7 +489,6 @@ class InlineVideoPlayback {
         }
       }
       _currentSource = source;
-      if (!_current(generation)) return;
       final uri = Uri.tryParse(source.url);
       if (uri == null ||
           (uri.scheme != 'file' &&
@@ -799,7 +812,11 @@ class InlineVideoPlayback {
   /// 听书页的取流入口：离线优先，在线走会话的取流
   /// 缓存——与全页播放页 `_resolveSource` 同构。失败返回 null，由听书页
   /// 呈现错误态，不抛穿。
-  Future<EpisodeSource> _sourceFor(Chapter episode) async {
+  Future<EpisodeSource> _sourceFor(
+    Chapter episode, {
+    DecoderRetry? decoderRetry,
+  }) async {
+    final generation = _generation;
     final store = HiveDramaDownloadStore.instance;
     if (store.isReady) {
       try {
@@ -811,9 +828,12 @@ class InlineVideoPlayback {
         // 离线索引读不出来就当没有缓存。
       }
     }
+    if (decoderRetry != null && !_current(generation)) {
+      throw decoderRetry.error;
+    }
     return Bytevc2TranscodeService.playable(
       episode,
-      await _sources.request(episode).future,
+      await _sources.request(episode, decoderRetry: decoderRetry).future,
     );
   }
 
@@ -849,6 +869,8 @@ class InlineVideoPlayback {
       'episodeId': episodes[index].itemId,
       'chapterId': episodes[index].itemId,
       if (episodes[index].hasKnownIndex) 'episode': index,
+      if (hasCompleteEpisodeCatalogue(episodes))
+        'chapterCount': episodes.length,
       // 听书页只回传集内进度，总长未知：progress 置 0，续看按 position。
       'progress': 0.0,
       'position': positionMs / 1000,
@@ -922,8 +944,6 @@ class InlineVideoPlayback {
     await _teardown();
     if (!_disposed && generation == _generation) {
       await pool.releaseAll();
-      // 池已清空，入池集号记录也随之作废。
-      _parkedPlayback.clear();
     }
     await progress;
   }
@@ -941,7 +961,6 @@ class InlineVideoPlayback {
     await _teardown();
     await pool.dispose();
     _directories.clear();
-    _parkedPlayback.clear();
     _sources.dispose();
     activeId.dispose();
     activeVid.dispose();
@@ -986,15 +1005,14 @@ class InlineVideoPlayback {
 
   /// Park [player] under [key], remembering which episode it was decoding so
   /// the reuse path can restore [_episodes]/[_activeIndex] — the progress
-  /// write-back and the danmaku vid both read them（见 [_parkedPlayback]）。
+  /// write-back and the danmaku vid both read them（见 [_ParkedPlayback]）。
   void _parkWithState(String key, NativePlayer player) {
     final index = _activeIndex;
-    if (index != null && index >= 0 && index < _episodes.length) {
-      _parkedPlayback[key] = (episodes: _episodes, index: index);
-    } else {
-      _parkedPlayback.remove(key);
-    }
-    pool.park(key, player);
+    final state = index != null && index >= 0 && index < _episodes.length
+        ? (episodes: _episodes, index: index, source: _currentSource)
+        : null;
+    pool.park(key, player, payload: state);
+    _currentSource = null;
   }
 
   void _subscribe(NativePlayer player, int generation, {int? startMs}) {
@@ -1029,7 +1047,7 @@ class InlineVideoPlayback {
           return;
         }
         playing.value = false;
-        unawaited(_persistProgress());
+        unawaited(_persistProgress(completed: true));
       }),
       player.errorStream.listen((failure) {
         if (_current(generation, player)) unawaited(_fail(failure));
@@ -1142,6 +1160,10 @@ class InlineVideoPlayback {
         ? (series: _active!, index: _activeIndex!)
         : null;
     if (retry != null) _silentMediaRetriesLeft--;
+    final decoderRetry =
+        retry != null && PlaybackIssue.needsCodecFallback(failure)
+        ? DecoderRetry(failure, _currentSource)
+        : null;
     final resume = position.value;
     final failureGeneration = ++_generation;
     // The address may have expired or failed during native preparation. Drop
@@ -1172,6 +1194,7 @@ class InlineVideoPlayback {
       startEpisodeIndex: retry.index,
       startPosition: resume,
       preservePlayIntent: true,
+      decoderRetry: decoderRetry,
     );
   }
 
@@ -1183,6 +1206,7 @@ class InlineVideoPlayback {
   Future<void> _teardown() {
     final old = _player;
     _player = null;
+    _currentSource = null;
     _episodes = const [];
     _activeIndex = null;
     activeVid.value = null;
@@ -1236,8 +1260,9 @@ class InlineVideoPlayback {
     MediaItem series,
     String contentId,
     int index,
-    NativePlayer player,
-  ) {
+    NativePlayer player, {
+    bool completed = false,
+  }) {
     final durationMs = player.duration > Duration.zero
         ? player.duration.inMilliseconds
         : 0;
@@ -1247,6 +1272,11 @@ class InlineVideoPlayback {
         : rawPositionMs < 0
         ? 0
         : rawPositionMs;
+    final unitProgress = completed
+        ? 1.0
+        : durationMs > 0
+        ? positionMs / durationMs
+        : 0.0;
     return {
       'id': contentId,
       'kind': series.kind,
@@ -1256,7 +1286,10 @@ class InlineVideoPlayback {
       'episodeId': _episodes[index].itemId,
       'chapterId': _episodes[index].itemId,
       if (_episodes[index].hasKnownIndex) 'episode': index,
-      'progress': durationMs > 0 ? positionMs / durationMs : 0.0,
+      if (hasCompleteEpisodeCatalogue(_episodes))
+        'chapterCount': _episodes.length,
+      'progress': unitProgress,
+      if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
@@ -1268,7 +1301,7 @@ class InlineVideoPlayback {
   /// Saves the current episode once. Only an episode that actually produced a
   /// frame may write: `create` completing is not a usable video, and the
   /// previous resume entry must survive a failed start.
-  Future<void> _persistProgress() {
+  Future<void> _persistProgress({bool completed = false}) {
     final player = _player;
     final index = _activeIndex;
     final series = _active;
@@ -1277,7 +1310,7 @@ class InlineVideoPlayback {
         series == null ||
         index >= _episodes.length ||
         !_hasDisplayed ||
-        !_progressDirty) {
+        (!_progressDirty && !completed)) {
       return Future<void>.value();
     }
     final contentId = series.seriesId ?? series.id;
@@ -1285,6 +1318,15 @@ class InlineVideoPlayback {
     // when a picker backgrounds the app after another player saved progress.
     // Playback or an explicit seek makes this session writable again.
     _progressDirty = false;
-    return _history.save(_historyEntry(series, contentId, index, player));
+    return _history.save(
+      _historyEntry(series, contentId, index, player, completed: completed),
+    );
   }
 }
+
+/// 目录、集号和片源随播放器一起出入池，避免画质和进度串到另一部剧。
+typedef _ParkedPlayback = ({
+  List<Chapter> episodes,
+  int index,
+  EpisodeSource? source,
+});

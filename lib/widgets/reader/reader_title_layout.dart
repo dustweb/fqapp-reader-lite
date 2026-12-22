@@ -7,12 +7,16 @@ class ReaderTitlePiece {
     required this.sourceStart,
     required this.top,
     required this.span,
+    this.ruleDecorations = const ReaderRuleDecorations(),
+    this.ruleMatches = const [],
     this.gapBefore = 0,
   });
   final String text;
   final int sourceStart;
   final double top;
   final TextSpan span;
+  final ReaderRuleDecorations ruleDecorations;
+  final List<ReaderRuleMatch> ruleMatches;
   final double gapBefore;
 }
 
@@ -58,6 +62,7 @@ ReaderContentBlock _measureReaderTitle(
   required double top,
   required ReaderLayoutSpec spec,
   required String documentText,
+  ReaderRuleResolver? ruleResolver,
 }) {
   if (text.trim().isEmpty ||
       spec.preferences.titleAlignment == ReaderTitleAlignment.hidden) {
@@ -104,6 +109,31 @@ ReaderContentBlock _measureReaderTitle(
       }
       columnCount++;
     }
+    final resolver =
+        ruleResolver ?? ReaderRuleResolver(preferences: spec.preferences);
+    final matches = resolver.matches(
+      text,
+      title: true,
+      sourceStart: start,
+      documentText: documentText,
+    );
+    final span = buildReaderRuleSpanFromMatches(
+      text,
+      spec.titleStyle,
+      spec.preferences,
+      matches,
+    );
+    final immutableLines = List<ReaderTextLine>.unmodifiable(lines);
+    final ruleDecorations = _buildReaderVerticalRuleDecorations(
+      text: text,
+      lines: immutableLines,
+      matches: matches,
+      preferences: spec.preferences,
+      title: true,
+      blockHeight: lines.last.bottom,
+      paddingTop: spec.paddingTop,
+      cell: cell,
+    );
     return ReaderContentBlock(
       index: 0,
       text: text,
@@ -111,13 +141,17 @@ ReaderContentBlock _measureReaderTitle(
       legacyStart: legacyStart,
       top: top,
       height: lines.last.bottom,
-      span: TextSpan(text: text, style: spec.titleStyle),
+      span: span,
       align: spec.titleAlign,
-      lines: List.unmodifiable(lines),
+      lines: immutableLines,
       documentText: documentText,
+      ruleDecorations: ruleDecorations,
+      ruleMatches: matches,
     );
   }
   final cuts = _readerTitleCuts(text, spec.preferences);
+  final resolver =
+      ruleResolver ?? ReaderRuleResolver(preferences: spec.preferences);
   final pieces = <ReaderTitlePiece>[];
   final lines = <ReaderTextLine>[];
   var y = spec.preferences.style.number('titleTopSpacing');
@@ -134,13 +168,17 @@ ReaderContentBlock _measureReaderTitle(
       fontSize: spec.titleStyle.fontSize! * scale,
       letterSpacing: (spec.titleStyle.letterSpacing ?? 0) * scale,
     );
-    final span = buildReaderRuleSpan(
+    final matches = resolver.matches(
       visible,
-      style,
-      spec.preferences,
       title: true,
       sourceStart: start + sourceStart,
       documentText: documentText,
+    );
+    final span = buildReaderRuleSpanFromMatches(
+      visible,
+      style,
+      spec.preferences,
+      matches,
     );
     final painter = TextPainter(
       text: span,
@@ -149,6 +187,13 @@ ReaderContentBlock _measureReaderTitle(
       textScaler: spec.textScaler,
       locale: AppLocaleService.instance.effectiveLocale,
     )..layout(minWidth: spec.width, maxWidth: spec.width);
+    final ruleDecorations = buildReaderRuleDecorations(
+      painter: painter,
+      matches: matches,
+      preferences: spec.preferences,
+      title: true,
+      textLength: visible.length,
+    );
     final metrics = painter.computeLineMetrics();
     final starts = <int>[];
     var cursor = 0;
@@ -173,6 +218,8 @@ ReaderContentBlock _measureReaderTitle(
         sourceStart: sourceStart,
         top: y,
         span: span,
+        ruleDecorations: ruleDecorations,
+        ruleMatches: matches,
         gapBefore: gapBefore,
       ),
     );
@@ -224,30 +271,18 @@ class _ReaderTitleDecorationPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     for (final piece in block.titlePieces) {
-      final painter = TextPainter(
-        text: piece.span,
-        textAlign: spec.titleAlign,
-        textDirection: TextDirection.ltr,
-        textScaler: spec.textScaler,
-        locale: AppLocaleService.instance.effectiveLocale,
-      )..layout(minWidth: spec.width, maxWidth: spec.width);
-      final offset = Offset(0, piece.top);
-      paintReaderRuleDecorations(
+      if (piece.ruleDecorations.isEmpty) continue;
+      paintReaderRuleDecorationLayout(
         canvas,
-        painter,
+        piece.ruleDecorations,
         spec.preferences,
-        text: piece.text,
-        title: true,
-        sourceStart: block.start + piece.sourceStart,
-        documentText: block.documentText,
-        offset: offset,
+        offset: Offset(0, piece.top),
         fullWidth: spec.width,
       );
-      painter.dispose();
     }
   }
 
   @override
   bool shouldRepaint(_ReaderTitleDecorationPainter oldDelegate) =>
-      oldDelegate.block != block || oldDelegate.spec != spec;
+      oldDelegate.block != block || oldDelegate.spec.differsForRender(spec);
 }

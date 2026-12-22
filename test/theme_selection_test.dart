@@ -570,7 +570,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('主题风格'));
     await tester.pumpAndSettle();

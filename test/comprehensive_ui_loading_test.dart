@@ -69,10 +69,18 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('detail_action_下载')));
         await tester.pumpAndSettle();
-        // 改版后「下载」先开弹层，整本下载在弹层里；没有范围要选。
+        // 改版后「下载」先开弹层，点「整本下载」弹确认弹窗；没有范围要选。
         expect(find.byKey(const Key('detail_download_sheet')), findsOneWidget);
         expect(find.byType(ChapterCacheSheet), findsNothing);
         await tester.tap(find.byKey(const Key('detail_download_all')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('detail_download_confirm_dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('detail_download_confirm_submit')),
+        );
         await tester.pumpAndSettle();
         expect(await cache.cachedChapterIds('book'), {
           for (var index = 0; index < scenario.chapters; index++)

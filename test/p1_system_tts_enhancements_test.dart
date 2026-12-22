@@ -166,7 +166,7 @@ void main() {
       final afterRateSpeaks = calls.where((c) => c.method == 'speak').toList();
       expect(afterRateSpeaks, isNotEmpty);
       expect(afterRateSpeaks.first.arguments['queue'], isFalse);
-      expect(afterRateSpeaks.first.arguments['text'], '第一句朗读测试。');
+      expect(afterRateSpeaks.first.arguments['text'], '第一章\n');
 
       // Live pitch & voice changes -> call setPitch / setVoice + flush current sentence!
       calls.clear();
@@ -229,10 +229,17 @@ void main() {
       expect(playback.sleepAtChapterEnd, isTrue);
       expect(AudioPreferences.instance.sleepAtChapterEnd, isFalse);
 
-      final spokenCall = calls.firstWhere((c) => c.method == 'speak');
-      final utteranceId = spokenCall.arguments['id'] as String;
-      await emitTtsEvent({'type': 'start', 'id': utteranceId});
-      await emitTtsEvent({'type': 'done', 'id': utteranceId});
+      final spokenCalls = calls.where((c) => c.method == 'speak').toList();
+      expect(spokenCalls.map((c) => c.arguments['text']), [
+        '第一章\n',
+        '本章只有一句话。',
+      ]);
+      for (final call in spokenCalls) {
+        final utteranceId = call.arguments['id'] as String;
+        await emitTtsEvent({'type': 'start', 'id': utteranceId});
+        await emitTtsEvent({'type': 'done', 'id': utteranceId});
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
       await Future<void>.delayed(const Duration(milliseconds: 40));
 
       expect(playback.index, 0);

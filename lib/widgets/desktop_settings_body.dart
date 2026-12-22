@@ -30,8 +30,10 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   @override
   void didUpdateWidget(DesktopSettingsBody oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final title = oldWidget.categories[_selected].title;
-    final index = widget.categories.indexWhere((item) => item.title == title);
+    final selectedId = oldWidget.categories[_selected].stableId;
+    final index = widget.categories.indexWhere(
+      (item) => item.stableId == selectedId,
+    );
     _selected = index < 0 ? 0 : index;
   }
 
@@ -89,7 +91,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
                         categories: widget.categories,
                         search: _search,
                         onSearchChanged: _searchChanged,
-                        selectedTitle: category.title,
+                        selectedId: category.stableId,
                         onOpen: _open,
                       ),
                     ),
@@ -102,15 +104,19 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
               child: ColoredBox(
                 color: palette.canvas,
                 child: KeyedSubtree(
-                  key: ValueKey('${category.title}-$_navigation'),
+                  key: ValueKey('${category.stableId}-$_navigation'),
                   child: Navigator(
                     onGenerateRoute: (_) => MaterialPageRoute<void>(
                       builder:
                           category.pageBuilder ??
                           (_) => SettingsCategoryPage(
                             title: category.title,
+                            code: settingsCategoryCode(category.stableId),
                             items: category.items,
+                            sections: category.sections,
                             itemsBuilder: category.itemsBuilder,
+                            sectionsBuilder: category.sectionsBuilder,
+                            bannerBuilder: category.bannerBuilder,
                             highlightedTitle: _highlightedTitle,
                           ),
                     ),

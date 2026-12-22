@@ -35,6 +35,7 @@ import '../services/backend_transport.dart';
 import '../services/book_updates.dart';
 import '../services/boss_key_service.dart';
 import '../services/chapter_cache_store.dart';
+import '../services/chapter_download_source.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/fair_memory.dart';
 import '../services/library_store.dart';
@@ -126,7 +127,7 @@ Future<void> showAudioDownloadSheet(
       currentIndex: currentIndex,
       readingOrder: readingOrder,
       cache: chapterCache,
-      loader: (chapter) => ApiClient.instance.contentText(chapter.itemId),
+      loader: loadChapterForDownload,
       extraSection: AudioOfflineSection(
         bookId: bookId,
         title: title,
@@ -1296,7 +1297,6 @@ class _AudioPageState extends State<AudioPage> {
             onPressed: () => c._openChapter(
               c._index,
               restoreHistory: true,
-              toneId: c._toneId,
               refreshSource: true,
             ),
             style: FilledButton.styleFrom(

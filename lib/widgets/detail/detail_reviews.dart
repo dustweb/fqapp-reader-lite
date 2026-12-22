@@ -7,6 +7,7 @@ import '../../models/book_detail.dart';
 import '../../services/poster_cache.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../author_liked_badge.dart';
+import '../comment_byline.dart';
 import '../comment_emoji.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
@@ -140,6 +141,7 @@ class DetailReviews extends StatelessWidget {
                   _PreviewReview(
                     key: ValueKey('detail_review_${displayed[i].id}'),
                     comment: displayed[i],
+                    bookAuthorId: detail?.author.id ?? '',
                   ),
                 ],
               ],
@@ -266,6 +268,7 @@ class DetailReviews extends StatelessWidget {
                   child: _PreviewReview(
                     key: ValueKey('detail_review_${displayed[i].id}'),
                     comment: displayed[i],
+                    bookAuthorId: detail?.author.id ?? '',
                     card: true,
                   ),
                 ),
@@ -341,13 +344,20 @@ class _ClassicReviewsHeader extends StatelessWidget {
 /// the 「全部书评」 sheet, not in the preview.
 class _PreviewReview extends StatelessWidget {
   final BookComment comment;
+  final String bookAuthorId;
   final bool card;
-
-  const _PreviewReview({super.key, required this.comment, this.card = false});
+  const _PreviewReview({
+    super.key,
+    required this.comment,
+    required this.bookAuthorId,
+    this.card = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (comment.collapsedByServer) return DetailCommentTile(comment: comment);
+    if (comment.collapsedByServer) {
+      return DetailCommentTile(comment: comment, bookAuthorId: bookAuthorId);
+    }
 
     final palette = HomePalette.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -365,23 +375,22 @@ class _PreviewReview extends StatelessWidget {
               _avatar(context),
               const SizedBox(width: 8),
               Expanded(
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: AppText(
-                        comment.userName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: card ? palette.ink : scheme.onSurface,
-                          fontSize: card ? 13 : 12,
-                          fontWeight: card ? FontWeight.w500 : null,
-                          height: 1.4,
-                        ),
-                      ),
+                child: CommentByline(
+                  name: AppText(
+                    comment.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: card ? palette.ink : scheme.onSurface,
+                      fontSize: card ? 13 : 12,
+                      fontWeight: card ? FontWeight.w500 : null,
+                      height: 1.4,
                     ),
-                    if (comment.authorLiked) ...[
-                      const SizedBox(width: 6),
+                  ),
+                  userId: comment.userId,
+                  bookAuthorId: bookAuthorId,
+                  trailing: [
+                    if (comment.authorLiked)
                       AuthorLikedBadge(
                         key: ValueKey(
                           'detail_preview_author_liked_${comment.id}',
@@ -390,7 +399,6 @@ class _PreviewReview extends StatelessWidget {
                             ? palette.muted
                             : scheme.onSurfaceVariant,
                       ),
-                    ],
                   ],
                 ),
               ),

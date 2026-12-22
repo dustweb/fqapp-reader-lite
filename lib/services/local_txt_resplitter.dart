@@ -134,9 +134,13 @@ class LocalTxtResplitter {
     try {
       final newChapter = updatedBook.chapters[mappedPos.index];
       final chapterLen = newTexts[mappedPos.index].length;
-      final progress = chapterLen > 0
+      final chapterFraction = chapterLen > 0
           ? (mappedPos.offset / chapterLen).clamp(0.0, 1.0)
           : 0.0;
+      final progress = updatedBook.chapters.isEmpty
+          ? 0.0
+          : ((mappedPos.index + chapterFraction) / updatedBook.chapters.length)
+                .clamp(0.0, 1.0);
       await ReaderHistory(resolvedReaderStore).save({
         ...?savedHistory,
         'id': bookId,

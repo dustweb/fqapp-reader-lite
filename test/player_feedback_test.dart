@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
+import 'package:fqapp/services/desktop_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -122,6 +124,39 @@ void main() {
       },
     );
   }
+
+  testWidgets('Windows decoder retry stops on the core codec verdict', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      var attempts = 0;
+      final session = _Session(
+        factory: () => ControlledNativePlayer(hasFirstFrame: false),
+        loader: (_) async {
+          if (++attempts == 1) return _source('1');
+          throw const ApiException(
+            PlaybackIssue.unsupportedCodecError,
+            statusCode: 500,
+          );
+        },
+      );
+      await _mount(tester, session, size: const Size(1280, 800));
+      session.players.single.errors.add(
+        NativePlaybackException.fromEvent(
+          desktopPlaybackFailure(
+            'Failed to initialize a video decoder for codec bvc2',
+          ),
+        ),
+      );
+      await _flush(tester);
+      expect(session.requests, ['1', '1']);
+      expect(find.text(PlaybackIssue.unsupportedCodec.title), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, '重试'), findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
 
   testWidgets('codec rejection explains itself at once and is not retried', (
     tester,
@@ -518,8 +553,12 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-Future<void> _mount(WidgetTester tester, _Session session) async {
-  await tester.binding.setSurfaceSize(const Size(400, 800));
+Future<void> _mount(
+  WidgetTester tester,
+  _Session session, {
+  Size size = const Size(400, 800),
+}) async {
+  await tester.binding.setSurfaceSize(size);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
     await tester.pumpWidget(const SizedBox.shrink());

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../pages/cached_library_page.dart';
 import '../../services/audio_download_store.dart';
 import '../../services/audio_downloader.dart';
 
@@ -50,6 +51,7 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
   Set<String> _downloaded = const {};
   int _bytes = 0;
   String? _error;
+  String? _notice;
   bool _busy = false;
 
   @override
@@ -119,6 +121,7 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
     setState(() {
       _busy = true;
       _error = null;
+      _notice = null;
     });
     try {
       await _downloader.enqueue(
@@ -131,6 +134,9 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
         ),
         chapters: pending,
       );
+      if (mounted) {
+        setState(() => _notice = '已加入下载队列（${pending.length}章），可在下载管理查看进度');
+      }
     } on ArgumentError catch (error) {
       if (mounted) setState(() => _error = '无法下载：${error.message}');
     } on Exception catch (error) {
@@ -255,8 +261,27 @@ class _AudioOfflineSectionState extends State<AudioOfflineSection> {
                 onPressed: running ? null : () => unawaited(_removeAll()),
                 child: const Text('删除离线音频'),
               ),
+            TextButton(
+              key: const Key('audio_offline_open_management'),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => const CachedLibraryPage(),
+                ),
+              ),
+              child: const Text('下载管理'),
+            ),
           ],
         ),
+        if (_notice != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _notice!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+        ],
         if (running) ...[
           const SizedBox(height: 12),
           Text('正在下载 ${total - pending.length} / $total 章'),

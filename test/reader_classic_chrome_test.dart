@@ -24,6 +24,7 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/playlet_share.dart';
@@ -39,6 +40,7 @@ import 'package:fqapp/widgets/reader/reader_classic_more_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
 import 'package:fqapp/widgets/reader/reader_floating_rail.dart';
 import 'package:fqapp/widgets/reader/reader_listen_button.dart';
+import 'package:fqapp/widgets/reader/reader_bubble.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
 import 'package:fqapp/widgets/reader/reader_toast.dart';
@@ -418,6 +420,34 @@ void main() {
       expect(find.text('本章进度'), findsNothing);
       expect(find.text('上一章'), findsNothing);
       expect(find.text('下一章'), findsNothing);
+      for (final (key, icon, label) in [
+        ('reader-classic-previous-chapter', LucideIcons.chevron_first, '上一章'),
+        ('reader-classic-next-chapter', LucideIcons.chevron_last, '下一章'),
+      ]) {
+        final entry = find.byKey(ValueKey(key));
+        expect(entry, findsOneWidget, reason: key);
+        expect(tester.widget<IconButton>(entry).tooltip, label);
+        expect(
+          find.descendant(of: entry, matching: find.byIcon(icon)),
+          findsOneWidget,
+        );
+      }
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('reader-classic-previous-chapter')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('reader-classic-next-chapter')),
+            )
+            .onPressed,
+        isNotNull,
+      );
       _expectClassicActionGrid(tester);
       for (final key in [
         'reader-full-search-entry',
@@ -439,8 +469,6 @@ void main() {
         'reader-auto-turn-entry',
         'reader-ai-settings-entry',
         'reader-classic-action-row-secondary',
-        'reader-classic-previous-chapter',
-        'reader-classic-next-chapter',
       ]) {
         expect(find.byKey(ValueKey(key)), findsNothing, reason: key);
       }
@@ -1453,14 +1481,13 @@ void main() {
     expect(find.byKey(const ValueKey('chapter-cache-scroll')), findsOneWidget);
     await closePanel('chapter-cache-scroll');
 
-    // 章评：真实段评数据打开段评面板。
+    // 段评开关：顶栏图标切换段评，关闭后再点恢复（不再从顶栏直接弹面板）。
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
     await openAction('reader-toolbar-chapter-comments');
-    expect(find.byKey(const Key('reader-ideas-title')), findsOneWidget);
-    expect(find.text('第一段评论'), findsOneWidget);
-    Navigator.of(
-      tester.element(find.byKey(const Key('reader-ideas-title'))),
-    ).pop();
-    await pumpReaderAndSettle(tester);
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isFalse);
+    expect(find.byKey(const Key('reader-ideas-title')), findsNothing);
+    await openAction('reader-toolbar-chapter-comments');
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
 
     // 界面：夜间通过外观预设切换；操作项仍从更多设置里的“操作”分类进入。
     await openAction('reader-settings');
@@ -1907,6 +1934,54 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('段评开关关闭后跳过段评加载与预取，再开启恢复', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    final calls = <String>[];
+    await _mountReader(
+      tester,
+      store,
+      preferences: const {
+        ReaderMenuSettings.preferenceKey: '{"progressBarBehavior":"chapter"}',
+      },
+      ideasLoader: (itemId) async {
+        calls.add(itemId);
+        return _ideas();
+      },
+      chapterLoader: (chapter) async => parseChapterContent(
+        List.generate(30, (i) => '<p idx="$i">第 $i 段用于经典外壳测试。</p>').join(),
+      ).toCacheText(),
+    );
+    // 当前章 c1 加载 + 邻居 c2 预取。
+    expect(calls, ['c2', 'c1']);
+    await _openControls(tester);
+    expect(find.byType(ReaderParagraphBubble), findsOneWidget);
+
+    // 关闭段评：图标切到 off，段评数据被丢弃、气泡不再绘制。
+    await tester.tap(
+      find.byKey(const ValueKey('reader-toolbar-chapter-comments')),
+    );
+    await pumpReaderAndSettle(tester);
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isFalse);
+    expect(find.byType(ReaderParagraphBubble), findsNothing);
+
+    // 关闭后切到下一章：不再请求当前章或邻居的段评。
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey('reader-classic-next-chapter')));
+    await pumpReaderAndSettle(tester);
+    expect(calls, isEmpty);
+
+    // 再开启：当前章的段评重新加载并恢复气泡。
+    await tester.tap(
+      find.byKey(const ValueKey('reader-toolbar-chapter-comments')),
+    );
+    await pumpReaderAndSettle(tester);
+    expect((await ReaderPreferences.load()).showParagraphBubbles, isTrue);
+    expect(calls, contains('c2'));
+    expect(find.byType(ReaderParagraphBubble), findsOneWidget);
+  });
 }
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -2051,10 +2126,11 @@ Widget _chromeHarness(
             preset: preset,
             showCache: true,
             showComments: true,
+            commentsEnabled: true,
             inShelf: true,
             onBack: () => fired.add('back'),
             onCache: () => fired.add('cache'),
-            onComments: () => fired.add('comments'),
+            onToggleComments: () => fired.add('comments'),
             onShelf: () => fired.add('shelf'),
             onShare: () => fired.add('share'),
             onMore: () => fired.add('more'),

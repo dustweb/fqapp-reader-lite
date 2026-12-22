@@ -148,7 +148,7 @@ void main() {
       tester
           .widget<Text>(find.byKey(const ValueKey('ai_proofread_summary')))
           .data,
-      contains('已出结果 1（通过 1 · 失败 0 · 跳过 0）'),
+      contains('已处理 1 章 · 通过 1'),
     );
     await tester.tap(find.byKey(const ValueKey('ai_proofread_restart')));
     await tester.pumpAndSettle();
@@ -171,7 +171,7 @@ void main() {
       tester
           .widget<Text>(find.byKey(const ValueKey('ai_proofread_summary')))
           .data,
-      contains('已出结果 3（通过 3 · 失败 0 · 跳过 0）'),
+      contains('已处理 3 章 · 通过 3'),
     );
     expect(find.byKey(const ValueKey('ai_proofread_entry_c1')), findsOneWidget);
     expect(find.text('已校过'), findsOneWidget);
@@ -208,7 +208,9 @@ void main() {
     expect(harness.runner.entries, isEmpty);
     expect(harness.requester.calls, hasLength(1));
     expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
-    expect(find.textContaining('继续校对（剩余 3 章）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
+    expect(find.text('继续校对'), findsOneWidget);
+    expect(find.text('已停止'), findsOneWidget);
   });
 
   testWidgets('预算暂停选择整批继续后显示忽略预算标记', (tester) async {
@@ -344,7 +346,7 @@ void main() {
     expect(find.text('已校过'), findsNWidgets(2));
     expect(find.byKey(const ValueKey('ai_proofread_done')), findsNothing);
     expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
-    expect(find.textContaining('继续校对（剩余 1 章）'), findsOneWidget);
+    expect(find.text('继续校对'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('ai_proofread_continue')));
     await tester.pumpAndSettle();
@@ -377,18 +379,19 @@ void main() {
     expect(find.byKey(const ValueKey('ai_proofread_entry_c2')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai_proofread_entry_c3')), findsNothing);
     expect(find.text('已校过'), findsOneWidget);
-    expect(find.textContaining('上次校对失败：HTTP_401'), findsOneWidget);
+    expect(find.textContaining('上次校对失败：登录或 API Key 无效'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('ai_proofread_retry_failed')),
       findsOneWidget,
     );
     expect(find.text('重试失败（1）'), findsOneWidget);
-    expect(find.textContaining('继续校对（剩余 1 章）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
     expect(harness.requester.calls, isEmpty);
 
     await tester.tap(find.byKey(const ValueKey('ai_proofread_entry_c2')));
     await tester.pumpAndSettle();
     expect(find.text('重新校对本章'), findsOneWidget);
+    expect(find.text('错误码：HTTP_401'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('ai_proofread_retry_one')));
     await tester.pumpAndSettle();
     expect(harness.requester.calls.map((c) => c.chapterId), ['c2']);
@@ -471,6 +474,29 @@ void main() {
     expect(find.byKey(const ValueKey('ai_proofread_continue')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai_proofread_stop')), findsNothing);
     expect(harness.requester.calls.map((c) => c.chapterId), ['c1', 'c2']);
+    expect(find.text('已停止'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('ai_proofread_progress_title')),
+          )
+          .data,
+      '已处理 1 / 3 章',
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.byKey(const ValueKey('ai_proofread_progress_trailing')),
+          )
+          .data,
+      '33%',
+    );
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('ai_proofread_summary')))
+          .data,
+      contains('已处理 1 章 · 通过 1'),
+    );
 
     c2Result.complete(_result());
     await tester.pumpAndSettle();
@@ -631,5 +657,143 @@ void main() {
     pending.complete(_result());
     await tester.pumpAndSettle();
     expect(runner.phase, AiProofreadPhase.finished);
+  });
+
+  for (final scale in [1.0, 1.3, 2.0]) {
+    testWidgets('320dp + textScale $scale 筛选胶囊四等分显示且不超出面板', (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final requester = _FakeRequester((call) async => _result());
+      await pumpPage(tester, requester: requester, cached: {'c1'});
+
+      final allRect = tester.getRect(
+        find.byKey(const ValueKey('ai_proofread_filter_all')),
+      );
+      final failedRect = tester.getRect(
+        find.byKey(const ValueKey('ai_proofread_filter_failed')),
+      );
+      final skippedRect = tester.getRect(
+        find.byKey(const ValueKey('ai_proofread_filter_skipped')),
+      );
+      final passedRect = tester.getRect(
+        find.byKey(const ValueKey('ai_proofread_filter_passed')),
+      );
+      expect(allRect.left, greaterThanOrEqualTo(16 - 0.01));
+      expect(passedRect.right, lessThanOrEqualTo(320 - 16 + 0.01));
+      expect(allRect.top, closeTo(passedRect.top, 0.01));
+      expect(allRect.height, closeTo(40, 0.5));
+      expect(failedRect.top, closeTo(allRect.top, 0.01));
+      expect(skippedRect.top, closeTo(allRect.top, 0.01));
+      expect(allRect.width, closeTo(passedRect.width, 1.5));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('底部动作在同一行且高度与样式一致', (tester) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final requester = _FakeRequester((call) async => _result());
+    await pumpPage(
+      tester,
+      requester: requester,
+      cached: {'c1'},
+      failed: const {'c2': 'TIMEOUT'},
+    );
+
+    final continueRect = tester.getRect(
+      find.byKey(const ValueKey('ai_proofread_continue')),
+    );
+    final retryRect = tester.getRect(
+      find.byKey(const ValueKey('ai_proofread_retry_failed')),
+    );
+    final restartRect = tester.getRect(
+      find.byKey(const ValueKey('ai_proofread_restart')),
+    );
+    expect(continueRect.center.dy, closeTo(retryRect.center.dy, 0.1));
+    expect(continueRect.center.dy, closeTo(restartRect.center.dy, 0.1));
+    expect(continueRect.height, closeTo(44, 0.5));
+    expect(retryRect.height, closeTo(44, 0.5));
+    expect(restartRect.height, closeTo(44, 0.5));
+    expect(continueRect.left, greaterThanOrEqualTo(16 - 0.01));
+    expect(restartRect.right, lessThanOrEqualTo(320 - 16 + 0.01));
+    expect(continueRect.right, lessThan(retryRect.left));
+    expect(retryRect.right, lessThan(restartRect.left));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('恢复重叠结果只保留每章一条并统一统计口径', (tester) async {
+    final requester = _FakeRequester((call) async => _result());
+    await pumpPage(
+      tester,
+      requester: requester,
+      cached: {'c1'},
+      failed: const {'c1': 'TIMEOUT', 'c2': 'TIMEOUT'},
+    );
+
+    expect(find.byKey(const ValueKey('ai_proofread_entry_c1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai_proofread_entry_c2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai_proofread_entry_c3')), findsNothing);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('ai_proofread_summary')))
+          .data,
+      contains('已处理 2 章 · 通过 1 · 失败 1'),
+    );
+    expect(find.text('全部 2'), findsOneWidget);
+    expect(find.text('失败 1'), findsOneWidget);
+    expect(find.text('通过 1'), findsOneWidget);
+    expect(find.textContaining('上次校对失败：请求超时'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai_proofread_entry_c2')));
+    await tester.pumpAndSettle();
+    expect(find.text('错误码：TIMEOUT'), findsOneWidget);
+  });
+
+  testWidgets('列表滚动后 AppBar 收成单行状态条，回到顶部恢复标题', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final chapters = List.generate(12, (i) => _chapter('c${i + 1}'));
+    final requester = _FakeRequester((call) async => _result());
+    await pumpPage(
+      tester,
+      requester: requester,
+      chapters: chapters,
+      cached: {for (final chapter in chapters) chapter.itemId},
+    );
+    expect(
+      find.byKey(const ValueKey('ai_proofread_compact_status')),
+      findsNothing,
+    );
+    expect(find.text('全本校对'), findsOneWidget);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -320));
+    await tester.pumpAndSettle();
+    final compact = find.byKey(const ValueKey('ai_proofread_compact_status'));
+    expect(compact, findsOneWidget);
+    final compactText = tester
+        .widget<Text>(find.descendant(of: compact, matching: find.byType(Text)))
+        .data!;
+    expect(compactText, contains('测试书'));
+    expect(compactText, contains('待继续'));
+    expect(compactText, contains('已处理 12/12 章'));
+    expect(tester.takeException(), isNull);
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 400));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('ai_proofread_compact_status')),
+      findsNothing,
+    );
+    expect(find.text('全本校对'), findsOneWidget);
   });
 }

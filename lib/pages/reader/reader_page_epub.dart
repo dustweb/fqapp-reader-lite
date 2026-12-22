@@ -68,6 +68,7 @@ extension _ReaderPageEpub on _ReaderPageState {
       _epubRenderError = null;
       _epubPreparedWindow = null;
       _epubProjectionLayout = null;
+      _epubWindowShape = '';
       _epubPreparedChapters.clear();
       ++_epubWindowGeneration;
       _chapterLayout = null;
@@ -79,6 +80,7 @@ extension _ReaderPageEpub on _ReaderPageState {
     _epubRenderError = null;
     _epubPreparedChapters.clear();
     _epubProjectionLayout = null;
+    _epubWindowShape = '';
   });
 
   Future<ReaderEpubProjection> _projectEpub(
@@ -209,6 +211,7 @@ extension _ReaderPageEpub on _ReaderPageState {
 
   Map<String, dynamic> _epubProjectionData(
     _ReaderEpubPreparedChapter prepared,
+    ReaderLayoutSpec visualSpec,
   ) {
     final layout = prepared.chapter.layout;
     return {
@@ -219,7 +222,7 @@ extension _ReaderPageEpub on _ReaderPageState {
             () {
               final count = block.bubbleCount!;
               final metrics = ReaderBubbleMetrics.forFontSize(
-                layout.spec.textScaler.scale(layout.spec.bodyStyle.fontSize!),
+                visualSpec.textScaler.scale(visualSpec.bodyStyle.fontSize!),
                 variant: block.bubbleVariant ?? ParagraphBubbleVariant.plain,
               ).forCount(count).configured();
               return {
@@ -242,7 +245,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                 'color': _epubColor(
                   readerParagraphBubbleColor(
                     _effectivePreset,
-                    textColor: layout.spec.bodyStyle.color,
+                    textColor: visualSpec.bodyStyle.color,
                   ),
                 ),
               };
@@ -254,18 +257,20 @@ extension _ReaderPageEpub on _ReaderPageState {
   List<Map<String, dynamic>> _epubDecorations(
     ReaderChapterLayout layout, {
     JoinedReaderChapter? chapter,
+    ReaderLayoutSpec? visualSpec,
   }) {
+    final decorationSpec = visualSpec ?? layout.spec;
     final ranges = <Map<String, dynamic>>[];
     for (final block in layout.blocks.where((item) => !item.isImage)) {
       void resolve(String text, int offset, int sourceStart) {
         for (final decoration in resolveReaderRuleDecorations(
           text,
-          layout.spec.preferences,
+          decorationSpec.preferences,
           title: block.isTitle,
           sourceStart: sourceStart,
           documentText: block.documentText,
           assetUrlResolver: (path) => _epubMediaUrl(Uri.file(path).toString()),
-          scale: layout.spec.textScaler.scale(1),
+          scale: decorationSpec.textScaler.scale(1),
         )) {
           ranges.add({
             ...decoration,
@@ -406,8 +411,16 @@ extension _ReaderPageEpub on _ReaderPageState {
     EdgeInsets padding, {
     bool hold = false,
   }) {
-    if (!hold && !identical(_epubProjectionLayout, layout)) {
+    final firstWindowIndex = _joined ? math.max(0, _index - 1) : _index;
+    final lastWindowIndex = _joined
+        ? math.min(_chapters.length - 1, _index + 1)
+        : _index;
+    final windowShape = '$firstWindowIndex:$lastWindowIndex:${_joined ? 1 : 0}';
+    if (!hold &&
+        (!identical(_epubProjectionLayout, layout) ||
+            _epubWindowShape != windowShape)) {
       _epubProjectionLayout = layout;
+      _epubWindowShape = windowShape;
       _epubWindowFuture = _prepareEpubWindow(layout, ++_epubWindowGeneration);
     }
     final future = _epubWindowFuture!;
@@ -463,6 +476,7 @@ extension _ReaderPageEpub on _ReaderPageState {
         return LayoutBuilder(
           builder: (context, constraints) {
             _epubViewport = constraints.biggest;
+            final visualSpec = _readerLayoutSpec(constraints);
             return Stack(
               key: _selectionOverlayKey,
               fit: StackFit.expand,
@@ -481,10 +495,8 @@ extension _ReaderPageEpub on _ReaderPageState {
                       docKey: prepared.docKey,
                       contentRevision: prepared.revision,
                       preparedHtml: projection.html,
-                      projection: _epubProjectionData(prepared),
-                      privateAssets: _epubPrivateAssets(
-                        surfaceLayout.spec.preferences,
-                      ),
+                      projection: _epubProjectionData(prepared, visualSpec),
+                      privateAssets: _epubPrivateAssets(visualSpec.preferences),
                       windowDocuments: _joined
                           ? [
                               for (final item in window.chapters)
@@ -494,12 +506,16 @@ extension _ReaderPageEpub on _ReaderPageState {
                                   'docKey': item.docKey,
                                   'contentRevision': item.revision,
                                   'html': item.projection.html,
-                                  'projection': _epubProjectionData(item),
+                                  'projection': _epubProjectionData(
+                                    item,
+                                    visualSpec,
+                                  ),
                                   'sourceLength': item.projection
                                       .toJson()['sourceLength'],
                                   'decorations': _epubDecorations(
                                     item.chapter.layout,
                                     chapter: item.chapter,
+                                    visualSpec: visualSpec,
                                   ),
                                 },
                             ]
@@ -520,21 +536,19 @@ extension _ReaderPageEpub on _ReaderPageState {
                       ),
                       features: _epubFeatures,
                       layoutOptions: {
-                        'fontSize': surfaceLayout.spec.textScaler.scale(
-                          surfaceLayout.spec.bodyStyle.fontSize!,
+                        'fontSize': visualSpec.textScaler.scale(
+                          visualSpec.bodyStyle.fontSize!,
                         ),
-                        'titleSize': surfaceLayout.spec.textScaler.scale(
-                          surfaceLayout.spec.titleStyle.fontSize!,
+                        'titleSize': visualSpec.textScaler.scale(
+                          visualSpec.titleStyle.fontSize!,
                         ),
-                        'letterSpacing': surfaceLayout.spec.textScaler.scale(
-                          surfaceLayout.spec.bodyStyle.letterSpacing ?? 0,
+                        'letterSpacing': visualSpec.textScaler.scale(
+                          visualSpec.bodyStyle.letterSpacing ?? 0,
                         ),
-                        'titleLetterSpacing': surfaceLayout.spec.textScaler
-                            .scale(
-                              surfaceLayout.spec.titleStyle.letterSpacing ?? 0,
-                            ),
-                        'paragraphSpacingPx':
-                            surfaceLayout.spec.paragraphSpacing,
+                        'titleLetterSpacing': visualSpec.textScaler.scale(
+                          visualSpec.titleStyle.letterSpacing ?? 0,
+                        ),
+                        'paragraphSpacingPx': visualSpec.paragraphSpacing,
                         'doubleTap': _doubleTapArmed,
                         'pageTouchSlop': _menuSettings.integer('pageTouchSlop'),
                         'pageTouchClick': _menuSettings.integer(
@@ -548,6 +562,7 @@ extension _ReaderPageEpub on _ReaderPageState {
                       decorations: _epubDecorations(
                         surfaceLayout,
                         chapter: prepared.chapter,
+                        visualSpec: visualSpec,
                       ),
                       imageClick: _menuSettings.text('clickImgWay', '0') != '3',
                       onPosition: (_) {},

@@ -40,7 +40,11 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
   }
 
   Future<void> _pickAndImportZip() async {
-    const group = XTypeGroup(label: 'ZIP 插件包', extensions: ['zip']);
+    const group = XTypeGroup(
+      label: 'ZIP 插件包',
+      extensions: ['zip'],
+      uniformTypeIdentifiers: ['public.zip-archive', 'com.pkware.zip-archive'],
+    );
     final XFile? file;
     try {
       file = await (widget.pickZipFile ?? openFile)(

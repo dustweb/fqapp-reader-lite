@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import '../models/legado_book_source.dart';
 import '../services/legado_book_service.dart';
 import '../services/legado_source_io.dart';
 import '../services/legado_source_store.dart';
+import '../services/platform_channel.dart';
 
 /// Optional custom validator callback so Stage 2's full rule/JS engine can plug
 /// directly into batch validation while Stage 1 provides real HTTP reachability
@@ -103,6 +105,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       const group = XTypeGroup(
         label: 'Legado 书源 JSON',
         extensions: ['json', 'txt'],
+        uniformTypeIdentifiers: ['public.json', 'public.plain-text'],
       );
       final file = await openFile(acceptedTypeGroups: [group]);
       if (file == null || !mounted) return;
@@ -171,6 +174,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       const group = XTypeGroup(
         label: '书源二维码图片',
         extensions: ['png', 'jpg', 'jpeg', 'webp'],
+        uniformTypeIdentifiers: [
+          'public.png',
+          'public.jpeg',
+          'org.webmproject.webp',
+          'public.image',
+        ],
       );
       final file = await openFile(acceptedTypeGroups: [group]);
       if (file == null || !mounted) return;
@@ -199,10 +208,17 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
       return;
     }
     try {
-      final loc = await getSaveLocation(suggestedName: 'legado_sources.json');
-      if (loc == null || !mounted) return;
-      await LegadoSourceIo.exportToFile(targets, loc.path);
-      _snack('已导出 ${targets.length} 个书源至 ${loc.path}');
+      final json = LegadoSourceIo.exportToJsonString(targets);
+      final saved =
+          await const AppMethodChannel(
+            'fqapp/library_backup',
+          ).invokeMethod<bool>('saveBackup', {
+            'name': 'legado_sources.json',
+            'bytes': Uint8List.fromList(utf8.encode(json)),
+          }) ??
+          false;
+      if (!saved || !mounted) return;
+      _snack('已导出 ${targets.length} 个书源 (.json)');
     } catch (e) {
       _snack('导出文件失败：$e');
     }

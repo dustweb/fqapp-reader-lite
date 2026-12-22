@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/book_detail.dart';
 import 'package:fqapp/widgets/comment_images.dart';
 import 'package:fqapp/widgets/detail/detail_reviews.dart';
 import 'package:fqapp/widgets/home/home_feed_states.dart';
@@ -9,6 +10,222 @@ import 'package:fqapp/widgets/reader/reader_illustration.dart';
 import 'package:fqapp/widgets/detail/detail_reviews_sheet.dart';
 
 void main() {
+  testWidgets('预览和全部书评都以本书账号为准，窄屏大字时不挤掉身份和点赞', (tester) async {
+    const page = BookCommentPage(
+      comments: [
+        BookComment(
+          id: '1',
+          text: '留言',
+          userId: '123',
+          userName: '很长很长的名字',
+          authorLiked: true,
+          score: 10,
+        ),
+        BookComment(
+          id: '2',
+          text: '同名',
+          userId: '789',
+          userName: '很长很长的名字',
+          isAuthor: true,
+        ),
+      ],
+    );
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final child in const <Widget>[
+      DetailReviews(
+        page: page,
+        detail: BookDetail(author: BookAuthor(id: '2_123')),
+      ),
+      DetailReviewsSheet(
+        bookId: 'book',
+        title: '书名',
+        initialComments: page,
+        bookAuthorId: '2_123',
+      ),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 900),
+              textScaler: TextScaler.linear(2),
+            ),
+            child: Scaffold(body: child),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('本书作者'), findsOneWidget);
+      expect(find.text('作者赞过'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('原始 JSON：缺 author_info.user_id 时预览与全部书评仍用顶层 author_id 标记本书作者', (
+    tester,
+  ) async {
+    final detail = BookDetail.fromPayload({
+      'data': {
+        'book_id': 'book-1',
+        'book_name': '书名',
+        'author': '写书人',
+        'author_id': '2_123',
+        'author_info': {
+          'user_name': '写书人',
+          'user_avatar':
+              'https://example.test/avatar/0123456789abcdef0123456789abcdef.jpg',
+          'can_follow': true,
+          'user_title_infos': [
+            {'title': 'author_level_5', 'title_text': '作家Lv.5'},
+          ],
+        },
+      },
+    });
+    expect(detail.author.id, '2_123');
+    expect(detail.author.name, '写书人');
+    expect(detail.author.title, '作家Lv.5');
+    expect(detail.author.canFollow, isTrue);
+
+    final page = BookCommentPage.fromPayload({
+      'data': {
+        'comment_cnt': 3,
+        'score_cnt': 3,
+        'comment': [
+          {
+            'comment_id': 'r1',
+            'text': '作者本人的书评',
+            'score': 10,
+            'user_info': {
+              'user_id': '123',
+              'user_name': '作者新名',
+              'user_avatar':
+                  'https://p1.example.test/avatar/0123456789abcdef0123456789abcdef~small.jpg',
+            },
+            'has_author_digg': true,
+          },
+          {
+            'comment_id': 'r2',
+            'text': '同名同头像的其他作者',
+            'score': 8,
+            'user_info': {
+              'user_id': '456',
+              'user_name': '写书人',
+              'user_avatar':
+                  'https://example.test/avatar/0123456789abcdef0123456789abcdef.jpg',
+              'is_author': true,
+            },
+          },
+          {
+            'comment_id': 'r3',
+            'text': '普通读者被作者赞过',
+            'score': 8,
+            'user_info': {
+              'user_id': '789',
+              'user_name': '读者丙',
+              'user_avatar':
+                  'https://example.test/avatar/fedcba9876543210fedcba9876543210.jpg',
+            },
+            'has_author_digg': true,
+          },
+        ],
+      },
+    });
+    expect(page.comments.map((comment) => comment.userId), [
+      '123',
+      '456',
+      '789',
+    ]);
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final child in <Widget>[
+      DetailReviews(page: page, detail: detail),
+      DetailReviewsSheet(
+        bookId: 'book-1',
+        title: detail.title,
+        initialComments: page,
+        bookAuthorId: detail.author.id,
+      ),
+    ]) {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: child)));
+      await tester.pumpAndSettle();
+      expect(find.text('本书作者'), findsOneWidget);
+      expect(find.text('作者赞过'), findsNWidgets(2));
+      expect(
+        tester.getCenter(find.text('本书作者')).dy,
+        closeTo(tester.getCenter(find.text('作者新名')).dy, 1),
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('原始 JSON：author_info.user_id 优先且 1_ 命名空间不标记本书作者', (tester) async {
+    final preferred = BookDetail.fromPayload({
+      'data': {
+        'book_id': 'book-2',
+        'book_name': '书名2',
+        'author_id': '2_999',
+        'author_info': {'user_id': '2_123', 'user_name': '写书人'},
+      },
+    });
+    expect(preferred.author.id, '2_123');
+    final manga = BookDetail.fromPayload({
+      'data': {
+        'book_id': 'book-3',
+        'book_name': '漫画',
+        'author_id': '1_123',
+        'author_info': {'user_name': '漫画作者'},
+      },
+    });
+    expect(manga.author.id, isEmpty);
+
+    final page = BookCommentPage.fromPayload({
+      'data': {
+        'comment': [
+          {
+            'comment_id': 'c1',
+            'text': '账号 123 的留言',
+            'user_info': {'user_id': '123', 'user_name': '读者甲'},
+          },
+          {
+            'comment_id': 'c2',
+            'text': '账号 999 的留言',
+            'user_info': {'user_id': '999', 'user_name': '读者乙'},
+          },
+        ],
+      },
+    });
+    for (final entry in [(preferred, 1), (manga, 0)]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DetailReviews(page: page, detail: entry.$1),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('本书作者'), findsNWidgets(entry.$2));
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DetailReviewsSheet(
+            bookId: 'book-3',
+            title: manga.title,
+            initialComments: page,
+            bookAuthorId: manga.author.id,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('本书作者'), findsNothing);
+  });
+
   for (final card in [false, true]) {
     testWidgets('详情书评预览需要主动展开折叠条目（card: $card）', (tester) async {
       await tester.pumpWidget(

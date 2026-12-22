@@ -8,9 +8,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show Factory;
+import 'package:flutter/gestures.dart' show OneSequenceGestureRecognizer;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
-import 'package:flutter/services.dart' show StandardMessageCodec;
+import 'package:flutter/services.dart'
+    show AndroidViewController, PlatformViewsService, StandardMessageCodec;
 
 import '../models/audio_extra.dart' show RelatedWork;
 import '../models/media_item.dart';
@@ -211,6 +214,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// 还没出画面的这一集失败后，还能静默重来几次（见 [_retrySilently]）。
   int _silentRetriesLeft = 0;
+  DecoderRetry? _decoderRetry;
 
   /// 静默重试只在这之前发起：网络整个卡死时，加载封面不能一直挂着，
   /// 到点就把错误和「重试」交给用户。
@@ -312,12 +316,22 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     _diagnostics = widget.loadDiagnostics ?? PlayerLoadDiagnostics();
     _sources = EpisodeSourceCache(
+      codecFallbackLoader: (episode) async => EpisodeSource.fromResponse(
+        await (widget.contentLoader?.call(episode) ??
+            ApiClient.instance.content(
+              episode.itemId,
+              tab: widget.kind == 'manju' ? '漫剧' : '短剧',
+              mode: 'stream',
+              codecFallback: true,
+              purpose: PlaybackPurpose.foreground,
+            )),
+      ),
       loader: (episode, {required bool prefetch}) async =>
           EpisodeSource.fromResponse(
             await (widget.contentLoader?.call(episode) ??
                 ApiClient.instance.content(
                   episode.itemId,
-                  tab: '短剧',
+                  tab: widget.kind == 'manju' ? '漫剧' : '短剧',
                   mode: 'stream',
                   // 装了内置转码器就声明自己吃 bytevc2:核心才会把这一档的
                   // 地址给出来(#466),否则仍是原来的拒绝结论。
@@ -464,9 +478,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         'nativeTimestampMs': DateTime.now().millisecondsSinceEpoch,
       }),
     );
-    _loadTrace?.setAppActive(playbackAppIsActive(state));
+    _loadTrace?.setAppActive(_playbackActive(state));
     _syncWatchClock();
-    if (playbackAppIsActive(state)) {
+    if (_playbackActive(state)) {
       _resumePendingAutoplay();
     } else {
       unawaited(_persistProgress());
@@ -517,7 +531,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   bool get _appActive {
     final state = WidgetsBinding.instance.lifecycleState;
-    return playbackAppIsActive(state);
+    return _playbackActive(state);
   }
 
   void _resumePendingAutoplay() {
@@ -615,6 +629,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Keep the previous resume record until this episode is visible.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-reviewed-runtime-boundaries.md
         _hasDisplayed = true;
+        _decoderRetry = null;
         // 首帧只更新续播记录。官方「已看」= `video_progress` SP 有该 vid 的
         // 条目（`com/dragon/read/video/d.java:56-58`），而 SP 只在**暂停/
         // 切集/保存进度**时写入（`video/d.java:122-126` 的调用点）——
@@ -675,6 +690,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     bool refresh = false,
     bool autoplay = true,
     bool silent = false,
+    DecoderRetry? decoderRetry,
     String? avoidVariant,
     _DecoderRecovery? recovery,
   }) async {
@@ -689,6 +705,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _logDecoderRecovery('cancelled', _decoderRecovery!);
     }
     _decoderRecovery = recovery;
+    _decoderRetry = decoderRetry;
     _restoredPlaybackRate = recovery?.rate;
     if (recovery != null) recovery.generation = generation;
     final episode = widget.eps[index];
@@ -769,6 +786,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           episode,
           refresh: refresh,
           avoidVariant: avoidVariant,
+          decoderRetry: decoderRetry,
           trace: trace,
         );
       }
@@ -1032,6 +1050,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (recovery == null &&
         issue.retryable &&
         _retrySilently(
+          error: error,
           backoff: error is ApiException && (error.statusCode ?? 0) >= 500,
         )) {
       return;
@@ -1105,6 +1124,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final resumeMs = resume.inMilliseconds;
     final wasPlaying = _playing;
     final episode = widget.eps[_index];
+    _decoderRetry = null;
     QualityMemory.remember(widget.bookId, variant.name);
     // 预热的下一集还是旧档位：作废，快播完时按新档位重新预热。
     _dropWarm();
@@ -1199,7 +1219,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // Completion must persist even when there is no next episode or a
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
-        unawaited(_persistProgress());
+        unawaited(_persistProgress(completed: true));
         if (_paging) {
           _pendingCompletion = generation;
           return;
@@ -1212,7 +1232,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   void _syncWatchClock() {
     final state = WidgetsBinding.instance.lifecycleState;
-    final active = playbackAppIsActive(state);
+    final active = _playbackActive(state);
     if (active &&
         !_switchingSeries &&
         _hasDisplayed &&
@@ -1231,7 +1251,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// （`br3/p0.java:47` -> `video/d.java:56-58`）。
   // Note: 已看标记曾挂首帧，2026-09-27 对齐官方保存点 —
   // 见 .agents/notes/implemented/bug-fix/2026-09-27-playlet-evidence-flips.md
-  Future<void> _persistProgress({bool markWatched = true}) {
+  Future<void> _persistProgress({
+    bool markWatched = true,
+    bool completed = false,
+  }) {
     final player = _player;
     final index = _activeIndex;
     if (player == null || index == null || !_hasDisplayed) {
@@ -1240,7 +1263,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (markWatched) unawaited(_markWatched(index));
     // Capture identity and progress before any await. All writes (including a
     // new episode's history entry) share this queue to preserve their order.
-    final history = _historyEntry(index, player);
+    final history = _historyEntry(index, player, completed: completed);
     final seconds =
         _watchTime.elapsedMicroseconds / Duration.microsecondsPerSecond;
     _watchTime.reset();
@@ -1471,6 +1494,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         player.videoWidth <= 0 ||
         player.videoHeight <= 0;
     final playerId = player?.playerId;
+    // 普通全页播放与推荐流统一走 Texture（SurfaceProducer），避免默认
+    // AndroidView（TLHC/VirtualDisplay）承载 SurfaceView 在部分 Android 机型与
+    // 驱动下抢占解码输出导致首帧回调不触发、卡在「正在加载第 1 集」。
+    // 仅在真正进入或处于系统画中画时，才挂载 Hybrid Composition 的
+    // SurfaceView PlatformView 供系统 PiP 合成使用。
+    final usePipSurface =
+        isAndroidPlatform &&
+        _pipSupported == true &&
+        playerId != null &&
+        (inPictureInPicture || _pipEntryPending);
     return Stack(
       key: _pipVideoRectKey,
       fit: StackFit.expand,
@@ -1479,22 +1512,42 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           RotatedBox(
             quarterTurns: _player!.videoRotationCorrection ~/ 90,
             // iOS 与桌面一样由进程内的 media_kit 出画,没有 Texture 可画。
-            child:
-                isAndroidPlatform && _pipSupported == true && playerId != null
+            child: usePipSurface
                 // PipVideoPlatformView is a passive video-output SurfaceView.
-                // Default opaque hit-testing lets RenderAndroidView enter the
-                // gesture arena ahead of VideoPlayerChrome's ancestor
-                // GestureDetector and win arena sweeps after DoubleTap times
-                // out, swallowing single taps on the video frame (#683).
+                // Use Hybrid Composition (initExpensiveAndroidView) so the
+                // SurfaceView attaches to the real window hierarchy instead of
+                // a TLHC VirtualDisplay, and keep hit-testing transparent so
+                // controls gestures stay untouched.
                 ? IgnorePointer(
                     child: ExcludeFocus(
-                      child: AndroidView(
+                      child: PlatformViewLink(
                         key: ValueKey('pip-player-surface-$playerId'),
                         viewType: 'fqapp/native_player_surface',
-                        hitTestBehavior:
-                            PlatformViewHitTestBehavior.transparent,
-                        creationParams: {'playerId': playerId},
-                        creationParamsCodec: const StandardMessageCodec(),
+                        surfaceFactory: (context, controller) =>
+                            AndroidViewSurface(
+                              controller: controller as AndroidViewController,
+                              gestureRecognizers:
+                                  const <
+                                    Factory<OneSequenceGestureRecognizer>
+                                  >{},
+                              hitTestBehavior:
+                                  PlatformViewHitTestBehavior.transparent,
+                            ),
+                        onCreatePlatformView: (params) =>
+                            PlatformViewsService.initExpensiveAndroidView(
+                                id: params.id,
+                                viewType: 'fqapp/native_player_surface',
+                                layoutDirection:
+                                    Directionality.maybeOf(context) ??
+                                    TextDirection.ltr,
+                                creationParams: {'playerId': playerId},
+                                creationParamsCodec:
+                                    const StandardMessageCodec(),
+                              )
+                              ..addOnPlatformViewCreatedListener(
+                                params.onPlatformViewCreated,
+                              )
+                              ..create(),
                       ),
                     ),
                   )

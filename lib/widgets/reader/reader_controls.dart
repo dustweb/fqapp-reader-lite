@@ -3,6 +3,7 @@
 // four-column tools; progress scrubs within the current chapter.
 // fqapp's listening/video controls remain separate, above this dock.
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_preferences.dart';
@@ -42,6 +43,9 @@ class ReaderControls extends StatelessWidget {
     this.autoTurnActive = false,
     this.menuSettings = const ReaderMenuSettings(),
     this.onToolSelected,
+    this.fractionListenable,
+    this.fractionOf,
+    this.fractionEnabled,
   });
 
   final ReaderPreferences preferences;
@@ -67,6 +71,9 @@ class ReaderControls extends StatelessWidget {
   final bool autoTurnActive;
   final ReaderMenuSettings menuSettings;
   final ValueChanged<ReaderBottomTool>? onToolSelected;
+  final Listenable? fractionListenable;
+  final double? Function()? fractionOf;
+  final ValueListenable<bool>? fractionEnabled;
 
   VoidCallback? _toolCallback(ReaderBottomTool tool) {
     if (tool == ReaderBottomTool.readAloud && onListen == null) return null;
@@ -176,6 +183,9 @@ class ReaderControls extends StatelessWidget {
                         onPreviewChanged: onPreviewChanged,
                         onPrevious: onPrevious,
                         onNext: onNext,
+                        fractionListenable: fractionListenable,
+                        fractionOf: fractionOf,
+                        fractionEnabled: fractionEnabled,
                       ),
                     ),
                   ),

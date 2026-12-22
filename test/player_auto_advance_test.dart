@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/services/pip_service.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
@@ -185,6 +187,143 @@ void main() {
       }
     },
   );
+  group('Android PiP auto-play', () {
+    const pipChannel = MethodChannel('app/pip');
+
+    Future<void> enterPip(WidgetTester tester, bool value) async {
+      await PipService.instance.handlePlatformCall(
+        MethodCall('changed', value),
+      );
+      await tester.pump();
+    }
+
+    void preparePip(WidgetTester tester) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        pipChannel,
+        (call) async => true,
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _flush(tester);
+        PipService.instance.resetForTesting();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          pipChannel,
+          null,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        debugDefaultTargetPlatformOverride = null;
+      });
+    }
+
+    testWidgets('episode completion in PiP starts the next episode', (
+      tester,
+    ) async {
+      preparePip(tester);
+      final session = _Session();
+      await _mount(tester, session);
+      final first = session.players.single;
+      expect(first.isPlaying, isTrue);
+      await enterPip(tester, true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await _flush(tester);
+      first.emitCompleted();
+      await _flush(tester);
+      expect(_chrome(tester).currentIndex, 1);
+      expect(session.players, hasLength(2));
+      final next = session.players.last;
+      expect(next.calls, contains('play'));
+      expect(next.isPlaying, isTrue);
+      // Leaving PiP keeps the episode playing without a duplicate play().
+      final plays = next.calls.where((call) => call == 'play').length;
+      await enterPip(tester, false);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+      expect(next.isPlaying, isTrue);
+      expect(next.calls.where((call) => call == 'play').length, plays);
+    });
+
+    testWidgets('PiP flag arriving after completion still resumes autoplay', (
+      tester,
+    ) async {
+      preparePip(tester);
+      final session = _Session();
+      await _mount(tester, session);
+      final first = session.players.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      first.emitCompleted();
+      await _flush(tester);
+      expect(session.players, hasLength(2));
+      final next = session.players.last;
+      expect(next.calls, isNot(contains('play')));
+      expect(next.isPlaying, isFalse);
+      await enterPip(tester, true);
+      await _flush(tester);
+      expect(next.calls, contains('play'));
+      expect(next.isPlaying, isTrue);
+    });
+
+    testWidgets('paused in PiP also keeps auto-play working', (tester) async {
+      preparePip(tester);
+      final session = _Session();
+      await _mount(tester, session);
+      final first = session.players.single;
+      await enterPip(tester, true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      first.emitCompleted();
+      await _flush(tester);
+      expect(session.players, hasLength(2));
+      expect(session.players.last.calls, contains('play'));
+      expect(session.players.last.isPlaying, isTrue);
+    });
+
+    testWidgets('background without PiP still defers autoplay until resumed', (
+      tester,
+    ) async {
+      preparePip(tester);
+      final session = _Session();
+      await _mount(tester, session);
+      final first = session.players.single;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await _flush(tester);
+      first.emitCompleted();
+      await _flush(tester);
+      expect(session.players, hasLength(2));
+      final next = session.players.last;
+      expect(next.calls, isNot(contains('play')));
+      expect(next.isPlaying, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await _flush(tester);
+      expect(next.calls, contains('play'));
+      expect(next.isPlaying, isTrue);
+    });
+
+    testWidgets('the last episode still stops at its end in PiP', (
+      tester,
+    ) async {
+      preparePip(tester);
+      final session = _Session();
+      await _mount(tester, session);
+      await _tapNext(tester);
+      await _tapNext(tester);
+      expect(_chrome(tester).currentIndex, 2);
+      final last = session.players.last;
+      await last.pause();
+      await enterPip(tester, true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await _flush(tester);
+      last.calls.clear();
+      last.emitCompleted();
+      await _flush(tester);
+      expect(_chrome(tester).currentIndex, 2);
+      expect(session.players, hasLength(3));
+      expect(last.calls, isNot(contains('play')));
+    });
+  });
 }
 
 VideoPlayerChrome _chrome(WidgetTester tester) =>

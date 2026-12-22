@@ -23,6 +23,7 @@ import '../../services/reader_epub_document.dart';
 import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/app_style_tokens.dart';
+import '../system_insets_scope.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../services/text_replacement_store.dart';
 import '../app_ui/app_ui_scope.dart';
@@ -1908,26 +1909,36 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
           top: Radius.circular(palette.isArchive ? 8 : 20),
         ),
       ),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: Icon(LucideIcons.pencil, size: 19, color: palette.muted),
-              title: const Text('编辑备注'),
-              onTap: () => Navigator.pop(context, _BookmarkAction.edit),
-            ),
-            ListTile(
-              leading: Icon(LucideIcons.copy, size: 19, color: palette.muted),
-              title: const Text('复制书签'),
-              onTap: () => Navigator.pop(context, _BookmarkAction.copy),
-            ),
-            ListTile(
-              leading: Icon(LucideIcons.trash, size: 19, color: palette.muted),
-              title: const Text('删除书签'),
-              onTap: () => Navigator.pop(context, _BookmarkAction.delete),
-            ),
-          ],
+      builder: (context) => RawSystemInsets(
+        child: SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(
+                  LucideIcons.pencil,
+                  size: 19,
+                  color: palette.muted,
+                ),
+                title: const Text('编辑备注'),
+                onTap: () => Navigator.pop(context, _BookmarkAction.edit),
+              ),
+              ListTile(
+                leading: Icon(LucideIcons.copy, size: 19, color: palette.muted),
+                title: const Text('复制书签'),
+                onTap: () => Navigator.pop(context, _BookmarkAction.copy),
+              ),
+              ListTile(
+                leading: Icon(
+                  LucideIcons.trash,
+                  size: 19,
+                  color: palette.muted,
+                ),
+                title: const Text('删除书签'),
+                onTap: () => Navigator.pop(context, _BookmarkAction.delete),
+              ),
+            ],
+          ),
         ),
       ),
     );

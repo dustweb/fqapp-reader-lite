@@ -54,20 +54,18 @@ void main() {
         .widgetList<SettingsCategoryRow>(find.byType(SettingsCategoryRow))
         .toList();
     expect(rows.map((row) => row.category.title), [
-      '外观设置',
+      '外观与显示',
       '阅读设置',
-      '听书设置',
-      '短剧设置',
-      '功能设置',
-      '数据管理',
-      '同步设置',
-      '网络设置',
-      '核心库',
-      '书源插件',
-      'Legado 书源',
+      '听书与短剧',
+      '通用与安全',
+      '数据与同步',
+      '书源与扩展',
+      '网络与服务',
       '关于',
     ]);
     expect(rows.every((row) => row.subtitle == row.category.subtitle), isTrue);
+    expect(find.text('偏好设置'), findsOneWidget);
+    expect(find.text('数据与扩展'), findsOneWidget);
     IconData categoryIcon(String title) => tester
         .widget<Icon>(
           find
@@ -78,20 +76,21 @@ void main() {
               .first,
         )
         .icon!;
-    expect(categoryIcon('外观设置'), LucideIcons.palette);
+    expect(categoryIcon('外观与显示'), LucideIcons.palette);
     expect(categoryIcon('阅读设置'), LucideIcons.book_open);
-    expect(categoryIcon('数据管理'), LucideIcons.folder);
+    expect(categoryIcon('数据与同步'), LucideIcons.folder);
+    expect(categoryIcon('书源与扩展'), LucideIcons.blocks);
     final material = tester.widget<Material>(
       find
           .descendant(
-            of: find.byKey(const ValueKey('settings-entry-外观设置')),
+            of: find.byKey(const ValueKey('settings-entry-外观与显示')),
             matching: find.byType(Material),
           )
           .first,
     );
     expect(material.color, Colors.transparent);
     expect(material.shape, isNull);
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(SettingsRow, '主题风格'));
     await tester.pumpAndSettle();
@@ -105,9 +104,11 @@ void main() {
     (tester) async {
       await tester.pumpWidget(_app(const SettingsPage()));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
       await tester.pumpAndSettle();
-      expect(find.byType(SettingsGroupCard), findsOneWidget);
+      expect(find.byType(SettingsGroupCard), findsNWidgets(2));
+      expect(find.text('主题与语言'), findsOneWidget);
+      expect(find.text('显示与布局'), findsOneWidget);
       final modeRow = find.widgetWithText(SettingsRow, '主题模式');
       expect(modeRow, findsOneWidget);
       await tester.tap(modeRow);
@@ -121,7 +122,7 @@ void main() {
         (await SharedPreferences.getInstance()).getString(themeModeKey),
         'system',
       );
-      Navigator.of(tester.element(find.byType(SettingsGroupCard))).pop();
+      Navigator.of(tester.element(find.byType(SettingsGroupCard).first)).pop();
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('settings-entry-阅读设置')));
       await tester.pumpAndSettle();
@@ -136,6 +137,11 @@ void main() {
       await tester.tap(find.descendant(of: row, matching: find.byType(Switch)));
       await tester.pumpAndSettle();
       expect(BookOpenPreferences.instance.shelfDirectReader.value, !before);
+      await tester.scrollUntilVisible(
+        find.text('AI 阅读优化'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('AI 阅读优化'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
@@ -219,7 +225,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观设置'));
+      await tester.tap(find.widgetWithText(SettingsCategoryRow, '外观与显示'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('主题风格'));
       await tester.pumpAndSettle();

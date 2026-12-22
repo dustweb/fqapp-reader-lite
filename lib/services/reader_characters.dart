@@ -399,10 +399,25 @@ class ReaderCharacterStore extends ChangeNotifier {
     await request;
   }
 
+  int? _generatedRulesRevision;
+  String? _generatedRulesKey;
+  ReaderCharacterMarks? _generatedRulesMarks;
+  List<ReaderHighlightRule>? _generatedRulesCache;
+
   List<ReaderHighlightRule> generatedRules({String? workKey}) {
     final key = workKey ?? activeWork;
+    final cached = _generatedRulesCache;
+    if (cached != null &&
+        _generatedRulesRevision == revision &&
+        _generatedRulesKey == key &&
+        identical(_generatedRulesMarks, marks)) {
+      return cached;
+    }
     if (key == null || marks.mode == 'off' || profile(key)?.enabled != true) {
-      return const [];
+      _generatedRulesRevision = revision;
+      _generatedRulesKey = key;
+      _generatedRulesMarks = marks;
+      return _generatedRulesCache = const [];
     }
     final rules = <ReaderHighlightRule>[];
     for (final character in characters(key).where((value) => value.enabled)) {
@@ -435,7 +450,10 @@ class ReaderCharacterStore extends ChangeNotifier {
         }),
       );
     }
-    return rules;
+    _generatedRulesRevision = revision;
+    _generatedRulesKey = key;
+    _generatedRulesMarks = marks;
+    return _generatedRulesCache = List.unmodifiable(rules);
   }
 
   ReaderCharacter? characterAt(String text, int offset, {String? workKey}) {

@@ -17,57 +17,24 @@ extension _ReaderPageContent on _ReaderPageState {
       );
     }
     final chapterTurn = _chapterTurnRequest;
-    if (_loading && chapterTurn != null) {
-      // Keep the outgoing page on screen while the neighbouring chapter loads,
-      // so the boundary slides instead of flashing the loading spinner.
-      return GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onTapUp: (details) {
-          if (!_preferences.pageTurnStyle.usesPageShader || _controlsVisible) {
-            _toggleControls();
-          } else {
-            _handleTapZone(
-              details.localPosition,
-              BoxConstraints.tight(chapterTurn.spec.viewport),
-            );
-          }
-        },
-        child: ImageFiltered(
-          key: const ValueKey('reader-negative-brightness-filter'),
-          imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
-          enabled: _preferences.negativeBrightness > 0,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ReaderPageContent(
-                page: chapterTurn.page,
-                spec: chapterTurn.spec,
-                imageProviderFactory: widget.imageProviderFactory,
-              ),
-              if (chapterTurn.bookmarked)
-                ReaderBookmarkRibbon(
-                  key: const ValueKey('reader-bookmark-saved-ribbon'),
-                  color:
-                      chapterTurn.bookmarkColor ??
-                      preset.paletteOf(context).selectionAccentColor,
-                  textInset: chapterTurn.spec.horizontalPadding,
-                ),
-            ],
-          ),
-        ),
-      );
+    if ((_loading || _foregroundLayoutJob != null) && chapterTurn != null) {
+      // Keep the outgoing page on screen while the neighbouring chapter loads
+      // or its sliced layout is still being prepared, so the boundary slides
+      // instead of flashing the loading spinner.
+      return _buildChapterTurnHold(chapterTurn, preset);
     }
     if (_loading || _error != null) {
+      final showError = !_loading && _error != null;
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
         onTap: _toggleControls,
-        child: _loading
-            ? Center(
+        child: showError
+            ? _errorView(textColor: preset.paletteOf(context).textColor)
+            : Center(
                 child: CircularProgressIndicator(
                   color: preset.paletteOf(context).accentColor,
                 ),
-              )
-            : _errorView(textColor: preset.paletteOf(context).textColor),
+              ),
       );
     }
     if (_replacement?.bodyIsEmpty(_chapter.title) == true) {
@@ -99,14 +66,38 @@ extension _ReaderPageContent on _ReaderPageState {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final layout = _prepareLayout(constraints);
+        final prepared = _nativeEpub
+            ? _prepareNativeEpubLayout(constraints)
+            : _prepareLayout(constraints);
+        // While a re-layout is being sliced keep the previous chapter on
+        // screen instead of flashing a spinner and unmounting its scroll state.
+        // Paged and scroll layouts share the same measured blocks/pages, so
+        // only a text-direction change needs the fresh geometry before painting.
+        final previous = _chapterLayout;
+        final canHoldPrevious =
+            previous != null &&
+            previous.spec.isVertical ==
+                (_displayPreferences.textLayoutMode ==
+                    ReaderTextLayoutMode.vertical);
+        final layout = prepared ?? (canHoldPrevious ? previous : null);
+        if (layout == null) {
+          final turn = _chapterTurnRequest;
+          if (turn != null) {
+            return _buildChapterTurnHold(turn, preset);
+          }
+          return Center(
+            child: CircularProgressIndicator(
+              color: preset.paletteOf(context).accentColor,
+            ),
+          );
+        }
         // A global custom palette can replace the layout's display preset.
         // The saved e-ink choice must still suppress ripple and allow swipes.
+        // 系统的无障碍/关闭动画/减弱动态效果不再降级翻页动效。
         final suppressRipple =
             _preferences.pageTurnStyle.usesPageShader &&
             (_preferences.themePreset == ReaderThemePreset.eink ||
-                preset.isEink ||
-                _reduceReaderMotion);
+                preset.isEink);
         if (_nativeEpub) {
           return _withEpubLayoutNotice(
             _buildEpubContent(layout, preset, windowPadding),
@@ -240,6 +231,7 @@ extension _ReaderPageContent on _ReaderPageState {
                                 },
                                 chapterTurn: _chapterTurnRequest,
                                 onChapterTurnCompleted: _onChapterTurnCompleted,
+                                fullPageTurnController: _fullPageTurnController,
                                 imageProviderFactory:
                                     widget.imageProviderFactory,
                                 onParagraphLongPress: (block, position) =>
@@ -269,6 +261,48 @@ extension _ReaderPageContent on _ReaderPageState {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildChapterTurnHold(
+    ReaderChapterTurn chapterTurn,
+    ReaderThemePreset preset,
+  ) {
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTapUp: (details) {
+        if (!_preferences.pageTurnStyle.usesPageShader || _controlsVisible) {
+          _toggleControls();
+        } else {
+          _handleTapZone(
+            details.localPosition,
+            BoxConstraints.tight(chapterTurn.spec.viewport),
+          );
+        }
+      },
+      child: ImageFiltered(
+        key: const ValueKey('reader-negative-brightness-filter'),
+        imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
+        enabled: _preferences.negativeBrightness > 0,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ReaderPageContent(
+              page: chapterTurn.page,
+              spec: chapterTurn.spec,
+              imageProviderFactory: widget.imageProviderFactory,
+            ),
+            if (chapterTurn.bookmarked)
+              ReaderBookmarkRibbon(
+                key: const ValueKey('reader-bookmark-saved-ribbon'),
+                color:
+                    chapterTurn.bookmarkColor ??
+                    preset.paletteOf(context).selectionAccentColor,
+                textInset: chapterTurn.spec.horizontalPadding,
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -353,18 +387,15 @@ extension _ReaderPageContent on _ReaderPageState {
           // 顶部为负；到不了的方向不累计，避免陈旧的累计量在反向时
           // 提前触发。
           final overscroll = notification.overscroll;
-          final vertical = spec.isVertical;
           final canAdvance = _index < _chapters.length - 1;
           final canRetreat = _index > 0;
-          final advances = vertical ? overscroll < 0 : overscroll > 0;
+          final advances = overscroll > 0;
           if ((advances && canAdvance) || (!advances && canRetreat)) {
             _scrollOverscroll += overscroll;
-            if ((vertical ? _scrollOverscroll < -32 : _scrollOverscroll > 32)) {
+            if (_scrollOverscroll > 32) {
               _scrollOverscroll = 0;
               unawaited(_next(fromGesture: true));
-            } else if ((vertical
-                    ? _scrollOverscroll > 32
-                    : _scrollOverscroll < -32) &&
+            } else if (_scrollOverscroll < -32 &&
                 !AppUiScope.isClassic(context)) {
               _scrollOverscroll = 0;
               unawaited(_prev(startAtEnd: true, fromGesture: true));

@@ -14,6 +14,7 @@ import 'dart:ui' show ColorFilter, ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -34,6 +35,7 @@ import '../services/platform_capabilities.dart';
 import '../services/player_history.dart';
 import '../services/plugin_manager.dart';
 import '../services/video_catalogue.dart';
+import '../widgets/reader/reader_book_end_sheet.dart';
 import '../widgets/reader/reader_video_button.dart';
 import '../widgets/reader/reader_listen_button.dart';
 import '../widgets/reader/txt_toc_resplit_sheet.dart';
@@ -110,6 +112,7 @@ import '../services/shelf_toggle.dart';
 import '../services/system_tts.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/chapter_cache_sheet.dart';
+import '../widgets/system_insets_scope.dart';
 import '../widgets/reader/reader_appearance_sheet.dart';
 import '../widgets/reader/reader_bubble.dart';
 import '../widgets/reader/reader_chapter_layout.dart';
@@ -133,6 +136,8 @@ import '../widgets/reader/reader_illustration.dart';
 import '../widgets/reader/reader_rule_rendering.dart';
 import '../widgets/reader/reader_ideas_panel.dart';
 import '../widgets/reader/reader_ideas_sheet.dart';
+import '../widgets/reader/reader_page_curl.dart';
+import '../widgets/reader/reader_page_ripple.dart';
 import '../widgets/reader/reader_paged_view.dart';
 import '../widgets/reader/reader_auto_read_sheet.dart';
 import '../services/reader_auto_read_speed.dart';
@@ -165,6 +170,7 @@ part 'reader/reader_page_configuration.dart';
 part 'reader/reader_page_epub.dart';
 part 'reader/reader_page_navigation.dart';
 part 'reader/reader_page_book_panel.dart';
+part 'reader/reader_page_book_end.dart';
 part 'reader/reader_page_full_search.dart';
 part 'reader/reader_page_progress.dart';
 part 'reader/reader_page_build.dart';
@@ -291,6 +297,8 @@ class _ReaderPageState extends State<ReaderPage>
       _onRuleConfigurationChanged;
   late final VoidCallback _readerAiFeaturesChangedListener =
       _onReaderAiFeaturesChanged;
+  late final VoidCallback _underlineStoreChangedListener =
+      _onUnderlineStoreChanged;
 
   late final ReaderAutoReadEngine _autoRead = ReaderAutoReadEngine(
     vsync: this,
@@ -490,6 +498,10 @@ class _ReaderPageState extends State<ReaderPage>
     einkModeNotifier.addListener(_onEinkModeChanged);
     _scrollController.addListener(_onScroll);
     _bookmarkStore.changes.addListener(_refreshPageBookmarks);
+    _listenedUnderlineStore = _underlineStore;
+    _listenedUnderlineStore!.changes.addListener(
+      _underlineStoreChangedListener,
+    );
     unawaited(_refreshPageBookmarks());
     _preferencesFuture = _loadPreferences();
     if (_sourceChapters.isEmpty) {
@@ -507,6 +519,14 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void didUpdateWidget(covariant ReaderPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldUnderlineStore =
+        oldWidget.underlineStore ?? ReaderUnderlineStore.instance;
+    final nextUnderlineStore = _underlineStore;
+    if (!identical(oldUnderlineStore, nextUnderlineStore)) {
+      oldUnderlineStore.changes.removeListener(_underlineStoreChangedListener);
+      _listenedUnderlineStore = nextUnderlineStore;
+      nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
+    }
     if (oldWidget.bookId != widget.bookId) {
       _stopAutoTurn();
       _tocWordCounts.clear();
@@ -525,12 +545,14 @@ class _ReaderPageState extends State<ReaderPage>
     unawaited(_applyChapterOrder());
   }
 
+  bool get _reduceReaderMotion =>
+      _effectivePreset.isEink || _ambientReduceReaderMotion;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
-    _reduceReaderMotion =
-        _effectivePreset.isEink ||
+    _ambientReduceReaderMotion =
         MediaQuery.disableAnimationsOf(context) ||
         MediaQuery.accessibleNavigationOf(context) ||
         !PerformanceScope.of(context).motion;
@@ -560,6 +582,7 @@ class _ReaderPageState extends State<ReaderPage>
       if (current) {
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
+        _leavingForChildRoute = false;
         _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
@@ -615,12 +638,19 @@ class _ReaderPageState extends State<ReaderPage>
     }
     _desktopFocusNode.dispose();
     _bookmarkStore.changes.removeListener(_refreshPageBookmarks);
+    (_listenedUnderlineStore ?? _underlineStore).changes.removeListener(
+      _underlineStoreChangedListener,
+    );
+    _listenedUnderlineStore = null;
+    _underlineLoadGeneration++;
     _pageBookmarksGeneration++;
     _readerToastTimer?.cancel();
     _chrome.dispose();
     _locationHighlightTimer?.cancel();
     _progressPreviewActive = false;
     _pendingChapterPreview = null;
+    _pagePreviewIndex = null;
+    _pagePreviewStartPage = null;
     _videoMatchRequest?.cancel();
     _videoOpenRequest?.cancel();
     _controlsVisibility.dispose();
@@ -665,6 +695,7 @@ class _ReaderPageState extends State<ReaderPage>
     _einkFlashTimer?.cancel();
     _releaseEinkRefreshMode();
     _scrollController.dispose();
+    _fullPageTurnController.dispose();
     super.dispose();
   }
 
@@ -736,6 +767,7 @@ class _ReaderPageState extends State<ReaderPage>
   void _onEinkModeChanged() {
     if (!mounted) return;
     _syncEinkRefreshMode();
+    setState(() {});
   }
 
   /// 软件白闪：盖一张全屏白帧 150ms 再撤掉。白帧本身就是一次可见闪烁，
@@ -759,7 +791,9 @@ class _ReaderPageState extends State<ReaderPage>
       );
     }
     final reader = MediaQuery(
-      data: readerMediaQueryWithCutoutInsets(MediaQuery.of(context)),
+      data: readerMediaQueryWithCutoutInsets(
+        StableSystemInsetsScope.rawMediaQueryOf(context),
+      ),
       child: Builder(builder: _buildReader),
     );
     if (!isMediaDesktop) return reader;

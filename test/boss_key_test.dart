@@ -522,7 +522,7 @@ void main() {
 
   group('BossKeySettingsPage & SettingsPage integration', () {
     Future<void> openFunctionsCategory(WidgetTester tester) async {
-      final entry = find.byKey(const ValueKey('settings-entry-功能设置'));
+      final entry = find.byKey(const ValueKey('settings-entry-通用与安全'));
       await tester.scrollUntilVisible(
         entry,
         200,

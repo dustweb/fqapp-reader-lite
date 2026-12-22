@@ -53,7 +53,6 @@ class _ShelfCover extends StatelessWidget {
                 fallback: fallback,
                 width: width,
                 height: height,
-                decodeWidth: math.max(1, (width * 3).round()),
               ),
             ),
             // 选中态：accent 18% 蒙层 + 2dp accent 描边（沿用既有视觉）。

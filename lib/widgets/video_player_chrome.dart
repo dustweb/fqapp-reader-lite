@@ -26,6 +26,7 @@ import '../services/player_system_ui.dart';
 import '../services/short_series_font_scale.dart';
 import '../models/playlet_comment.dart';
 import 'home/home_design.dart';
+import 'system_insets_scope.dart';
 import 'player/playlet_clear_screen_button.dart';
 import 'player/playlet_danmaku_layer.dart';
 import 'player/playlet_danmaku_settings.dart';
@@ -1122,13 +1123,22 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final scaledScaler = TextScaler.linear(
       outerScaler.scale(14) * ShortSeriesFontScale.scale / 14,
     );
+    final media = (_fullScreen && !_routeCovered)
+        ? StableSystemInsetsScope.rawMediaQueryOf(context)
+        : MediaQuery.of(context);
     return PopScope(
       canPop: !_panelOpen && !_fullScreen,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && (_panelOpen || _fullScreen)) unawaited(_back());
+        if (didPop) {
+          if (_fullScreen) {
+            _queueSystemUi(() => _restoreSystemUi(releasePin: true));
+          }
+          return;
+        }
+        if (_panelOpen || _fullScreen) unawaited(_back());
       },
       child: MediaQuery(
-        data: MediaQuery.of(context).copyWith(textScaler: scaledScaler),
+        data: media.copyWith(textScaler: scaledScaler),
         child: Scaffold(
           backgroundColor: Colors.black,
           body: LayoutBuilder(

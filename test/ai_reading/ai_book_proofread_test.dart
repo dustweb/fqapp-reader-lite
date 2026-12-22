@@ -487,11 +487,54 @@ void main() {
     runner.restoreFailed({'c2': 'HTTP_401'});
     expect(runner.entries.single.chapterId, 'c2');
     expect(runner.entries.single.outcome, AiProofreadOutcome.failed);
-    expect(runner.entries.single.message, '上次校对失败：HTTP_401');
+    expect(runner.entries.single.message, '上次校对失败：登录或 API Key 无效');
+    expect(runner.entries.single.errorCode, 'HTTP_401');
     expect(runner.failed, 1);
     expect(runner.canContinue, isTrue);
     expect(runner.remainingCount, 2);
     expect(requester.calls, isEmpty);
+    runner.dispose();
+  });
+
+  test('恢复失败章节后继续校对跳过它，不产生重复结果', () async {
+    final requester = _FakeRequester((call) async => _result());
+    final runner = build(requester);
+
+    runner.restoreFailed({'c1': 'TIMEOUT'});
+    expect(runner.entries.single.message, '上次校对失败：请求超时');
+    expect(runner.remainingCount, 2);
+
+    await runner.continueRun();
+    expect(requester.calls.map((c) => c.chapterId), ['c2', 'c3']);
+    expect(runner.entries.map((e) => e.chapterId), ['c1', 'c2', 'c3']);
+    expect(runner.entries.where((e) => e.chapterId == 'c1'), hasLength(1));
+    expect(runner.failed, 1);
+    expect(runner.passed, 2);
+    expect(runner.processedCount, 3);
+    runner.dispose();
+  });
+
+  test('同一章节重试后只保留最新一条结果', () async {
+    var failC2 = true;
+    final requester = _FakeRequester((call) async {
+      if (call.chapterId == 'c2' && failC2) {
+        return _result(ok: false, error: '请求超时', errorCodes: const ['TIMEOUT']);
+      }
+      return _result();
+    });
+    final runner = build(requester);
+    await runner.start();
+    expect(runner.entries.where((e) => e.chapterId == 'c2'), hasLength(1));
+    expect(runner.entries[1].message, '请求超时');
+    expect(runner.entries[1].errorCode, 'TIMEOUT');
+
+    failC2 = false;
+    await runner.retryOne('c2');
+    expect(runner.entries.where((e) => e.chapterId == 'c2'), hasLength(1));
+    expect(runner.entries.map((e) => e.chapterId), ['c1', 'c2', 'c3']);
+    expect(runner.passed, 3);
+    expect(runner.failed, 0);
+    expect(runner.processedCount, 3);
     runner.dispose();
   });
 

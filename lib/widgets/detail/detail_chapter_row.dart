@@ -1,18 +1,21 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/media_item.dart';
+import '../../services/reading_progress.dart';
 import '../home/home_design.dart';
 
 /// One row of the 目录 preview.
 ///
-/// Mockup: 9dp vertical padding, a 1px separator, 13dp text, `已读` on muted
-/// rows before the saved chapter and `读到这里` on the accent current row.
+/// Mockup: 9dp vertical padding, a 1px separator, 13dp text, `已读/已看/已听`
+/// on muted rows before the saved chapter and `读到这里/看到这里/听到这里` on
+/// the accent current row.
 class DetailChapterRow extends StatelessWidget {
   final Chapter chapter;
   final bool current;
 
   /// A chapter the reader has already finished (before the current one).
   final bool read;
+  final String kind;
   final bool divider;
   final bool cardStyle;
   final VoidCallback onTap;
@@ -23,6 +26,7 @@ class DetailChapterRow extends StatelessWidget {
     required this.onTap,
     this.current = false,
     this.read = false,
+    this.kind = 'book',
     this.divider = true,
     this.cardStyle = false,
   });
@@ -30,12 +34,15 @@ class DetailChapterRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final label = current ? '读到这里' : (read ? '已读' : null);
+    final label = current
+        ? currentRowLabelFor(kind)
+        : (read ? progressVerbFor(kind) : null);
+    final lastAction = lastActionLabelFor(kind);
     if (cardStyle) {
       return Semantics(
         selected: current,
         button: true,
-        label: '${chapter.title}${current ? '，上次阅读' : ''}',
+        label: '${chapter.title}${current ? '，$lastAction' : ''}',
         child: Material(
           color: Colors.transparent,
           child: InkWell(
@@ -143,7 +150,7 @@ class DetailChapterRow extends StatelessWidget {
     return Semantics(
       selected: current,
       child: HomePressable(
-        semanticLabel: '${chapter.title}${current ? '，上次阅读' : ''}',
+        semanticLabel: '${chapter.title}${current ? '，$lastAction' : ''}',
         onTap: onTap,
         borderRadius: BorderRadius.circular(4),
         child: ExcludeSemantics(

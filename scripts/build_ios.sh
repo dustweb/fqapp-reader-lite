@@ -22,7 +22,8 @@ if [[ "$target" == "all" || "$target" == "device" ]]; then
   node scripts/build_plugin_host.cjs --ios-device --out="$ROOT/ios/Frameworks/iphoneos/libfq_plugin_host.a"
   flutter build ios --release --no-codesign --no-pub \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
-    --dart-define="FQAPP_BUILD_SHA=$build_sha"
+    --dart-define="FQAPP_BUILD_SHA=$build_sha" \
+    --dart-define="FQAPP_VPS_HMAC_SECRET=${FQAPP_VPS_HMAC_SECRET:-}"
   app="$ROOT/build/ios/iphoneos/Runner.app"
   executable="$app/Runner"
   xcrun lipo "$executable" -verify_arch arm64
@@ -47,7 +48,8 @@ if [[ "$target" == "all" || "$target" == "simulator" ]]; then
   node scripts/build_plugin_host.cjs --ios-simulator --out="$ROOT/ios/Frameworks/iphonesimulator/libfq_plugin_host.a"
   flutter build ios --simulator --debug --no-codesign --no-pub \
     --dart-define="FQAPP_BUILD_CHANNEL=$build_channel" \
-    --dart-define="FQAPP_BUILD_SHA=$build_sha"
+    --dart-define="FQAPP_BUILD_SHA=$build_sha" \
+    --dart-define="FQAPP_VPS_HMAC_SECRET=${FQAPP_VPS_HMAC_SECRET:-}"
   sim_app="$ROOT/build/ios/iphonesimulator/Runner.app"
   sim_bins=("$sim_app/Runner")
   if [[ -f "$sim_app/Runner.debug.dylib" ]]; then

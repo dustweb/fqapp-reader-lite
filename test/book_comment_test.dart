@@ -90,6 +90,27 @@ void main() {
     expect(first.createdAt, isNotNull);
   });
 
+  test('书评账号归一化并忽略 user_id_str', () {
+    final prefixed = BookComment.fromRaw({
+      'comment_id': 'prefixed',
+      'text': '前缀账号',
+      'user_info': {'user_name': '书友', 'user_id': '2_123'},
+    });
+    expect(prefixed?.userId, '123');
+    final legacy = BookComment.fromRaw({
+      'comment_id': 'legacy',
+      'text': '旧字段账号',
+      'user_info': {'user_name': '书友', 'user_id_str': '123'},
+    });
+    expect(legacy?.userId, '');
+    final sentinel = BookComment.fromRaw({
+      'comment_id': 'sentinel',
+      'text': '无效账号',
+      'user_info': {'user_name': '书友', 'user_id': '0'},
+    });
+    expect(sentinel?.userId, '');
+  });
+
   test('keeps image-only reviews from the legacy image_url list', () {
     final review = BookComment.fromRaw({
       'comment_id': 'image-review',
@@ -280,6 +301,44 @@ void main() {
           isTrue,
         );
       }
+    });
+
+    test('内层掩码账号优先由外层数字账号补全，忽略 user_id_str', () {
+      final page = parseParagraphComments({
+        'code': 0,
+        'data': {
+          'data_list': [
+            {
+              'comment': {
+                'comment_id': 'c1',
+                'common': {
+                  'content': {'text': '段评'},
+                  'user_info': {
+                    'base_info': {
+                      'user_id': '#_masked',
+                      'user_id_str': '999',
+                      'user_name': '林',
+                    },
+                    'user_id': 123,
+                  },
+                },
+              },
+            },
+            {
+              'comment': {
+                'comment_id': 'c2',
+                'common': {
+                  'content': {'text': '只有旧字段'},
+                  'user_info': {
+                    'base_info': {'user_id_str': '123', 'user_name': '旧用户'},
+                  },
+                },
+              },
+            },
+          ],
+        },
+      });
+      expect(page.comments.map((comment) => comment.userId), ['123', '']);
     });
 
     test('reads the body, author and counters', () {

@@ -9,6 +9,7 @@ import '../../services/app_theme.dart';
 import '../../services/poster_cache.dart';
 import '../../services/theme_package.dart';
 import '../home/home_archive.dart' show einkCoverFilter;
+import '../reader/heif_illustration_provider.dart';
 import '../wenku/wenku_archive.dart' show ArchiveDesign;
 import '../wenku/wenku_theme.dart' show WenkuTheme;
 
@@ -28,6 +29,12 @@ bool isRemoteCover(String value) {
 /// Decoded pixel width for a logical [width], matching the upstream cap.
 int shelfCoverDecodeWidth(double width, double devicePixelRatio) =>
     (width * devicePixelRatio).ceil().clamp(1, 1536);
+
+/// Max decoded height paired with [decodeWidth] when routing Windows HEIC
+/// covers through [HeifIllustrationProvider], keeping precache and paint keys
+/// identical.
+int shelfCoverHeifMaxHeight(int decodeWidth) =>
+    (decodeWidth * 2).clamp(1, 3072);
 
 /// Applies the active package's cover shape and optional readability overlay.
 /// The `radius` remains the inherited style's rounded value when no package
@@ -88,16 +95,30 @@ Widget applyThemeCoverStyle(
 ImageProvider<Object> shelfCoverImageProvider(
   String url,
   double width,
-  double devicePixelRatio,
-) {
+  double devicePixelRatio, {
+  int? decodeWidth,
+  @visibleForTesting bool? useHeifBridge,
+  @visibleForTesting HeifBytesLoader? heifLoader,
+  @visibleForTesting HeifPngDecoder? heifDecoder,
+}) {
   final value = url.trim();
-  final decodeWidth = shelfCoverDecodeWidth(width, devicePixelRatio);
+  final resolvedWidth =
+      decodeWidth ?? shelfCoverDecodeWidth(width, devicePixelRatio);
   if (isRemoteCover(value)) {
+    if (useHeifBridge ?? shouldUseHeifBridge(value)) {
+      return HeifIllustrationProvider(
+        value,
+        maxWidth: resolvedWidth,
+        maxHeight: shelfCoverHeifMaxHeight(resolvedWidth),
+        loader: heifLoader,
+        decoder: heifDecoder,
+      );
+    }
     // 与 [ShelfCoverImage] 的 CachedNetworkImage(memCacheWidth) 保持同一个
     // provider 形状：磁盘缓存键只看 URL，内存缓存键才会带上解码宽度。
     // 直接用 `maxWidth:` 会改掉磁盘键，预热写进去的文件显示时再下一遍。
     return ResizeImage.resizeIfNeeded(
-      decodeWidth,
+      resolvedWidth,
       null,
       CachedNetworkImageProvider(value, cacheManager: PosterCache.instance),
     );
@@ -109,7 +130,11 @@ ImageProvider<Object> shelfCoverImageProvider(
       'No image provider for an empty or SVG cover',
     );
   }
-  return ResizeImage.resizeIfNeeded(decodeWidth, null, FileImage(File(value)));
+  return ResizeImage.resizeIfNeeded(
+    resolvedWidth,
+    null,
+    FileImage(File(value)),
+  );
 }
 
 /// Warms the poster for [url] at the same resolution the face will use.
@@ -235,6 +260,9 @@ class ShelfCoverImage extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.radius = 0,
     this.decodeWidth,
+    @visibleForTesting this.useHeifBridge,
+    @visibleForTesting this.heifLoader,
+    @visibleForTesting this.heifDecoder,
   });
   final MediaItem item;
   final double width, height;
@@ -242,14 +270,19 @@ class ShelfCoverImage extends StatelessWidget {
   final BoxFit fit;
   final double radius;
   final int? decodeWidth;
+  @visibleForTesting
+  final bool? useHeifBridge;
+  @visibleForTesting
+  final HeifBytesLoader? heifLoader;
+  @visibleForTesting
+  final HeifPngDecoder? heifDecoder;
 
   @override
   Widget build(BuildContext context) {
     final baseFallback = fallback ?? _fallback();
     final value = item.cover.trim();
-    final decode =
-        decodeWidth ??
-        shelfCoverDecodeWidth(width, MediaQuery.devicePixelRatioOf(context));
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    final decode = decodeWidth ?? shelfCoverDecodeWidth(width, ratio);
     final coverSpec = einkModeNotifier.value
         ? null
         : Theme.of(context).extension<ThemePresentation>()?.covers;
@@ -273,17 +306,43 @@ class ShelfCoverImage extends StatelessWidget {
     if (value.isEmpty) {
       art = placeholder;
     } else if (isRemoteCover(value)) {
-      art = CachedNetworkImage(
-        cacheManager: PosterCache.instance,
-        imageUrl: value,
-        fit: fit,
-        memCacheWidth: decode,
-        fadeInDuration: MediaQuery.disableAnimationsOf(context)
-            ? Duration.zero
-            : const Duration(milliseconds: 120),
-        placeholder: (_, _) => placeholder,
-        errorWidget: (_, _, _) => placeholder,
-      );
+      if (useHeifBridge ?? shouldUseHeifBridge(value)) {
+        art = Image(
+          image: shelfCoverImageProvider(
+            value,
+            width,
+            ratio,
+            decodeWidth: decode,
+            useHeifBridge: true,
+            heifLoader: heifLoader,
+            heifDecoder: heifDecoder,
+          ),
+          fit: fit,
+          gaplessPlayback: true,
+          excludeFromSemantics: true,
+          frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
+            if (wasSynchronouslyLoaded || frame != null) return child;
+            return placeholder;
+          },
+          errorBuilder: (_, _, _) => placeholder,
+        );
+      } else {
+        art = CachedNetworkImage(
+          cacheManager: PosterCache.instance,
+          imageUrl: value,
+          fit: fit,
+          memCacheWidth: decode,
+          // New grid cells enter the viewport continuously while scrolling.
+          // A fade on every cache miss reads as a flash and keeps compositing
+          // work on the scroll path; paint the cached result as soon as ready.
+          fadeInDuration: Duration.zero,
+          fadeOutDuration: Duration.zero,
+          placeholderFadeInDuration: Duration.zero,
+          useOldImageOnUrlChange: true,
+          placeholder: (_, _) => placeholder,
+          errorWidget: (_, _, _) => placeholder,
+        );
+      }
     } else {
       final file = _coverFile(value);
       if (file == null) {

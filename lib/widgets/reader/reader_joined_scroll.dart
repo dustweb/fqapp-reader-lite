@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/chapter_ideas.dart';
@@ -9,6 +10,7 @@ import '../../services/chapter_text_formatter.dart';
 import '../../services/reader_underline_store.dart';
 import '../../services/text_replacement_engine.dart';
 import 'reader_chapter_layout.dart';
+import 'reader_rule_rendering.dart';
 import 'reader_scroll_anchor.dart';
 import 'reader_joined_chapter_end.dart';
 
@@ -58,7 +60,61 @@ class JoinedReaderChapter {
         sceneRevision: sceneRevision,
         aiView: aiView,
       );
+
+  JoinedReaderChapter withMarks({
+    Set<int>? underlines,
+    Map<int, Color>? paragraphUnderlineColors,
+    List<ReaderRangeUnderline>? rangeUnderlines,
+  }) => JoinedReaderChapter(
+    text,
+    content,
+    replacement,
+    layout,
+    ideas: ideas,
+    underlines: underlines ?? this.underlines,
+    paragraphUnderlineColors:
+        paragraphUnderlineColors ?? this.paragraphUnderlineColors,
+    rangeUnderlines: rangeUnderlines ?? this.rangeUnderlines,
+    displayRevision: displayRevision,
+    sceneRevision: sceneRevision,
+    aiView: aiView,
+  );
 }
+
+bool _sameJoinedRanges(
+  List<ReaderRangeUnderline> left,
+  List<ReaderRangeUnderline> right,
+) {
+  if (identical(left, right)) return true;
+  if (left.length != right.length) return false;
+  for (var i = 0; i < left.length; i++) {
+    final a = left[i];
+    final b = right[i];
+    if (a.bookId != b.bookId ||
+        a.chapterId != b.chapterId ||
+        a.start != b.start ||
+        a.end != b.end ||
+        a.text != b.text ||
+        a.createdAt != b.createdAt ||
+        a.color != b.color ||
+        a.note != b.note ||
+        a.dashed != b.dashed ||
+        a.deletion != b.deletion ||
+        a.payload != b.payload) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _sameJoinedMarks(JoinedReaderChapter a, JoinedReaderChapter b) =>
+    setEquals(a.underlines, b.underlines) &&
+    mapEquals(a.paragraphUnderlineColors, b.paragraphUnderlineColors) &&
+    _sameJoinedRanges(a.rangeUnderlines, b.rangeUnderlines);
+
+bool _joinedRulesDiffer(ReaderChapterLayout a, ReaderChapterLayout b) =>
+    a.highlightRuleRevision != b.highlightRuleRevision ||
+    a.characterRuleRevision != b.characterRuleRevision;
 
 class JoinedReaderPosition {
   const JoinedReaderPosition(this.index, this.chapter, this.scroll, this.start);
@@ -78,6 +134,8 @@ class ReaderJoinedScroll extends StatefulWidget {
     required this.chapter,
     required this.chapterCount,
     required this.loader,
+    this.cancellableLoader,
+    this.marksRefresher,
     required this.onPosition,
     required this.onDragStart,
     required this.blockBuilder,
@@ -90,6 +148,19 @@ class ReaderJoinedScroll extends StatefulWidget {
   final JoinedReaderChapter chapter;
   final int chapterCount;
   final Future<JoinedReaderChapter> Function(int, ReaderLayoutSpec) loader;
+  final Future<JoinedReaderChapter> Function(
+    int,
+    ReaderLayoutSpec,
+    bool Function(),
+  )?
+  cancellableLoader;
+  final Future<JoinedReaderChapter?> Function(
+    int,
+    ReaderLayoutSpec,
+    JoinedReaderChapter,
+    bool Function(),
+  )?
+  marksRefresher;
   final ValueChanged<JoinedReaderPosition> onPosition;
   final VoidCallback onDragStart;
   final bool showParagraphBubbles;
@@ -115,6 +186,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   double _pendingCorrection = 0;
   bool _refreshing = false;
   bool _refreshQueued = false;
+  bool _refreshQueuedMarksOnly = false;
 
   List<int> get _indices => _chapters.keys.toList()..sort();
   JoinedReaderChapter? chapterAt(int index) => _chapters[index];
@@ -210,9 +282,30 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     final textChanged =
         oldWidget.index == widget.index &&
         oldWidget.chapter.text != widget.chapter.text;
-    if (oldWidget.chapter.layout.spec != spec ||
+    final activeRulesChanged =
+        oldWidget.index == widget.index &&
+        _joinedRulesDiffer(oldWidget.chapter.layout, widget.chapter.layout);
+    var neighboursHaveStaleRules = _chapters.entries.any(
+      (entry) =>
+          entry.key != widget.index &&
+          _joinedRulesDiffer(entry.value.layout, widget.chapter.layout),
+    );
+    final geometryChanged =
+        oldWidget.chapter.layout.spec != spec ||
         oldWidget.showParagraphBubbles != widget.showParagraphBubbles ||
-        textChanged) {
+        textChanged;
+    var rulesRestyleable = false;
+    if (!geometryChanged &&
+        oldWidget.index == widget.index &&
+        (activeRulesChanged || neighboursHaveStaleRules)) {
+      rulesRestyleable = _restyleNeighboursForPaintOnlyRules(
+        widget.chapter.layout,
+      );
+      if (rulesRestyleable) neighboursHaveStaleRules = false;
+    }
+    if (geometryChanged ||
+        (activeRulesChanged && !rulesRestyleable) ||
+        neighboursHaveStaleRules) {
       // A font/width/text change invalidates adjacent measurements. An AI
       // replacement on the current chapter does NOT: keep the measured
       // neighbors and only swap the current chapter's layout.
@@ -240,6 +333,25 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         );
       }
     } else {
+      // A paint-only rule edit (colour, background, underline) keeps both the
+      // active and cached neighbour measurements; neighbours were restyled in
+      // `_restyleNeighboursForPaintOnlyRules` above.
+      if (rulesRestyleable) {
+        ++_generation;
+        _pending.clear();
+        _errors.clear();
+      }
+      // Paint-only changes (theme, text/title colours) keep the measured
+      // geometry. Restyle the cached neighbours so they match the new palette
+      // without discarding them or re-reading their text.
+      for (final entry in _chapters.entries.toList(growable: false)) {
+        if (entry.key == widget.index) continue;
+        final layout = entry.value.layout;
+        if (layout.spec != spec || layout.spec.sameVisual(spec)) continue;
+        _chapters[entry.key] = entry.value.withLayout(
+          layout.withVisualSpec(spec),
+        );
+      }
       // Keep outgoing bubbles and measurements: changing the active chapter
       // or applying an AI result to only that chapter must not change the
       // geometry of neighbors already on screen.
@@ -276,49 +388,125 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     _schedulePosition();
   }
 
+  /// Attempts to reuse the measured geometry of cached neighbours after a
+  /// paint-only rule edit. Returns false when any neighbour needs a real
+  /// re-measure, leaving [_chapters] untouched for the caller's invalidation.
+  bool _restyleNeighboursForPaintOnlyRules(ReaderChapterLayout active) {
+    final resolver = ReaderRuleResolver(preferences: active.spec.preferences);
+    if (resolver.highlightRuleRevision != active.highlightRuleRevision ||
+        resolver.characterRuleRevision != active.characterRuleRevision) {
+      return false;
+    }
+    final restyled = <int, JoinedReaderChapter>{};
+    for (final entry in _chapters.entries) {
+      if (entry.key == widget.index) continue;
+      final chapter = entry.value;
+      if (!_joinedRulesDiffer(chapter.layout, active)) continue;
+      var layout = chapter.layout;
+      if (layout.spec != active.spec) return false;
+      if (!layout.spec.sameVisual(active.spec)) {
+        layout = layout.withVisualSpec(active.spec);
+      }
+      final next = layout.withRuleRestyle(resolver);
+      if (next == null) return false;
+      restyled[entry.key] = chapter.withLayout(next);
+    }
+    _chapters.addAll(restyled);
+    return true;
+  }
+
   /// Loads already-cached neighboring chapters again and swaps only those
-  /// whose display or scene revision changed. The visible chapter is owned by the
-  /// host through `didUpdateWidget`; this method never replaces it.
-  Future<void> refreshChapters() async {
+  /// whose display, rule or underline data changed. The visible chapter is
+  /// owned by the host through `didUpdateWidget`; this method never replaces it.
+  Future<void> refreshChapters({
+    bool invalidatePending = false,
+    bool marksOnly = false,
+  }) async {
     if (!mounted || _chapters.isEmpty) return;
+    if (invalidatePending) {
+      ++_generation;
+      _pending.clear();
+      _errors.clear();
+      _schedulePosition();
+    }
     if (_refreshing) {
-      _refreshQueued = true;
+      if (!_refreshQueued) {
+        _refreshQueued = true;
+        _refreshQueuedMarksOnly = marksOnly;
+      } else {
+        _refreshQueuedMarksOnly = _refreshQueuedMarksOnly && marksOnly;
+      }
       return;
     }
     _refreshing = true;
+    var nextMarksOnly = marksOnly;
     try {
-      final generation = _generation;
-      final indices = _chapters.keys
-          .where((index) => index != widget.index)
-          .toList(growable: false);
-      for (final index in indices) {
-        final old = _chapters[index];
-        if (old == null) continue;
-        JoinedReaderChapter fresh;
-        try {
-          fresh = await widget.loader(index, old.layout.spec);
-        } catch (_) {
-          continue;
+      while (true) {
+        final generation = _generation;
+        final indices = _chapters.keys
+            .where((index) => index != widget.index)
+            .toList(growable: false);
+        for (final index in indices) {
+          if (!mounted || generation != _generation) break;
+          final old = _chapters[index];
+          if (old == null) continue;
+          bool isCancelled() => !mounted || generation != _generation;
+          JoinedReaderChapter? fresh;
+          try {
+            if (nextMarksOnly && widget.marksRefresher != null) {
+              fresh = await widget.marksRefresher!(
+                index,
+                old.layout.spec,
+                old,
+                isCancelled,
+              );
+            } else {
+              fresh = await _loadChapter(index, old.layout.spec, isCancelled);
+            }
+          } catch (_) {
+            continue;
+          }
+          if (!mounted || generation != _generation) break;
+          if (fresh == null || index == widget.index) continue;
+          final current = _chapters[index];
+          if (current == null) continue;
+          final currentSpec = widget.chapter.layout.spec;
+          if (fresh.layout.spec == currentSpec &&
+              !fresh.layout.spec.sameVisual(currentSpec)) {
+            fresh = fresh.withLayout(fresh.layout.withVisualSpec(currentSpec));
+          }
+          final unchanged =
+              fresh.displayRevision == current.displayRevision &&
+              fresh.sceneRevision == current.sceneRevision &&
+              !_joinedRulesDiffer(fresh.layout, current.layout) &&
+              _sameJoinedMarks(fresh, current);
+          if (unchanged) continue;
+          _replaceChapter(index, fresh);
         }
-        if (!mounted ||
-            generation != _generation ||
-            !_chapters.containsKey(index)) {
-          return;
-        }
-        if (index == widget.index) continue;
-        if (fresh.displayRevision == old.displayRevision &&
-            fresh.sceneRevision == old.sceneRevision) {
-          continue;
-        }
-        _replaceChapter(index, fresh);
+        if (!mounted || !_refreshQueued) break;
+        nextMarksOnly = _refreshQueuedMarksOnly;
+        _refreshQueued = false;
       }
     } finally {
       _refreshing = false;
       if (_refreshQueued && mounted) {
+        final queuedMarksOnly = _refreshQueuedMarksOnly;
         _refreshQueued = false;
-        unawaited(refreshChapters());
+        unawaited(refreshChapters(marksOnly: queuedMarksOnly));
       }
     }
+  }
+
+  Future<JoinedReaderChapter> _loadChapter(
+    int index,
+    ReaderLayoutSpec spec,
+    bool Function() isCancelled,
+  ) {
+    final cancellable = widget.cancellableLoader;
+    if (cancellable != null) {
+      return cancellable(index, spec, isCancelled);
+    }
+    return widget.loader(index, spec);
   }
 
   void _replaceChapter(int index, JoinedReaderChapter chapter) {
@@ -444,8 +632,19 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     final spec = widget.chapter.layout.spec;
     setState(() => _pending.add(index));
     try {
-      final chapter = await widget.loader(index, spec);
+      var chapter = await _loadChapter(
+        index,
+        spec,
+        () => !mounted || generation != _generation,
+      );
       if (!mounted || generation != _generation) return;
+      final currentSpec = widget.chapter.layout.spec;
+      if (chapter.layout.spec == currentSpec &&
+          !chapter.layout.spec.sameVisual(currentSpec)) {
+        chapter = chapter.withLayout(
+          chapter.layout.withVisualSpec(currentSpec),
+        );
+      }
       final before = position;
       final oldStart = before?.start ?? 0;
       setState(() {

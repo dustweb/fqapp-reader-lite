@@ -141,6 +141,23 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
   }
 
+  bool get _canExportSingleSelected {
+    final selected = _selectedShelfEntries;
+    return selected.length == 1 && selected.single.item.kind == 'book';
+  }
+
+  Future<void> _exportSelectedBook() async {
+    final selected = _selectedShelfEntries;
+    if (selected.length != 1) return;
+    final target = selected.single;
+    if (target.item.kind != 'book') {
+      _showSnack('仅小说书籍支持导出为 TXT 或 EPUB');
+      return;
+    }
+    _exitEdit();
+    await _exportShelfBook(target);
+  }
+
   Future<void> _editSelectedBookInfo() async {
     final selected = _selectedShelfEntries;
     if (selected.length != 1) return;
@@ -183,46 +200,27 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       case ShelfQuickAction.moveCategory:
         await _moveSingleToCategory(entry);
       case ShelfQuickAction.exportEpub:
-        await _exportImportedBookEpub(entry.item.id);
+        await _exportShelfBook(entry);
       case ShelfQuickAction.remove:
         await _removeSingleFromShelf(entry);
     }
   }
 
-  Future<void> _exportImportedBookEpub(String bookId) async {
-    if (_exportingImportedEpub || !ImportedBookStore.isLocalBookId(bookId)) {
+  Future<void> _exportShelfBook(_ShelfEntry entry) async {
+    if (_exportingImportedEpub) return;
+    if (entry.item.kind != 'book') {
+      _showSnack('仅小说书籍支持导出为 TXT 或 EPUB');
       return;
     }
     _exportingImportedEpub = true;
-    _showSnack('正在从本地章节生成 EPUB…');
-    final exporter = BookEpubExport(sink: const PlatformEpubSink());
     try {
-      final source = await loadImportedBookEpubSource(
-        ImportedBookStore.instance,
-        bookId,
+      await showBookExportFlow(
+        context,
+        item: entry.item,
+        authorOverride: entry.item.author,
+        coverOverride: entry.item.cover,
       );
-      if (source == null) {
-        _showSnack('导出失败：找不到可用的本地 TXT / EPUB 章节');
-        return;
-      }
-      await exporter.start(
-        bookId: source.book.id,
-        title: source.book.title,
-        author: source.book.author,
-        directoryLoader: (_) async => source.chapters,
-        chapterLoader: (chapter) async =>
-            source.chapterBodies[chapter.itemId] ??
-            (throw StateError('本地章节正文不可用')),
-        sourceResources: source.resources,
-        coverBytes: source.coverBytes,
-        coverExtension: source.coverExtension,
-      );
-      final message = exporter.value.message;
-      if (message != null) _showSnack(message);
-    } catch (_) {
-      _showSnack('导出失败：本地书籍读取失败，未写入文件');
     } finally {
-      exporter.dispose();
       _exportingImportedEpub = false;
     }
   }
@@ -792,6 +790,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
             cache: widget.cacheStore,
             readerStore: widget.readerStore,
             directoryLoader: widget.directoryLoader,
+            readerBuilder: widget.debugRecentReaderBuilder,
           )) {
         return;
       }
@@ -815,6 +814,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           readerStore: widget.readerStore,
           directoryLoader: widget.directoryLoader,
           offlineOnly: offlineOnly,
+          readerBuilder: widget.debugRecentReaderBuilder,
         )) {
       return;
     }
@@ -884,26 +884,51 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     if (tab == _cachedTabIndex) return const [];
     final category = _categoryForTab(tab);
     final view = ShelfViewStore.instance.state;
+    final entryRevision = switch (tab) {
+      1 => _historyEntriesRevision,
+      2 => _collectionEntriesRevision,
+      _ => _shelfEntriesRevision,
+    };
+    final projectionKey = (
+      tab: tab,
+      entryRevision: entryRevision,
+      view: view,
+      category: category,
+      searchQuery: _shelfSearchQuery,
+      shelfKindFilter: _shelfKindFilter,
+      collectionFilter: _collectionFilter,
+      dramaVisible: DramaFeaturePreferences.visible,
+      groupRevision: _groupChanges.value,
+      cacheScanRevision: _cacheScanRevision,
+      cacheScanComplete: _cacheScanComplete,
+    );
+    final cached = _visibleEntriesCache[tab];
+    if (cached != null && cached.key == projectionKey) {
+      return cached.entries;
+    }
+
     final facts = ShelfFilterFacts(
       cachedContentKeys: _cachedContentKeys,
       cacheScanComplete: _cacheScanComplete,
     );
     final store = ShelfGroupStore.instance;
+    late final List<_ShelfEntry> entries;
     switch (tab) {
       case 1:
-        return [
+        entries = [
           for (final entry in _browseHistory)
             if (DramaFeaturePreferences.allowsKind(entry.item.kind) &&
                 store.matchesKey(entry.contentKey, entry.author, category))
               entry,
         ];
+        break;
       case 2:
         final rows = [
           for (final entry in _collection)
             if (_collectionFilter == null || entry.kind == _collectionFilter)
               entry,
         ];
-        return ShelfProjection.apply(
+        entries = ShelfProjection.apply(
           rows,
           sort: view.sort,
           reading: view.filter,
@@ -914,8 +939,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           searchQuery: _shelfSearchQuery,
           groupNameOf: _groupNameForKey,
         );
+        break;
       default:
-        return ShelfProjection.apply(
+        entries = ShelfProjection.apply(
           _shelfKindFilter == null && DramaFeaturePreferences.visible
               ? _shelf
               : [
@@ -934,7 +960,16 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           searchQuery: _shelfSearchQuery,
           groupNameOf: _groupNameForKey,
         );
+        break;
     }
+    final stableEntries = List<_ShelfEntry>.unmodifiable(entries);
+    _visibleEntriesCache[tab] = _VisibleEntriesCache(
+      key: projectionKey,
+      entries: stableEntries,
+    );
+    final debugCounter = widget.debugVisibleProjectionBuildCount;
+    if (debugCounter != null) debugCounter.value++;
+    return stableEntries;
   }
 
   bool get _allSelected {
@@ -1053,7 +1088,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   /// 书架 / 收藏 tab 的「移出书架」：只把条目移出本地收藏库，阅读
-  /// 历史保留。
+  /// 历史保留；本地导入书的文件也保留，保证从历史记录仍能打开（#778）。
   ///
   /// 决策：可逆操作勿扰——移出书架有 4s 撤销窗口，直接执行，不再弹确认
   /// 对话框（原对话框的「阅读记录会保留」说明挪进 SnackBar 语义里）。
@@ -1067,9 +1102,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     // 撤销要按原 addedAt / pinnedAt / note / editedFields 恢复：移出前把 ShelfRecord 快照留在闭包里。
     final records = [for (final entry in selected) entry.toShelfRecord()];
     final keys = [for (final entry in selected) ShelfStore.keyOf(entry.item)];
-    final localEntries = [
+    final localKeys = [
       for (final entry in selected)
-        if (entry.isLocal) entry,
+        if (entry.isLocal) entry.contentKey,
     ];
     final removed = {for (final entry in selected) entry.selectionKey};
     // The list is updated before the write lands: leaving the selection on
@@ -1081,34 +1116,35 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           for (final entry in _collection)
             if (!removed.contains(entry.selectionKey)) entry,
         ];
+        _collectionEntriesRevision++;
+        _invalidateVisibleEntries(2);
       } else {
         _shelf = [
           for (final entry in _shelf)
             if (!removed.contains(entry.selectionKey)) entry,
         ];
+        _shelfEntriesRevision++;
+        _invalidateVisibleEntries(0);
       }
     });
     try {
       await ShelfStore.instance.removeKeys(keys);
-      if (localEntries.isNotEmpty) {
-        // Clean every removed identity before slow or unavailable file I/O.
+      if (localKeys.isNotEmpty) {
+        // 本地书文件不删除：阅读历史仍指向这些文件，删掉会让历史里的条目
+        // 变成点不进去的死记录（#778）。只清理已移出条目的分组归属。
         try {
-          await ShelfGroupStore.instance.removeAssignments(
-            localEntries.map((entry) => entry.contentKey),
-          );
+          await ShelfGroupStore.instance.removeAssignments(localKeys);
         } catch (error, stack) {
           AppLog.w('shelf', '清理本地书分组失败', error: error, stack: stack);
         }
-      }
-      for (final entry in localEntries) {
-        try {
-          await ImportedBookStore.instance.deleteBook(entry.item.id);
-        } catch (_) {}
       }
     } catch (_) {
       if (mounted) {
         _showSnack('移出书架失败，请重试');
         // A failed write means the optimistic list was wrong: reload it.
+        _shelfRecordsDirty = true;
+        _shelfDirty = true;
+        _collectionDirty = true;
         _load();
       }
       return;
@@ -1141,6 +1177,9 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       if (mounted) {
         _showSnack('撤销失败，请重新添加');
         // 恢复失败意味着乐观列表可能与磁盘不一致：回真。
+        _shelfRecordsDirty = true;
+        _shelfDirty = true;
+        _collectionDirty = true;
         _load();
       }
     }
@@ -1185,6 +1224,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         for (final entry in _browseHistory)
           if (!removed.contains(entry.selectionKey)) entry,
       ];
+      _historyEntriesRevision++;
+      _invalidateVisibleEntries(1);
     });
     try {
       await LibraryStore.instance.removeHistoryEntries(targets);
@@ -1216,4 +1257,25 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       if (mounted) _showSnack('清空失败，请重试');
     }
   }
+}
+
+typedef _VisibleEntriesCacheKey = ({
+  int tab,
+  int entryRevision,
+  ShelfViewState view,
+  String category,
+  String searchQuery,
+  String? shelfKindFilter,
+  String? collectionFilter,
+  bool dramaVisible,
+  int groupRevision,
+  int cacheScanRevision,
+  bool cacheScanComplete,
+});
+
+final class _VisibleEntriesCache {
+  const _VisibleEntriesCache({required this.key, required this.entries});
+
+  final _VisibleEntriesCacheKey key;
+  final List<_ShelfEntry> entries;
 }

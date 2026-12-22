@@ -1198,7 +1198,19 @@ class NativePlayerPlugin internal constructor(
         if (!attachedToEngine) return
         // ExoPlayer's output replacement waits for its renderer messages here.
         // Posting this work would let SurfaceHolder destroy the old output first.
-        players[playerId]?.videoOutput?.detachPictureInPictureSurface(surface, generation, reason)
+        val instance = players[playerId] ?: return
+        instance.videoOutput.detachPictureInPictureSurface(surface, generation, reason)
+        // Re-sync rotation correction back to Flutter's SurfaceProducer/Texture
+        // on the next looper turn so rotated streams do not stay double-rotated
+        // after leaving PiP.
+        handler.post {
+            if (!attachedToEngine || players[playerId] !== instance) return@post
+            try {
+                publishVideoSize(instance, instance.player.videoSize)
+            } catch (error: Throwable) {
+                Log.w(TAG, "video size delivery after PiP detach failed for player $playerId", error)
+            }
+        }
     }
 
     private fun publishVideoSize(instance: PlayerInstance, videoSize: VideoSize) {

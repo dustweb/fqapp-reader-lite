@@ -94,6 +94,9 @@ class _NoPageTransitionBuilder extends PageTransitionsBuilder {
   const _NoPageTransitionBuilder();
 
   @override
+  Duration get transitionDuration => Duration.zero;
+
+  @override
   Widget buildTransitions<T>(
     PageRoute<T> route,
     BuildContext context,

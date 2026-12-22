@@ -49,7 +49,7 @@ void main() {
 
   testWidgets('档案外观设置把当前主题放在右侧值', (tester) async {
     await pumpSettings(tester, AppThemeStyle.archive);
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
 
     final row = tester.widget<SettingsRow>(
@@ -90,7 +90,7 @@ void main() {
 
   testWidgets('经典外观设置用同样的右侧值并移除重复概述', (tester) async {
     await pumpSettings(tester, AppThemeStyle.classic);
-    await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+    await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
     await tester.pumpAndSettle();
 
     final row = tester.widget<SettingsRow>(
@@ -119,7 +119,7 @@ void main() {
         AppUiHost(store: store, home: const SettingsPage()),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('settings-entry-外观设置')));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-外观与显示')));
       await tester.pumpAndSettle();
 
       final rowFinder = find.byWidgetPredicate(

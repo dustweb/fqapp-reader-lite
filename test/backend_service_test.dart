@@ -5,11 +5,17 @@ import 'dart:io';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/services/network_proxy_preferences.dart';
 import 'package:fqapp/services/backend_service.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/core_library_manager.dart';
+import 'package:fqapp/services/failover_backend_transport.dart';
+import 'package:fqapp/services/secure_key_storage.dart';
+import 'package:fqapp/services/vps_backend_transport.dart';
+import 'package:fqapp/services/vps_fallback_preferences.dart';
 
 /// Lifecycle tests for the Rust-backed [BackendService].
 ///
@@ -351,6 +357,123 @@ void main() {
     expect(transport.listenPort, isNull);
     await backend.stop();
   });
+
+  test(
+    'ensureLocalCoreRunning starts local core after vpsOnly cold start',
+    () async {
+      final prefs = VpsFallbackPreferences.instance;
+      prefs.resetForTest(secretStorage: InMemorySecureKeyStorage());
+      addTearDown(prefs.resetForTest);
+      await prefs.save(
+        const VpsFallbackConfig(
+          mode: BackendRouteMode.vpsOnly,
+          serverUrl: 'https://vps.example.com',
+        ),
+        customSecret: 'vps-secret',
+      );
+      final local = _FakeRustTransport();
+      final vpsClient = MockClient((request) async {
+        return http.Response(
+          '{}',
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final failover = FailoverBackendTransport(
+        localTransport: local,
+        vpsTransport: VpsBackendTransport(
+          preferences: prefs,
+          client: vpsClient,
+        ),
+        preferences: prefs,
+      );
+      final backend = createBackend(transport: failover);
+
+      await backend.start();
+      expect(backend.isRunning, isTrue);
+      expect(backend.isLocalCoreRunning, isFalse);
+      expect(local.initCalls, 0);
+
+      await backend.ensureLocalCoreRunning();
+      expect(backend.isRunning, isTrue);
+      expect(backend.isLocalCoreRunning, isTrue);
+      expect(local.initCalls, 1);
+      expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
+
+      await prefs.save(
+        prefs.config.value.copyWith(mode: BackendRouteMode.auto),
+      );
+      expect(failover.state.value.activeRoute, ActiveBackendRoute.local);
+      expect(failover.state.value.consecutiveLocalFailures, 0);
+
+      await backend.ensureLocalCoreRunning();
+      expect(local.initCalls, 1);
+      await backend.stop();
+    },
+  );
+
+  test(
+    'auto startup reserves budget for VPS failover probe before deadline',
+    () async {
+      final prefs = VpsFallbackPreferences.instance;
+      prefs.resetForTest(secretStorage: InMemorySecureKeyStorage());
+      addTearDown(prefs.resetForTest);
+      await prefs.save(
+        const VpsFallbackConfig(
+          mode: BackendRouteMode.auto,
+          serverUrl: 'https://vps.example.com',
+        ),
+        customSecret: 'vps-secret',
+      );
+      final local = _FakeRustTransport(healthy: false);
+      final vpsClient = MockClient((request) async {
+        if (request.url.path == '/healthz') {
+          return http.Response('{}', 200);
+        }
+        return http.Response(
+          jsonEncode({'devices': 2}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final failover = FailoverBackendTransport(
+        localTransport: local,
+        vpsTransport: VpsBackendTransport(
+          preferences: prefs,
+          client: vpsClient,
+        ),
+        preferences: prefs,
+      );
+      final healthPollScheduled = Completer<void>();
+
+      await _withControlledTimers(
+        (clock) async {
+          final backend = createBackend(
+            transport: failover,
+            timeout: const Duration(seconds: 15),
+            createStopwatch: clock.getClock(DateTime(2026)).stopwatch,
+          );
+          final starting = backend.start();
+          await local.healthEntered.future;
+          await healthPollScheduled.future;
+          clock.elapse(const Duration(seconds: 12));
+          await starting;
+
+          expect(backend.isRunning, isTrue);
+          expect(backend.isLocalCoreRunning, isFalse);
+          expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
+          expect(local.stopCalls, 1);
+          await backend.stop();
+        },
+        onTimer: (duration) {
+          if (duration == const Duration(milliseconds: 300) &&
+              !healthPollScheduled.isCompleted) {
+            healthPollScheduled.complete();
+          }
+        },
+      );
+    },
+  );
 }
 
 /// Advance deadlines only after the intended stage is reached. Real file I/O

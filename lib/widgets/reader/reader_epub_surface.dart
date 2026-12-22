@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_config_values.dart';
+import '../../services/reader_content_config.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/reader_epub_document.dart';
 import '../../services/reader_preferences.dart';
@@ -223,7 +224,10 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           'title',
           'initial',
         ])
-          key: widget.features.flag(key, true),
+          key: widget.features.flag(
+            key,
+            ReaderEpubLayoutPreferences.defaultFlag(key),
+          ),
       },
       'imageClick': widget.imageClick,
       'animation': p.instantSwipeTurn ? 'none' : p.pageTurnStyle.name,

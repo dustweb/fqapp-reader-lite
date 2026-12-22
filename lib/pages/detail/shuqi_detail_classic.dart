@@ -55,6 +55,19 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
             fontWeight: FontWeight.w600,
           ),
         ),
+        actions: [
+          if (_book != null && chapters.isNotEmpty)
+            IconButton(
+              key: const Key('detail_action_export'),
+              tooltip: '导出书籍',
+              onPressed: () => unawaited(_openExportDialog()),
+              icon: Icon(
+                LucideIcons.hard_drive_download,
+                size: 20,
+                color: palette.ink,
+              ),
+            ),
+        ],
       ),
       body: ThemeBackdrop(
         child: ThemeContainerSurface(

@@ -68,11 +68,11 @@ void main() {
     expect(find.text('暂无日志'), findsOneWidget);
   });
 
-  testWidgets('设置页「网络设置」的接口服务下有日志入口，点击进入日志页', (tester) async {
+  testWidgets('设置页「网络与服务」的接口服务下有日志入口，点击进入日志页', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
-    final networkEntry = find.byKey(const ValueKey('settings-entry-网络设置'));
+    final networkEntry = find.byKey(const ValueKey('settings-entry-网络与服务'));
     await tester.scrollUntilVisible(
       networkEntry,
       120,

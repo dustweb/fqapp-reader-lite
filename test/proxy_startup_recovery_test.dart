@@ -85,7 +85,7 @@ void main() {
         debugDefaultTargetPlatformOverride = platform;
         await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
         await tester.pumpAndSettle();
-        final networkEntry = find.byKey(const ValueKey('settings-entry-网络设置'));
+        final networkEntry = find.byKey(const ValueKey('settings-entry-网络与服务'));
         await tester.scrollUntilVisible(
           networkEntry,
           200,

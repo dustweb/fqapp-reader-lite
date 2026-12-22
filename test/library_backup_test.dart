@@ -312,9 +312,11 @@ void main() {
       );
       expect(fanqieHistory['id'], '123');
       expect(fanqieHistory['chapterId'], 'fanqie-chapter');
+      expect(fanqieHistory['chapterCount'], 10);
       expect(shuqiHistory['id'], '123');
       expect(shuqiHistory['bookId'], '123');
       expect(shuqiHistory['chapterId'], 'shuqi-chapter');
+      expect(shuqiHistory['chapterCount'], 20);
       expect(shuqiHistory, isNot(contains('contentId')));
 
       await LibraryBackupService().restore(restored);

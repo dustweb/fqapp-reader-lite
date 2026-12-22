@@ -79,12 +79,7 @@ extension _ReaderBookPanel on _ReaderPageState {
           if (block == null) return false;
           final current =
               _joinedKey.currentState?.position?.scroll ??
-              (_scrollController.hasClients
-                  ? (_preferences.textLayoutMode ==
-                            ReaderTextLayoutMode.vertical
-                        ? -_scrollController.offset
-                        : _scrollController.offset)
-                  : 0.0);
+              (_scrollController.hasClients ? _scrollController.offset : 0.0);
           final local = offset - block.start;
           ReaderTextLine? line;
           for (final candidate in block.lines) {
@@ -98,8 +93,10 @@ extension _ReaderBookPanel on _ReaderPageState {
               block.top +
               (line?.top ?? 0);
           final bottom = top + (line?.height ?? block.height);
-          return bottom > current &&
-              top < current + layout.spec.viewport.height;
+          final viewportExtent = layout.spec.isVertical
+              ? layout.spec.viewport.width
+              : layout.spec.viewport.height;
+          return bottom > current && top < current + viewportExtent;
         })
         .toList(growable: false);
   }
@@ -127,34 +124,40 @@ extension _ReaderBookPanel on _ReaderPageState {
   Future<void> _openReaderAuthor(BookAuthor author) async {
     if (!mounted || !_canOpenReaderAuthor || author.id.trim().isEmpty) return;
     _setControlsVisible(false);
-    _readerPanelOpen = false;
-    _syncDesktopShell();
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) =>
-            AuthorPage(authorId: author.id, fallbackName: author.name),
-      ),
-    );
+    _releaseSystemBarsForChildRoute();
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              AuthorPage(authorId: author.id, fallbackName: author.name),
+        ),
+      );
+    } finally {
+      _finishChildRouteNavigation();
+    }
   }
 
   Future<void> _openReaderDetails() async {
     if (!mounted || !_canOpenReaderDetails) return;
     _setControlsVisible(false);
-    _readerPanelOpen = false;
-    _syncDesktopShell();
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => isShuqiItem(_shelfEntry)
-            ? ShuqiDetailPage(
-                bookId: _shelfEntry.id,
-                initialTitle: widget.title,
-                initialCover: widget.cover,
-              )
-            : DetailPage(item: _shelfEntry, autoOpenReader: false),
-      ),
-    );
+    _releaseSystemBarsForChildRoute();
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => isShuqiItem(_shelfEntry)
+              ? ShuqiDetailPage(
+                  bookId: _shelfEntry.id,
+                  initialTitle: widget.title,
+                  initialCover: widget.cover,
+                )
+              : DetailPage(item: _shelfEntry, autoOpenReader: false),
+        ),
+      );
+    } finally {
+      _finishChildRouteNavigation();
+    }
   }
 
   Future<void> _runBookNoteNavigation(
@@ -176,7 +179,7 @@ extension _ReaderBookPanel on _ReaderPageState {
       if (target != _index) {
         await _jumpToChapter(target, navigationGeneration: generation);
       }
-      await WidgetsBinding.instance.endOfFrame;
+      await _awaitChapterLayoutReady();
       if (_nativeEpub && !await _awaitEpubReady(chapterId)) return;
       if (!mounted ||
           generation != _readerNavigationGeneration ||

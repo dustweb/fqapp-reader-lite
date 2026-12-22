@@ -98,9 +98,14 @@ class _ReaderPageRippleState extends State<ReaderPageRipple> {
     ui.Image? incoming;
     ui.FragmentShader? shader;
     try {
-      final program = await ReaderPageRipple.preload(widget.style);
+      // Start the program lookup and the paint frame together so a program
+      // that still has to compile overlaps with the frame where the page
+      // boundaries paint, rather than adding another blank frame after it.
+      final programFuture = ReaderPageRipple.preload(widget.style);
+      final firstPaint = WidgetsBinding.instance.endOfFrame;
+      final program = await programFuture;
       // Both boundaries must paint, including the incoming page underneath.
-      await WidgetsBinding.instance.endOfFrame;
+      await firstPaint;
       if (!mounted) return;
       final oldBoundary =
           _outgoingKey.currentContext!.findRenderObject()!

@@ -38,6 +38,7 @@ import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/player_history.dart';
 import '../services/plugin_manager.dart';
+import '../services/reading_progress.dart';
 import '../services/video_catalogue.dart';
 import '../services/player_style_config.dart';
 import '../services/shelf_store.dart';
@@ -66,6 +67,7 @@ import '../widgets/player/player_statistics_overlay.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/player/player_video_layout.dart';
 import '../widgets/plugin_capability_degraded.dart';
+import '../widgets/real_drama_channel_view.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'detail_page.dart';
 import 'drama_download_sheet.dart';
@@ -73,6 +75,7 @@ import 'home_provider.dart';
 import 'listen_mode_page.dart';
 import 'player_page.dart';
 import 'plugin_source_pages.dart';
+import 'real_drama_provider.dart';
 import 'search_page.dart';
 import 'series_detail_page.dart';
 import 'series_pager_physics.dart';
@@ -95,7 +98,7 @@ import 'series_pager_physics.dart';
 ///
 /// Note: 频道映射与取证的完整理由 — 见
 /// .agents/notes/implemented/feature/2026-09-20-official-drama-tab.md
-enum DramaChannelSource { feed, history, shelf }
+enum DramaChannelSource { feed, realDrama, history, shelf }
 
 class DramaChannel {
   final String label;
@@ -132,6 +135,16 @@ class DramaChannel {
       serverType != kChannelVideo;
 }
 
+/// 「真人剧」频道定义：复用 `/api/v1/recommend/series-feed` 的真人短剧榜单源
+/// （`cell_id=7470092475068071998`, `tab_type=26`, `selected_items=playlet`）。
+const DramaChannel kRealDramaChannel = DramaChannel(
+  label: '真人剧',
+  tabIndex: 0,
+  kind: 'video',
+  source: DramaChannelSource.realDrama,
+  serverType: kChannelRealDrama,
+);
+
 final dramaChannels = <DramaChannel>[
   DramaChannel(
     label: '推荐',
@@ -151,6 +164,7 @@ final dramaChannels = <DramaChannel>[
     kind: 'manju',
     serverType: kChannelDynamicComic,
   ),
+  kRealDramaChannel,
   const DramaChannel(
     label: '最近',
     tabIndex: 0,
@@ -843,14 +857,22 @@ class _DramaPageState extends ConsumerState<DramaPage>
     ChannelTable table;
     try {
       final current = _current;
+      final requestTabType =
+          current.serverType == null || current.serverType == kChannelRealDrama
+          ? kChannelVideoFeed
+          : current.serverType!;
+      final savedLastType = DramaChannelPreferences.lastType;
+      final requestLastType = savedLastType == kChannelRealDrama
+          ? -1
+          : savedLastType;
       table =
           await (widget.channelLoader?.call() ??
               ApiClient.instance.channelTabs(
                 // 官方 SeriesMallVM：tabType 传当前频道、lastTabType 传上次
                 // 选中的频道（SP last_tab_type，无值 -1），服务端据此算
                 // tab_index。当前频道在 initState 已按 SP 恢复，两者不是一回事。
-                tabType: current.serverType ?? kChannelVideoFeed,
-                lastTabType: DramaChannelPreferences.lastType,
+                tabType: requestTabType,
+                lastTabType: requestLastType,
               ));
     } catch (_) {
       return;
@@ -867,6 +889,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
           channel.serverType == kChannelVideoFeed && channel.label == '推荐',
     );
     if (mapped.length < 2 || !isSeriesmallStrip) return;
+    // 服务端短剧条带不包含独立的「真人剧」榜单入口，插在首个本地频道（最近/收藏）前。
+    if (!mapped.any((c) => c.source == DramaChannelSource.realDrama)) {
+      final localIdx = mapped.indexWhere(
+        (c) =>
+            c.source == DramaChannelSource.history ||
+            c.source == DramaChannelSource.shelf,
+      );
+      if (localIdx >= 0) {
+        mapped.insert(localIdx, kRealDramaChannel);
+      } else {
+        mapped.add(kRealDramaChannel);
+      }
+    }
     final previous = _channels.isEmpty ? null : _channels[_channel];
     // 频道换了之后下标可能越界。默认选中按三级取：tab_type 对等续接
     // （title 是服务端文案会变，类型才是频道的身份）→ label+source 兜底 →
@@ -1006,8 +1041,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
   }
 
+  /// 视频流/看剧频道允许保留被精准识别为 `manju`（如 `content_type == 1004`）的
+  /// 可播条目，让页面展示清晰 AI/漫剧标识而不静默丢卡；漫剧频道仍只展示 `manju`。
+  bool _matchesChannelKind(DramaChannel channel, MediaItem item) =>
+      channel.kind == 'video'
+      ? isVideoKind(item.kind)
+      : item.kind == channel.kind;
+
   List<MediaItem> _visibleItems(HomeState state) => state.items
-      .where((item) => item.kind == _current.kind)
+      .where((item) => _matchesChannelKind(_current, item))
       .toList(growable: false);
 
   /// The feed reacts to its own builds: items arrive asynchronously, and a
@@ -1139,6 +1181,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
       } else {
         ref.read(dramaProvider.notifier).selectTab(channel.tabIndex);
       }
+    } else if (channel.source == DramaChannelSource.realDrama &&
+        !_isPluginMode) {
+      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
     }
     // 每个视频频道保留独立的竖向页码，横滑不会把旧控制器跳回第一页。
     // 下面两件都不影响这一帧的画面（新内容由上面的 setState 重建），却都不
@@ -1201,6 +1246,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
           unawaited(notifier.load());
         }
       }
+    } else if (wasOrbit &&
+        channel.source == DramaChannelSource.realDrama &&
+        !_isPluginMode) {
+      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
     }
   }
 
@@ -1272,6 +1321,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   Future<void> _refresh() {
     _gridAutoFillForCount.clear();
+    if (_current.source == DramaChannelSource.realDrama) {
+      return ref.read(realDramaProvider.notifier).refresh();
+    }
     if (_isPluginMode) {
       return _loadPluginFeed(_current, refresh: true);
     }
@@ -1972,7 +2024,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
                         targetChannel,
                         targetState,
                         targetState.items
-                            .where((item) => item.kind == targetChannel.kind)
+                            .where(
+                              (item) =>
+                                  _matchesChannelKind(targetChannel, item),
+                            )
                             .toList(growable: false),
                         active: target == _channel,
                       ),
@@ -2127,6 +2182,27 @@ class _DramaPageState extends ConsumerState<DramaPage>
         ),
       );
     }
+    if (channel.source == DramaChannelSource.realDrama) {
+      if (_isPluginMode && !_pluginSupportsChannel(channel)) {
+        return Padding(
+          padding: EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top + _topChromeHeight,
+            bottom: _effectiveBottomInset(context),
+          ),
+          child: PluginCapabilityDegradedView(
+            plugin: widget.pluginSource!,
+            capabilityLabel: '${channel.label}频道',
+            onSwitchSource: () => showBookSourceSwitcherSheet(context),
+          ),
+        );
+      }
+      return RealDramaChannelView(
+        active: active,
+        topInset: MediaQuery.paddingOf(context).top + _topChromeHeight + 10,
+        bottomInset: _effectiveBottomInset(context),
+        onOpenItem: (item) => unawaited(_openPlayer(item)),
+      );
+    }
     final grid = _gridShape(channel);
     if (grid != null) {
       return _browseGrid(
@@ -2261,6 +2337,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           key: ValueKey('$gridKey.${items[index].id}'),
           item: items[index],
           titleMaxLines: titleMaxLines,
+          showAiBadge: gridKey == 'drama_episode_grid',
           // 官方网格卡点击 = 直接进播放页（cv2/c.java:371-376 →
           // openShortSeriesActivity → ShortSeriesActivity 沉浸播放器），
           // 不经过详情页；详情是播放页里的入口。
@@ -3064,20 +3141,34 @@ class _TopBarState extends State<_TopBar> {
     ];
   }
 
-  /// 手机端放得下时均分可用宽度；窄屏、大字号仍使用自然宽度横向滚动。
+  /// 手机端放得下时均分可用宽度；个别三字标签（如「真人剧」）略宽于等分槽位、
+  /// 但整条总宽仍放得下时按剩余留白均分，保持六频道一屏完整可见；窄屏、大字号
+  /// 仍使用自然宽度横向滚动。
   Widget _buildChannelStrip(BuildContext context, BoxConstraints constraints) {
     final count = _reservedWidths.length;
     final available = constraints.maxWidth - ClassicHomeTabBar.sidePadding * 2;
     final cellWidth = count == 0 ? 0.0 : available / count;
-    final spread =
+    final totalReserved = _reservedWidths.fold<double>(0.0, (a, b) => a + b);
+    final equalSpread =
         !isWindowsDesktop &&
         cellWidth.isFinite &&
         cellWidth > 0 &&
         _reservedWidths.every((width) => width <= cellWidth);
-    final widths = spread
+    final fitSpread =
+        !equalSpread &&
+        !isWindowsDesktop &&
+        count > 0 &&
+        available.isFinite &&
+        totalReserved <= available;
+    final widths = equalSpread
         ? List<double>.filled(count, cellWidth)
+        : fitSpread
+        ? [
+            for (final width in _reservedWidths)
+              width + (available - totalReserved) / count,
+          ]
         : _reservedWidths;
-    final gap = spread ? 0.0 : ClassicHomeTabBar.tabSpacing;
+    final gap = (equalSpread || fitSpread) ? 0.0 : ClassicHomeTabBar.tabSpacing;
     // 标签和下划线使用同一帧的布局宽度；选中字号变化不会移动中心。
     _tabCentres = SlidingTabStrip.centres(widths, gap: gap);
     if (_stripViewport != constraints.maxWidth) {
@@ -4533,7 +4624,8 @@ class _InfoPanelState extends State<_InfoPanel> {
             ),
           ),
         // 作者声明行（`video_detail.ai_usage_type > 0`；播放页信息区同款，
-        // 见 `video_player_chrome.dart` 的 `aiGenerated` 行）。
+        // 见 `video_player_chrome.dart` 的 `aiGenerated` 行）；对未下发
+        // `ai_usage_type` 但 `content_type == 1004/1007` 的漫剧/AI 短剧补齐识别提示。
         if (item.aiGenerated) ...[
           const SizedBox(height: 8),
           Row(
@@ -4546,6 +4638,23 @@ class _InfoPanelState extends State<_InfoPanel> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: Color(0x99FFFFFF)),
+                ),
+              ),
+            ],
+          ),
+        ] else if (item.isManjuOrAi) ...[
+          const SizedBox(height: 8),
+          Row(
+            key: const Key('drama_info_manju_ai_label'),
+            children: const [
+              Icon(LucideIcons.sparkles, size: 13, color: Color(0xCCFFD54F)),
+              SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  '漫剧 / AI短剧',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Color(0xCCFFFFFF)),
                 ),
               ),
             ],
@@ -5277,11 +5386,16 @@ class _BrowseCard extends StatelessWidget {
   /// 官方两列格片名可换行（看剧），三列格单行省略（漫剧）。
   final int titleMaxLines;
 
+  /// 在「看剧」混排流里对 `content_type == 1004/1007` 或 `aiGenerated` 卡片
+  /// 叠加醒目角标，避免 AI/漫剧混在普通剧里难以分辨。
+  final bool showAiBadge;
+
   const _BrowseCard({
     super.key,
     required this.item,
     required this.onTap,
     required this.titleMaxLines,
+    this.showAiBadge = false,
   });
 
   /// 官方副标题 = 分类名（tag_info 取前两个）+ 集数（episode_cnt）。
@@ -5330,6 +5444,37 @@ class _BrowseCard extends StatelessWidget {
                         alignment: Alignment.topCenter,
                       ),
                     ),
+                    if (showAiBadge && item.isManjuOrAi)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          key: ValueKey('drama_browse_ai_badge_${item.id}'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.eink
+                                ? Colors.black
+                                : const Color(0xCC18181B),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: const Color(0x40FFFFFF),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Text(
+                            item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(12),
@@ -6067,7 +6212,7 @@ class _LocalListState extends State<_LocalList> {
   /// 收藏时的剧集数）。本地收藏记录不存进度，总数取 item.ep，已看数从播放
   /// 历史按剧 id 反查；两边都缺就不显示。
   String? _shelfProgressLabel(MediaItem item) {
-    final total = int.tryParse(item.ep.trim());
+    final total = parseTotalUnitCount(item.ep);
     final seriesId = item.seriesId ?? item.id;
     var seen = 0;
     var hasSeen = false;

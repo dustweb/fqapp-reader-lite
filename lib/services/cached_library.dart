@@ -188,6 +188,9 @@ class CachedLibrary {
           cachedIds: await novels.cachedChapterIds(summary.book.id),
           bytes: summary.stats.byteCount + (imageBytes[summary.book.id] ?? 0),
           pinned: summary.pinned,
+          downloading:
+              WholeBookDownload.taskForBook(summary.book.id)?.value.running ??
+              false,
         ),
       );
     }
@@ -354,10 +357,7 @@ class CachedLibrary {
       return;
     }
     if (kind == 'book') {
-      final activeBook = WholeBookDownload.active?.book.id;
-      if (activeBook != null) {
-        await WholeBookDownload.cancelAndWaitForBook(activeBook);
-      }
+      await WholeBookDownload.cancelAndClearAll();
       await novels.clear();
       return;
     }
@@ -402,10 +402,7 @@ class CachedLibrary {
   }
 
   Future<void> clearAll() async {
-    final activeBook = WholeBookDownload.active?.book.id;
-    if (activeBook != null) {
-      await WholeBookDownload.cancelAndWaitForBook(activeBook);
-    }
+    await WholeBookDownload.cancelAndClearAll();
     final audioClear = audioDownloader.clearAllAndWait(
       removeStore: () async {
         final summaries = await audio.books();

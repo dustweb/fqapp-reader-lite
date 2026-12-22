@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 typedef _InspectNative = Pointer<Utf8> Function(Pointer<Utf8> zipPath);
 typedef _InspectDart = Pointer<Utf8> Function(Pointer<Utf8> zipPath);
@@ -150,21 +151,55 @@ class PluginHostFfi {
 
   static PluginHostFfi? _instance;
 
+  @visibleForTesting
+  static List<String> libraryCandidates({
+    required String operatingSystem,
+    required String resolvedExecutable,
+  }) {
+    final exeDir = File(resolvedExecutable).parent;
+    switch (operatingSystem) {
+      case 'macos':
+        return [
+          '${exeDir.parent.path}/Frameworks/libfq_plugin_host.dylib',
+          'libfq_plugin_host.dylib',
+        ];
+      case 'linux':
+        return [
+          '${exeDir.path}/lib/libfq_plugin_host.so',
+          'libfq_plugin_host.so',
+        ];
+      case 'windows':
+        return ['${exeDir.path}/fq_plugin_host.dll', 'fq_plugin_host.dll'];
+      case 'android':
+        return const ['libfq_plugin_host.so'];
+      default:
+        return const [];
+    }
+  }
+
+  static DynamicLibrary? _openLibrary() {
+    if (Platform.isIOS) {
+      return DynamicLibrary.process();
+    }
+    final candidates = libraryCandidates(
+      operatingSystem: Platform.operatingSystem,
+      resolvedExecutable: Platform.resolvedExecutable,
+    );
+    for (final path in candidates) {
+      try {
+        return DynamicLibrary.open(path);
+      } catch (_) {
+        // Try the next candidate path (e.g. system/RPATH fallback).
+      }
+    }
+    return null;
+  }
+
   static PluginHostFfi? tryOpen() {
     if (_instance != null) return _instance;
     try {
-      final DynamicLibrary lib;
-      if (Platform.isAndroid || Platform.isLinux) {
-        lib = DynamicLibrary.open('libfq_plugin_host.so');
-      } else if (Platform.isWindows) {
-        lib = DynamicLibrary.open('fq_plugin_host.dll');
-      } else if (Platform.isMacOS) {
-        lib = DynamicLibrary.open('libfq_plugin_host.dylib');
-      } else if (Platform.isIOS) {
-        lib = DynamicLibrary.process();
-      } else {
-        return null;
-      }
+      final lib = _openLibrary();
+      if (lib == null) return null;
       _instance = PluginHostFfi._(lib);
       return _instance;
     } catch (_) {

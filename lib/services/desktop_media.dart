@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+
 import 'package:ffi/ffi.dart';
 
 import 'app_log.dart';
@@ -38,16 +39,30 @@ String desktopCoreLibraryPath() {
   );
 }
 
+/// The core library media FFI should open, or `null` on iOS.
+///
+/// iOS links the Rust core into the app binary (`-force_load` in
+/// `ios/Flutter/Debug.xcconfig`), so there is no library file to open. Resolve
+/// the desktop path only on platforms that actually ship one: on Windows the
+/// fallback reads `pubspec.yaml`, which does not exist inside an iOS app
+/// bundle.
+///
+/// [onIOS] exists so the platform decision is testable on desktop hosts.
+String? desktopMediaLibraryPath({bool? onIOS}) =>
+    (onIOS ?? Platform.isIOS) ? null : desktopCoreLibraryPath();
+
 /// 打开 Rust 核心所在的动态库。
 ///
 /// iOS 上 Rust 核心是静态库(`-force_load` 链进主二进制,见
-/// `ios/Flutter/Debug.xcconfig`),`desktopCoreLibraryPath()` 返回的 `.dll`
-/// 路径必然打不开,短剧/听书这类 `encrypt_info` 媒体会在
-/// [DesktopMedia.open] 直接抛错。这里改走进程自身导出符号
+/// `ios/Flutter/Debug.xcconfig`),没有可 `DynamicLibrary.open()` 的文件,短剧/
+/// 听书这类 `encrypt_info` 媒体必须从进程自身导出符号里查入口
 /// (`-Wl,-export_dynamic` + `DEAD_CODE_STRIPPING=NO` 保证存在),与
 /// `rust_bootstrap_io.dart` 的 FRB 初始化走同一条路。
-DynamicLibrary _coreLibrary(String path) {
-  if (Platform.isIOS) return DynamicLibrary.process();
+DynamicLibrary _coreLibrary(String? path) {
+  if (path == null) {
+    assert(Platform.isIOS, 'desktop media core library path is missing');
+    return DynamicLibrary.process();
+  }
   return DynamicLibrary.open(path);
 }
 
@@ -105,7 +120,7 @@ class DesktopMedia {
   bool _closed = false;
 
   static Future<DesktopMedia> open(String url, String key) async {
-    final libraryPath = desktopCoreLibraryPath();
+    final libraryPath = desktopMediaLibraryPath();
     // Metadata probing performs synchronous native I/O, away from the UI isolate.
     final result = await Isolate.run(() {
       final lib = _coreLibrary(libraryPath);
@@ -141,7 +156,7 @@ class DesktopMedia {
   void close() {
     if (_closed) return;
     _closed = true;
-    final lib = _coreLibrary(desktopCoreLibraryPath());
+    final lib = _coreLibrary(desktopMediaLibraryPath());
     final close = lib.lookupFunction<_FreeNative, _Free>(
       'fq_desktop_media_close',
     );

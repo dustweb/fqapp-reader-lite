@@ -7,12 +7,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/platform_channel.dart';
 import '../../services/reader_device.dart';
 import '../../services/reader_highlight_rules.dart';
 import '../../services/reader_preferences.dart';
+import '../system_insets_scope.dart';
 import 'reader_configurable_tips.dart';
 import 'reader_rule_rendering.dart';
+import 'reader_theme.dart';
 import 'settings/reader_settings_widgets.dart';
+import 'settings/reader_text_color_picker.dart';
 
 Future<void> showReaderAdvancedStyleSheet(
   BuildContext context, {
@@ -25,11 +29,13 @@ Future<void> showReaderAdvancedStyleSheet(
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: Colors.transparent,
-  builder: (_) => _AdvancedStyleSheet(
-    preferences: preferences,
-    onChanged: onChanged,
-    onPickImage: onPickImage,
-    onPickFont: onPickFont,
+  builder: (_) => RawSystemInsets(
+    child: _AdvancedStyleSheet(
+      preferences: preferences,
+      onChanged: onChanged,
+      onPickImage: onPickImage,
+      onPickFont: onPickFont,
+    ),
   ),
 );
 
@@ -588,18 +594,22 @@ class _AdvancedStyleSheetState extends State<_AdvancedStyleSheet> {
       useSafeArea: true,
       showDragHandle: true,
       backgroundColor: panelStyle.background,
-      builder: (_) => ReaderSettingsTheme(
-        preset: preset,
-        child: Theme(
-          data: panelTheme,
-          child: Material(
-            color: panelStyle.background,
-            child: _RuleEditor(
-              rule:
-                  rule ??
-                  ReaderHighlightRule({'id': ReaderHighlightRuleStore.newId()}),
-              onPickImage: widget.onPickImage,
-              onPickFont: widget.onPickFont,
+      builder: (_) => RawSystemInsets(
+        child: ReaderSettingsTheme(
+          preset: preset,
+          child: Theme(
+            data: panelTheme,
+            child: Material(
+              color: panelStyle.background,
+              child: _RuleEditor(
+                rule:
+                    rule ??
+                    ReaderHighlightRule({
+                      'id': ReaderHighlightRuleStore.newId(),
+                    }),
+                onPickImage: widget.onPickImage,
+                onPickFont: widget.onPickFont,
+              ),
             ),
           ),
         ),
@@ -699,18 +709,15 @@ class _AdvancedStyleSheetState extends State<_AdvancedStyleSheet> {
     );
     if (save != true) return;
     try {
-      final location = await getSaveLocation(
-        suggestedName: 'highlightRule.json',
-        acceptedTypeGroups: [
-          const XTypeGroup(label: 'JSON', extensions: ['json']),
-        ],
-      );
-      if (location == null) return;
-      await XFile.fromData(
-        Uint8List.fromList(utf8.encode(source)),
-        name: 'highlightRule.json',
-        mimeType: 'application/json',
-      ).saveTo(location.path);
+      final saved =
+          await const AppMethodChannel(
+            'fqapp/library_backup',
+          ).invokeMethod<bool>('saveBackup', {
+            'name': 'highlightRule.json',
+            'bytes': Uint8List.fromList(utf8.encode(source)),
+          }) ??
+          false;
+      if (!saved) return;
       _message('规则已导出');
     } catch (error) {
       _message('此平台无法另存文件，JSON已保留在剪贴板：$error');
@@ -872,6 +879,17 @@ class _RuleEditorState extends State<_RuleEditor> {
                         _night ? '${key}Night' : key: value,
                         if (_night) '${key}NightMode': value == null ? 2 : 1,
                       }),
+                      fallbackLabel: key == 'bgColor' ? '不设置' : '跟随正文',
+                      resetLabel: _night ? '不设置' : '恢复默认',
+                      swatchKey: ValueKey(
+                        'highlight-rule-color-swatch-${_night ? 'night' : 'day'}-$key',
+                      ),
+                      pickerTitle:
+                          '${_night ? '夜间' : '日间'} · ${_colorName(key)}',
+                      defaultPickerColor: _defaultRuleColor(key, _night),
+                      swatches: _ruleColorSwatches(key, _night),
+                      previewBuilder: (context, color) =>
+                          _buildColorPreview(context, key, color),
                     ),
                 ],
                 const Divider(),
@@ -1022,6 +1040,97 @@ class _RuleEditorState extends State<_RuleEditor> {
   String _colorName(String key) =>
       {'textColor': '文字颜色', 'bgColor': '背景颜色', 'underlineColor': '下划线颜色'}[key]!;
 
+  Color _defaultRuleColor(String key, bool night) {
+    if (key == 'bgColor') {
+      return night ? const Color(0x55F9A825) : const Color(0x55FFF176);
+    }
+    return night ? const Color(0xFFFFD54F) : const Color(0xFFC62828);
+  }
+
+  List<Color> _ruleColorSwatches(String key, bool night) {
+    if (key == 'bgColor') {
+      return night
+          ? _kHighlightNightBackgroundSwatches
+          : _kHighlightDayBackgroundSwatches;
+    }
+    return night
+        ? _kHighlightNightForegroundSwatches
+        : _kHighlightDayForegroundSwatches;
+  }
+
+  Widget _buildColorPreview(BuildContext context, String key, Color color) {
+    final scheme = Theme.of(context).colorScheme;
+    final paperBg = _night
+        ? ReaderThemePreset.dark.backgroundColor
+        : ReaderThemePreset.light.backgroundColor;
+    final paperFg = _night
+        ? ReaderThemePreset.dark.textColor
+        : ReaderThemePreset.light.textColor;
+    final textColor = key == 'textColor'
+        ? color
+        : (_rule.color('textColor', _night) == null
+              ? paperFg
+              : Color(_rule.color('textColor', _night)!));
+    final bgColor = key == 'bgColor'
+        ? color
+        : (_rule.color('bgColor', _night) == null
+              ? null
+              : Color(_rule.color('bgColor', _night)!));
+    final underlineColor = key == 'underlineColor'
+        ? color
+        : (_rule.color('underlineColor', _night) == null
+              ? null
+              : Color(_rule.color('underlineColor', _night)!));
+    final showUnderline =
+        key == 'underlineColor' || _rule.config.integer('underlineMode') != 0;
+    final rawSample = _rule.config.text('sampleText').trim();
+    final highlightSnippet = rawSample.isEmpty
+        ? '高亮规则预览效果'
+        : (rawSample.runes.length > 16
+              ? String.fromCharCodes(rawSample.runes.take(16))
+              : rawSample);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: paperBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _night ? '夜间效果预览' : '日间效果预览',
+            style: TextStyle(
+              color: paperFg.withValues(alpha: 0.65),
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text.rich(
+            TextSpan(
+              style: TextStyle(color: paperFg, fontSize: 15, height: 1.5),
+              children: [
+                const TextSpan(text: '正文中的'),
+                TextSpan(
+                  text: highlightSnippet,
+                  style: TextStyle(
+                    color: textColor,
+                    backgroundColor: bgColor,
+                    decoration: showUnderline ? TextDecoration.underline : null,
+                    decorationColor: underlineColor ?? textColor,
+                    decorationThickness: 2,
+                  ),
+                ),
+                const TextSpan(text: '将按此配色显示。'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _textField(String label, String key, {bool multiline = false}) =>
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1078,6 +1187,9 @@ class _RuleEditorState extends State<_RuleEditor> {
             decoration: _rule.config.integer('underlineMode') == 0
                 ? null
                 : TextDecoration.underline,
+            decorationColor: _rule.color('underlineColor', _night) == null
+                ? null
+                : Color(_rule.color('underlineColor', _night)!),
           ),
         ),
       );
@@ -1159,6 +1271,66 @@ Widget _slider(
   ],
 );
 
+const List<Color> _kHighlightDayForegroundSwatches = [
+  Color(0xFFC62828),
+  Color(0xFFD84315),
+  Color(0xFFB26A00),
+  Color(0xFF2E7D32),
+  Color(0xFF00695C),
+  Color(0xFF1565C0),
+  Color(0xFF3949AB),
+  Color(0xFF6A1B9A),
+  Color(0xFFAD1457),
+  Color(0xFF292724),
+  Color(0xFF455A64),
+  Color(0xFF5D4037),
+];
+
+const List<Color> _kHighlightNightForegroundSwatches = [
+  Color(0xFFFF8A80),
+  Color(0xFFFFAB91),
+  Color(0xFFFFD54F),
+  Color(0xFFAED581),
+  Color(0xFF80CBC4),
+  Color(0xFF81D4FA),
+  Color(0xFF9FA8DA),
+  Color(0xFFCE93D8),
+  Color(0xFFF48FB1),
+  Color(0xFFE0E0E0),
+  Color(0xFFFFF3E0),
+  Color(0xFF80DEEA),
+];
+
+const List<Color> _kHighlightDayBackgroundSwatches = [
+  Color(0x55FFF176),
+  Color(0x55FFCC80),
+  Color(0x55FFAB91),
+  Color(0x55F48FB1),
+  Color(0x55CE93D8),
+  Color(0x5590CAF9),
+  Color(0x5580DEEA),
+  Color(0x55A5D6A7),
+  Color(0x40BDBDBD),
+  Color(0xFFFFF9C4),
+  Color(0xFFE1F5FE),
+  Color(0xFFE8F5E9),
+];
+
+const List<Color> _kHighlightNightBackgroundSwatches = [
+  Color(0x55B71C1C),
+  Color(0x55E65100),
+  Color(0x55F9A825),
+  Color(0x552E7D32),
+  Color(0x5500695C),
+  Color(0x551565C0),
+  Color(0x554527A0),
+  Color(0x55880E4F),
+  Color(0x55616161),
+  Color(0x40FFE082),
+  Color(0x4080DEEA),
+  Color(0x40CE93D8),
+];
+
 Widget _readerColorTile(
   BuildContext context,
   String label,
@@ -1166,54 +1338,127 @@ Widget _readerColorTile(
   ValueChanged<int?> onChanged, {
   String fallbackLabel = '跟随正文',
   bool sentinelDefaults = false,
-}) {
-  final color = readerRuleColor(raw, Theme.of(context).colorScheme.onSurface);
-  final inherited =
-      raw == null || (sentinelDefaults && (raw == 0 || raw == -1));
-  return ListTile(
-    contentPadding: ReaderPanelStyle.rowPadding,
-    title: Text(label),
-    subtitle: Text(
-      inherited
-          ? fallbackLabel
-          : '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}',
-    ),
-    trailing: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            color: color,
-            border: Border.all(color: Theme.of(context).dividerColor),
-            shape: BoxShape.circle,
-          ),
-        ),
-        IconButton(
-          tooltip: '恢复默认',
-          onPressed: () => onChanged(null),
-          icon: const Icon(Icons.restart_alt),
-        ),
-      ],
-    ),
-    onTap: () async {
-      final text = await _textDialog(
+  Key? swatchKey,
+  String? pickerTitle,
+  Color? defaultPickerColor,
+  List<Color>? swatches,
+  Widget Function(BuildContext context, Color color)? previewBuilder,
+  String resetLabel = '恢复默认',
+}) => _ReaderColorTile(
+  label: label,
+  raw: raw,
+  onChanged: onChanged,
+  fallbackLabel: fallbackLabel,
+  sentinelDefaults: sentinelDefaults,
+  swatchKey: swatchKey,
+  pickerTitle: pickerTitle,
+  defaultPickerColor: defaultPickerColor,
+  swatches: swatches,
+  previewBuilder: previewBuilder,
+  resetLabel: resetLabel,
+);
+
+class _ReaderColorTile extends StatefulWidget {
+  const _ReaderColorTile({
+    required this.label,
+    required this.raw,
+    required this.onChanged,
+    required this.fallbackLabel,
+    required this.sentinelDefaults,
+    required this.resetLabel,
+    this.swatchKey,
+    this.pickerTitle,
+    this.defaultPickerColor,
+    this.swatches,
+    this.previewBuilder,
+  });
+
+  final String label;
+  final Object? raw;
+  final ValueChanged<int?> onChanged;
+  final String fallbackLabel;
+  final bool sentinelDefaults;
+  final Key? swatchKey;
+  final String? pickerTitle;
+  final Color? defaultPickerColor;
+  final List<Color>? swatches;
+  final Widget Function(BuildContext context, Color color)? previewBuilder;
+  final String resetLabel;
+
+  @override
+  State<_ReaderColorTile> createState() => _ReaderColorTileState();
+}
+
+class _ReaderColorTileState extends State<_ReaderColorTile> {
+  bool _picking = false;
+
+  Future<void> _openPicker(Color initialColor) async {
+    if (_picking) return;
+    _picking = true;
+    try {
+      final result = await showReaderColorPickerSheet(
         context,
-        '$label · RGB / ARGB 十六进制',
-        '#${color.toARGB32().toRadixString(16).padLeft(8, '0').toUpperCase()}',
-        validator: (value) =>
-            RegExp(
-              r'^#?(?:[a-fA-F0-9]{6}|[a-fA-F0-9]{8})$',
-            ).hasMatch(value.trim())
-            ? null
-            : '请输入6位RGB或8位ARGB色值',
+        title: widget.pickerTitle ?? widget.label,
+        initialColor: initialColor,
+        allowAlpha: !widget.sentinelDefaults,
+        swatches: widget.swatches,
+        previewBuilder: widget.previewBuilder,
+        allowReset: true,
+        resetLabel: widget.resetLabel,
       );
-      if (text != null) {
-        onChanged(readerRuleColor(text.trim(), color).toARGB32());
+      if (!mounted || result == null) return;
+      if (result.resetToDefault) {
+        widget.onChanged(null);
+      } else if (result.color != null) {
+        widget.onChanged(result.color!.toARGB32());
       }
-    },
-  );
+    } finally {
+      _picking = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inherited =
+        widget.raw == null ||
+        (widget.sentinelDefaults && (widget.raw == 0 || widget.raw == -1));
+    final fallback =
+        widget.defaultPickerColor ?? Theme.of(context).colorScheme.onSurface;
+    final color = inherited ? fallback : readerRuleColor(widget.raw, fallback);
+
+    return ListTile(
+      contentPadding: ReaderPanelStyle.rowPadding,
+      title: Text(widget.label),
+      subtitle: Text(
+        inherited ? widget.fallbackLabel : formatReaderHexColor(color),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Tooltip(
+            message: '点击选择颜色',
+            child: Padding(
+              key: widget.swatchKey,
+              padding: const EdgeInsets.all(4),
+              child: ReaderColorSwatch(
+                color: color,
+                size: 28,
+                circle: true,
+                borderColor: Theme.of(context).dividerColor,
+                unset: inherited,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: widget.resetLabel,
+            onPressed: () => widget.onChanged(null),
+            icon: const Icon(Icons.restart_alt),
+          ),
+        ],
+      ),
+      onTap: () => _openPicker(color),
+    );
+  }
 }
 
 Future<String?> _textDialog(

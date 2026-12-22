@@ -804,6 +804,8 @@ void main() {
     await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_download_all')));
     await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
+    await pumpReaderAndSettle(tester);
     expect(fetched, ['first', 'second']);
     expect(await cache.cachedChapterIds('book'), {'first', 'second'});
     // A download is pinned: the cache's one-chapter automatic budget neither
@@ -840,16 +842,22 @@ void main() {
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await pumpReaderAndSettle(tester);
     await tester.tap(find.byKey(const Key('detail_download_all')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
     await tester.pump();
     await tester.pump();
     // A progress readout replaces the static icon while the batch runs.
     expect(find.byKey(const Key('detail_download_progress')), findsOneWidget);
-    // 再次点「下载」打开弹层，整本下载在运行中即停止。
+    // 再次点「下载」打开弹层，整本下载在运行中直接停止，不弹确认弹窗。
     await tester.tap(find.byKey(const Key('detail_action_下载')));
     await pumpReaderAndSettle(tester);
     expect(find.text('下载中 0/2'), findsOneWidget);
     await tester.tap(find.byKey(const Key('detail_download_all')));
     await tester.pump();
+    expect(
+      find.byKey(const Key('detail_download_confirm_dialog')),
+      findsNothing,
+    );
     pending.complete('不应在停止后保存的正文');
     await pumpReaderAndSettle(tester);
     expect(await cache.cachedChapterIds('book'), isEmpty);

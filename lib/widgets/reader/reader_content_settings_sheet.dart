@@ -13,6 +13,7 @@ Future<void> showReaderContentSettingsSheet({
   required String bookId,
   required VoidCallback onChanged,
   required VoidCallback onReplacement,
+  VoidCallback? onEpubLayoutChanged,
   bool epub = false,
 }) async {
   final layout = epub
@@ -27,6 +28,7 @@ Future<void> showReaderContentSettingsSheet({
       bookId: bookId,
       onChanged: onChanged,
       onReplacement: onReplacement,
+      onEpubLayoutChanged: onEpubLayoutChanged,
       epub: epub,
       layout: layout,
     ),
@@ -38,11 +40,13 @@ class _ReaderContentEditor extends StatefulWidget {
     required this.bookId,
     required this.onChanged,
     required this.onReplacement,
+    this.onEpubLayoutChanged,
     required this.epub,
     required this.layout,
   });
   final String bookId;
   final VoidCallback onChanged, onReplacement;
+  final VoidCallback? onEpubLayoutChanged;
   final bool epub;
   final ReaderConfigValues layout;
   @override
@@ -53,10 +57,17 @@ class _ReaderContentEditorState extends State<_ReaderContentEditor> {
   final store = ReaderStyleStore.instance;
   late ReaderConfigValues layout = widget.layout;
   String? error;
-  Future<void> change(Future<void> Function() action) async {
+  Future<void> change(
+    Future<void> Function() action, {
+    bool epubLayout = false,
+  }) async {
     try {
       await action();
-      widget.onChanged();
+      if (epubLayout) {
+        (widget.onEpubLayoutChanged ?? widget.onChanged)();
+      } else {
+        widget.onChanged();
+      }
       if (mounted) setState(() => error = null);
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -177,8 +188,21 @@ class _ReaderContentEditorState extends State<_ReaderContentEditor> {
         ),
         if (widget.epub) ...[
           const ReaderSettingsSectionHeader(title: 'EPUB 原书排版'),
+          SwitchListTile(
+            key: const ValueKey('epub-layout-publisher'),
+            title: const Text('原书排版优先'),
+            subtitle: Text(
+              layout.flag('publisher', false)
+                  ? '保留原书样式，可按项关闭以改用应用排版'
+                  : '默认使用应用内的字号、字体与排版设置',
+            ),
+            value: layout.flag('publisher', false),
+            onChanged: (v) => change(() async {
+              layout = layout.update({'publisher': v});
+              await ReaderEpubLayoutPreferences.save(widget.bookId, layout);
+            }, epubLayout: true),
+          ),
           for (final entry in {
-            'publisher': '原书排版优先',
             'font': '字体',
             'size': '字号',
             'color': '颜色',
@@ -188,18 +212,24 @@ class _ReaderContentEditorState extends State<_ReaderContentEditor> {
             'initial': '首字效果',
           }.entries)
             SwitchListTile(
-              title: Text(entry.value),
+              key: ValueKey('epub-layout-${entry.key}'),
+              title: Text('保留原书${entry.value}'),
               value: layout.flag(entry.key, true),
-              onChanged: (v) => change(() async {
-                layout = layout.update({entry.key: v});
-                await ReaderEpubLayoutPreferences.save(widget.bookId, layout);
-              }),
+              onChanged: layout.flag('publisher', false)
+                  ? (v) => change(() async {
+                      layout = layout.update({entry.key: v});
+                      await ReaderEpubLayoutPreferences.save(
+                        widget.bookId,
+                        layout,
+                      );
+                    }, epubLayout: true)
+                  : null,
             ),
           TextButton(
             onPressed: () => change(() async {
               await ReaderEpubLayoutPreferences.reset(widget.bookId);
-              layout = const ReaderConfigValues();
-            }),
+              layout = ReaderEpubLayoutPreferences.defaults;
+            }, epubLayout: true),
             child: const Text('恢复本书EPUB默认'),
           ),
         ],

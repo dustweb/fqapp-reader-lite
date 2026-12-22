@@ -18,6 +18,16 @@ import '../services/shuqi_reader_source.dart';
 import 'comic_reader_page.dart';
 import 'reader_page.dart';
 
+typedef RecentBookReaderBuilder =
+    Widget Function(
+      BuildContext context, {
+      required String bookId,
+      required String title,
+      required int startIndex,
+      required List<Chapter> chapters,
+      required MediaItem item,
+    });
+
 /// 最近读过且本地还留着目录时直接续读，不等待详情页或网络探测。
 ///
 /// 小说额外要求「上次读到的章节正文仍在缓存」，否则会把用户送进一个读不出
@@ -30,6 +40,7 @@ Future<bool> openRecentBook(
   ReaderStore? readerStore,
   BookDirectoryLoader? directoryLoader,
   bool offlineOnly = false,
+  RecentBookReaderBuilder? readerBuilder,
 }) async {
   final kind = item.kind;
   // Shelf/history items carry the upstream ID and source. Only the local
@@ -104,7 +115,7 @@ Future<bool> openRecentBook(
   await Navigator.push<void>(
     context,
     MaterialPageRoute(
-      builder: (_) => isManga
+      builder: (routeContext) => isManga
           ? ComicReaderPage(
               bookId: item.id,
               title: title,
@@ -117,6 +128,15 @@ Future<bool> openRecentBook(
               shelfItem: item,
               downloads: ComicDownloads.instance,
               offlineOnly: offlineOnly,
+            )
+          : readerBuilder != null
+          ? readerBuilder(
+              routeContext,
+              bookId: readerId,
+              title: title,
+              startIndex: startIndex,
+              chapters: cachedBook.chapters,
+              item: item,
             )
           : _RecentBookReader(
               book: CachedBook(

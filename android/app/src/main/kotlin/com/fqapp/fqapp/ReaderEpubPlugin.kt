@@ -43,6 +43,15 @@ class ReaderEpubPlugin : FlutterPlugin {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) = Unit
 }
 
+internal fun readerEpubHasContinuation(
+    direction: Int, hasWindow: Boolean, hasPrevious: Boolean, hasNext: Boolean,
+    section: Int, sectionCount: Int,
+): Boolean {
+    if (direction == 0) return false
+    if (hasWindow) return if (direction < 0) hasPrevious else hasNext
+    return if (direction < 0) section > 0 else section < sectionCount - 1
+}
+
 private class ReaderEpubFactory(private val context: Context, private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
@@ -76,7 +85,9 @@ private class ReaderEpubWebView(context: Context) : WebView(context) {
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private class ReaderEpubView(private val context: Context, messenger: BinaryMessenger, id: Int, arguments: Map<*, *>) : PlatformView {
+private class ReaderEpubView(
+    private val context: Context, messenger: BinaryMessenger, id: Int, arguments: Map<*, *>,
+) : PlatformView {
     private data class Prepared(
         val epoch: Long, val section: Int, val key: String, val revision: Any,
         val html: String, val projection: JSONObject, val offset: Int,
@@ -136,6 +147,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
             textZoom = 100
         }
         web.setBackgroundColor(Color.TRANSPARENT)
+        updateRenderingMode()
         web.isVerticalScrollBarEnabled = false
         web.isHorizontalScrollBarEnabled = false
         web.addJavascriptInterface(object {
@@ -181,6 +193,7 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                     val updated = JSONObject(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>())
                     if (updated.toString() != options.toString()) {
                         options = updated
+                        updateRenderingMode()
                         if (bootedEpoch == prepared?.epoch) { ready = false; web.evaluateJavascript("window.__fqEpub.apply($options);", null) }
                     }
                     result.success(null)
@@ -354,6 +367,18 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                     result?.error("PREPARE_REQUIRED", "跨章跳转须先准备目标章节投影", null); return
                 }
                 value.put("requestId", "native-${++sequence}")
+                val name = value.optString("name")
+                if ((name == "page" || name == "fraction") && !value.optBoolean("animate", true)) {
+                    val iter = movements.iterator()
+                    while (iter.hasNext()) {
+                        val queued = iter.next()
+                        val queuedName = queued.value.optString("name")
+                        if ((queuedName == "page" || queuedName == "fraction") && !queued.value.optBoolean("animate", true)) {
+                            queued.result?.success(null)
+                            iter.remove()
+                        }
+                    }
+                }
                 movements.add(Movement(value, result)); dispatchMovement()
             }
             "decorations" -> {
@@ -387,24 +412,48 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
             next.result?.error("UNSUPPORTED_ANIMATION", animation, null)
             nativeError("UNSUPPORTED_ANIMATION", "不支持的翻页动画: $animation"); dispatchMovement(); return
         }
-        if (animated && animation != "none") {
-            val direction = when (name) {
-                "previous" -> -1
-                "page" -> if (next.value.optInt("index") < (lastPosition?.optInt("pageIndex") ?: 0)) -1 else 1
-                "fraction" -> if (next.value.optDouble("fraction") < (lastPosition?.optInt("pageIndex") ?: 0).toDouble() / ((lastPosition?.optInt("pageCount") ?: 1) - 1).coerceAtLeast(1)) -1 else 1
-                else -> 1
-            }
-            val snapshot = capture()
-            if (snapshot == null) {
-                next.result?.error("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 翻页画面", null)
-                nativeError("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 翻页画面"); dispatchMovement(); return
-            }
+        movement = next
+        if (!animated || animation == "none") { sendMovement(next); return }
+        val direction = when (name) {
+            "previous" -> -1
+            "page" -> if (next.value.optInt("index") < (lastPosition?.optInt("pageIndex") ?: 0)) -1 else 1
+            "fraction" -> if (next.value.optDouble("fraction") < (lastPosition?.optInt("pageIndex") ?: 0).toDouble() / ((lastPosition?.optInt("pageCount") ?: 1) - 1).coerceAtLeast(1)) -1 else 1
+            else -> 1
+        }
+        val style = if (!options.optBoolean("paged", true)) "scroll" else animation
+        val snapshot = capture()
+        if (snapshot != null) {
             val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
                 runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
-            turn = ReaderEpubTurnView(context, snapshot, direction, if (!options.optBoolean("paged", true)) "scroll" else animation, color).also { frame.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            turn = ReaderEpubTurnView(context, snapshot, direction, style, color).also {
+                frame.addView(it, FrameLayout.LayoutParams(-1, -1))
+            }
         }
-        movement = next
-        movementTimeout = Runnable { if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成") }.also { handler.postDelayed(it, 12000) }
+        // A snapshot is an enhancement, not a precondition for turning the
+        // page: capture failures degrade to an instant, reliable turn.
+        sendMovement(next)
+    }
+
+    private fun updateRenderingMode() {
+        // WebView.draw() only returns the rendered page reliably from a software
+        // layer; keep hardware acceleration for instant-turn/scroll-only use.
+        val animated = options.optString("animation", "slide") != "none"
+        val layer = if (animated) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE
+        if (web.layerType != layer) web.setLayerType(layer, null)
+    }
+
+    private fun hasContinuation(direction: Int, current: Prepared): Boolean {
+        val window = preparedWindow
+        return readerEpubHasContinuation(
+            direction, window != null, window?.hasPrevious == true, window?.hasNext == true,
+            current.section, sections.size,
+        )
+    }
+
+    private fun sendMovement(next: Movement) {
+        if (disposed || movement !== next) return
+        movementTimeout = Runnable { if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成") }
+            .also { handler.postDelayed(it, 12000) }
         web.evaluateJavascript("window.__fqEpub.command(${next.value});", null)
     }
 
@@ -427,8 +476,8 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                     if (prepareResult != null) {
                         prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
                         val result = prepareResult; prepareResult = null
-                        if (boundaryTurn && turn != null) animateTarget { success ->
-                            if (success) result?.success(null) else result?.error("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 目标页画面", null)
+                        if (boundaryTurn && turn != null) animateTarget {
+                            result?.success(null)
                             dispatchMovement()
                         }
                         else { result?.success(null); dispatchMovement() }
@@ -442,8 +491,8 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId") && !value.optBoolean("moving")) {
                     val mine = current.epoch
                     visualCommit {
-                        if (prepared?.epoch == mine && movement === pending) animateTarget { success ->
-                            if (success) finishMovement() else failPending("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 目标页画面", notify = false)
+                        if (prepared?.epoch == mine && movement === pending) animateTarget {
+                            finishMovement()
                         }
                     }
                 }
@@ -452,7 +501,10 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
                 emit(value)
                 val pending = movement
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId")) {
-                    boundaryTurn = turn != null
+                    // Only keep the before/after overlay when another chapter
+                    // can actually be prepared; at book edges there is nothing
+                    // to animate to and a held overlay would cover the page.
+                    boundaryTurn = turn != null && hasContinuation(value.optInt("direction", 0), current)
                     finishMovement(keepTurn = boundaryTurn)
                     if (boundaryTurn) boundaryTimeout = Runnable { removeTurn(); dispatchMovement() }.also { handler.postDelayed(it, 12000) }
                 }
@@ -475,25 +527,28 @@ private class ReaderEpubView(private val context: Context, messenger: BinaryMess
     }
 
     private fun capture(): Bitmap? {
-        if (web.width <= 0 || web.height <= 0) return null
-        var bitmap: Bitmap? = null
+        val width = web.width
+        val height = web.height
+        if (width <= 0 || height <= 0 || !web.isAttachedToWindow) return null
+        val target = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) { return null } catch (_: RuntimeException) { return null }
         return try {
-            val target = Bitmap.createBitmap(web.width, web.height, Bitmap.Config.ARGB_8888)
-            bitmap = target
             web.draw(Canvas(target)); target
-        } catch (_: OutOfMemoryError) { bitmap?.recycle(); null } catch (_: RuntimeException) { bitmap?.recycle(); null }
+        } catch (_: RuntimeException) {
+            if (!target.isRecycled) target.recycle()
+            null
+        }
     }
 
-    private fun animateTarget(complete: (Boolean) -> Unit) {
+    private fun animateTarget(complete: () -> Unit) {
         val overlay = turn
-        if (overlay == null) { complete(true); return }
+        if (overlay == null) { complete(); return }
         val target = capture()
-        if (target == null) {
-            removeTurn(); nativeError("ANIMATION_CAPTURE_FAILED", "无法捕获 EPUB 目标页画面"); complete(false); return
-        }
+        if (target == null) { removeTurn(); complete(); return }
         boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
         overlay.showTarget(target, options.optLong("animationDurationMs", 240)) {
-            removeTurn(); complete(true)
+            if (!disposed && turn === overlay) { removeTurn(); complete() }
         }
     }
 

@@ -241,7 +241,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Open Appearance category on mobile layout or view directly if expanded.
-    final appearanceTile = find.text('外觀設定');
+    final appearanceTile = find.text('外觀與顯示');
     if (appearanceTile.evaluate().isNotEmpty) {
       await tester.tap(appearanceTile.first);
       await tester.pumpAndSettle();
@@ -344,6 +344,90 @@ void main() {
           .toList();
       expect(restoredParagraphs, contains('阅读设置第0项'));
       expect(restoredParagraphs, contains('阅读设置第2项'));
+    },
+  );
+
+  test(
+    'TraditionalChineseRootPipelineOwner skips sync on idle flushLayout',
+    () {
+      var syncCalls = 0;
+      final owner = TraditionalChineseRootPipelineOwner(() {
+        syncCalls++;
+        return false;
+      });
+      addTearDown(owner.dispose);
+
+      owner.flushLayout();
+      owner.flushLayout();
+
+      expect(syncCalls, 0);
+    },
+  );
+
+  test('TraditionalChineseRootPipelineOwner rescans after invalidation', () {
+    var syncCalls = 0;
+    final invalidation = ValueNotifier<int>(0);
+    final owner = TraditionalChineseRootPipelineOwner(() {
+      syncCalls++;
+      return false;
+    }, conversionInvalidation: invalidation);
+    addTearDown(() {
+      owner.dispose();
+      invalidation.dispose();
+    });
+
+    owner.flushLayout();
+    expect(syncCalls, 0);
+
+    // 字典加载 / 语言切换只通知、不产生布局脏节点：下一帧即使空闲也要重扫。
+    invalidation.value++;
+    owner.flushLayout();
+    expect(syncCalls, 2);
+
+    // 重扫后恢复空闲跳过。
+    owner.flushLayout();
+    expect(syncCalls, 2);
+  });
+
+  testWidgets(
+    'TraditionalChineseRootPipelineOwner syncs when a child owner needs layout',
+    (tester) async {
+      final layoutStates = <bool>[];
+      late final RenderView renderView;
+      final root = TraditionalChineseRootPipelineOwner(() {
+        layoutStates.add(renderView.debugNeedsLayout);
+        return false;
+      });
+      // 生产形态：RenderView 挂在子 PipelineOwner 上，脏节点也只进子
+      // owner 的列表，根节点自己的 nodesNeedingLayout 是空的。
+      final viewOwner = PipelineOwner();
+      root.adoptChild(viewOwner);
+      addTearDown(() {
+        viewOwner.rootNode = null;
+        root.dropChild(viewOwner);
+        viewOwner.dispose();
+        renderView.dispose();
+        root.dispose();
+      });
+
+      // 空闲帧：整棵 PipelineOwner 树都没有待布局节点时不做全树扫描。
+      root.flushLayout();
+      expect(layoutStates, isEmpty);
+
+      renderView = RenderView(
+        view: tester.view,
+        configuration: TestViewConfiguration.fromView(view: tester.view),
+      );
+      viewOwner.rootNode = renderView;
+      renderView.prepareInitialFrame();
+
+      // 有待布局节点：布局前预扫描一次，布局后补扫描一次。
+      root.flushLayout();
+      expect(layoutStates, [true, false]);
+
+      // 布局完成后的下一次调用属于空闲帧，不再扫描。
+      root.flushLayout();
+      expect(layoutStates, [true, false]);
     },
   );
 }

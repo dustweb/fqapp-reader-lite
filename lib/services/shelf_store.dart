@@ -4,6 +4,7 @@ import 'package:hive_ce/hive.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import '../models/shuqi_book.dart';
+import 'cover_url_expiry.dart';
 
 /// One 加入书架 record.
 class ShelfRecord {
@@ -477,45 +478,113 @@ class ShelfStore {
   Future<int> mergeFanqie(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
-    var changed = 0;
-    try {
-      for (final record in records) {
-        final key = keyOf(record.item);
-        final old = box.get(key);
-        final next = _recordOfRecord(record);
-        if (old is Map) {
-          next['addedAt'] = old['addedAt'];
-          if (old['pinnedAt'] != null) next['pinnedAt'] = old['pinnedAt'];
-          if (old['note'] is String && (old['note'] as String).isNotEmpty) {
-            next['note'] = old['note'];
-          }
-          final edited = _editedFields(old);
-          if (edited.isNotEmpty) {
-            next['editedFields'] = edited.toList()..sort();
-            for (final field in edited) {
-              if (old.containsKey(field)) {
-                next[field] = old[field];
-              } else {
-                next.remove(field);
-              }
-            }
-          }
-          for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
-            if (!edited.contains(field) &&
-                next[field] == '' &&
-                old[field] is String) {
+    final writes = <String, dynamic>{};
+    for (final record in records) {
+      final key = keyOf(record.item);
+      final old = writes[key] ?? box.get(key);
+      final next = _recordOfRecord(record);
+      if (old is Map) {
+        next['addedAt'] = old['addedAt'];
+        if (old['pinnedAt'] != null) next['pinnedAt'] = old['pinnedAt'];
+        if (old['note'] is String && (old['note'] as String).isNotEmpty) {
+          next['note'] = old['note'];
+        }
+        final edited = _editedFields(old);
+        if (edited.isNotEmpty) {
+          next['editedFields'] = edited.toList()..sort();
+          for (final field in edited) {
+            if (old.containsKey(field)) {
               next[field] = old[field];
+            } else {
+              next.remove(field);
             }
           }
         }
-        await box.put(key, next);
-        changed++;
+        for (final field in ['title', 'cover', 'author', 'badge', 'ep']) {
+          if (edited.contains(field)) continue;
+          final nextVal = next[field];
+          final oldVal = old[field];
+          final nextMissing =
+              nextVal == '' || (field == 'title' && nextVal == '未知作品');
+          final oldUsable =
+              oldVal is String &&
+              oldVal.isNotEmpty &&
+              (field != 'title' || oldVal != '未知作品');
+          if (nextMissing && oldUsable) {
+            next[field] = oldVal;
+          }
+        }
       }
+      writes[key] = next;
+    }
+    if (writes.isEmpty) return 0;
+    try {
+      await box.putAll(writes);
       await box.flush();
     } finally {
       _revision.value++;
     }
-    return changed;
+    return writes.length;
+  }
+
+  /// Backfills missing title/cover/author on an existing shelf record (for
+  /// example, books imported without detail metadata) without overwriting
+  /// user-edited fields or already-populated real values.
+  ///
+  /// For `cover`, an expired/expiring signed CDN URL (`x-expires`) is refreshed
+  /// automatically; when [refreshCover] is `true` (fresh metadata from detail
+  /// or update probes), a non-user-edited remote cover is also updated when the
+  /// upstream asset URL changes.
+  Future<bool> backfillMetadata(
+    MediaItem item, {
+    String? title,
+    String? cover,
+    String? author,
+    String? ep,
+    bool refreshCover = false,
+    DateTime? now,
+  }) async {
+    final box = _openBox;
+    if (box == null) return false;
+    final key = keyOf(item);
+    final old = box.get(key);
+    if (old is! Map) return false;
+    final edited = _editedFields(old);
+    final next = Map<String, dynamic>.from(old);
+    var changed = false;
+
+    void maybeFill(String field, String? incoming) {
+      if (edited.contains(field)) return;
+      final value = incoming?.trim() ?? '';
+      if (value.isEmpty || (field == 'title' && value == '未知作品')) return;
+      final current = next[field]?.toString().trim() ?? '';
+      final missing =
+          current.isEmpty || (field == 'title' && current == '未知作品');
+      if (!missing) return;
+      next[field] = value;
+      changed = true;
+    }
+
+    maybeFill('title', title);
+    if (!edited.contains('cover')) {
+      final incomingCover = cover?.trim() ?? '';
+      final currentCover = next['cover']?.toString().trim() ?? '';
+      if (shouldReplaceShelfCover(
+        currentCover,
+        incomingCover,
+        allowReplaceValid: refreshCover,
+        now: now,
+      )) {
+        next['cover'] = incomingCover;
+        changed = true;
+      }
+    }
+    maybeFill('author', author);
+    maybeFill('ep', ep);
+    if (!changed) return false;
+    await box.put(key, next);
+    _revision.value++;
+    return true;
   }
 
   /// One in-memory Hive batch: a user toggle after this starts wins naturally.

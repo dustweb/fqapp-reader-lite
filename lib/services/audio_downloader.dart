@@ -22,12 +22,16 @@ class AudioDownloadTask {
     required this.title,
     required this.index,
     required this.status,
+    this.bookTitle = '',
+    this.cover = '',
     this.received = 0,
     this.total,
     this.error,
   });
 
   final String bookId;
+  final String bookTitle;
+  final String cover;
   final String itemId;
   final String toneId;
   final String title;
@@ -52,6 +56,8 @@ class AudioDownloadTask {
     bool clearTotal = false,
   }) => AudioDownloadTask(
     bookId: bookId,
+    bookTitle: bookTitle,
+    cover: cover,
     itemId: itemId,
     toneId: toneId,
     title: title,
@@ -139,6 +145,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         task = _MutableTask(
           AudioDownloadTask(
             bookId: book.bookId,
+            bookTitle: book.title,
+            cover: book.cover,
             itemId: chapter.itemId,
             toneId: book.toneId,
             title: chapter.title,
@@ -295,6 +303,43 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     );
   }
 
+  /// Cancels an incomplete audio task without deleting already-completed
+  /// chapters in [_store].
+  Future<bool> cancelPending(String itemId, {required String toneId}) async {
+    final key = taskId(itemId, toneId);
+    final task = _tasks[key];
+    if (task == null ||
+        task.snapshot.status == AudioDownloadStatus.completed ||
+        _runs[key]?.stage == DownloadRunStage.committing ||
+        await _store.isDownloaded(itemId, toneId: toneId) ||
+        !identical(task, _tasks[key]) ||
+        task.snapshot.status == AudioDownloadStatus.completed ||
+        _runs[key]?.stage == DownloadRunStage.committing) {
+      return false;
+    }
+    await discardAndWait(itemId, toneId: toneId);
+    return true;
+  }
+
+  /// Removes finished or failed task records from memory without deleting
+  /// cached audio files on disk.
+  void dismissFinished({String? bookId, String? toneId}) {
+    var removed = false;
+    for (final key in _tasks.keys.toList(growable: false)) {
+      final task = _tasks[key]!;
+      if (bookId != null && task.snapshot.bookId != bookId) continue;
+      if (toneId != null && task.snapshot.toneId != toneId) continue;
+      if (_runs.containsKey(key)) continue;
+      final status = task.snapshot.status;
+      if (status == AudioDownloadStatus.completed ||
+          status == AudioDownloadStatus.failed) {
+        _tasks.remove(key);
+        removed = true;
+      }
+    }
+    if (removed) _publish();
+  }
+
   // Install the deletion reservation before the first await. The run alone
   // writes its journal; discard waits for all submitted writes and cleanup.
   Future<void> discard(String itemId, {String toneId = ''}) {
@@ -397,6 +442,9 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
       final idsByTone = <String, Set<String>>{};
       for (final task in _tasks.values) {
         (idsByTone[task.snapshot.toneId] ??= {}).add(task.snapshot.itemId);
+      }
+      for (final run in _runs.values) {
+        (idsByTone[run.key.toneId] ??= {}).add(run.key.itemId);
       }
       for (final toneEntry in idsByTone.entries) {
         for (final itemId in toneEntry.value) {

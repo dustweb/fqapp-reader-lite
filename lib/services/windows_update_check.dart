@@ -17,6 +17,30 @@ enum UpdateStatus {
 
 typedef WindowsUpdateResult = ({UpdateStatus status, String? target});
 
+/// Pinned release metadata, not an authorization to install. The launcher must
+/// still verify the signed manifest against the running build and these hashes.
+typedef WindowsPortableCandidate = ({
+  String channel,
+  String source,
+  String revision,
+  String version,
+  String windowsDigest,
+  String zipDigest,
+  int bytes,
+  String manifestDigest,
+});
+
+typedef WindowsUpdatePlan = ({
+  WindowsUpdateResult result,
+  WindowsPortableCandidate? candidate,
+});
+
+typedef _Release = ({
+  Iterable<Map<String, dynamic>> files,
+  String version,
+  String ref,
+});
+
 /// Read-only. The only navigation target is the official release page.
 class WindowsUpdateCheck {
   const WindowsUpdateCheck({
@@ -48,23 +72,47 @@ class WindowsUpdateCheck {
       ? '$_releases/tag/preview'
       : '$_releases/latest';
 
-  Future<WindowsUpdateResult> check() async {
-    if (!supported) return (status: UpdateStatus.unsupported, target: null);
+  Future<WindowsUpdateResult> check() async =>
+      (await _request(portable: false)).result;
+
+  Future<WindowsUpdatePlan> checkPortable() => _request(portable: true);
+
+  static WindowsUpdatePlan _failure(UpdateStatus status) =>
+      (result: (status: status, target: null), candidate: null);
+
+  Future<WindowsUpdatePlan> _request({required bool portable}) async {
+    if (!supported) return _failure(UpdateStatus.unsupported);
     final client = http.Client();
     try {
-      return await _check(client).timeout(const Duration(seconds: 15));
+      final (result, release) = await _check(
+        client,
+      ).timeout(const Duration(seconds: 15));
+      WindowsPortableCandidate? candidate;
+      if (portable &&
+          result.status == UpdateStatus.available &&
+          release != null) {
+        try {
+          candidate = await _candidate(
+            client,
+            release,
+          ).timeout(const Duration(seconds: 10));
+        } on Exception {
+          // Missing evidence or a timeout cannot hide the manual release.
+        }
+      }
+      return (result: result, candidate: candidate);
     } on FormatException {
-      return (status: UpdateStatus.unverified, target: null);
+      return _failure(UpdateStatus.unverified);
     } on _RateLimited {
-      return (status: UpdateStatus.rateLimited, target: null);
+      return _failure(UpdateStatus.rateLimited);
     } on Exception {
-      return (status: UpdateStatus.unavailable, target: null);
+      return _failure(UpdateStatus.unavailable);
     } finally {
       client.close();
     }
   }
 
-  Future<WindowsUpdateResult> _check(http.Client client) async {
+  Future<(WindowsUpdateResult, _Release?)> _check(http.Client client) async {
     final endpoint = _preview ? 'tags/preview' : 'latest';
     final release = await _json(client, 'releases/$endpoint');
     final assets = release['assets'];
@@ -87,7 +135,7 @@ class WindowsUpdateCheck {
 
     final order = _compareVersion(remote, version.split(' ').first);
     if (!_preview && order < 0) {
-      return (status: UpdateStatus.behind, target: remote);
+      return ((status: UpdateStatus.behind, target: remote), null);
     }
 
     // Formal releases are single-tag builds. Rolling previews can reuse an
@@ -102,7 +150,9 @@ class WindowsUpdateCheck {
       );
     }
     final target = _preview ? '$remote · ${ref.substring(0, 7)}' : remote;
-    if (ref == revision) return (status: UpdateStatus.current, target: target);
+    if (ref == revision) {
+      return ((status: UpdateStatus.current, target: target), null);
+    }
 
     // Only the first page contains file diffs. We only need the ancestry.
     final comparison = await _json(
@@ -116,7 +166,85 @@ class WindowsUpdateCheck {
       'identical' => UpdateStatus.current,
       _ => UpdateStatus.unverified,
     };
-    return (status: status, target: target);
+    return (
+      (status: status, target: target),
+      (files: files, version: remote, ref: ref),
+    );
+  }
+
+  Future<WindowsPortableCandidate?> _candidate(
+    http.Client client,
+    _Release release,
+  ) async {
+    final remote = release.version;
+    if (!RegExp(
+      r'^(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2}$',
+    ).hasMatch(remote)) {
+      return null;
+    }
+    ({String hash, int bytes}) asset(String name, {bool signed = false}) {
+      final file = release.files.where((f) => f['name'] == name).singleOrNull;
+      final size = file?['size'];
+      final digest = file?['digest'];
+      if (file?['state'] != 'uploaded' ||
+          size is! int ||
+          size <= (signed ? 513 : 0) ||
+          size > (signed ? 65536 : 512 * 1024 * 1024) ||
+          digest is! String ||
+          !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest)) {
+        throw const FormatException();
+      }
+      return (hash: digest.substring(7), bytes: size);
+    }
+
+    final windows = asset('fqapp-windows-v$remote.zip');
+    final name = 'fqapp-windows-portable-v$remote.zip';
+    final zip = asset(name);
+    final manifest = asset('$name.signed', signed: true);
+    // Resolve and compare the immutable target, not just a moving tag.
+    var ref = release.ref;
+    if (!_preview) {
+      ref = await _tagCommit(client, ref);
+      if (ref == revision) return null;
+      final comparison = await _json(
+        client,
+        'compare/$revision...$ref?per_page=1&page=2',
+      );
+      if (comparison['status'] != 'ahead') return null;
+    }
+    return (
+      channel: channel,
+      source: revision,
+      revision: ref,
+      version: remote,
+      windowsDigest: windows.hash,
+      zipDigest: zip.hash,
+      bytes: zip.bytes,
+      manifestDigest: manifest.hash,
+    );
+  }
+
+  static Future<String> _tagCommit(http.Client client, String tag) async {
+    final ref = await _json(client, 'git/ref/tags/$tag');
+    if (ref['ref'] != 'refs/tags/$tag') throw const FormatException();
+    var object = ref['object'];
+    if (object case {
+      'type': 'tag',
+      'sha': final String sha,
+    } when _sha.hasMatch(sha)) {
+      final annotated = await _json(client, 'git/tags/$sha');
+      if (annotated['tag'] != tag || annotated['sha'] != sha) {
+        throw const FormatException();
+      }
+      object = annotated['object'];
+    }
+    if (object case {
+      'type': 'commit',
+      'sha': final String sha,
+    } when _sha.hasMatch(sha)) {
+      return sha;
+    }
+    throw const FormatException();
   }
 
   static int _compareVersion(String a, String b) {

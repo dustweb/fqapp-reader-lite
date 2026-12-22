@@ -94,6 +94,14 @@ class AppLocalizations {
   String get settingsListeningTitle => lookup('settingsListeningTitle');
   String get settingsDramaTitle => lookup('settingsDramaTitle');
   String get settingsFeaturesTitle => lookup('settingsFeaturesTitle');
+  String get settingsDataSyncTitle => lookup('settingsDataSyncTitle');
+  String get settingsExtensionsTitle => lookup('settingsExtensionsTitle');
+  String get settingsNetworkTitle => lookup('settingsNetworkTitle');
+  String get settingsAboutTitle => lookup('settingsAboutTitle');
+  String get settingsGroupPreferences => lookup('settingsGroupPreferences');
+  String get settingsGroupDataAndExtensions =>
+      lookup('settingsGroupDataAndExtensions');
+  String get settingsGroupOther => lookup('settingsGroupOther');
   String get settingsLanguageTitle => lookup('settingsLanguageTitle');
   String get settingsLanguageSubtitle => lookup('settingsLanguageSubtitle');
   String get languagePageTitle => lookup('languagePageTitle');
@@ -123,12 +131,19 @@ class AppLocalizations {
     'navBookshelf': '书架',
     'navMine': '我的',
     'settingsTitle': '设置',
-    'settingsAppearanceTitle': '外观设置',
+    'settingsAppearanceTitle': '外观与显示',
     'settingsAppearanceSubtitle': '主题风格、语言与显示效果',
     'settingsReadingTitle': '阅读设置',
-    'settingsListeningTitle': '听书设置',
+    'settingsListeningTitle': '听书与短剧',
     'settingsDramaTitle': '短剧设置',
-    'settingsFeaturesTitle': '功能设置',
+    'settingsFeaturesTitle': '通用与安全',
+    'settingsDataSyncTitle': '数据与同步',
+    'settingsExtensionsTitle': '书源与扩展',
+    'settingsNetworkTitle': '网络与服务',
+    'settingsAboutTitle': '关于',
+    'settingsGroupPreferences': '偏好设置',
+    'settingsGroupDataAndExtensions': '数据与扩展',
+    'settingsGroupOther': '其他',
     'settingsLanguageTitle': '语言设置',
     'settingsLanguageSubtitle': '切换界面语言或跟随系统（当前覆盖核心入口与设置流程）',
     'languagePageTitle': '语言设置',
@@ -159,12 +174,19 @@ class AppLocalizations {
     'navBookshelf': '書架',
     'navMine': '我的',
     'settingsTitle': '設定',
-    'settingsAppearanceTitle': '外觀設定',
+    'settingsAppearanceTitle': '外觀與顯示',
     'settingsAppearanceSubtitle': '主題風格、語言與顯示效果',
     'settingsReadingTitle': '閱讀設定',
-    'settingsListeningTitle': '聽書設定',
+    'settingsListeningTitle': '聽書與短劇',
     'settingsDramaTitle': '短劇設定',
-    'settingsFeaturesTitle': '功能設定',
+    'settingsFeaturesTitle': '通用與安全',
+    'settingsDataSyncTitle': '資料與同步',
+    'settingsExtensionsTitle': '書源與擴充',
+    'settingsNetworkTitle': '網路與服務',
+    'settingsAboutTitle': '關於',
+    'settingsGroupPreferences': '偏好設定',
+    'settingsGroupDataAndExtensions': '資料與擴充',
+    'settingsGroupOther': '其他',
     'settingsLanguageTitle': '語言設定',
     'settingsLanguageSubtitle': '切換介面語言或跟隨系統（支援繁體中文全域轉換）',
     'languagePageTitle': '語言設定',
@@ -195,12 +217,19 @@ class AppLocalizations {
     'navBookshelf': 'Bookshelf',
     'navMine': 'Mine',
     'settingsTitle': 'Settings',
-    'settingsAppearanceTitle': 'Appearance',
+    'settingsAppearanceTitle': 'Appearance & Display',
     'settingsAppearanceSubtitle': 'Themes, language, and display options',
     'settingsReadingTitle': 'Reading',
-    'settingsListeningTitle': 'Listening',
+    'settingsListeningTitle': 'Listening & Drama',
     'settingsDramaTitle': 'Short Drama',
-    'settingsFeaturesTitle': 'Features',
+    'settingsFeaturesTitle': 'General & Security',
+    'settingsDataSyncTitle': 'Data & Sync',
+    'settingsExtensionsTitle': 'Sources & Extensions',
+    'settingsNetworkTitle': 'Network & Services',
+    'settingsAboutTitle': 'About',
+    'settingsGroupPreferences': 'Preferences',
+    'settingsGroupDataAndExtensions': 'Data & Extensions',
+    'settingsGroupOther': 'Other',
     'settingsLanguageTitle': 'Language',
     'settingsLanguageSubtitle':
         'Switch app language or follow system (core shell & settings)',

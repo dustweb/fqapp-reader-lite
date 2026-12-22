@@ -55,7 +55,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
       if (!mounted) return;
       try {
         await Future.wait([
-          ref.read(windowsDramaWing.notifier).load(),
+          _loadDramaWingWithTopUp(),
           ref.read(windowsComicWing.notifier).load(),
         ]);
       } finally {
@@ -64,8 +64,22 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
     });
   }
 
+  Future<void> _loadDramaWingWithTopUp({bool manualRefresh = false}) async {
+    final notifier = ref.read(windowsDramaWing.notifier);
+    await notifier.load(manualRefresh: manualRefresh);
+    for (var step = 0; step < 3; step++) {
+      if (!mounted) return;
+      final state = ref.read(windowsDramaWing);
+      final liveCount = state.items
+          .where((item) => item.isLiveActionDrama)
+          .length;
+      if (liveCount >= 4 || !state.hasMore || state.error != null) break;
+      await notifier.loadMore();
+    }
+  }
+
   void _reload() {
-    unawaited(ref.read(windowsDramaWing.notifier).load(manualRefresh: true));
+    unawaited(_loadDramaWingWithTopUp(manualRefresh: true));
     unawaited(ref.read(windowsComicWing.notifier).load(manualRefresh: true));
   }
 
@@ -264,7 +278,7 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
     required bool initialLoading,
   }) {
     final items = state.items
-        .where((item) => item.kind == (wing == 0 ? 'video' : 'manju'))
+        .where((item) => wing == 0 ? item.isLiveActionDrama : item.isManjuOrAi)
         .toList();
     if (index >= items.length) {
       return Container(
@@ -283,13 +297,11 @@ class _WindowsHongguoHomeState extends ConsumerState<WindowsHongguoHome> {
                 )
               : TextButton(
                   onPressed: () => unawaited(
-                    ref
-                        .read(
-                          wing == 0
-                              ? windowsDramaWing.notifier
-                              : windowsComicWing.notifier,
-                        )
-                        .load(manualRefresh: true),
+                    wing == 0
+                        ? _loadDramaWingWithTopUp(manualRefresh: true)
+                        : ref
+                              .read(windowsComicWing.notifier)
+                              .load(manualRefresh: true),
                   ),
                   child: Text(
                     state.error != null ? '加载失败 · 重试' : '暂无内容 · 刷新',

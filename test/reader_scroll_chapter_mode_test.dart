@@ -436,8 +436,12 @@ Future<void> _mountReader(
     await pumpReaderAndSettle(tester);
   } else {
     // The neighbour's ideas are intentionally pending. Its loading indicator
-    // keeps scheduling frames until the test completes that request.
-    await tester.pump(const Duration(milliseconds: 100));
+    // keeps scheduling frames until the test completes that request. The
+    // foreground chapter is measured in slices, so let it finish first.
+    for (var pump = 0; pump < 40; pump++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      if (find.byType(ReaderJoinedScroll).evaluate().isNotEmpty) break;
+    }
   }
 }
 

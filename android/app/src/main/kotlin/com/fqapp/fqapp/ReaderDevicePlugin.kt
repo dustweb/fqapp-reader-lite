@@ -49,7 +49,9 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         if (focused) systemBars.reapply()
     }
     private var pendingFont: MethodChannel.Result? = null
+    private var pendingFontToken: Int? = null
     private var pendingImage: MethodChannel.Result? = null
+    private var pendingImageToken: Int? = null
     private var pendingImageMaxBytes = 64L * 1024 * 1024
     private val mainHandler = Handler(Looper.getMainLooper())
     private val filesExecutor = Executors.newSingleThreadExecutor()
@@ -336,24 +338,22 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
 
     private fun pickFont(result: MethodChannel.Result) {
         val activity = binding?.activity
-        if (activity == null || pendingFont != null) {
+        if (activity == null || pendingFont != null || pendingImage != null) {
             result.error("FONT_PICKER_BUSY", "请先关闭已打开的字体选择器", null)
             return
         }
         pendingFont = result
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
-                "font/ttf", "font/otf", "font/collection", "application/x-font-ttf",
-                "application/x-font-opentype", "application/font-sfnt", "application/octet-stream"
-            ))
-        }
         try {
-            @Suppress("DEPRECATION")
-            activity.startActivityForResult(intent, FONT_REQUEST)
+            pendingFontToken = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = DocumentPickerBridge.buildFontPickerIntents(),
+                grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            ) { outcome ->
+                handleFontOutcome(result, outcome)
+            }
         } catch (_: Exception) {
             pendingFont = null
+            pendingFontToken = null
             result.error("FONT_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
         }
     }
@@ -367,31 +367,62 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
         pendingImage = result
         pendingImageMaxBytes = (call.argument<Number>("maxBytes")?.toLong()
             ?: (64L * 1024 * 1024)).coerceIn(1L, 64L * 1024 * 1024)
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
         try {
-            activity.startActivityForResult(intent, IMAGE_REQUEST)
+            pendingImageToken = DocumentPickerBridge.launch(
+                activity = activity,
+                intents = DocumentPickerBridge.buildImagePickerIntents(),
+                chooserTitle = "选择图片",
+                grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            ) { outcome ->
+                handleImageOutcome(result, outcome)
+            }
         } catch (_: Exception) {
             pendingImage = null
+            pendingImageToken = null
             result.error("IMAGE_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
         }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode == IMAGE_REQUEST) return onImageResult(resultCode, data)
-        if (requestCode != FONT_REQUEST) return false
-        val result = pendingFont ?: return true
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
-            pendingFont = null
-            result.success(null)
+        if (requestCode == IMAGE_REQUEST) {
+            val result = pendingImage ?: return true
+            handleImageOutcome(result, DocumentPickerBridge.Outcome(resultCode, data))
             return true
         }
+        if (requestCode != FONT_REQUEST) return false
+        val result = pendingFont ?: return true
+        handleFontOutcome(result, DocumentPickerBridge.Outcome(resultCode, data))
+        return true
+    }
+
+    private fun handleFontOutcome(
+        result: MethodChannel.Result,
+        outcome: DocumentPickerBridge.Outcome,
+    ) {
+        if (pendingFont !== result) {
+            outcome.release()
+            return
+        }
+        pendingFontToken = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
+            pendingFont = null
+            outcome.release()
+            result.error("FONT_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
+            return
+        }
+        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
+        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
+            pendingFont = null
+            outcome.release()
+            result.success(null)
+            return
+        }
         filesExecutor.execute {
-            val imported = runCatching { importFont(uri) }
+            val imported = try {
+                runCatching { importFont(uri) }
+            } finally {
+                outcome.release()
+            }
             mainHandler.post {
                 if (pendingFont === result) {
                     pendingFont = null
@@ -402,20 +433,37 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 }
             }
         }
-        return true
     }
 
-    private fun onImageResult(resultCode: Int, data: Intent?): Boolean {
-        val result = pendingImage ?: return true
-        val uri = data?.data
-        if (resultCode != Activity.RESULT_OK || uri == null) {
+    private fun handleImageOutcome(
+        result: MethodChannel.Result,
+        outcome: DocumentPickerBridge.Outcome,
+    ) {
+        if (pendingImage !== result) {
+            outcome.release()
+            return
+        }
+        pendingImageToken = null
+        if (outcome.resultCode == DocumentPickerBridge.RESULT_LAUNCH_FAILED) {
             pendingImage = null
+            outcome.release()
+            result.error("IMAGE_PICKER_UNAVAILABLE", "无法打开文件选择器", null)
+            return
+        }
+        val uri = DocumentPickerBridge.extractSingleUri(outcome.data)
+        if (outcome.resultCode != Activity.RESULT_OK || uri == null) {
+            pendingImage = null
+            outcome.release()
             result.success(null)
-            return true
+            return
         }
         val maxBytes = pendingImageMaxBytes
         filesExecutor.execute {
-            val imported = runCatching { importImage(uri, maxBytes) }
+            val imported = try {
+                runCatching { importImage(uri, maxBytes) }
+            } finally {
+                outcome.release()
+            }
             mainHandler.post {
                 if (pendingImage === result) {
                     pendingImage = null
@@ -428,15 +476,26 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                 }
             }
         }
-        return true
     }
 
+    private fun queryDisplayName(uri: Uri, fallback: String): String {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0)?.take(180) else null
+            }
+        }.getOrNull()
+        if (!queried.isNullOrBlank()) return queried
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.take(180)
+        return if (!segment.isNullOrBlank()) segment else fallback
+    }
+
+    private fun openUriInputStream(uri: Uri) =
+        context.contentResolver.openInputStream(uri)
+            ?: if (uri.scheme == "file") uri.path?.let { File(it).takeIf(File::isFile)?.inputStream() } else null
+
     private fun importImage(uri: Uri, maxBytes: Long): Map<String, Any> {
-        val resolver = context.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0)?.take(180) else null
-        } ?: "背景图片"
-        val bytes = resolver.openInputStream(uri)?.use { input ->
+        val name = queryDisplayName(uri, "背景图片")
+        val bytes = openUriInputStream(uri)?.use { input ->
             val output = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(32 * 1024)
             var total = 0L
@@ -454,15 +513,12 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     private fun importFont(uri: Uri): Map<String, String> {
-        val resolver = context.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0)?.take(120) else null
-        } ?: "自定义字体"
+        val name = queryDisplayName(uri, "自定义字体").take(120)
         val directory = File(context.filesDir, "reader-fonts").apply { mkdirs() }
         val temporary = File.createTempFile("import-", ".tmp", directory)
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            resolver.openInputStream(uri)?.use { input ->
+            openUriInputStream(uri)?.use { input ->
                 temporary.outputStream().use { output ->
                     val buffer = ByteArray(16 * 1024)
                     var total = 0L
@@ -494,11 +550,15 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     }
 
     private fun cancelFontPicker() {
+        DocumentPickerBridge.cancel(pendingFontToken)
+        pendingFontToken = null
         pendingFont?.error("READER_CLOSED", "阅读界面已关闭", null)
         pendingFont = null
     }
 
     private fun cancelImagePicker() {
+        DocumentPickerBridge.cancel(pendingImageToken)
+        pendingImageToken = null
         pendingImage?.error("READER_CLOSED", "阅读界面已关闭", null)
         pendingImage = null
     }

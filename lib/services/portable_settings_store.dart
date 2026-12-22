@@ -8,6 +8,7 @@ import 'app_theme_style.dart';
 import 'audio_preferences.dart';
 import 'book_open_preferences.dart';
 import 'classic_shelf_layout.dart';
+import 'classic_shelf_header_preferences.dart';
 import 'drama_feature_preferences.dart';
 import 'haptic_preferences.dart';
 import 'shelf_view_store.dart';
@@ -320,6 +321,7 @@ class PortableSettingsStore {
     await HapticPreferences.instance.reload();
     await ShelfViewStore.instance.load();
     await ClassicShelfLayout.instance.load();
+    await ClassicShelfHeaderPreferences.instance.load();
     await AudioPreferences.instance.reload();
     await TextReplacementStore.instance.reload();
   }

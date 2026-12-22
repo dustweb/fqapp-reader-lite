@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -197,7 +196,7 @@ void main() {
   });
 
   testWidgets(
-    'Android PiP surface passes single taps through to toggle controls and auto-hide',
+    'Android full-page playback uses Texture and switches to Hybrid Composition PiP surface on demand',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(800, 450));
@@ -208,6 +207,7 @@ void main() {
         morePanelStyle: 1,
       );
       const pipChannel = MethodChannel('app/pip');
+      final platformViewCreates = <MethodCall>[];
       final platformViewTouches = <MethodCall>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         pipChannel,
@@ -218,6 +218,7 @@ void main() {
         (call) async {
           switch (call.method) {
             case 'create':
+              platformViewCreates.add(call);
               return 1;
             case 'resize':
               final args = call.arguments as Map<Object?, Object?>;
@@ -235,6 +236,7 @@ void main() {
       );
       addTearDown(() async {
         PlayerStyleConfig.instance = originalStyle;
+        PipService.instance.inPictureInPicture.value = false;
         await tester.pumpWidget(const SizedBox.shrink());
         await _flush(tester);
         await tester.pump(const Duration(milliseconds: 350));
@@ -265,23 +267,19 @@ void main() {
       await _flush(tester);
       await _flush(tester);
 
-      final androidViewFinder = find.byKey(
-        const ValueKey('pip-player-surface-73'),
-      );
-      expect(androidViewFinder, findsOneWidget);
-      final androidView = tester.widget<AndroidView>(androidViewFinder);
-      expect(
-        androidView.hitTestBehavior,
-        PlatformViewHitTestBehavior.transparent,
-      );
+      // Normal full-page Android playback renders directly to Texture so
+      // TLHC AndroidView(SurfaceView) cannot block first-frame rendering.
+      final textureFinder = find.byKey(const ValueKey('player-texture'));
+      expect(textureFinder, findsOneWidget);
+      expect(find.byKey(const ValueKey('pip-player-surface-73')), findsNothing);
       expect(find.byKey(const ValueKey('landscape-play')), findsOneWidget);
       expect(player.isPlaying, isTrue);
 
-      final center = tester.getCenter(androidViewFinder);
+      final center = tester.getCenter(textureFinder);
       player.calls.clear();
 
-      // Single tap directly on the AndroidView video frame must hide controls
-      // without toggling playback.
+      // Single tap directly on the video frame must hide controls without
+      // toggling playback.
       await tester.tapAt(center);
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
@@ -305,12 +303,32 @@ void main() {
       await tester.pump(const Duration(seconds: 3, milliseconds: 100));
       expect(find.byKey(const ValueKey('landscape-play')), findsNothing);
       expect(platformViewTouches, isEmpty);
+
+      // Entering PiP mounts the Hybrid Composition PlatformView surface, and
+      // leaving PiP returns cleanly to Texture.
+      PipService.instance.inPictureInPicture.value = true;
+      await _flush(tester);
+      expect(
+        find.byKey(const ValueKey('pip-player-surface-73')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('player-texture')), findsNothing);
+      expect(platformViewCreates, isNotEmpty);
+      expect(
+        (platformViewCreates.last.arguments as Map<Object?, Object?>)['hybrid'],
+        isTrue,
+      );
+
+      PipService.instance.inPictureInPicture.value = false;
+      await _flush(tester);
+      expect(find.byKey(const ValueKey('player-texture')), findsOneWidget);
+      expect(find.byKey(const ValueKey('pip-player-surface-73')), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'Android PiP surface passes portrait single taps through to toggle playback',
+    'Android full-page portrait playback uses Texture and single taps toggle playback',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.binding.setSurfaceSize(const Size(400, 800));
@@ -325,23 +343,6 @@ void main() {
         pipChannel,
         (call) async => true,
       );
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform_views,
-        (call) async {
-          switch (call.method) {
-            case 'create':
-              return 2;
-            case 'resize':
-              final args = call.arguments as Map<Object?, Object?>;
-              return <String, double>{
-                'width': (args['width'] as num).toDouble(),
-                'height': (args['height'] as num).toDouble(),
-              };
-            default:
-              return null;
-          }
-        },
-      );
       addTearDown(() async {
         PlayerStyleConfig.instance = originalStyle;
         await tester.pumpWidget(const SizedBox.shrink());
@@ -349,10 +350,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           pipChannel,
-          null,
-        );
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform_views,
           null,
         );
         await tester.binding.setSurfaceSize(null);
@@ -369,11 +366,10 @@ void main() {
       await _flush(tester);
       await _flush(tester);
 
-      final androidViewFinder = find.byKey(
-        const ValueKey('pip-player-surface-73'),
-      );
-      expect(androidViewFinder, findsOneWidget);
-      final center = tester.getCenter(androidViewFinder);
+      final textureFinder = find.byKey(const ValueKey('player-texture'));
+      expect(textureFinder, findsOneWidget);
+      expect(find.byKey(const ValueKey('pip-player-surface-73')), findsNothing);
+      final center = tester.getCenter(textureFinder);
       expect(player.isPlaying, isTrue);
 
       await tester.tapAt(center);

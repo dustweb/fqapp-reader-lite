@@ -572,6 +572,560 @@ extension _ReaderPageBuild on _ReaderPageState {
     );
   }
 
+  Widget? _buildReaderHeader(
+    BuildContext context,
+    ReaderThemePreset preset, {
+    String? chapterTitle,
+    int? chapterIndex,
+    int? chapterCount,
+    int? pageIndex,
+    int? pageCount,
+    double? progress,
+    bool interactive = true,
+  }) {
+    if (readerHasConfiguredTips(_preferences.style)) {
+      return _configuredTips(
+        header: true,
+        chapterTitle: chapterTitle,
+        chapterIndex: chapterIndex,
+        chapterCount: chapterCount,
+        pageIndex: pageIndex,
+        pageCount: pageCount,
+        progress: progress,
+        interactive: interactive,
+      );
+    }
+    if (_preferences.readingInfoMode == ReaderInfoMode.detailed) {
+      final header = Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: preset.paletteOf(context).mutedTextColor,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Flexible(
+              child: Text(
+                chapterTitle ?? _displayChapterTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  color: preset.paletteOf(context).mutedTextColor,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (!interactive) return header;
+      return GestureDetector(
+        onTap: _toggleControls,
+        behavior: HitTestBehavior.opaque,
+        child: header,
+      );
+    }
+    return null;
+  }
+
+  Widget? _buildReaderFooter(
+    BuildContext context,
+    ReaderThemePreset preset, {
+    Widget? player,
+    String? chapterTitle,
+    int? chapterIndex,
+    int? chapterCount,
+    int? pageIndex,
+    int? pageCount,
+    double? progress,
+    bool includeKeys = true,
+  }) {
+    if (readerHasConfiguredTips(_preferences.style)) {
+      return _configuredTips(
+        header: false,
+        player: player,
+        chapterTitle: chapterTitle,
+        chapterIndex: chapterIndex,
+        chapterCount: chapterCount,
+        pageIndex: pageIndex,
+        pageCount: pageCount,
+        progress: progress,
+        interactive: includeKeys,
+      );
+    }
+    if (_preferences.showReadingInfo) {
+      return ReaderStatusBar(
+        playerControl: player,
+        key: includeKeys ? const ValueKey('reader-status-bar') : null,
+        includeKeys: includeKeys,
+        preset: preset,
+        compact: _preferences.readingInfoMode == ReaderInfoMode.compact,
+        showProgress: !_controlsVisible,
+        status: _deviceStatus,
+        progress: progress ?? _chapterProgress(),
+        chapterIndex: chapterIndex ?? _index,
+        chapterCount: chapterCount ?? _chapters.length,
+        paged: _paged,
+        pageIndex: pageIndex,
+        pageCount: pageCount,
+      );
+    }
+    return null;
+  }
+
+  ReaderPageChromeSnapshot _chromeSnapshotForPage(
+    ReaderChapterLayout layout,
+    int pageIndex,
+  ) {
+    final pages = layout.pages;
+    final clamped = pages.isEmpty ? 0 : pageIndex.clamp(0, pages.length - 1);
+    return ReaderPageChromeSnapshot(
+      chapterTitle: _displayChapterTitle,
+      chapterIndex: _index,
+      chapterCount: _chapters.length,
+      pageIndex: pages.isEmpty ? null : clamped,
+      pageCount: pages.length,
+      progress: _pagedProgressFor(layout, clamped),
+    );
+  }
+
+  Widget _buildFullPageBody(
+    BuildContext context,
+    ReaderThemePreset preset,
+    ReaderChapterLayout layout,
+    int index,
+  ) {
+    if (index >= layout.pages.length) {
+      return _index == _chapters.length - 1
+          ? _buildChapterEndPage(preset)
+          : const SizedBox.shrink();
+    }
+    final content = ReaderPageContent(
+      page: layout.pages[index],
+      spec: layout.spec,
+      imageProviderFactory: widget.imageProviderFactory,
+    );
+    final bookmarked =
+        AppUiScope.isClassic(context) &&
+        _bookmarkedPagesFor(layout).contains(index);
+    if (!bookmarked) return content;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        ReaderBookmarkRibbon(
+          color: preset.paletteOf(context).selectionAccentColor,
+          textInset: layout.spec.horizontalPadding,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildChapterTurnOutgoingBody(
+    BuildContext context,
+    ReaderThemePreset preset,
+    ReaderChapterTurn turn,
+  ) {
+    final content = ReaderPageContent(
+      page: turn.page,
+      spec: turn.spec,
+      imageProviderFactory: widget.imageProviderFactory,
+    );
+    if (!turn.bookmarked) return content;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        ReaderBookmarkRibbon(
+          color:
+              turn.bookmarkColor ??
+              preset.paletteOf(context).selectionAccentColor,
+          textInset: turn.spec.horizontalPadding,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFullPageSheet(
+    BuildContext context,
+    ReaderThemePreset preset, {
+    required Widget body,
+    required ReaderPageChromeSnapshot chrome,
+    required bool includeBackground,
+  }) {
+    final header = _buildReaderHeader(
+      context,
+      preset,
+      chapterTitle: chrome.chapterTitle,
+      chapterIndex: chrome.chapterIndex,
+      chapterCount: chrome.chapterCount,
+      pageIndex: chrome.pageIndex,
+      pageCount: chrome.pageCount,
+      progress: chrome.progress,
+      interactive: false,
+    );
+    final playerReserved =
+        _playerPillHostKey.currentState?.reservePlayerSlot ?? false;
+    final playerPlaceholder = playerReserved
+        ? SizedBox(height: ReaderPlayerPillHost.slotHeightFor(context))
+        : null;
+    final footer = _buildReaderFooter(
+      context,
+      preset,
+      player: playerPlaceholder,
+      chapterTitle: chrome.chapterTitle,
+      chapterIndex: chrome.chapterIndex,
+      chapterCount: chrome.chapterCount,
+      pageIndex: chrome.pageIndex,
+      pageCount: chrome.pageCount,
+      progress: chrome.progress,
+      includeKeys: false,
+    );
+    final effectiveFooter = footer ?? playerPlaceholder;
+    final sheetContent = SafeArea(
+      child: Column(
+        children: [
+          ?header,
+          Expanded(child: body),
+          ?effectiveFooter,
+        ],
+      ),
+    );
+    if (!includeBackground) return sheetContent;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(child: _buildReadingBackground(context)),
+        sheetContent,
+      ],
+    );
+  }
+
+  Widget _wrapFullPageTurnSurface(Widget child) => ClipRect(
+    key: const ValueKey('reader-full-page-turn-overlay'),
+    child: ExcludeSemantics(
+      child: ReaderIllustrationBookScope(
+        bookId: widget.bookId,
+        child: ImageFiltered(
+          imageFilter: _readerWhitePointFilter(_preferences.negativeBrightness),
+          enabled: _preferences.negativeBrightness > 0,
+          child: child,
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildFullPageTurnOverlay(
+    BuildContext context,
+    ReaderThemePreset preset,
+  ) {
+    if (!_paged || _nativeEpub) return const SizedBox.shrink();
+    final paperColor = Color.alphaBlend(
+      _effectiveBackgroundColor,
+      preset.backgroundColor,
+    );
+    return ListenableBuilder(
+      listenable: _fullPageTurnController,
+      builder: (context, _) {
+        final state = _fullPageTurnController.state;
+        final pendingTurn = _chapterTurnRequest;
+        if (state == null) {
+          // While the next/previous chapter is still loading, Layer 1 holds
+          // the outgoing body and chrome directly (preserving its negative-
+          // brightness filter and single-instance text widgets). Only hold an
+          // outgoing sheet on the single transition frame after loading ends
+          // before ReaderPagedView attaches its chapter-turn animation.
+          final holdAfterLoad =
+              !_loading &&
+              pendingTurn != null &&
+              _preferences.pageTurnStyle != ReaderPageTurnStyle.none &&
+              !_preferences.instantSwipeTurn &&
+              !einkModeNotifier.value &&
+              !_reduceReaderMotion;
+          if (!holdAfterLoad) return const SizedBox.shrink();
+          final chrome =
+              pendingTurn.chrome ??
+              ReaderPageChromeSnapshot(
+                chapterTitle: _displayChapterTitle,
+                chapterIndex: _index,
+                chapterCount: _chapters.length,
+                pageIndex: _pageIndex,
+                pageCount: _readerPageCount,
+                progress: _chapterProgress(),
+              );
+          return _wrapFullPageTurnSurface(
+            _buildFullPageSheet(
+              context,
+              preset,
+              body: _buildChapterTurnOutgoingBody(context, preset, pendingTurn),
+              chrome: chrome,
+              includeBackground: true,
+            ),
+          );
+        }
+
+        switch (state) {
+          case ReaderFullPageCurlTurn():
+            final outgoing = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildFullPageBody(
+                  context,
+                  preset,
+                  state.layout,
+                  state.fromIndex,
+                ),
+                chrome: _chromeSnapshotForPage(state.layout, state.fromIndex),
+                includeBackground: true,
+              ),
+            );
+            final incoming = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildFullPageBody(
+                  context,
+                  preset,
+                  state.layout,
+                  state.toIndex,
+                ),
+                chrome: _chromeSnapshotForPage(state.layout, state.toIndex),
+                includeBackground: true,
+              ),
+            );
+            if (state.style.usesPageShader) {
+              return _wrapFullPageTurnSurface(
+                ReaderPageRipple(
+                  key: ObjectKey(state.turnKey),
+                  style: state.style,
+                  outgoing: outgoing,
+                  incoming: incoming,
+                  progress: state.animation,
+                  forward: state.forward,
+                  originY: state.originY,
+                  backgroundColor: paperColor,
+                  onReady: state.onShaderReady ?? () {},
+                ),
+              );
+            }
+            return _wrapFullPageTurnSurface(
+              AnimatedBuilder(
+                animation: state.animation,
+                builder: (context, _) => ReaderPageCurl(
+                  outgoing: outgoing,
+                  incoming: incoming,
+                  progress: state.animation.value,
+                  forward: state.forward,
+                  backgroundColor: paperColor,
+                ),
+              ),
+            );
+
+          case ReaderFullPageScrollTurn():
+            final cover = state.style == ReaderPageTurnStyle.cover;
+            final leftSheet = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildFullPageBody(
+                  context,
+                  preset,
+                  state.layout,
+                  state.leftIndex,
+                ),
+                chrome: _chromeSnapshotForPage(state.layout, state.leftIndex),
+                includeBackground: cover,
+              ),
+            );
+            final rightSheet = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildFullPageBody(
+                  context,
+                  preset,
+                  state.layout,
+                  state.rightIndex,
+                ),
+                chrome: _chromeSnapshotForPage(state.layout, state.rightIndex),
+                includeBackground: cover,
+              ),
+            );
+            final fixedBackground = cover
+                ? null
+                : RepaintBoundary(child: _buildReadingBackground(context));
+            return _wrapFullPageTurnSurface(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  return ValueListenableBuilder<double>(
+                    valueListenable: state.fraction,
+                    builder: (context, fraction, _) {
+                      if (cover) {
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            leftSheet,
+                            Transform.translate(
+                              offset: Offset((1 - fraction) * width, 0),
+                              child: rightSheet,
+                            ),
+                          ],
+                        );
+                      }
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned.fill(child: fixedBackground!),
+                          Transform.translate(
+                            offset: Offset(-fraction * width, 0),
+                            child: leftSheet,
+                          ),
+                          Transform.translate(
+                            offset: Offset((1 - fraction) * width, 0),
+                            child: rightSheet,
+                          ),
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+            );
+
+          case ReaderFullPageChapterTurn():
+            final turn = state.turn;
+            final outgoingChrome =
+                turn.chrome ??
+                ReaderPageChromeSnapshot(
+                  chapterTitle: _displayChapterTitle,
+                  chapterIndex: _index,
+                  chapterCount: _chapters.length,
+                  pageIndex: null,
+                  pageCount: null,
+                  progress: _chapterProgress(),
+                );
+            final incomingChrome = _chromeSnapshotForPage(
+              state.layout,
+              state.incomingIndex,
+            );
+            final slide = state.style == ReaderPageTurnStyle.slide;
+            final outgoing = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildChapterTurnOutgoingBody(context, preset, turn),
+                chrome: outgoingChrome,
+                includeBackground: !slide,
+              ),
+            );
+            final incoming = RepaintBoundary(
+              child: _buildFullPageSheet(
+                context,
+                preset,
+                body: _buildFullPageBody(
+                  context,
+                  preset,
+                  state.layout,
+                  state.incomingIndex,
+                ),
+                chrome: incomingChrome,
+                includeBackground: !slide,
+              ),
+            );
+            if (state.style.usesPageShader) {
+              return _wrapFullPageTurnSurface(
+                ReaderPageRipple(
+                  key: ValueKey((
+                    turn,
+                    state.layout,
+                    state.incomingIndex,
+                    state.style,
+                  )),
+                  style: state.style,
+                  outgoing: outgoing,
+                  incoming: incoming,
+                  progress: state.animation,
+                  forward: state.forward,
+                  originY: turn.rippleOriginY,
+                  backgroundColor: paperColor,
+                  onReady: state.onShaderReady ?? () {},
+                ),
+              );
+            }
+            if (state.style == ReaderPageTurnStyle.curl) {
+              return _wrapFullPageTurnSurface(
+                AnimatedBuilder(
+                  animation: state.animation,
+                  builder: (context, _) => ReaderPageCurl(
+                    outgoing: outgoing,
+                    incoming: incoming,
+                    progress: state.animation.value,
+                    forward: state.forward,
+                    backgroundColor: paperColor,
+                  ),
+                ),
+              );
+            }
+            final cover = state.style == ReaderPageTurnStyle.cover;
+            final fixedBackground = slide
+                ? RepaintBoundary(child: _buildReadingBackground(context))
+                : null;
+            return _wrapFullPageTurnSurface(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  return AnimatedBuilder(
+                    animation: state.animation,
+                    builder: (context, _) {
+                      final t = Curves.easeOutCubic.transform(
+                        state.animation.value,
+                      );
+                      final forward = state.forward;
+                      final outgoingShift = cover && forward
+                          ? 0.0
+                          : (forward ? -width * t : width * t);
+                      final incomingShift = cover && !forward
+                          ? 0.0
+                          : (forward ? 1 - t : t - 1) * width;
+                      final outgoingSurface = Transform.translate(
+                        offset: Offset(outgoingShift, 0),
+                        child: outgoing,
+                      );
+                      final incomingSurface = Transform.translate(
+                        offset: Offset(incomingShift, 0),
+                        child: incoming,
+                      );
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (fixedBackground != null)
+                            Positioned.fill(child: fixedBackground),
+                          if (cover && !forward) incomingSurface,
+                          outgoingSurface,
+                          if (!cover || forward) incomingSurface,
+                        ],
+                      );
+                    },
+                  );
+                },
+              ),
+            );
+        }
+      },
+    );
+  }
+
   Widget _buildReaderSurface(BuildContext context) {
     final preset = _effectivePreset;
     // One decision per build, from the live scope, never from the animated
@@ -581,10 +1135,18 @@ extension _ReaderPageBuild on _ReaderPageState {
     final overlayStyle = preset.isDark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
+    final loadingTurnChrome = _loading ? _chapterTurnRequest?.chrome : null;
     final surface = PopScope<Object?>(
       canPop: !_controlsVisible && !_autoRead.isActive,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop) {
+          _poppingRoute = true;
+          _ideasSheetOpen = false;
+          _readerPanelOpen = false;
+          _syncDesktopShell();
+          _syncSystemBars();
+          return;
+        }
         if (_controlsVisible) {
           _toggleControls();
         } else if (_autoRead.isActive) {
@@ -620,56 +1182,19 @@ extension _ReaderPageBuild on _ReaderPageState {
                     SafeArea(
                       child: Column(
                         children: [
-                          if (readerHasConfiguredTips(_preferences.style))
-                            _configuredTips(header: true)
-                          else if (_preferences.readingInfoMode ==
-                              ReaderInfoMode.detailed)
-                            GestureDetector(
-                              onTap: _toggleControls,
-                              behavior: HitTestBehavior.opaque,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  20,
-                                  10,
-                                  20,
-                                  8,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        widget.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: preset
-                                              .paletteOf(context)
-                                              .mutedTextColor,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 16),
-                                    Flexible(
-                                      child: Text(
-                                        _displayChapterTitle,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        textAlign: TextAlign.end,
-                                        style: TextStyle(
-                                          color: preset
-                                              .paletteOf(context)
-                                              .mutedTextColor,
-                                          fontSize: 11,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                          ?_buildReaderHeader(
+                            context,
+                            preset,
+                            chapterTitle: loadingTurnChrome?.chapterTitle,
+                            chapterIndex: loadingTurnChrome?.chapterIndex,
+                            chapterCount: loadingTurnChrome?.chapterCount,
+                            pageIndex: loadingTurnChrome?.pageIndex,
+                            pageCount: loadingTurnChrome?.pageCount,
+                            progress: loadingTurnChrome?.progress,
+                          ),
                           Expanded(
                             child: ReaderPlayerPillHost(
+                              key: _playerPillHostKey,
                               bookId: widget.bookId,
                               deferPlayerResize: () =>
                                   (_pagedKey.currentState?.isTurning ??
@@ -703,33 +1228,45 @@ extension _ReaderPageBuild on _ReaderPageState {
                               viewportChanges: _scrollController,
                               footerBuilder:
                                   readerHasConfiguredTips(_preferences.style)
-                                  ? (player) => _configuredTips(
-                                      header: false,
+                                  ? (player) => _buildReaderFooter(
+                                      context,
+                                      preset,
                                       player: player,
+                                      chapterTitle:
+                                          loadingTurnChrome?.chapterTitle,
+                                      chapterIndex:
+                                          loadingTurnChrome?.chapterIndex,
+                                      chapterCount:
+                                          loadingTurnChrome?.chapterCount,
+                                      pageIndex: loadingTurnChrome?.pageIndex,
+                                      pageCount: loadingTurnChrome?.pageCount,
+                                      progress: loadingTurnChrome?.progress,
                                     )
                                   : _preferences.showReadingInfo
                                   ? (player) => ListenableBuilder(
                                       listenable: _scrollController,
-                                      builder: (context, _) => ReaderStatusBar(
-                                        playerControl: player,
-                                        key: const ValueKey(
-                                          'reader-status-bar',
-                                        ),
-                                        preset: preset,
-                                        compact:
-                                            _preferences.readingInfoMode ==
-                                            ReaderInfoMode.compact,
-                                        showProgress: !_controlsVisible,
-                                        status: _deviceStatus,
-                                        progress: _chapterProgress(),
-                                        chapterIndex: _index,
-                                        chapterCount: _chapters.length,
-                                        paged: _paged,
-                                        pageIndex: _chapterLayout == null
-                                            ? null
-                                            : _pageIndex,
-                                        pageCount: _readerPageCount,
-                                      ),
+                                      builder: (context, _) =>
+                                          _buildReaderFooter(
+                                            context,
+                                            preset,
+                                            player: player,
+                                            chapterTitle:
+                                                loadingTurnChrome?.chapterTitle,
+                                            chapterIndex:
+                                                loadingTurnChrome?.chapterIndex,
+                                            chapterCount:
+                                                loadingTurnChrome?.chapterCount,
+                                            pageIndex: loadingTurnChrome != null
+                                                ? loadingTurnChrome.pageIndex
+                                                : _chapterLayout == null
+                                                ? null
+                                                : _pageIndex,
+                                            pageCount: loadingTurnChrome != null
+                                                ? loadingTurnChrome.pageCount
+                                                : _readerPageCount,
+                                            progress:
+                                                loadingTurnChrome?.progress,
+                                          )!,
                                     )
                                   : null,
                               child: SizedBox.expand(
@@ -785,6 +1322,11 @@ extension _ReaderPageBuild on _ReaderPageState {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: _buildFullPageTurnOverlay(context, preset),
                       ),
                     ),
                     if (!classic &&
@@ -855,6 +1397,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                                         followSystemBrightness:
                                             _preferences.followSystemBrightness,
                                         autoReadActive: _autoRead.isActive,
+                                        pageAnim: readerFloatingPageAnimIndex(
+                                          _preferences,
+                                        ),
                                         chineseMode: ReaderContentConfig.global
                                             .integer('chineseConverterType'),
                                         onAction: (action) => unawaited(
@@ -1046,13 +1591,12 @@ extension _ReaderPageBuild on _ReaderPageState {
             !_readerBookIsImported &&
             !_loading &&
             _error == null &&
-            _ideas.total > 0 &&
-            _chapterEndParagraph() != null,
+            _paragraphCommentsAvailable,
+        commentsEnabled: _paragraphCommentsEnabled,
         inShelf: inShelf(_shelfEntry),
         onBack: () => Navigator.of(context).pop(),
         onCache: () => unawaited(_showCache()),
-        onComments: () =>
-            unawaited(_showIdeas(focusParaIndex: _chapterEndParagraph())),
+        onToggleComments: _toggleParagraphComments,
         onShelf: () => unawaited(
           toggleShelf(context, _shelfEntry, onMessage: _showMessage),
         ),
@@ -1080,107 +1624,111 @@ extension _ReaderPageBuild on _ReaderPageState {
     bool includeDisplayEntries = true,
   }) async {
     _readerPanelOpen = true;
-    final action = await showGlassMenu<String>(
-      context: anchor,
-      reduceMotion: _reduceReaderMotion,
-      preferBelow: preferBelow,
-      compactWidth: compactWidth,
-      builder: (menu) {
-        final column = Column(
-          mainAxisSize: MainAxisSize.min,
-          // Compact classic menus hug their widest label; stretching every row
-          // to that width keeps the icons/labels on one left edge.
-          crossAxisAlignment: compactWidth
-              ? CrossAxisAlignment.stretch
-              : CrossAxisAlignment.center,
-          children: [
-            if (!widget.localOnly && !_readerBookIsImported)
+    final String? action;
+    try {
+      action = await showGlassMenu<String>(
+        context: anchor,
+        reduceMotion: _reduceReaderMotion,
+        preferBelow: preferBelow,
+        compactWidth: compactWidth,
+        useRawSystemInsets: true,
+        builder: (menu) {
+          final column = Column(
+            mainAxisSize: MainAxisSize.min,
+            // Compact classic menus hug their widest label; stretching every row
+            // to that width keeps the icons/labels on one left edge.
+            crossAxisAlignment: compactWidth
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.center,
+            children: [
+              if (!widget.localOnly && !_readerBookIsImported)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-cache'),
+                  icon: CupertinoIcons.tray_arrow_down,
+                  label: '缓存',
+                  onPressed: () => Navigator.pop(menu, 'cache'),
+                ),
+              if (_canRefreshCurrentOnlineChapter)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-refresh-chapter'),
+                  icon: LucideIcons.refresh_cw,
+                  label: _refreshingCurrentChapter ? '正在刷新本章…' : '刷新本章',
+                  enabled: !_refreshingCurrentChapter,
+                  order: 1,
+                  onPressed: () => Navigator.pop(menu, 'refresh-chapter'),
+                ),
+              if (!_loading &&
+                  _error == null &&
+                  _ideas.total > 0 &&
+                  _chapterEndParagraph() != null)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-toolbar-chapter-comments'),
+                  icon: CupertinoIcons.chat_bubble,
+                  label: '本章评论',
+                  order: 2,
+                  onPressed: () => Navigator.pop(menu, 'comments'),
+                ),
               GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-cache'),
-                icon: CupertinoIcons.tray_arrow_down,
-                label: '缓存',
-                onPressed: () => Navigator.pop(menu, 'cache'),
+                key: ValueKey('${keyPrefix}reader-shelf-button'),
+                icon: inShelf(_shelfEntry)
+                    ? CupertinoIcons.bookmark_fill
+                    : CupertinoIcons.bookmark,
+                label: inShelf(_shelfEntry) ? '已在书架' : '加入书架',
+                order: 3,
+                onPressed: () => Navigator.pop(menu, 'shelf'),
               ),
-            if (_canRefreshCurrentOnlineChapter)
               GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-refresh-chapter'),
-                icon: LucideIcons.refresh_cw,
-                label: _refreshingCurrentChapter ? '正在刷新本章…' : '刷新本章',
-                enabled: !_refreshingCurrentChapter,
-                order: 1,
-                onPressed: () => Navigator.pop(menu, 'refresh-chapter'),
-              ),
-            if (!_loading &&
-                _error == null &&
-                _ideas.total > 0 &&
-                _chapterEndParagraph() != null)
-              GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-toolbar-chapter-comments'),
+                key: ValueKey('${keyPrefix}reader-paragraph-bubbles-toggle'),
                 icon: CupertinoIcons.chat_bubble,
-                label: '本章评论',
-                order: 2,
-                onPressed: () => Navigator.pop(menu, 'comments'),
+                label: _paragraphCommentsEnabled ? '段评气泡：已开启' : '段评气泡：已关闭',
+                selected: _paragraphCommentsEnabled,
+                onPressed: () => Navigator.pop(menu, 'paragraph-bubbles'),
               ),
-            GlassMenuItem(
-              key: ValueKey('${keyPrefix}reader-shelf-button'),
-              icon: inShelf(_shelfEntry)
-                  ? CupertinoIcons.bookmark_fill
-                  : CupertinoIcons.bookmark,
-              label: inShelf(_shelfEntry) ? '已在书架' : '加入书架',
-              order: 3,
-              onPressed: () => Navigator.pop(menu, 'shelf'),
-            ),
-            GlassMenuItem(
-              key: ValueKey('${keyPrefix}reader-paragraph-bubbles-toggle'),
-              icon: CupertinoIcons.chat_bubble,
-              label: _preferences.showParagraphBubbles
-                  ? '段评气泡：已开启'
-                  : '段评气泡：已关闭',
-              selected: _preferences.showParagraphBubbles,
-              onPressed: () => Navigator.pop(menu, 'paragraph-bubbles'),
-            ),
-            // The default eight tools leave bookmark management in overflow.
-            if (includeBookmarks)
-              GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-bookmarks-entry'),
-                icon: CupertinoIcons.bookmark,
-                label: '书签',
-                order: 4,
-                onPressed: () => Navigator.pop(menu, 'bookmarks'),
-              ),
-            if (includeDisplayEntries && !_loading && _progressReady)
-              GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-find-entry'),
-                icon: CupertinoIcons.search,
-                label: '本章查找',
-                order: 5,
-                onPressed: () => Navigator.pop(menu, 'find'),
-              ),
-            // 经典主题的菜单只保留动作项；阅读设置与隐藏控件分别由底板“设置”
-            // 和点击正文中央承担，菜单里不再重复。
-            if (includeDisplayEntries)
-              GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-more-settings'),
-                icon: CupertinoIcons.textformat,
-                label: '阅读设置',
-                order: 5,
-                onPressed: () => Navigator.pop(menu, 'settings'),
-              ),
-            if (includeDisplayEntries)
-              GlassMenuItem(
-                key: ValueKey('${keyPrefix}reader-more-hide'),
-                icon: CupertinoIcons.chevron_up,
-                label: '专注阅读 · 隐藏控件',
-                order: 6,
-                onPressed: () => Navigator.pop(menu, 'hide'),
-              ),
-          ],
-        );
-        // IntrinsicWidth resolves the widest row, then stretch fills exactly
-        // that width; without it stretch would take the whole 248dp cap.
-        return compactWidth ? IntrinsicWidth(child: column) : column;
-      },
-    );
+              // The default eight tools leave bookmark management in overflow.
+              if (includeBookmarks)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-bookmarks-entry'),
+                  icon: CupertinoIcons.bookmark,
+                  label: '书签',
+                  order: 4,
+                  onPressed: () => Navigator.pop(menu, 'bookmarks'),
+                ),
+              if (includeDisplayEntries && !_loading && _progressReady)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-find-entry'),
+                  icon: CupertinoIcons.search,
+                  label: '本章查找',
+                  order: 5,
+                  onPressed: () => Navigator.pop(menu, 'find'),
+                ),
+              // 经典主题的菜单只保留动作项；阅读设置与隐藏控件分别由底板“设置”
+              // 和点击正文中央承担，菜单里不再重复。
+              if (includeDisplayEntries)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-more-settings'),
+                  icon: CupertinoIcons.textformat,
+                  label: '阅读设置',
+                  order: 5,
+                  onPressed: () => Navigator.pop(menu, 'settings'),
+                ),
+              if (includeDisplayEntries)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-more-hide'),
+                  icon: CupertinoIcons.chevron_up,
+                  label: '专注阅读 · 隐藏控件',
+                  order: 6,
+                  onPressed: () => Navigator.pop(menu, 'hide'),
+                ),
+            ],
+          );
+          // IntrinsicWidth resolves the widest row, then stretch fills exactly
+          // that width; without it stretch would take the whole 248dp cap.
+          return compactWidth ? IntrinsicWidth(child: column) : column;
+        },
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
     if (!mounted) return;
     switch (action) {
       case 'cache':
@@ -1192,12 +1740,7 @@ extension _ReaderPageBuild on _ReaderPageState {
       case 'shelf':
         await toggleShelf(context, _shelfEntry);
       case 'paragraph-bubbles':
-        _previewPreferences(
-          _preferences.copyWith(
-            showParagraphBubbles: !_preferences.showParagraphBubbles,
-          ),
-        );
-        await _savePreferences();
+        _toggleParagraphComments();
       case 'bookmarks':
         await _showBookmarks();
       case 'find':
@@ -1231,9 +1774,8 @@ extension _ReaderPageBuild on _ReaderPageState {
           child: _buildReaderMenuPlayers(preset, classic: classic),
         ),
       ),
-      ListenableBuilder(
-        listenable: _scrollController,
-        builder: (context, _) => classic
+      Builder(
+        builder: (context) => classic
             // The archive dock runs its own chrome layers; the classic sheet is
             // one Material panel, so the same `_chrome` drives it from outside.
             // `maintainSize` keeps the measured height (and the selection bar's
@@ -1311,6 +1853,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                 chapterIndex: _index,
                 chapterTitle: _displayChapterTitle,
                 fraction: _chapterLocalFraction,
+                fractionListenable: _scrollController,
+                fractionOf: () => _chapterLocalFraction,
+                fractionEnabled: _controlsVisibility,
                 animation: _settingsPreviewActive
                     ? const AlwaysStoppedAnimation(0)
                     : _chrome,
@@ -1445,15 +1990,21 @@ class _ReaderBackgroundCrop extends FlowDelegate {
   bool shouldRepaint(_ReaderBackgroundCrop oldDelegate) => true;
 }
 
+double? _readerWhitePointFilterInput;
+ImageFilter? _readerWhitePointFilterOutput;
+
 ImageFilter _readerWhitePointFilter(double negativeBrightness) {
-  final whitePoint =
-      1 -
-      negativeBrightness
-          .clamp(
-            ReaderPreferences.minNegativeBrightness,
-            ReaderPreferences.maxNegativeBrightness,
-          )
-          .toDouble();
+  final clamped = negativeBrightness
+      .clamp(
+        ReaderPreferences.minNegativeBrightness,
+        ReaderPreferences.maxNegativeBrightness,
+      )
+      .toDouble();
+  if (_readerWhitePointFilterOutput case final cached?
+      when _readerWhitePointFilterInput == clamped) {
+    return cached;
+  }
+  final whitePoint = 1 - clamped;
   final linearScale = ColorFilter.matrix(<double>[
     whitePoint,
     0,
@@ -1478,13 +2029,16 @@ ImageFilter _readerWhitePointFilter(double negativeBrightness) {
   ]);
   // Scale in linear light: black stays black while the selected paper/highlight
   // colors lose emitted intensity without a translucent veil over the controls.
-  return ImageFilter.compose(
+  final filter = ImageFilter.compose(
     outer: const ColorFilter.linearToSrgbGamma(),
     inner: ImageFilter.compose(
       outer: linearScale,
       inner: const ColorFilter.srgbToLinearGamma(),
     ),
   );
+  _readerWhitePointFilterInput = clamped;
+  _readerWhitePointFilterOutput = filter;
+  return filter;
 }
 
 class _ReaderMiniWindowBar extends StatelessWidget {

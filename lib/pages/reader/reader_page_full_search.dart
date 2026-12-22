@@ -11,7 +11,6 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     final generation = ++_readerNavigationGeneration;
     _pauseAutoTurn();
     _takeOverListening();
-    _readerPanelOpen = true;
     _setControlsVisible(false);
     try {
       await _replacementStore.load();
@@ -34,10 +33,12 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     final preset = _effectivePreset;
     var active = true;
     ReaderFullSearchPanelSelection? session;
+    _readerPanelOpen = true;
     try {
       session = await showJellySheet<ReaderFullSearchPanelSelection>(
         context: context,
         reduceMotion: _reduceReaderMotion,
+        useRawSystemInsets: true,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
         builder: (_) => ReaderFullSearchPanel(
           chapters: _chapters,
@@ -84,6 +85,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
       );
     } finally {
       active = false;
+      _releaseReaderPanelIfCurrent();
     }
     final selectedSession = session;
     if (!mounted ||
@@ -180,7 +182,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
       return null;
     }
     // Wait for chapter restore before positioning the selected hit.
-    await WidgetsBinding.instance.endOfFrame;
+    await _awaitChapterLayoutReady();
     if (!isCurrent()) return null;
     if (_nativeEpub) {
       final ready = await _awaitEpubReady(hit.chapterId);

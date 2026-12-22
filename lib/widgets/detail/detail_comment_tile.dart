@@ -5,9 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/book_comment.dart';
+import '../../models/comment_identity.dart';
 import '../../models/comment_reply.dart';
 import '../../services/poster_cache.dart';
 import '../author_liked_badge.dart';
+import '../comment_byline.dart';
 import '../comment_emoji.dart';
 import '../comment_images.dart';
 import '../copyable_text.dart';
@@ -22,6 +24,7 @@ typedef ReviewReplyLoader = Future<CommentReplyPage> Function(String commentId);
 
 class DetailCommentTile extends StatefulWidget {
   final BookComment comment;
+  final String bookAuthorId;
   final ReviewReplyLoader? replyLoader;
 
   /// Clamp for the review body; null shows the full text (the sheet).
@@ -30,6 +33,7 @@ class DetailCommentTile extends StatefulWidget {
   const DetailCommentTile({
     super.key,
     required this.comment,
+    this.bookAuthorId = '',
     this.replyLoader,
     this.maxTextLines,
   });
@@ -119,33 +123,29 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            comment.userName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: palette.ink,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                    CommentByline(
+                      name: Text(
+                        comment.userName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
                         ),
-                        if (comment.authorLiked) ...[
-                          const SizedBox(width: 6),
+                      ),
+                      userId: comment.userId,
+                      bookAuthorId: widget.bookAuthorId,
+                      trailing: [
+                        if (comment.authorLiked)
                           AuthorLikedBadge(
                             key: ValueKey(
                               'detail_author_liked_badge_${comment.id}',
                             ),
                             mutedColor: palette.muted,
                           ),
-                        ],
-                        if (comment.score > 0) ...[
-                          const SizedBox(width: 8),
+                        if (comment.score > 0)
                           DetailStarRow(stars: comment.stars, size: 10),
-                        ],
                       ],
                     ),
                     if (time.isNotEmpty) ...[
@@ -233,8 +233,8 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
             _ReplyList(
               key: ValueKey('detail_replies_${comment.id}'),
               page: loaded,
-              commentAuthor: comment.userName,
-              commentAuthorId: comment.userId,
+              comment: comment,
+              bookAuthorId: widget.bookAuthorId,
             ),
         ],
       ),
@@ -316,14 +316,14 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
 /// Replies to one review, indented under it.
 class _ReplyList extends StatelessWidget {
   final CommentReplyPage page;
-  final String commentAuthor;
-  final String commentAuthorId;
+  final BookComment comment;
+  final String bookAuthorId;
 
   const _ReplyList({
     super.key,
     required this.page,
-    required this.commentAuthor,
-    required this.commentAuthorId,
+    required this.comment,
+    required this.bookAuthorId,
   });
 
   @override
@@ -338,6 +338,7 @@ class _ReplyList extends StatelessWidget {
         ),
       );
     }
+    final ownerId = page.threadOwnerId(comment);
     return Container(
       margin: const EdgeInsets.only(top: 10),
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
@@ -353,9 +354,12 @@ class _ReplyList extends StatelessWidget {
           for (final reply in page.replies)
             _ReplyTile(
               reply: reply,
+              bookAuthorId: bookAuthorId,
+              isThreadOwner:
+                  ownerId != null && sameCommentAccount(reply.userId, ownerId),
               targetLabel: reply.replyTargetLabel(
-                commentAuthor,
-                commentAuthorId: commentAuthorId,
+                comment.userName,
+                commentAuthorId: comment.userId,
                 loadedReplies: page.replies,
               ),
             ),
@@ -375,9 +379,15 @@ class _ReplyList extends StatelessWidget {
 
 class _ReplyTile extends StatelessWidget {
   final CommentReply reply;
+  final String bookAuthorId;
+  final bool isThreadOwner;
   final String targetLabel;
-
-  const _ReplyTile({required this.reply, required this.targetLabel});
+  const _ReplyTile({
+    required this.reply,
+    required this.bookAuthorId,
+    required this.isThreadOwner,
+    required this.targetLabel,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -422,27 +432,26 @@ class _ReplyTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        reply.userName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: palette.muted,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                CommentByline(
+                  name: Text(
+                    reply.userName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.muted,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
                     ),
-                    if (time.isNotEmpty) ...[
-                      const SizedBox(width: 6),
+                  ),
+                  userId: reply.userId,
+                  bookAuthorId: bookAuthorId,
+                  isThreadOwner: isThreadOwner,
+                  trailing: [
+                    if (time.isNotEmpty)
                       Text(
                         time,
                         style: TextStyle(color: palette.muted, fontSize: 10.5),
                       ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 3),

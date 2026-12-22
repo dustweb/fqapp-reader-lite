@@ -100,7 +100,13 @@ class LinuxPlatform with WindowListener {
         return DesktopPlatform.instance.invoke(channel, method, arguments);
       }
       if (channel == 'fqapp/downloads' &&
-          (method == 'saveText' || method == 'saveImage')) {
+          (method == 'saveText' ||
+              method == 'saveBytes' ||
+              method == 'saveImage' ||
+              method == 'getDefaultExportDirectory' ||
+              method == 'pickExportDirectory' ||
+              method == 'releaseExportDirectory' ||
+              method == 'openFile')) {
         return DesktopPlatform.instance.invoke(channel, method, arguments);
       }
       if (channel == 'fqapp/local_books' &&

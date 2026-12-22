@@ -12,13 +12,48 @@ import 'txt_text_pipeline.dart';
 /// Where a finished export landed, as the platform reported it.
 @immutable
 class ExportTarget {
-  const ExportTarget({required this.path, required this.isPublic});
+  const ExportTarget({required this.path, required this.isPublic, this.uri});
 
   /// Path chosen in the desktop save dialog or reported by Android.
   final String path;
 
   /// Whether [path] is user-accessible rather than app-private storage.
   final bool isPublic;
+
+  /// Optional platform URI (`content://` on Android or file path on desktop)
+  /// used to open the exported file directly.
+  final String? uri;
+}
+
+/// One chapter whose text could not be loaded during export.
+@immutable
+class ExportChapterFailure {
+  const ExportChapterFailure({
+    required this.chapterNumber,
+    required this.chapterId,
+    required this.title,
+    this.reason = '',
+  });
+
+  /// 1-based chapter ordinal in the book catalog.
+  final int chapterNumber;
+  final String chapterId;
+  final String title;
+  final String reason;
+}
+
+/// Converts a chapter-fetch error into a short user-facing reason without
+/// exposing raw URLs or stack traces.
+String formatExportFailureReason(Object error) {
+  if (error is TimeoutException) return '拉取超时';
+  final raw = error.toString().trim();
+  if (raw.isEmpty) return '拉取失败';
+  final cleaned = raw
+      .replaceAll(RegExp(r'https?://\S+'), '')
+      .replaceFirst(RegExp(r'^(Exception|StateError|ApiException):\s*'), '')
+      .trim();
+  if (cleaned.isEmpty) return '拉取失败';
+  return cleaned.length > 40 ? '${cleaned.substring(0, 40)}…' : cleaned;
 }
 
 /// Thrown when the platform could not store the exported text.
@@ -71,9 +106,16 @@ class TxtExportOptions {
 /// is in Downloads. See
 /// `.agents/notes/implemented/feature/2026-10-05-book-txt-export.md`.
 class PlatformTxtSink implements TxtSink, ByteTxtSink {
-  const PlatformTxtSink();
+  const PlatformTxtSink({this.directoryUri, this.saveToDirectory = false});
 
   static const _channel = AppMethodChannel('fqapp/downloads');
+
+  /// Optional custom export directory (Android SAF tree URI or desktop path).
+  final String? directoryUri;
+
+  /// When true on desktop, saves directly into [directoryUri] or system
+  /// Downloads without forcing a Save As dialog.
+  final bool saveToDirectory;
 
   @override
   Future<ExportTarget> saveText({
@@ -92,11 +134,17 @@ class PlatformTxtSink implements TxtSink, ByteTxtSink {
   }
 
   Future<ExportTarget> _save(Map<String, Object?> arguments) async {
+    final payload = <String, Object?>{
+      ...arguments,
+      if (directoryUri != null && directoryUri!.trim().isNotEmpty)
+        'directoryUri': directoryUri!.trim(),
+      if (saveToDirectory) 'saveToDirectory': true,
+    };
     final Map<String, Object?>? result;
     try {
       result = await _channel.invokeMapMethod<String, Object?>(
         'saveText',
-        arguments,
+        payload,
       );
     } on PlatformException catch (error) {
       throw ExportWriteException(
@@ -111,7 +159,12 @@ class PlatformTxtSink implements TxtSink, ByteTxtSink {
     if (path is! String || path.isEmpty) {
       throw const ExportWriteException('系统未返回导出路径');
     }
-    return ExportTarget(path: path, isPublic: result?['public'] == true);
+    final rawUri = result?['uri'];
+    return ExportTarget(
+      path: path,
+      isPublic: result?['public'] == true,
+      uri: rawUri is String && rawUri.isNotEmpty ? rawUri : null,
+    );
   }
 }
 
@@ -121,9 +174,11 @@ class BookTxtExportState {
   const BookTxtExportState({
     this.running = false,
     this.writing = false,
+    this.cancelled = false,
     this.completed = 0,
     this.total = 0,
     this.failed = 0,
+    this.failedChapters = const [],
     this.target,
     this.message,
   });
@@ -132,6 +187,7 @@ class BookTxtExportState {
 
   /// The platform write has been submitted and cannot be cancelled.
   final bool writing;
+  final bool cancelled;
   final int completed;
   final int total;
 
@@ -139,6 +195,9 @@ class BookTxtExportState {
   /// the file still shows the book's shape, and the final message says how many
   /// they were instead of quietly shipping a shorter book.
   final int failed;
+
+  /// Detailed list of chapters that failed during this export.
+  final List<ExportChapterFailure> failedChapters;
 
   /// Set only after a successful write.
   final ExportTarget? target;
@@ -180,6 +239,7 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
 
   int _job = 0;
   bool _disposed = false;
+  Completer<void>? _cancelSignal;
 
   /// Runs one export. Ignored while another is in flight, so a double tap
   /// cannot start two of them.
@@ -187,14 +247,25 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
     required String bookId,
     required String title,
     TxtExportOptions options = const TxtExportOptions(),
+    String? fileNameOverride,
+    List<int>? chapterNumbers,
   }) async {
     if (_disposed || value.running) return;
     final job = ++_job;
+    final cancelSignal = Completer<void>();
+    _cancelSignal = cancelSignal;
     value = const BookTxtExportState(running: true);
 
     final List<Chapter> chapters;
     try {
-      chapters = await directoryLoader(bookId).timeout(timeout);
+      final dirFuture = directoryLoader(bookId).timeout(timeout);
+      dirFuture.ignore();
+      final result = await Future.any<List<Chapter>?>([
+        dirFuture,
+        cancelSignal.future.then((_) => null),
+      ]);
+      if (!_alive(job) || result == null) return;
+      chapters = result;
     } catch (_) {
       if (_alive(job)) {
         value = const BookTxtExportState(message: '导出失败：目录获取失败，请检查网络后重试');
@@ -210,14 +281,15 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
     final buffer = StringBuffer();
     var completed = 0;
     var failed = 0;
+    final failedChapters = <ExportChapterFailure>[];
     value = BookTxtExportState(running: true, total: chapters.length);
     var nextChapter = 0;
-    final pending = <Future<String?>>[];
-    Future<String?> loadBody(Chapter chapter) async {
-      if (!_alive(job)) return null;
+    final pending = <Future<({String? body, String? reason})>>[];
+    Future<({String? body, String? reason})> loadBody(Chapter chapter) async {
+      if (!_alive(job)) return (body: null, reason: null);
       try {
         final text = await chapterLoader(chapter).timeout(timeout);
-        if (!_alive(job)) return null;
+        if (!_alive(job)) return (body: null, reason: null);
         final transformsReading =
             options.body == TxtExportBody.reading &&
             readingBodyTransformer != null;
@@ -225,17 +297,19 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
             ? (await readingBodyTransformer!(chapter, text))
                   .withoutLeadingTitle(chapter.title)
                   .blocks
+                  .where((block) => block is! ChapterImage)
                   .map((block) => block.readerText)
                   .join('\n')
             : text;
-        if (!_alive(job)) return null;
-        return exportChapterBody(
+        if (!_alive(job)) return (body: null, reason: null);
+        final body = exportChapterBody(
           exportText,
           chapterTitle: transformsReading ? '' : chapter.title,
         );
-      } catch (_) {
+        return (body: body, reason: body == null ? '正文为空' : null);
+      } catch (error) {
         // Prefetched failures may never be awaited after cancellation.
-        return null;
+        return (body: null, reason: formatExportFailureReason(error));
       }
     }
 
@@ -243,15 +317,22 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
       while (_alive(job) &&
           nextChapter < chapters.length &&
           pending.length < 3) {
-        pending.add(loadBody(chapters[nextChapter++]));
+        final f = loadBody(chapters[nextChapter++]);
+        f.ignore();
+        pending.add(f);
       }
     }
 
     fillWindow();
-    for (final chapter in chapters) {
+    for (var index = 0; index < chapters.length; index++) {
+      final chapter = chapters[index];
       if (!_alive(job)) return;
-      final body = await pending.removeAt(0);
-      if (!_alive(job)) return;
+      final loaded = await Future.any<({String? body, String? reason})?>([
+        pending.removeAt(0),
+        cancelSignal.future.then((_) => null),
+      ]);
+      if (!_alive(job) || loaded == null) return;
+      final body = loaded.body;
       buffer.write('# ${chapter.title}\n');
       if (body != null) {
         buffer.write(body);
@@ -259,23 +340,49 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
       } else {
         // One dead chapter must not cost the user the other 999.
         failed++;
+        final ordinal =
+            (chapterNumbers != null && index < chapterNumbers.length)
+            ? chapterNumbers[index]
+            : index + 1;
+        failedChapters.add(
+          ExportChapterFailure(
+            chapterNumber: ordinal,
+            chapterId: chapter.itemId,
+            title: chapter.title,
+            reason: loaded.reason ?? '取文失败',
+          ),
+        );
       }
       buffer.write('\n');
       completed++;
       value = BookTxtExportState(
         running: true,
-        writing: completed == chapters.length,
+        writing: completed == chapters.length && failed < chapters.length,
         completed: completed,
         total: chapters.length,
         failed: failed,
+        failedChapters: List.unmodifiable(failedChapters),
       );
       fillWindow();
     }
     if (!_alive(job)) return;
+    if (failed >= chapters.length) {
+      value = BookTxtExportState(
+        completed: completed,
+        total: chapters.length,
+        failed: failed,
+        failedChapters: List.unmodifiable(failedChapters),
+        message: '导出失败：没有可用章节正文，未写入文件',
+      );
+      return;
+    }
 
     final ExportTarget target;
     try {
-      final fileName = exportFileName(title);
+      final fileName =
+          (fileNameOverride != null && fileNameOverride.trim().isNotEmpty)
+          ? fileNameOverride.trim()
+          : exportFileName(title);
       final bytes = encodeTxtText(buffer.toString(), options.encoding);
       if (sink case final ByteTxtSink byteSink) {
         target = await byteSink.saveBytes(fileName: fileName, bytes: bytes);
@@ -293,21 +400,25 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
           completed: completed,
           total: chapters.length,
           failed: failed,
+          failedChapters: List.unmodifiable(failedChapters),
           message: '导出失败：${error.message}',
         );
       }
       return;
     } catch (error) {
       if (_alive(job)) {
+        final isCancelled = error is ExportWriteException && error.cancelled;
         final message = error is ExportWriteException
             ? error.cancelled
                   ? '已取消保存，未写入文件'
                   : '导出失败：文件写入失败：${error.message}'
             : '导出失败：文件写入失败，请重试';
         value = BookTxtExportState(
+          cancelled: isCancelled,
           completed: completed,
           total: chapters.length,
           failed: failed,
+          failedChapters: List.unmodifiable(failedChapters),
           message: message,
         );
       }
@@ -318,6 +429,7 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
       completed: completed,
       total: chapters.length,
       failed: failed,
+      failedChapters: List.unmodifiable(failedChapters),
       target: target,
       message: _report(title, target, completed, failed),
     );
@@ -328,11 +440,17 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
   void cancel() {
     if (_disposed || !value.canCancel) return;
     ++_job;
+    final signal = _cancelSignal;
+    if (signal != null && !signal.isCompleted) {
+      signal.complete();
+    }
     final state = value;
     value = BookTxtExportState(
+      cancelled: true,
       completed: state.completed,
       total: state.total,
       failed: state.failed,
+      failedChapters: state.failedChapters,
       message: '已取消导出，未写入文件',
     );
   }
@@ -341,6 +459,10 @@ class BookTxtExport extends ValueNotifier<BookTxtExportState> {
   void dispose() {
     _disposed = true;
     ++_job;
+    final signal = _cancelSignal;
+    if (signal != null && !signal.isCompleted) {
+      signal.complete();
+    }
     super.dispose();
   }
 

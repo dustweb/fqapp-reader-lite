@@ -22,6 +22,8 @@ class DramaDownloadTask {
     required this.index,
     required this.status,
     this.seriesTitle = '',
+    this.cover = '',
+    this.kind = 'video',
     this.received = 0,
     this.total,
     this.error,
@@ -31,6 +33,8 @@ class DramaDownloadTask {
 
   final String seriesId;
   final String seriesTitle;
+  final String cover;
+  final String kind;
   final String itemId;
   final String title;
   final int index;
@@ -62,6 +66,8 @@ class DramaDownloadTask {
   }) => DramaDownloadTask(
     seriesId: seriesId,
     seriesTitle: seriesTitle,
+    cover: cover,
+    kind: kind,
     itemId: itemId,
     title: title,
     index: index,
@@ -192,6 +198,8 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
           DramaDownloadTask(
             seriesId: drama.id,
             seriesTitle: drama.title,
+            cover: drama.cover,
+            kind: drama.kind ?? 'video',
             itemId: chapter.itemId,
 
             title: chapter.title,
@@ -345,6 +353,24 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     }
     await discardAndWait(itemId);
     return true;
+  }
+
+  /// Removes finished or failed task records from memory without deleting
+  /// cached episode files on disk.
+  void dismissFinished({String? seriesId}) {
+    var removed = false;
+    for (final key in _tasks.keys.toList(growable: false)) {
+      final task = _tasks[key]!;
+      if (seriesId != null && task.snapshot.seriesId != seriesId) continue;
+      if (_runs.containsKey(key)) continue;
+      final status = task.snapshot.status;
+      if (status == DramaDownloadStatus.completed ||
+          status == DramaDownloadStatus.failed) {
+        _tasks.remove(key);
+        removed = true;
+      }
+    }
+    if (removed) _publish();
   }
 
   // Install the deletion reservation before the first await. The run alone

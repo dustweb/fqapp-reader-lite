@@ -15,7 +15,12 @@ import 'chapter_text_formatter.dart';
 import 'imported_book_store.dart';
 import 'platform_channel.dart';
 import 'reader_epub_document.dart';
-import 'book_txt_export.dart' show ExportTarget, ExportWriteException;
+import 'book_txt_export.dart'
+    show
+        ExportChapterFailure,
+        ExportTarget,
+        ExportWriteException,
+        formatExportFailureReason;
 
 const _epubMimeType = 'application/epub+zip';
 const _maxEpubExportChapters = 20000;
@@ -33,9 +38,16 @@ abstract interface class EpubSink {
 }
 
 class PlatformEpubSink implements EpubSink {
-  const PlatformEpubSink();
+  const PlatformEpubSink({this.directoryUri, this.saveToDirectory = false});
 
   static const _channel = AppMethodChannel('fqapp/downloads');
+
+  /// Optional custom export directory (Android SAF tree URI or desktop path).
+  final String? directoryUri;
+
+  /// When true on desktop, saves directly into [directoryUri] or system
+  /// Downloads without forcing a Save As dialog.
+  final bool saveToDirectory;
 
   @override
   Future<ExportTarget> saveEpub({
@@ -48,6 +60,9 @@ class PlatformEpubSink implements EpubSink {
       result = await _channel.invokeMapMethod<String, Object?>('saveBytes', {
         'fileName': fileName,
         'bytes': bytes,
+        if (directoryUri != null && directoryUri!.trim().isNotEmpty)
+          'directoryUri': directoryUri!.trim(),
+        if (saveToDirectory) 'saveToDirectory': true,
       });
     } on PlatformException catch (error) {
       throw ExportWriteException(
@@ -61,7 +76,12 @@ class PlatformEpubSink implements EpubSink {
     if (path is! String || path.isEmpty) {
       throw const ExportWriteException('系统未返回导出路径');
     }
-    return ExportTarget(path: path, isPublic: result?['public'] == true);
+    final rawUri = result?['uri'];
+    return ExportTarget(
+      path: path,
+      isPublic: result?['public'] == true,
+      uri: rawUri is String && rawUri.isNotEmpty ? rawUri : null,
+    );
   }
 }
 
@@ -71,9 +91,11 @@ class BookEpubExportState {
     this.running = false,
     this.building = false,
     this.writing = false,
+    this.cancelled = false,
     this.completed = 0,
     this.total = 0,
     this.failed = 0,
+    this.failedChapters = const [],
     this.target,
     this.message,
   });
@@ -81,11 +103,16 @@ class BookEpubExportState {
   final bool running;
   final bool building;
   final bool writing;
+  final bool cancelled;
   final int completed;
   final int total;
 
   /// Chapters that were unavailable from the selected source and omitted.
   final int failed;
+
+  /// Detailed list of chapters that failed during this export.
+  final List<ExportChapterFailure> failedChapters;
+
   final ExportTarget? target;
   final String? message;
 
@@ -108,6 +135,7 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
   final Duration timeout;
   int _job = 0;
   bool _disposed = false;
+  Completer<void>? _cancelSignal;
 
   Future<void> start({
     required String bookId,
@@ -119,14 +147,25 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
     Uint8List? coverBytes,
     String? coverExtension,
     Future<Uint8List?> Function(String chapterId, String url)? imageLoader,
+    String? fileNameOverride,
+    List<int>? chapterNumbers,
   }) async {
     if (_disposed || value.running) return;
     final job = ++_job;
+    final cancelSignal = Completer<void>();
+    _cancelSignal = cancelSignal;
     value = const BookEpubExportState(running: true);
 
     final List<Chapter> chapters;
     try {
-      chapters = await directoryLoader(bookId).timeout(timeout);
+      final dirFuture = directoryLoader(bookId).timeout(timeout);
+      dirFuture.ignore();
+      final result = await Future.any<List<Chapter>?>([
+        dirFuture,
+        cancelSignal.future.then((_) => null),
+      ]);
+      if (!_alive(job) || result == null) return;
+      chapters = result;
     } catch (_) {
       if (_alive(job)) {
         value = const BookEpubExportState(message: '导出失败：目录获取失败，请检查来源后重试');
@@ -145,33 +184,60 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
 
     value = BookEpubExportState(running: true, total: chapters.length);
     final exported = <EpubExportChapter>[];
+    final failedChapters = <ExportChapterFailure>[];
     var completed = 0;
     var failed = 0;
     var next = 0;
-    final pending = <Future<(Chapter, String?)>>[];
+    final pending = <Future<(Chapter, String?, String?)>>[];
 
-    Future<(Chapter, String?)> load(Chapter chapter) async {
-      if (!_alive(job)) return (chapter, null);
+    Future<(Chapter, String?, String?)> load(Chapter chapter) async {
+      if (!_alive(job)) return (chapter, null, null);
       try {
-        return (chapter, await chapterLoader(chapter).timeout(timeout));
-      } catch (_) {
-        return (chapter, null);
+        final body = await chapterLoader(chapter).timeout(timeout);
+        if (body.trim().isEmpty) {
+          return (chapter, null, '正文为空');
+        }
+        final parsed = ChapterContent.fromCacheText(body);
+        if (parsed.blocks.isEmpty) {
+          return (chapter, null, '正文为空');
+        }
+        return (chapter, body, null);
+      } catch (error) {
+        return (chapter, null, formatExportFailureReason(error));
       }
     }
 
     void fillWindow() {
       while (_alive(job) && next < chapters.length && pending.length < 3) {
-        pending.add(load(chapters[next++]));
+        final f = load(chapters[next++]);
+        f.ignore();
+        pending.add(f);
       }
     }
 
     fillWindow();
     for (var index = 0; index < chapters.length; index++) {
       if (!_alive(job)) return;
-      final (chapter, body) = await pending.removeAt(0);
-      if (!_alive(job)) return;
+      final loaded = await Future.any<(Chapter, String?, String?)?>([
+        pending.removeAt(0),
+        cancelSignal.future.then((_) => null),
+      ]);
+      if (!_alive(job) || loaded == null) return;
+      final (chapter, body, reason) = loaded;
       if (body == null) {
         failed++;
+        final ordinal =
+            (chapterNumbers != null && index < chapterNumbers.length)
+            ? chapterNumbers[index]
+            : index + 1;
+        failedChapters.add(
+          ExportChapterFailure(
+            chapterNumber: ordinal,
+            chapterId: chapter.itemId,
+            title: chapter.title,
+            reason: reason ?? '正文不可用',
+          ),
+        );
       } else {
         exported.add(
           EpubExportChapter(
@@ -187,6 +253,7 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
         completed: completed,
         total: chapters.length,
         failed: failed,
+        failedChapters: List.unmodifiable(failedChapters),
       );
       fillWindow();
     }
@@ -194,6 +261,7 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
     if (exported.isEmpty) {
       value = BookEpubExportState(
         failed: failed,
+        failedChapters: List.unmodifiable(failedChapters),
         completed: completed,
         total: chapters.length,
         message: '导出失败：没有可用章节正文，未写入文件',
@@ -207,7 +275,11 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
       completed: completed,
       total: chapters.length,
       failed: failed,
+      failedChapters: List.unmodifiable(failedChapters),
     );
+    final buildTimeout = timeout < const Duration(minutes: 2)
+        ? const Duration(minutes: 2)
+        : timeout;
     final Uint8List bytes;
     try {
       bytes = await buildEpubArchive(
@@ -218,11 +290,12 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
         coverBytes: coverBytes,
         coverExtension: coverExtension,
         imageLoader: imageLoader,
-      ).timeout(timeout);
+      ).timeout(buildTimeout);
     } catch (_) {
       if (_alive(job)) {
         value = BookEpubExportState(
           failed: failed,
+          failedChapters: List.unmodifiable(failedChapters),
           completed: completed,
           total: chapters.length,
           message: '导出失败：EPUB 打包或校验失败，未写入文件',
@@ -238,22 +311,30 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
       completed: completed,
       total: chapters.length,
       failed: failed,
+      failedChapters: List.unmodifiable(failedChapters),
     );
     final ExportTarget target;
     try {
-      target = await sink.saveEpub(
-        fileName: epubExportFileName(title),
-        bytes: bytes,
-      );
+      final fileName =
+          (fileNameOverride != null && fileNameOverride.trim().isNotEmpty)
+          ? fileNameOverride.trim()
+          : epubExportFileName(title);
+      target = await sink.saveEpub(fileName: fileName, bytes: bytes);
     } catch (error) {
       if (_alive(job)) {
+        final isCancelled = error is ExportWriteException && error.cancelled;
+        final message = error is ExportWriteException
+            ? error.cancelled
+                  ? '已取消保存 EPUB，未生成可见文件'
+                  : '导出失败：文件写入失败：${error.message}'
+            : '导出失败：文件写入失败，请重试';
         value = BookEpubExportState(
+          cancelled: isCancelled,
           failed: failed,
+          failedChapters: List.unmodifiable(failedChapters),
           completed: completed,
           total: chapters.length,
-          message: error is ExportWriteException && error.cancelled
-              ? '已取消保存 EPUB，未生成可见文件'
-              : '导出失败：文件写入失败，请重试',
+          message: message,
         );
       }
       return;
@@ -265,6 +346,7 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
       completed: completed,
       total: chapters.length,
       failed: failed,
+      failedChapters: List.unmodifiable(failedChapters),
       target: target,
       message:
           '已导出《${_plainReportTitle(title)}》${exported.length} 章$missing\n$where',
@@ -274,11 +356,17 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
   void cancel() {
     if (_disposed || !value.canCancel) return;
     ++_job;
+    final signal = _cancelSignal;
+    if (signal != null && !signal.isCompleted) {
+      signal.complete();
+    }
     final current = value;
     value = BookEpubExportState(
+      cancelled: true,
       completed: current.completed,
       total: current.total,
       failed: current.failed,
+      failedChapters: current.failedChapters,
       message: '已取消导出，未写入文件',
     );
   }
@@ -287,6 +375,10 @@ class BookEpubExport extends ValueNotifier<BookEpubExportState> {
   void dispose() {
     _disposed = true;
     ++_job;
+    final signal = _cancelSignal;
+    if (signal != null && !signal.isCompleted) {
+      signal.complete();
+    }
     super.dispose();
   }
 
@@ -363,10 +455,15 @@ Future<Uint8List> buildEpubArchive({
   }
 
   final renderedChapters = <String>[];
+  final chapterTitles = <String>[];
   var nextImage = 0;
   final imageHrefBySource = <String, String>{};
   for (var index = 0; index < chapters.length; index++) {
     final chapter = chapters[index];
+    final safeTitle = _xmlSafe(chapter.title).trim().isEmpty
+        ? '第${index + 1}章'
+        : chapter.title;
+    chapterTitles.add(safeTitle);
     final content = ChapterContent.fromCacheText(
       chapter.body,
     ).withoutLeadingTitle(chapter.title);
@@ -396,9 +493,17 @@ Future<Uint8List> buildEpubArchive({
           }
           var href = imageHrefBySource[sourceKey];
           if (href == null) {
-            final bytes =
-                _localImageBytes(url, sourceResources) ??
-                await imageLoader?.call(chapter.id, url);
+            Uint8List? bytes = _localImageBytes(url, sourceResources);
+            if (bytes == null && imageLoader != null) {
+              try {
+                bytes = await imageLoader(
+                  chapter.id,
+                  url,
+                ).timeout(const Duration(seconds: 15));
+              } catch (_) {
+                bytes = null;
+              }
+            }
             final extension = bytes == null
                 ? null
                 : _sniffImageExtension(bytes);
@@ -418,20 +523,16 @@ Future<Uint8List> buildEpubArchive({
           );
       }
     }
-    final stem = 'chapter_${(index + 1).toString().padLeft(5, '0')}';
-    renderedChapters.add('''
-      <item id="$stem" href="text/$stem.xhtml" media-type="application/xhtml+xml"/>
-    ''');
     final xhtml =
         '''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN" lang="zh-CN">
-  <head><title>${_xmlText(chapter.title)}</title><link rel="stylesheet" type="text/css" href="../styles.css"/></head>
-  <body><section epub:type="chapter"><h1>${_xmlText(chapter.title)}</h1>
+  <head><title>${_xmlText(safeTitle)}</title><link rel="stylesheet" type="text/css" href="../styles.css"/></head>
+  <body><section epub:type="chapter"><h1>${_xmlText(safeTitle)}</h1>
 ${body.toString()}  </section></body>
 </html>
 ''';
-    renderedChapters[index] = xhtml;
+    renderedChapters.add(xhtml);
   }
 
   if (totalBytes > _maxEpubExportBytes) {
@@ -500,6 +601,9 @@ ${body.toString()}  </section></body>
   final authorElement = author.trim().isEmpty
       ? ''
       : '<dc:creator>${_xmlText(author.trim())}</dc:creator>';
+  final coverMeta = coverHref != null
+      ? '<meta name="cover" content="cover-image"/>'
+      : '';
   final modified =
       '${DateTime.now().toUtc().toIso8601String().split('.').first}Z';
   archive.addFile(
@@ -507,7 +611,7 @@ ${body.toString()}  </section></body>
       'EPUB/content.opf',
       '''<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" version="3.0" unique-identifier="book-id" xml:lang="zh-CN">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">$identifier</dc:identifier><dc:title>$titleElement</dc:title>$authorElement<dc:language>zh-CN</dc:language><meta property="dcterms:modified">$modified</meta></metadata>
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="book-id">$identifier</dc:identifier><dc:title>$titleElement</dc:title>$authorElement<dc:language>zh-CN</dc:language><meta property="dcterms:modified">$modified</meta>$coverMeta</metadata>
   <manifest>${manifest.toString()}</manifest>
   <spine toc="ncx">$chapterRefs</spine>
 </package>''',
@@ -518,14 +622,14 @@ ${body.toString()}  </section></body>
       'EPUB/nav.xhtml',
       '''<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN" lang="zh-CN"><head><title>目录</title></head><body><nav epub:type="toc" id="toc"><h1>目录</h1><ol>
-${[for (var index = 0; index < chapters.length; index++) '<li><a href="text/chapter_${(index + 1).toString().padLeft(5, '0')}.xhtml">${_xmlText(chapters[index].title)}</a></li>'].join('\n')}
+${[for (var index = 0; index < chapters.length; index++) '<li><a href="text/chapter_${(index + 1).toString().padLeft(5, '0')}.xhtml">${_xmlText(chapterTitles[index])}</a></li>'].join('\n')}
 </ol></nav></body></html>''',
     ),
   );
   archive.addFile(
     ArchiveFile.string('EPUB/toc.ncx', '''<?xml version="1.0" encoding="UTF-8"?>
-<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="$identifier"/></head><docTitle><text>$titleElement</text></docTitle><navMap>
-${[for (var index = 0; index < chapters.length; index++) '<navPoint id="navPoint-${index + 1}" playOrder="${index + 1}"><navLabel><text>${_xmlText(chapters[index].title)}</text></navLabel><content src="text/chapter_${(index + 1).toString().padLeft(5, '0')}.xhtml"/></navPoint>'].join('\n')}
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="$identifier"/><meta name="dtb:depth" content="1"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head><docTitle><text>$titleElement</text></docTitle><navMap>
+${[for (var index = 0; index < chapters.length; index++) '<navPoint id="navPoint-${index + 1}" playOrder="${index + 1}"><navLabel><text>${_xmlText(chapterTitles[index])}</text></navLabel><content src="text/chapter_${(index + 1).toString().padLeft(5, '0')}.xhtml"/></navPoint>'].join('\n')}
 </navMap></ncx>'''),
   );
 

@@ -11,6 +11,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/reader_preferences.dart';
 import '../../services/reader_tap_zones.dart';
+import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
 import 'reader_theme.dart';
 
@@ -68,25 +69,27 @@ class _ReaderTapZoneEditorState extends State<_ReaderTapZoneEditor> {
     final selected = await showModalBottomSheet<ReaderTapZoneAction>(
       context: context,
       backgroundColor: preset.paletteOf(context).panelColor,
-      builder: (context) => Theme(
-        data: preset.theme(Theme.of(context)),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(title: Text('选择动作'), enabled: false),
-              for (final action in ReaderTapZoneAction.values)
-                ListTile(
-                  title: Text(action.label),
-                  trailing: action == _zones[index]
-                      ? Icon(
-                          LucideIcons.check,
-                          color: preset.paletteOf(context).accentColor,
-                        )
-                      : null,
-                  onTap: () => Navigator.pop(context, action),
-                ),
-            ],
+      builder: (context) => RawSystemInsets(
+        child: Theme(
+          data: preset.theme(Theme.of(context)),
+          child: SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(title: Text('选择动作'), enabled: false),
+                for (final action in ReaderTapZoneAction.values)
+                  ListTile(
+                    title: Text(action.label),
+                    trailing: action == _zones[index]
+                        ? Icon(
+                            LucideIcons.check,
+                            color: preset.paletteOf(context).accentColor,
+                          )
+                        : null,
+                    onTap: () => Navigator.pop(context, action),
+                  ),
+              ],
+            ),
           ),
         ),
       ),

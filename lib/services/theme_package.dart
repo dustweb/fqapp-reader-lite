@@ -1489,6 +1489,7 @@ class ThemeColors extends ThemeExtension<ThemeColors> {
       scaffoldBackgroundColor: background,
       canvasColor: background,
       primaryColor: accent,
+      disabledColor: text.withValues(alpha: 0.38),
       dividerColor: line,
       cupertinoOverrideTheme: CupertinoThemeData(
         brightness: base.brightness,

@@ -12,6 +12,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
     if (_nativeEpub) {
       final position = _epubPosition;
       if (position == null) return null;
+      if (!_paged) {
+        return position.maxScroll <= 0
+            ? 0
+            : (position.scroll / position.maxScroll).clamp(0.0, 1.0);
+      }
       return position.pageCount <= 1
           ? 0
           : position.pageIndex / (position.pageCount - 1);
@@ -21,13 +26,162 @@ extension _ReaderPageNavigation on _ReaderPageState {
       return count <= 1 ? 0 : (_pageIndex / (count - 1)).clamp(0.0, 1.0);
     }
     if (!_scrollController.hasClients) return null;
-    final max = _joined ? _chapterLayout!.maxScroll : _chapterLayout!.maxScroll;
+    final max = _joined
+        ? _chapterLayout!.maxScroll
+        : _scrollController.position.hasContentDimensions
+        ? _scrollController.position.maxScrollExtent
+        : _chapterLayout!.maxScroll;
     final offset = _joined
         ? _joinedKey.currentState?.position?.scroll ?? _lastPosition
-        : _preferences.textLayoutMode == ReaderTextLayoutMode.vertical
-        ? -_scrollController.offset
         : _scrollController.offset;
     return max <= 0 ? 0 : (offset / max).clamp(0.0, 1.0);
+  }
+
+  int _currentReaderPageIndex(int count) {
+    if (count <= 1) return 0;
+    if (_pagePreviewIndex != null) {
+      return _pagePreviewIndex!.clamp(0, count - 1);
+    }
+    if (_nativeEpub || _paged) {
+      return _pageIndex.clamp(0, count - 1);
+    }
+    final layout = _chapterLayout;
+    if (layout == null || layout.pages.isEmpty) {
+      return _pageIndex.clamp(0, count - 1);
+    }
+    if (_scrollController.hasClients) {
+      final max = _joined
+          ? layout.maxScroll
+          : _scrollController.position.hasContentDimensions
+          ? _scrollController.position.maxScrollExtent
+          : layout.maxScroll;
+      final offset = _joined
+          ? _joinedKey.currentState?.position?.scroll ?? _lastPosition
+          : _scrollController.offset;
+      if (max > 0 && offset >= max - 1) return count - 1;
+    }
+    return layout.pageForOffset(_textOffset).clamp(0, count - 1);
+  }
+
+  void _startChapterPagePreview(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    _pagePreviewStartPage = _currentReaderPageIndex(_readerPageCount ?? 1);
+    _setChapterPreview(true);
+    if (_progressPreviewActive) {
+      _setState(() => _pagePreviewIndex = page);
+    }
+  }
+
+  void _onChapterPageSliderChanged(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    if (!_progressPreviewActive) {
+      _commitChapterPage(page);
+      return;
+    }
+    if (_previewLoadGeneration != _loadGeneration) return;
+    _applyChapterPage(page);
+  }
+
+  Future<void>? _applyChapterPage(int page) {
+    final layout = _chapterLayout;
+    if (layout == null || _loading || !_progressReady) return null;
+    final count = _readerPageCount ?? layout.pages.length;
+    if (count <= 0) return null;
+    final target = page.clamp(0, count - 1);
+    final fraction = count <= 1 ? 0.0 : (target / (count - 1)).clamp(0.0, 1.0);
+    if (_nativeEpub) {
+      final command = _epubController.command('page', {
+        'index': target,
+        'animate': false,
+      });
+      unawaited(command);
+      _setState(() {
+        _pageIndex = target;
+        _pagePreviewIndex = target;
+        _chapterPreviewFraction = fraction;
+      });
+      return command;
+    }
+    if (_paged) {
+      if (layout.pages.isEmpty) return null;
+      final clamped = target.clamp(0, layout.pages.length - 1);
+      _pagedKey.currentState?.jumpToPage(clamped);
+      _setState(() {
+        _pageIndex = clamped;
+        _textOffset = layout.pages[clamped].start;
+        _pagePreviewIndex = clamped;
+        _chapterPreviewFraction = fraction;
+      });
+      return null;
+    }
+    if (!_scrollController.hasClients || layout.pages.isEmpty) return null;
+    final clamped = target.clamp(0, layout.pages.length - 1);
+    final max = _joined
+        ? layout.maxScroll
+        : _scrollController.position.maxScrollExtent;
+    final offset = clamped == layout.pages.length - 1
+        ? max
+        : layout.scrollForTextOffset(layout.pages[clamped].start);
+    _jumpScroll(offset);
+    _captureScrollProgress(updateTextOffset: true);
+    _setState(() {
+      _pageIndex = clamped;
+      _pagePreviewIndex = clamped;
+      _chapterPreviewFraction = fraction;
+    });
+    return null;
+  }
+
+  void _commitChapterPage(int page) {
+    if (!mounted || _loading || !_progressReady) return;
+    final startPage =
+        _pagePreviewStartPage ?? _currentReaderPageIndex(_readerPageCount ?? 1);
+    if (!_progressPreviewActive) _setChapterPreview(true);
+    if (!_progressPreviewActive) return;
+    final applied = _previewLoadGeneration == _loadGeneration;
+    Future<void>? epubCommand;
+    if (applied) {
+      final target = page.clamp(0, math.max(1, _readerPageCount ?? 1) - 1);
+      if (!(_nativeEpub && _pagePreviewIndex == target)) {
+        epubCommand = _applyChapterPage(target);
+      }
+    }
+    final moved = applied && _paged && !_nativeEpub && _pageIndex != startPage;
+    _finishChapterPreview(recordEinkPageTurn: moved, epubCommand: epubCommand);
+  }
+
+  void _cancelChapterPagePreview() {
+    if (!_progressPreviewActive) return;
+    final generation = _previewLoadGeneration;
+    final startPage = _pagePreviewStartPage;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_progressPreviewActive) return;
+      final sameChapter = generation == _loadGeneration;
+      if (sameChapter) _keepChapterEndAnchor = false;
+      _setState(() {
+        _progressPreviewActive = false;
+        _pendingChapterPreview = null;
+        _chapterPreviewFraction = null;
+        _pagePreviewIndex = null;
+        _pagePreviewStartPage = null;
+        _previewLoadGeneration = null;
+      });
+      if (!sameChapter) return;
+      if (_paged &&
+          !_nativeEpub &&
+          startPage != null &&
+          _pageIndex != startPage) {
+        _recordEinkPageTurn();
+      }
+      if (!_nativeEpub) {
+        _captureScrollProgress(updateTextOffset: true);
+        _settleReadTime();
+        unawaited(_persistProgress());
+        unawaited(_maybeAiPrefetch());
+      } else {
+        unawaited(_persistProgress());
+      }
+    });
   }
 
   void _setChapterPreview(bool active) {
@@ -42,6 +196,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _closeSelectionBar(clearSelection: true);
     _clearLocationHighlight();
     _saveTimer?.cancel();
+    _pagePreviewStartPage ??= _currentReaderPageIndex(_readerPageCount ?? 1);
     _setState(() {
       _progressPreviewActive = true;
       _previewLoadGeneration = _loadGeneration;
@@ -66,22 +221,31 @@ extension _ReaderPageNavigation on _ReaderPageState {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  void _applyChapterFraction(double value) {
+  Future<void>? _applyChapterFraction(double value) {
     final layout = _chapterLayout;
-    if (layout == null || _loading || !_progressReady) return;
+    if (layout == null || _loading || !_progressReady) return null;
     final fraction = value.clamp(0.0, 1.0);
     if (_nativeEpub) {
-      unawaited(_epubController.command('fraction', {'fraction': fraction}));
+      final command = _epubController.command('fraction', {
+        'fraction': fraction,
+        'animate': false,
+      });
+      unawaited(command);
       _setState(() => _chapterPreviewFraction = fraction);
-      return;
+      return command;
     }
     if (_paged) {
-      if (layout.pages.isEmpty) return;
-      _pagedKey.currentState?.followPage(
-        (fraction * (layout.pages.length - 1)).round(),
-      );
+      if (layout.pages.isEmpty) return null;
+      final target = (fraction * (layout.pages.length - 1)).round();
+      _pagedKey.currentState?.jumpToPage(target);
+      _setState(() {
+        _pageIndex = target;
+        _textOffset = layout.pages[target].start;
+        _chapterPreviewFraction = fraction;
+      });
+      return null;
     } else {
-      if (!_scrollController.hasClients) return;
+      if (!_scrollController.hasClients) return null;
       final max = _joined
           ? layout.maxScroll
           : _scrollController.position.maxScrollExtent;
@@ -89,30 +253,66 @@ extension _ReaderPageNavigation on _ReaderPageState {
       _captureScrollProgress(updateTextOffset: true);
     }
     _setState(() => _chapterPreviewFraction = fraction);
+    return null;
   }
 
   void _commitChapterFraction(double value) {
     if (!mounted || _loading || !_progressReady) return;
+    final startPage =
+        _pagePreviewStartPage ?? _currentReaderPageIndex(_readerPageCount ?? 1);
     // Semantic increments do not send a pointer-start callback.
     if (!_progressPreviewActive) _setChapterPreview(true);
-    _pendingChapterPreview = value.clamp(0.0, 1.0);
-    _finishChapterPreview();
+    if (!_progressPreviewActive) return;
+    final applied = _previewLoadGeneration == _loadGeneration;
+    _pendingChapterPreview = null;
+    Future<void>? epubCommand;
+    if (applied) {
+      epubCommand = _applyChapterFraction(value.clamp(0.0, 1.0));
+    }
+    final moved = applied && _paged && !_nativeEpub && _pageIndex != startPage;
+    _finishChapterPreview(recordEinkPageTurn: moved, epubCommand: epubCommand);
   }
 
-  void _finishChapterPreview() {
+  void _finishChapterPreview({
+    bool recordEinkPageTurn = false,
+    Future<void>? epubCommand,
+  }) {
     if (!_progressPreviewActive) return;
     final generation = _previewLoadGeneration;
+    final sameChapter = generation == _loadGeneration;
     final pending = _pendingChapterPreview;
     _pendingChapterPreview = null;
-    if (mounted && pending != null && generation == _loadGeneration) {
-      _applyChapterFraction(pending);
+    if (mounted && pending != null && sameChapter) {
+      epubCommand ??= _applyChapterFraction(pending);
     }
     if (!mounted) return;
+    if (sameChapter) _keepChapterEndAnchor = false;
+    final latchEpubFraction = _nativeEpub && sameChapter && epubCommand != null;
     _setState(() {
       _progressPreviewActive = false;
-      _chapterPreviewFraction = null;
+      if (!latchEpubFraction) _chapterPreviewFraction = null;
+      _pagePreviewIndex = null;
+      _pagePreviewStartPage = null;
       _previewLoadGeneration = null;
     });
+    if (recordEinkPageTurn) _recordEinkPageTurn();
+    if (_nativeEpub) {
+      void settleEpub() {
+        if (!mounted || generation != _loadGeneration) return;
+        if (_chapterPreviewFraction != null && !_progressPreviewActive) {
+          _setState(() => _chapterPreviewFraction = null);
+        }
+        unawaited(_persistProgress());
+      }
+
+      if (epubCommand != null) {
+        unawaited(epubCommand.whenComplete(settleEpub));
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) => settleEpub());
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
+      return;
+    }
     // Joined scroll reports its actual chapter position after layout. Save that
     // position, not an old frame's cached value.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -120,6 +320,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       _captureScrollProgress(updateTextOffset: true);
       _settleReadTime();
       unawaited(_persistProgress());
+      unawaited(_maybeAiPrefetch());
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
@@ -172,6 +373,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       session = await showJellySheet<ReaderFindPanelSelection>(
         context: context,
         reduceMotion: _reduceReaderMotion,
+        useRawSystemInsets: true,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
         builder: (_) => ReaderFindPanel(
           paragraphs: [
@@ -191,6 +393,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       );
     } finally {
       _findSheetOpen = false;
+      _releaseReaderPanelIfCurrent();
       // The sheet unfocuses the reader before pushing its route. Restore the
       // same node when it closes so the next shortcut reaches the reader.
       if (mounted &&
@@ -389,58 +592,58 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _pauseAutoTurn();
     _readerPanelOpen = true;
     final preset = _effectivePreset;
-    final action = await showModalBottomSheet<Object>(
-      context: context,
-      useRootNavigator: true,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: preset.paletteOf(context).panelColor,
-      constraints: const BoxConstraints(maxWidth: 560),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      sheetAnimationStyle: _reduceReaderMotion
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (sheetContext) => _readerOverlay(
-        preset,
-        SafeArea(
-          top: false,
-          child: FutureBuilder<BookDetail>(
-            future: _loadReaderBookDetail(),
-            builder: (context, snapshot) => ReaderClassicMoreSheet(
-              title: widget.title,
-              author: snapshot.data?.author.name.isNotEmpty == true
-                  ? snapshot.data!.author.name
-                  : _shelfEntry.author,
-              onAuthor:
-                  _canOpenReaderAuthor &&
-                      snapshot.data?.author.id.trim().isNotEmpty == true
-                  ? () => Navigator.pop(sheetContext, snapshot.data!.author)
-                  : null,
-              cover: widget.cover,
-              preset: preset,
-              canBookmark:
-                  !_loading && _progressReady && _chapterLayout != null,
-              canSearch: _chapters.isNotEmpty,
-              showParagraphBubbles: _preferences.showParagraphBubbles,
-              canDetails: _canOpenReaderDetails,
-              canRefreshChapter: _canRefreshCurrentOnlineChapter,
-              refreshingChapter: _refreshingCurrentChapter,
+    final Object? action;
+    try {
+      action = await showModalBottomSheet<Object>(
+        context: context,
+        useRootNavigator: true,
+        useSafeArea: true,
+        isScrollControlled: true,
+        backgroundColor: preset.paletteOf(context).panelColor,
+        constraints: const BoxConstraints(maxWidth: 560),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        sheetAnimationStyle: _reduceReaderMotion
+            ? AnimationStyle.noAnimation
+            : null,
+        builder: (sheetContext) => _readerOverlay(
+          preset,
+          SafeArea(
+            top: false,
+            child: FutureBuilder<BookDetail>(
+              future: _loadReaderBookDetail(),
+              builder: (context, snapshot) => ReaderClassicMoreSheet(
+                title: widget.title,
+                author: snapshot.data?.author.name.isNotEmpty == true
+                    ? snapshot.data!.author.name
+                    : _shelfEntry.author,
+                onAuthor:
+                    _canOpenReaderAuthor &&
+                        snapshot.data?.author.id.trim().isNotEmpty == true
+                    ? () => Navigator.pop(sheetContext, snapshot.data!.author)
+                    : null,
+                cover: widget.cover,
+                preset: preset,
+                canBookmark:
+                    !_loading && _progressReady && _chapterLayout != null,
+                canSearch: _chapters.isNotEmpty,
+                showParagraphBubbles: _paragraphCommentsEnabled,
+                canDetails: _canOpenReaderDetails,
+                canRefreshChapter: _canRefreshCurrentOnlineChapter,
+                refreshingChapter: _refreshingCurrentChapter,
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
     if (!mounted) return;
     switch (action) {
       case 'paragraph-bubbles':
-        _previewPreferences(
-          _preferences.copyWith(
-            showParagraphBubbles: !_preferences.showParagraphBubbles,
-          ),
-        );
-        await _savePreferences();
+        _toggleParagraphComments();
       case 'details':
         await _openReaderDetails();
       case BookAuthor author:
@@ -462,18 +665,27 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _readerPanelOpen = true;
     _setControlsVisible(false);
     final preset = _effectivePreset;
-    final mark = await showJellySheet<ReaderBookmark>(
-      context: context,
-      reduceMotion: _reduceReaderMotion,
-      surfaceWrapper: (child) => _readerOverlay(preset, child),
-      builder: (_) => ReaderBookmarksPanel(
-        bookId: widget.bookId,
-        preset: preset,
-        store: _bookmarkStore,
-        onAdd: _addBookmark,
-      ),
-    );
-    if (!mounted || mark == null || generation != _readerNavigationGeneration) {
+    final ReaderBookmark? mark;
+    try {
+      mark = await showJellySheet<ReaderBookmark>(
+        context: context,
+        reduceMotion: _reduceReaderMotion,
+        useRawSystemInsets: true,
+        surfaceWrapper: (child) => _readerOverlay(preset, child),
+        builder: (_) => ReaderBookmarksPanel(
+          bookId: widget.bookId,
+          preset: preset,
+          store: _bookmarkStore,
+          onAdd: _addBookmark,
+        ),
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
+    final selectedMark = mark;
+    if (!mounted ||
+        selectedMark == null ||
+        generation != _readerNavigationGeneration) {
       return;
     }
     final previous = _bookmarkNavigationTask;
@@ -484,7 +696,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
         // A failed earlier navigation must not poison the latest request.
       }
       if (!mounted || generation != _readerNavigationGeneration) return;
-      await _navigateBookmark(mark, generation);
+      await _navigateBookmark(selectedMark, generation);
     }();
     _bookmarkNavigationTask = task;
     try {
@@ -518,7 +730,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     }
     // Chapter loading completes before the layout's restore callback. Wait for
     // that actual frame, otherwise its restore would overwrite the bookmark.
-    await WidgetsBinding.instance.endOfFrame;
+    await _awaitChapterLayoutReady();
     if (_nativeEpub && !await _awaitEpubReady(mark.chapterId)) return;
     if (!mounted ||
         generation != _readerNavigationGeneration ||
@@ -585,16 +797,45 @@ extension _ReaderPageNavigation on _ReaderPageState {
     await _persistProgress();
   }
 
-  Widget _readerOverlay(ReaderThemePreset preset, Widget child) => Theme(
-    data: preset.theme(Theme.of(context)),
-    child: PerformanceScope(
-      preferences: preset.isEink
-          ? const PerformancePreferences(enabled: true)
-          : PerformanceScope.of(context),
-      explicitReduceMotion: _reduceReaderMotion,
-      child: child,
-    ),
-  );
+  /// Waits until the foreground chapter layout is measured (including sliced
+  /// layouts) and its post-frame restore/ready callback has run. Navigation
+  /// callers that land at an offset need the layout, not just the loaded text.
+  Future<void> _awaitChapterLayoutReady() async {
+    if (_nativeEpub) {
+      await WidgetsBinding.instance.endOfFrame;
+      return;
+    }
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (mounted) {
+      if (_error != null) return;
+      // An empty replaced body renders its notice without laying out text or
+      // posting the layout-ready frame; waiting for that frame would stall
+      // navigation until the timeout.
+      if (_replacement?.bodyIsEmpty(_chapter.title) == true) return;
+      if (!_loading &&
+          _progressReady &&
+          _chapterLayout != null &&
+          _foregroundLayoutJob == null) {
+        return;
+      }
+      if (DateTime.now().isAfter(deadline)) return;
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
+  Widget _readerOverlay(ReaderThemePreset preset, Widget child) =>
+      RawSystemInsets(
+        child: Theme(
+          data: preset.theme(Theme.of(context)),
+          child: PerformanceScope(
+            preferences: preset.isEink
+                ? const PerformancePreferences(enabled: true)
+                : PerformanceScope.of(context),
+            explicitReduceMotion: _reduceReaderMotion,
+            child: child,
+          ),
+        ),
+      );
 
   void _clearLocationHighlight() {
     _locationHighlightTimer?.cancel();

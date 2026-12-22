@@ -211,6 +211,59 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
     _publish();
   }
 
+  /// Cancels all non-completed tasks for [item] while preserving completed
+  /// chapters on disk.
+  Future<void> cancelPendingBook(MediaItem item) async {
+    final bookKey = ComicDownloadStore.key(item);
+    await Future.wait(
+      (_preparing[bookKey] ?? const <Completer<void>>{}).map(
+        (preparation) => preparation.future,
+      ),
+    );
+    final pending = _tasks.values
+        .where(
+          (task) =>
+              ComicDownloadStore.key(task.item) == bookKey &&
+              task.snapshot.status != ComicDownloadStatus.completed,
+        )
+        .toList(growable: false);
+    for (final task in pending) {
+      task.generation++;
+      task.request?.cancel();
+      task.client?.close();
+      task.snapshot = task.snapshot.copyWith(
+        status: ComicDownloadStatus.cancelled,
+      );
+    }
+    if (pending.isNotEmpty) _publish();
+    await Future.wait([for (final task in pending) ?_runs[task.key]]);
+    for (final task in pending) {
+      if (identical(_tasks[task.key], task)) _tasks.remove(task.key);
+    }
+    if (pending.isNotEmpty) _publish();
+  }
+
+  /// Removes finished or failed task records from memory without deleting
+  /// cached comic pages on disk.
+  void dismissFinished({MediaItem? item}) {
+    final bookKey = item == null ? null : ComicDownloadStore.key(item);
+    var removed = false;
+    for (final key in _tasks.keys.toList(growable: false)) {
+      final task = _tasks[key]!;
+      if (bookKey != null && ComicDownloadStore.key(task.item) != bookKey) {
+        continue;
+      }
+      final status = task.snapshot.status;
+      if (status == ComicDownloadStatus.completed ||
+          status == ComicDownloadStatus.failed ||
+          status == ComicDownloadStatus.cancelled) {
+        _tasks.remove(key);
+        removed = true;
+      }
+    }
+    if (removed) _publish();
+  }
+
   Future<void> removeBookAndWait(MediaItem item) async {
     final key = ComicDownloadStore.key(item);
     if (_clearing || !_removing.add(key)) throw StateError('漫画缓存正在清理');

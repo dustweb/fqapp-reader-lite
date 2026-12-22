@@ -126,31 +126,34 @@ extension _ReaderPageVideo on _ReaderPageState {
       _videoOpenRequest = null;
       _setControlsVisible(false);
       if (message != null) _showMessage(message);
-      _readerPanelOpen = false;
-      _syncSystemBars();
-      await Navigator.push<void>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => PlayerPage(
-            bookId: seriesId,
-            kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
-                ? 'manju'
-                : 'video',
-            title: detail.title.isEmpty ? widget.title : detail.title,
-            cover: detail.cover.isNotEmpty
-                ? detail.cover
-                : match.covers[seriesId] ?? '',
-            eps: episodes,
-            startIndex: index,
-            shortSeries: true,
-            initialSeriesDetail: detail,
-            historyStore: _readerStore,
-            // Chapter synchronization targets the episode beginning, not an
-            // unrelated saved position inside that same episode.
-            startPosition: mappedIndex >= 0 ? Duration.zero : null,
+      _releaseSystemBarsForChildRoute();
+      try {
+        await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PlayerPage(
+              bookId: seriesId,
+              kind: parseMediaIdResult(directory, seriesId)?.kind == 'manju'
+                  ? 'manju'
+                  : 'video',
+              title: detail.title.isEmpty ? widget.title : detail.title,
+              cover: detail.cover.isNotEmpty
+                  ? detail.cover
+                  : match.covers[seriesId] ?? '',
+              eps: episodes,
+              startIndex: index,
+              shortSeries: true,
+              initialSeriesDetail: detail,
+              historyStore: _readerStore,
+              // Chapter synchronization targets the episode beginning, not an
+              // unrelated saved position inside that same episode.
+              startPosition: mappedIndex >= 0 ? Duration.zero : null,
+            ),
           ),
-        ),
-      );
+        );
+      } finally {
+        _finishChildRouteNavigation();
+      }
     } catch (_) {
       if (mounted && !request.isCancelled) {
         _showMessage('改编剧暂时无法打开，请稍后重试');

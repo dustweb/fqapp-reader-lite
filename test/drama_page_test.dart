@@ -347,7 +347,7 @@ void main() {
     await _flush(tester);
   });
 
-  test('the channel strip is the official five, with their real tab types', () {
+  test('the channel strip includes 真人剧 alongside the official five', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
 
@@ -357,11 +357,12 @@ void main() {
       '推荐',
       '看剧',
       '漫剧',
+      '真人剧',
       '最近',
       '收藏',
     ]);
     // 推荐 = BookstoreTabType.video_feed(16), 看剧 = video_episode(8),
-    // 漫剧 = dynamic_comic(24); the last two are device-local lists.
+    // 漫剧 = dynamic_comic(24), 真人剧 = 榜单流(26), the last two are device-local lists.
     // （预约=video_subscribe 28 无数据源，刻意不做。）
     expect(
       HomeNotifier.tabTypes[HomeNotifier.tabs[dramaChannels[0].tabIndex]],
@@ -374,8 +375,10 @@ void main() {
       24,
     );
     expect(dramaChannels[2].kind, 'manju');
-    expect(dramaChannels[3].source, DramaChannelSource.history);
-    expect(dramaChannels[4].source, DramaChannelSource.shelf);
+    expect(dramaChannels[3].source, DramaChannelSource.realDrama);
+    expect(dramaChannels[3].playsInline, isFalse);
+    expect(dramaChannels[4].source, DramaChannelSource.history);
+    expect(dramaChannels[5].source, DramaChannelSource.shelf);
   });
 
   test(
@@ -735,17 +738,31 @@ void main() {
       _scope(perTab: 1, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    const labels = ['推荐', '看剧', '漫剧', '最近', '收藏'];
+    const labels = ['推荐', '看剧', '漫剧', '真人剧', '最近', '收藏'];
     for (final width in [360.0, 430.0]) {
       await tester.binding.setSurfaceSize(Size(width, 800));
       await tester.pumpAndSettle();
-      final cellWidth =
-          (width - 2 * ClassicHomeTabBar.sidePadding) / labels.length;
-      for (var index = 0; index < labels.length; index++) {
-        expect(
-          tester.getCenter(find.text(labels[index])).dx,
-          closeTo(ClassicHomeTabBar.sidePadding + (index + .5) * cellWidth, .1),
-        );
+      // 360dp 下含 3 字「真人剧」按剩余留白均分，430dp 下六槽严格等分；
+      // 两种宽度均铺满整条、不挤向左侧且无需横向滚动。
+      final firstLeft = tester.getTopLeft(find.text(labels.first)).dx;
+      final lastRight = tester.getTopRight(find.text(labels.last)).dx;
+      expect(firstLeft, greaterThanOrEqualTo(ClassicHomeTabBar.sidePadding));
+      expect(
+        lastRight,
+        lessThanOrEqualTo(width - ClassicHomeTabBar.sidePadding + 0.5),
+      );
+      if (width >= 430.0) {
+        final cellWidth =
+            (width - 2 * ClassicHomeTabBar.sidePadding) / labels.length;
+        for (var index = 0; index < labels.length; index++) {
+          expect(
+            tester.getCenter(find.text(labels[index])).dx,
+            closeTo(
+              ClassicHomeTabBar.sidePadding + (index + .5) * cellWidth,
+              .1,
+            ),
+          );
+        }
       }
       await tester.tap(find.text('漫剧'));
       await tester.pumpAndSettle();

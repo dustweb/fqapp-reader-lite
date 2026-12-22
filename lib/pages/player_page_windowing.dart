@@ -2,12 +2,27 @@ part of 'player_page.dart';
 
 /// 播放页的 Android 画中画（PiP）生命周期。
 extension _PlayerPageWindowing on _PlayerPageState {
+  /// Whether playback still counts as foreground. Android PiP pauses the
+  /// Activity (Flutter sees inactive/paused) while the small window keeps
+  /// playing, so PiP must count as active — the same rule
+  /// [VideoPlayerChrome] already applies. A detached state still stops.
+  bool _playbackActive(AppLifecycleState? state) =>
+      playbackAppIsActive(state) ||
+      (state != AppLifecycleState.detached &&
+          PipService.instance.inPictureInPicture.value);
+
   void _onPictureInPictureChanged() {
     if (PipService.instance.inPictureInPicture.value) {
       _pipEntryPending = false;
       if (_externalPanelOpen) unawaited(Navigator.maybePop(context));
     }
     if (mounted) _setState(() {});
+    // Android may report the lifecycle change before or after the PiP flag,
+    // and episode completion can land in between. Reconcile here as well so
+    // the next episode starts in PiP without waiting for the user to expand.
+    _syncWatchClock();
+    _resumePendingAutoplay();
+    _updatePrefetch();
   }
 
   Future<void> _loadPictureInPictureSupport() async {
@@ -20,23 +35,38 @@ extension _PlayerPageWindowing on _PlayerPageState {
     if (_pipEntryPending || PipService.instance.inPictureInPicture.value) {
       return;
     }
-    _pipEntryPending = true;
     final pip = PipService.instance;
+    if (!await pip.supported()) {
+      if (mounted) PlayerToast.show(context, '此设备不支持画中画');
+      return;
+    }
+    if (!mounted) return;
+    final player = _player;
+    if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
+      PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
+      return;
+    }
+    _setState(() {
+      _pipSupported = true;
+      _pipEntryPending = true;
+    });
     try {
-      if (!await pip.supported()) {
-        if (mounted) PlayerToast.show(context, '此设备不支持画中画');
-        return;
-      }
-      var player = _player;
-      if (player == null || player.videoWidth <= 0 || player.videoHeight <= 0) {
-        if (mounted) PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
+      // Mount the Hybrid Composition PiP SurfaceView for one frame before
+      // requesting system PiP so ExoPlayer hands off before window resize.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final current = _player;
+      if (current == null ||
+          current.videoWidth <= 0 ||
+          current.videoHeight <= 0) {
+        PlayerToast.show(context, '视频尚未就绪，暂时无法进入小窗');
         return;
       }
 
       final dimensions = pipDisplayDimensions(
-        player.videoWidth,
-        player.videoHeight,
-        player.videoRotationCorrection,
+        current.videoWidth,
+        current.videoHeight,
+        current.videoRotationCorrection,
       );
       final entered = await pip.enter(
         auto: PlayerPreferences.pictureInPictureAutoEnter,
@@ -51,7 +81,11 @@ extension _PlayerPageWindowing on _PlayerPageState {
       if (mounted) PlayerToast.show(context, '无法进入画中画，请稍后重试');
     } finally {
       if (!PipService.instance.inPictureInPicture.value) {
-        _pipEntryPending = false;
+        if (mounted) {
+          _setState(() => _pipEntryPending = false);
+        } else {
+          _pipEntryPending = false;
+        }
       }
     }
   }

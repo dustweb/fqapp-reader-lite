@@ -45,6 +45,7 @@ Map<String, dynamic> release({
     {
       'name': 'fqapp-windows-v$version.zip',
       'state': 'uploaded',
+      'size': 30000000,
       'digest': 'sha256:$digest',
     },
     {
@@ -67,6 +68,33 @@ String validation({String? windows, String hash = digest}) => [
   ],
   '$hash  fqapp-windows-v1.0.207.zip',
 ].join('\n');
+
+const portableDigest =
+    'bc77d806550d5f60a30a050af8e28e7ecb66eb39f2af7cdc94b44896479e1402';
+
+Map<String, dynamic> portableRelease({
+  bool rolling = true,
+  String version = '1.0.207',
+}) {
+  final metadata = release(rolling: rolling, version: version);
+  final files = metadata['assets'] as List;
+  final name = 'fqapp-windows-portable-v$version.zip';
+  files.addAll(<Map<String, Object>>[
+    {
+      'name': name,
+      'state': 'uploaded',
+      'size': 46137344,
+      'digest': 'sha256:$portableDigest',
+    },
+    {
+      'name': '$name.signed',
+      'state': 'uploaded',
+      'size': 1000,
+      'digest': 'sha256:$reportDigest',
+    },
+  ]);
+  return metadata;
+}
 
 void main() {
   late List<String> requests;
@@ -313,4 +341,155 @@ void main() {
     );
     expect(timeout.status, UpdateStatus.unavailable);
   });
+
+  Future<WindowsUpdatePlan> plan(
+    WindowsUpdateCheck build,
+    Map<String, dynamic> metadata, {
+    String? windows,
+    String relation = 'ahead',
+    String exactRelation = 'ahead',
+    bool annotated = false,
+    bool missingTag = false,
+  }) => http.runWithClient(
+    build.checkPortable,
+    () => MockClient((request) async {
+      final tag = metadata['tag_name'];
+      expect(request.url.origin, 'https://api.github.com');
+      final path = request.url.path.substring('/repos/$repo/'.length);
+      requests.add(path);
+      http.Response json(Object value) => http.Response(jsonEncode(value), 200);
+      if (path == 'releases/tags/preview' || path == 'releases/latest') {
+        return json(metadata);
+      }
+      if (path == 'releases/assets/42') {
+        return http.Response.bytes(
+          utf8.encode(validation(windows: windows)),
+          200,
+        );
+      }
+      if (path == 'git/ref/tags/$tag') {
+        if (missingTag) return http.Response('', 404);
+        return json({
+          'ref': 'refs/tags/$tag',
+          'object': {
+            'type': annotated ? 'tag' : 'commit',
+            'sha': annotated ? older : newer,
+          },
+        });
+      }
+      if (path == 'git/tags/$older') {
+        return json({
+          'tag': tag,
+          'sha': older,
+          'object': {'type': 'commit', 'sha': newer},
+        });
+      }
+      if (path.startsWith('compare/$current...')) {
+        return json({
+          'status': build.channel == 'release' && path.endsWith(newer)
+              ? exactRelation
+              : relation,
+        });
+      }
+      fail('Unexpected request: $path');
+    }),
+  );
+
+  test(
+    'portable preview uses the recorded Windows commit and all digests',
+    () async {
+      final metadata = portableRelease();
+      final offer = await plan(preview, metadata, windows: newer);
+      expect(offer.result.status, UpdateStatus.available);
+      expect(offer.candidate, (
+        channel: 'preview',
+        source: current,
+        revision: newer,
+        version: '1.0.207',
+        windowsDigest: digest,
+        zipDigest: portableDigest,
+        bytes: 46137344,
+        manifestDigest: reportDigest,
+      ));
+      expect(requests, [
+        'releases/tags/preview',
+        'releases/assets/42',
+        'compare/$current...$newer',
+      ]);
+      expect(
+        (await plan(preview, metadata, windows: current)).candidate,
+        isNull,
+      );
+      for (final relation in ['behind', 'diverged', 'identical']) {
+        final result = await plan(
+          preview,
+          metadata,
+          windows: older,
+          relation: relation,
+        );
+        expect(result.candidate, isNull);
+      }
+    },
+  );
+
+  test(
+    'only newer stable releases with an exact descendant are offered',
+    () async {
+      final next = portableRelease(rolling: false, version: '1.0.208');
+      for (final annotated in [false, true]) {
+        final offer = await plan(stable, next, annotated: annotated);
+        expect(offer.candidate?.revision, newer);
+        expect(offer.candidate?.version, '1.0.208');
+        expect(offer.candidate?.channel, 'release');
+        expect(requests.last, 'compare/$current...$newer');
+      }
+      for (final fallback in [
+        await plan(stable, next, missingTag: true),
+        await plan(stable, next, exactRelation: 'behind'),
+        await plan(stable, next, exactRelation: 'diverged'),
+      ]) {
+        expect(fallback.result.status, UpdateStatus.available);
+        expect(fallback.candidate, isNull);
+      }
+      final same = await plan(stable, portableRelease(rolling: false));
+      expect(same.candidate, isNull);
+      expect((await plan(stable, portableRelease())).candidate, isNull);
+    },
+  );
+
+  test(
+    'unsigned, incomplete and ambiguous portable assets stay manual',
+    () async {
+      for (final change in <void Function(List)>[
+        (assets) => assets.removeLast(),
+        (assets) => assets.add(assets.last),
+        (assets) => assets.last['state'] = 'new',
+        (assets) => assets.last['size'] = 513,
+        (assets) => assets.last['size'] = 65537,
+        (assets) => assets.last['digest'] = 'sha256:abc',
+        (assets) => assets[3]['size'] = 0,
+        (assets) => assets[3]['size'] = (512 << 20) + 1,
+        (assets) =>
+            assets[3]['digest'] = 'sha256:${portableDigest.toUpperCase()}',
+        (assets) => assets[3]['name'] = 'fqapp-windows-portable-v1.0.206.zip',
+        (assets) => assets.first.remove('size'),
+      ]) {
+        final metadata = portableRelease();
+        change(metadata['assets'] as List);
+        final result = await plan(preview, metadata);
+        expect(result.result.status, UpdateStatus.available);
+        expect(result.candidate, isNull);
+      }
+      const fork = WindowsUpdateCheck(
+        repository: 'example/novel-sound',
+        channel: 'preview',
+        revision: current,
+      );
+      requests.clear();
+      final result = await plan(fork, portableRelease());
+      expect(result.result.status, UpdateStatus.unsupported);
+      expect(result.candidate, isNull);
+      expect(requests, isEmpty);
+    },
+  );
 }

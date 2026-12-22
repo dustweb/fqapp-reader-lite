@@ -388,7 +388,7 @@ void main() {
       // Open the theme page from its appearance category in the nested stack.
       final appearanceRow = find.descendant(
         of: find.byType(DesktopSettingsBody),
-        matching: find.widgetWithText(SettingsCategoryRow, '外观设置'),
+        matching: find.widgetWithText(SettingsCategoryRow, '外观与显示'),
       );
       expect(appearanceRow, findsOneWidget);
       await tester.tap(appearanceRow);
