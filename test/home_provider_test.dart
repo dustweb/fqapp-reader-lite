@@ -7,6 +7,7 @@ import 'package:fqapp/models/home_cell.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
 import 'package:hive_ce_flutter/hive_ce_flutter.dart';
 
@@ -524,6 +525,147 @@ void main() {
     container.read(provider.notifier).selectTab(1);
     await _flushMicrotasks();
     expect(container.read(provider).items.map((item) => item.id), ['novel']);
+  });
+
+  test('墨水屏翻页与快照保留短剧区块归属，不误伤重复出现在书籍区块的卡片', () async {
+    HomeFeedCache.hiveReady = true;
+    final cache = HomeFeedCache();
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        feedCache: cache,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              final items = offset == 0
+                  ? [_item('first')]
+                  : [_item('drama'), _item('both')];
+              return HomepagePage(
+                items: items,
+                cells: [
+                  HomeCell(
+                    showType: 384,
+                    name: offset == 0 ? '推荐' : '漫剧',
+                    id: '',
+                    style: const {},
+                    items: items,
+                    children: const [],
+                  ),
+                  if (offset != 0)
+                    HomeCell(
+                      showType: 385,
+                      name: '小说',
+                      id: '',
+                      style: const {},
+                      items: [items.last],
+                      children: const [],
+                    ),
+                ],
+                nextOffset: offset == 0 ? 10 : null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load(manualRefresh: true);
+    einkModeNotifier.value = true;
+    addTearDown(() => einkModeNotifier.value = false);
+    await notifier.loadMore();
+    final state = container.read(provider);
+    expect(state.items.map((item) => item.fromDramaCell), [false, true, false]);
+    expect(state.cells.last.items.first.fromDramaCell, isTrue);
+    await cache.save(0, state.items, hasMore: false, cells: state.cells);
+    await Hive.close();
+    final reopened = HomeFeedCache();
+    await reopened.warmUp();
+    final snapshot = reopened.load(0)!;
+    expect(snapshot.cells.last.items.first.fromDramaCell, isTrue);
+    expect(snapshot.items.map((item) => item.fromDramaCell), [
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  for (final fails in [true, false]) {
+    test('请求期间切换墨水屏不再发起漫剧搜索（接口失败 $fails）', () async {
+      final started = Completer<void>();
+      final response = Completer<HomepagePage>();
+      final queries = <String>[];
+      const empty = HomepagePage(items: [], nextOffset: null, sessionId: null);
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                if (tabType != 24) return empty;
+                started.complete();
+                return response.future;
+              },
+          searchLoader: (query, {int page = 1}) async {
+            queries.add(query);
+            return [];
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final loading = container
+          .read(provider.notifier)
+          .load(manualRefresh: true);
+      await started.future;
+      einkModeNotifier.value = true;
+      addTearDown(() => einkModeNotifier.value = false);
+      if (fails) {
+        response.completeError(StateError('offline'));
+      } else {
+        response.complete(empty);
+      }
+      await loading;
+      expect(queries, isNot(contains('漫剧')));
+    });
+  }
+
+  test('墨水屏下推荐兜底和翻页不另行请求短剧与漫剧', () async {
+    einkModeNotifier.value = true;
+    addTearDown(() => einkModeNotifier.value = false);
+    final queries = <String>[];
+    final tabs = <int>[];
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              tabs.add(tabType);
+              return const HomepagePage(
+                items: [],
+                nextOffset: null,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async {
+          queries.add(query);
+          return [
+            if (query == '漫画')
+              SearchTab(
+                title: query,
+                items: [_item('comic-$page', kind: 'manga')],
+                nextOffset: 10 * page,
+                hasMore: true,
+              ),
+          ];
+        },
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    await notifier.loadMore();
+    expect(queries.where((query) => query == '漫画'), hasLength(2));
+    expect(queries, isNot(contains('短剧')));
+    expect(queries, isNot(contains('漫剧')));
+    expect(tabs, isNot(contains(24)));
   });
 
   test('推荐流可用时首页只显示它自己的区块，不再混排其他来源', () async {

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'api_client.dart';
+import 'backend_transport.dart';
 import 'download_resume_store.dart';
 
 const audioDownloadConnectTimeout = Duration(seconds: 10);
@@ -48,6 +50,8 @@ class DownloadRun {
   DownloadRunStage stage = DownloadRunStage.transferring;
   String? _cancelled;
   bool discardRequested = false;
+  bool preserveCached = false;
+  BackendRequest? _request;
   bool rangeRejected = false;
   Object? cleanupError;
   DownloadFiles? files;
@@ -57,17 +61,46 @@ class DownloadRun {
   RandomAccessFile? prefixReader;
   bool ownsFinal = false;
 
+  // Release the worker even if a custom resolver cannot abort its own Future.
+  // The default resolver also cancels the underlying API request.
+  Future<T> resolve<T>(Future<T> Function() load) {
+    check();
+    final request = _request ??= BackendRequest();
+    return Future.any([
+      ApiClient.instance.withCancellation(request, load),
+      request.whenCancelled.then<T>((_) => throw DownloadCancelled()),
+    ]);
+  }
+
+  // A queued item usually has no bytes or journal. Avoid creating and
+  // flushing a discard marker for every untouched chapter in a long book.
+  Future<bool> hasPartialDownload(
+    Future<Directory> Function() directory,
+  ) async {
+    if (entry != null) return true;
+    final paths = files ??= await DownloadFiles.inDirectory(
+      await directory(),
+      key,
+    );
+    return await paths.length(paths.part) != null;
+  }
+
   bool pause() {
     if (stage == DownloadRunStage.committing) return false;
     _cancelled ??= 'paused';
+    _request?.cancel();
     closeClient();
     return true;
   }
 
-  void discard() {
+  void discard({bool pendingOnly = false}) {
+    // An explicit cache deletion always takes precedence over cancellation.
+    if (!discardRequested || !pendingOnly) preserveCached = pendingOnly;
     discardRequested = true;
     if (stage == DownloadRunStage.transferring) {
       _cancelled ??= 'discarded';
+      _request?.cancel();
+      closeClient();
     }
   }
 

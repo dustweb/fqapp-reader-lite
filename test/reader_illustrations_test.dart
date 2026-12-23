@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -34,6 +36,54 @@ void main() {
   tearDown(() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
+  });
+
+  testWidgets('desktop illustration opens without dismissing the directory', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      await tester.binding.setSurfaceSize(null);
+    });
+    await tester.binding.setSurfaceSize(const Size(1380, 840));
+    _setReaderPrefs({
+      'reader_page_mode': 'paged',
+      'reader_column_mode': 'single',
+      'reader_desktop_sidebar_open': true,
+    });
+    await pumpReaderWidget(tester, _app(provider: _providerFor(portrait)));
+    await pumpReaderAndSettle(tester);
+    await _showImage(tester);
+    final sidebar = find.byKey(const Key('reader-desktop-chapter-sidebar'));
+    expect(sidebar, findsOneWidget);
+    final dynamic reader = tester.state(find.byType(ReaderPage));
+    final double fontSize = reader.debugPreferences.fontSize;
+    await tester.tap(find.byType(ReaderIllustration).hitTestable().first);
+    await pumpReaderAndSettle(tester);
+    final viewer = find.byKey(const Key('reader-illustration-viewer'));
+    expect(viewer, findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(viewer),
+        scrollDelta: const Offset(0, -120),
+      ),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    final transforms = tester.widgetList<Transform>(
+      find.descendant(of: viewer, matching: find.byType(Transform)),
+    );
+    expect(transforms.any((t) => t.transform.getMaxScaleOnAxis() > 1), isTrue);
+    expect(reader.debugPreferences.fontSize, fontSize);
+    await tester.tap(find.byTooltip('关闭插图'));
+    await pumpReaderAndSettle(tester);
+    expect(viewer, findsNothing);
+    expect(sidebar, findsOneWidget);
+    expect(find.byKey(const Key('desktop-reader-dock')), findsNothing);
+    await _leave(tester);
   });
 
   testWidgets('「上一章」固定落在章首，「下一章」也落章首（issue #110）', (tester) async {
@@ -969,7 +1019,11 @@ Future<void> _showImage(WidgetTester tester, {int index = 0}) async {
   final pager = _pager(tester);
   final image = pager.layout.blocks.where((b) => b.isImage).elementAt(index);
   final page = pager.layout.pageForOffset(image.start);
-  tester.widget<PageView>(find.byType(PageView)).controller!.jumpToPage(page);
+  final bodyPages = find.descendant(
+    of: find.byType(ReaderPagedView),
+    matching: find.byType(PageView),
+  );
+  tester.widget<PageView>(bodyPages).controller!.jumpToPage(page);
   await pumpReaderAndSettle(tester);
 }
 

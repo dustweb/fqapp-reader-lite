@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show BoxHeightStyle, TextBox;
 
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_underline_store.dart';
@@ -386,6 +387,9 @@ class ReaderSelectionScope {
   final bool dialogueUnderline;
 
   final void Function(ReaderRangeUnderline underline)? onMarkTap;
+  final ValueChanged<ReaderTextSelection>? onMouseRange;
+  final void Function(int hit, ReaderTextSelection word, Offset global)?
+  onMouseContext;
   bool consumeMarkTap = false;
 
   ReaderSelectionScope({
@@ -399,6 +403,8 @@ class ReaderSelectionScope {
     this.dialogueColor = Colors.transparent,
     this.dialogueUnderline = false,
     this.onMarkTap,
+    this.onMouseRange,
+    this.onMouseContext,
   });
 }
 
@@ -444,6 +450,23 @@ class ReaderBlockMarkLayer extends StatefulWidget {
 
   @override
   State<ReaderBlockMarkLayer> createState() => _ReaderBlockMarkLayerState();
+}
+
+// Match the parent page-turn recognizer's mouse threshold. A regular pan
+// waits longer, so slow horizontal drags can otherwise turn the page.
+class _ReaderMouseDrag extends PanGestureRecognizer {
+  _ReaderMouseDrag() : super(supportedDevices: const {PointerDeviceKind.mouse});
+  late bool Function(Offset) canStart;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      super.isPointerAllowed(event) && canStart(event.position);
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind kind,
+    double? slop,
+  ) => globalDistanceMoved.abs() > computeHitSlop(kind, gestureSettings);
 }
 
 class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
@@ -516,6 +539,104 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
       _registration = (geometry, entry);
     });
   }
+
+  int? _dragAnchor;
+
+  // A paragraph's render box spans the column. Only start a mouse selection
+  // on real glyphs, excluding the leading indent and trailing comment bubble.
+  int? _glyphAt(Offset global) {
+    final entry = _registration?.$2;
+    if (entry == null || !entry.box.attached) return null;
+    final local = entry.box.globalToLocal(global);
+    final block = widget.block;
+    if (widget.spec.isVertical) {
+      final offset = widget.scope.geometry.chapterOffsetAt(global);
+      if (offset == null || offset < block.start || offset >= block.end) {
+        return null;
+      }
+      return readerVerticalGlyphRect(
+            block,
+            widget.spec,
+            offset - block.start,
+          ).contains(local)
+          ? offset
+          : null;
+    }
+    final glyph = _lazyPainter.getClosestGlyphForOffset(local);
+    if (glyph == null || !glyph.graphemeClusterLayoutBounds.contains(local)) {
+      return null;
+    }
+    final index = glyph.graphemeClusterCodeUnitRange.start - 1;
+    return index >= 0 && index < block.text.length ? block.start + index : null;
+  }
+
+  void _updateMouseDrag(DragUpdateDetails details) {
+    final start = _dragAnchor;
+    final end = widget.scope.geometry.chapterOffsetAt(details.globalPosition);
+    if (start == null || end == null) return;
+    widget.scope.onMouseRange?.call(
+      ReaderTextSelection(
+        start: math.min(start, end),
+        end: math.max(start, end),
+      ),
+    );
+  }
+
+  void _contextMenu(TapUpDetails details) {
+    final hit = _glyphAt(details.globalPosition);
+    if (hit == null) return;
+    final block = widget.block;
+    final local = hit - block.start;
+    final word = _lazyPainter.getWordBoundary(TextPosition(offset: local + 1));
+    final start = snapToCharacter(block.text, word.start - 1);
+    final end = snapToCharacter(block.text, word.end - 1);
+    final selection = ReaderTextSelection(
+      start: block.start + start,
+      end: block.start + end,
+    );
+    if (selection.isValid) {
+      widget.scope.onMouseContext?.call(hit, selection, details.globalPosition);
+    }
+  }
+
+  Widget _mouseRegion(Widget child) => MouseRegion(
+    cursor: SystemMouseCursors.text,
+    child: RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      gestures: {
+        _ReaderMouseDrag:
+            GestureRecognizerFactoryWithHandlers<_ReaderMouseDrag>(
+              _ReaderMouseDrag.new,
+              (drag) {
+                drag
+                  ..canStart = ((point) => _glyphAt(point) != null)
+                  ..dragStartBehavior = DragStartBehavior.down
+                  ..onStart = (d) {
+                    _dragAnchor = widget.scope.geometry.chapterOffsetAt(
+                      d.globalPosition,
+                    );
+                    if (_pendingMark != null) {
+                      _pendingMark = null;
+                      widget.scope.consumeMarkTap = false;
+                    }
+                  }
+                  ..onUpdate = _updateMouseDrag
+                  ..onCancel = (() => _dragAnchor = null)
+                  ..onEnd = (_) => _dragAnchor = null;
+              },
+            ),
+        TapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+              () => TapGestureRecognizer(
+                supportedDevices: const {PointerDeviceKind.mouse},
+              ),
+              (tap) => tap.onSecondaryTapUp = _contextMenu,
+            ),
+      },
+      child: child,
+    ),
+  );
 
   List<Rect> _markRects(ReaderRangeUnderline underline) {
     if (underline.deletion) {
@@ -629,56 +750,61 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
         widget.child,
       ],
     );
+    // Keep the drag recognizer mounted when a visible adjacent chapter
+    // becomes active and gains its mark-tap listener during the drag.
     final onMarkTap = widget.scope.onMarkTap;
-    if (onMarkTap == null) return content;
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (event) {
-        _pendingMark = null;
-        _markDownPosition = event.localPosition;
-        _markMoved = false;
-        for (final underline in underlines) {
-          if (underline.payload == null) continue;
-          for (final rect in _markRects(underline)) {
-            if (!rect.inflate(28).contains(event.localPosition)) continue;
-            _pendingMark = underline;
-            // Mark this before the page-level tap recognizer runs, otherwise
-            // the same tap opens the detail sheet and turns the page.
-            widget.scope.consumeMarkTap = true;
-            return;
-          }
-        }
-      },
-      onPointerMove: (event) {
-        if (_pendingMark == null || _markMoved) return;
-        final down = _markDownPosition;
-        if (down != null && (event.localPosition - down).distance > 8) {
-          _markMoved = true;
-          _pendingMark = null;
-          widget.scope.consumeMarkTap = false;
-        }
-      },
-      onPointerUp: (event) {
-        final pending = _pendingMark;
-        final down = _markDownPosition;
-        _pendingMark = null;
-        _markDownPosition = null;
-        if (pending == null) return;
-        if (_markMoved ||
-            (down != null && (event.localPosition - down).distance > 8)) {
-          widget.scope.consumeMarkTap = false;
-          return;
-        }
-        onMarkTap(pending);
-      },
-      onPointerCancel: (_) {
-        _pendingMark = null;
-        _markDownPosition = null;
-        _markMoved = false;
-        widget.scope.consumeMarkTap = false;
-      },
-      child: content,
-    );
+    final marked = onMarkTap == null
+        ? content
+        : Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (event) {
+              if (event.buttons != kPrimaryButton) return;
+              _pendingMark = null;
+              _markDownPosition = event.localPosition;
+              _markMoved = false;
+              for (final underline in underlines) {
+                if (underline.payload == null) continue;
+                for (final rect in _markRects(underline)) {
+                  if (!rect.inflate(28).contains(event.localPosition)) continue;
+                  _pendingMark = underline;
+                  // Mark this before the page-level tap recognizer runs, otherwise
+                  // the same tap opens the detail sheet and turns the page.
+                  widget.scope.consumeMarkTap = true;
+                  return;
+                }
+              }
+            },
+            onPointerMove: (event) {
+              if (_pendingMark == null || _markMoved) return;
+              final down = _markDownPosition;
+              if (down != null && (event.localPosition - down).distance > 8) {
+                _markMoved = true;
+                _pendingMark = null;
+                widget.scope.consumeMarkTap = false;
+              }
+            },
+            onPointerUp: (event) {
+              final pending = _pendingMark;
+              final down = _markDownPosition;
+              _pendingMark = null;
+              _markDownPosition = null;
+              if (pending == null) return;
+              if (_markMoved ||
+                  (down != null && (event.localPosition - down).distance > 8)) {
+                widget.scope.consumeMarkTap = false;
+                return;
+              }
+              onMarkTap(pending);
+            },
+            onPointerCancel: (_) {
+              _pendingMark = null;
+              _markDownPosition = null;
+              _markMoved = false;
+              widget.scope.consumeMarkTap = false;
+            },
+            child: content,
+          );
+    return widget.scope.onMouseRange == null ? marked : _mouseRegion(marked);
   }
 }
 

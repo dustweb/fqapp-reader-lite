@@ -23,6 +23,7 @@ class ComicReaderViewport extends StatelessWidget {
     required this.scrollController,
     required this.layoutFor,
     required this.takeLayoutCorrection,
+    required this.hasLayoutCorrection,
     required this.onPageChanged,
     required this.onImageReady,
     required this.onImageFailed,
@@ -41,6 +42,7 @@ class ComicReaderViewport extends StatelessWidget {
   final ScrollController scrollController;
   final ComicPageLayout Function(double width) layoutFor;
   final double Function() takeLayoutCorrection;
+  final bool Function() hasLayoutCorrection;
   final ValueChanged<int> onPageChanged;
   final void Function(int index, int width, int height) onImageReady;
   final ValueChanged<int> onImageFailed;
@@ -68,6 +70,7 @@ class ComicReaderViewport extends StatelessWidget {
       PageView.builder(
         key: const ValueKey('comic-reader-paged-view'),
         controller: controller,
+        allowImplicitScrolling: true,
         scrollDirection: mode == ComicReadingMode.pageVertical
             ? Axis.vertical
             : Axis.horizontal,
@@ -81,10 +84,12 @@ class ComicReaderViewport extends StatelessWidget {
   Widget _stripView(double width, ComicPageLayout layout) => CustomScrollView(
     key: const ValueKey('comic-reader-pages'),
     controller: scrollController,
+    scrollCacheExtent: const ScrollCacheExtent.viewport(1),
     semanticChildCount: images.length,
     slivers: [
       ReaderScrollAnchor(
         takeCorrection: takeLayoutCorrection,
+        hasPendingCorrection: hasLayoutCorrection(),
         sliver: ComicPageSliver(
           layout: layout,
           delegate: SliverChildBuilderDelegate(

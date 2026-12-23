@@ -150,6 +150,22 @@ void main() {
       slider.onInteractionChanged!(false);
       await pumpReaderAndSettle(tester);
       expect(store.entry!['textOffset'], anchor);
+
+      // Commit a cached font size before its preview frame. The new layout
+      // can be installed before the scroll position has been restored.
+      final writes = store.writes;
+      slider.onInteractionChanged!(true);
+      for (final size in [25.0, 18.0, 25.0]) {
+        slider.onPreview!(size);
+        await tester.pump(const Duration(milliseconds: 140));
+        await pumpReaderAndSettle(tester);
+      }
+      expect(store.writes, writes);
+      slider.onCommitted!(18);
+      slider.onInteractionChanged!(false);
+      await pumpReaderAndSettle(tester);
+      expect(store.writes, greaterThan(writes));
+      expect(store.entry!['textOffset'], anchor);
       await pumpReaderWidget(tester, const SizedBox.shrink());
     },
   );

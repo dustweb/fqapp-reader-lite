@@ -294,9 +294,26 @@ class ReaderHighlightRuleStore extends ChangeNotifier {
     _changed();
   }
 
-  Future<void> _prepareAssets() async {
+  Future<void>? _preparing;
+
+  Future<void> _prepareAssets() {
+    // A layout can first access the singleton in a different zone from the
+    // one that loads assets. Chain only overlapping work, never an idle Future.
+    Future<void> prepare() => _prepareSnapshot(List.of(_rules));
+    final previous = _preparing;
+    final next = previous == null
+        ? prepare()
+        : previous.catchError((Object _) {}).then((_) => prepare());
+    _preparing = next;
+    return next.whenComplete(() {
+      if (identical(_preparing, next)) _preparing = null;
+    });
+  }
+
+  Future<void> _prepareSnapshot(List<ReaderHighlightRule> rules) async {
     final activeAssets = <String>{};
-    for (final rule in _rules) {
+    for (final rule in rules) {
+      if (!rule.enabled) continue;
       final font = rule.config.text('fontPath');
       if (font.isNotEmpty) activeAssets.add('font:$font');
       if (font.isNotEmpty &&
@@ -320,9 +337,20 @@ class ReaderHighlightRuleStore extends ChangeNotifier {
           _pendingAssets.add('image:$imagePath')) {
         try {
           final bytes = await File(imagePath).readAsBytes();
-          final codec = await ui.instantiateImageCodec(bytes);
-          _images[imagePath] = (await codec.getNextFrame()).image;
-          codec.dispose();
+          final codec = await ui.instantiateImageCodecWithSize(
+            await ui.ImmutableBuffer.fromUint8List(bytes),
+            getTargetSize: (width, height) {
+              if (max(width, height) <= 2048) return ui.TargetImageSize();
+              return width >= height
+                  ? ui.TargetImageSize(width: 2048)
+                  : ui.TargetImageSize(height: 2048);
+            },
+          );
+          try {
+            _images[imagePath] = (await codec.getNextFrame()).image;
+          } finally {
+            codec.dispose();
+          }
           _assetErrors.remove('image:$imagePath');
         } catch (error) {
           _assetErrors['image:$imagePath'] = '背景图片 $imagePath：$error';
@@ -357,6 +385,16 @@ class ReaderHighlightRuleStore extends ChangeNotifier {
         }
       }
     }
+    _images.removeWhere((path, image) {
+      if (activeAssets.contains('image:$path')) return false;
+      image.dispose();
+      return true;
+    });
+    _pictures.removeWhere((key, picture) {
+      if (activeAssets.contains('svg:$key')) return false;
+      picture.picture.dispose();
+      return true;
+    });
     _assetErrors.removeWhere((key, _) => !activeAssets.contains(key));
   }
 

@@ -4,13 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
-import android.os.Handler
-import android.os.Looper
 import android.os.ParcelFileDescriptor
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
-import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -18,12 +16,46 @@ import kotlin.math.roundToInt
 
 /**
  * Local Android PDF renderer backed by platform [PdfRenderer] (API 21+).
- * Renders physical pages to PNG bytes on a dedicated single-thread executor
+ * Renders physical pages to opaque RGBA pixels on a dedicated single-thread executor
  * without altering the source PDF file.
  */
 class LocalPdfRendererPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var channel: MethodChannel
-    private val mainHandler = Handler(Looper.getMainLooper())
+    // Only touched on the render worker. PdfRenderer owns its descriptor.
+    private var document: PdfRenderer? = null
+    private var documentFile: File? = null
+    private var modified = 0L
+    private var length = 0L
+
+    private fun closeDocument() {
+        val old = document
+        document = null
+        documentFile = null
+        old?.close()
+    }
+
+    private fun rendererFor(path: String): PdfRenderer {
+        val file = validatePdfFile(path)
+        val stamp = file.lastModified()
+        val size = file.length()
+        document?.let {
+            if (file == documentFile && modified == stamp && length == size) return it
+        }
+        closeDocument()
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val opened = try {
+            PdfRenderer(descriptor)
+        } catch (error: Throwable) {
+            descriptor.close()
+            throw error
+        }
+        document = opened
+        documentFile = file
+        length = size
+        modified = stamp
+        return opened
+    }
+
     private val renderExecutor = Executors.newSingleThreadExecutor()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -33,13 +65,21 @@ class LocalPdfRendererPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
-        renderExecutor.shutdownNow()
+        renderExecutor.execute { closeDocument() }
+        renderExecutor.shutdown()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "inspectPdf" -> handleInspect(call, result)
             "renderPage" -> handleRenderPage(call, result)
+            "closePdf" -> {
+                val path = call.argument<String>("path")
+                renderExecutor.execute {
+                    if (documentFile?.path == path) closeDocument()
+                    result.success(null)
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -52,12 +92,7 @@ class LocalPdfRendererPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         renderExecutor.execute {
             val outcome = runCatching {
-                val file = validatePdfFile(path)
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        mapOf("pageCount" to renderer.pageCount)
-                    }
-                }
+                mapOf("pageCount" to rendererFor(path).pageCount)
             }
             deliverOutcome(result, outcome)
         }
@@ -74,43 +109,41 @@ class LocalPdfRendererPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val targetWidth = requestedWidth.coerceIn(240, 2400)
         renderExecutor.execute {
             val outcome = runCatching {
-                val file = validatePdfFile(path)
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        val count = renderer.pageCount
-                        if (count <= 0) {
-                            throw IllegalStateException("PDF 不包含可渲染页面")
-                        }
-                        if (pageIndex >= count) {
-                            throw IndexOutOfBoundsException("页码超出范围：${pageIndex + 1}/$count")
-                        }
-                        renderer.openPage(pageIndex).use { page ->
-                            val srcW = max(1, page.width)
-                            val srcH = max(1, page.height)
-                            val width = targetWidth
-                            val height = max(1, (srcH.toDouble() * width / srcW.toDouble()).roundToInt())
-                                .coerceAtMost(4096)
-                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            try {
-                                Canvas(bitmap).drawColor(Color.WHITE)
-                                page.render(
-                                    bitmap,
-                                    null,
-                                    null,
-                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
-                                )
-                                val out = ByteArrayOutputStream()
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                                mapOf(
-                                    "bytes" to out.toByteArray(),
-                                    "width" to width,
-                                    "height" to height,
-                                    "pageCount" to count,
-                                )
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
+                val renderer = rendererFor(path)
+                val count = renderer.pageCount
+                if (count <= 0) {
+                    throw IllegalStateException("PDF 不包含可渲染页面")
+                }
+                if (pageIndex >= count) {
+                    throw IndexOutOfBoundsException("页码超出范围：${pageIndex + 1}/$count")
+                }
+                renderer.openPage(pageIndex).use { page ->
+                    val srcW = max(1, page.width)
+                    val srcH = max(1, page.height)
+                    val width = targetWidth
+                    val height = max(1, (srcH.toDouble() * width / srcW.toDouble()).roundToInt())
+                        .coerceAtMost(4096)
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    try {
+                        Canvas(bitmap).drawColor(Color.WHITE)
+                        page.render(
+                            bitmap,
+                            null,
+                            null,
+                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                        )
+                        // Android ARGB_8888 packs R in the low byte on little-endian hosts.
+                        val pixels = ByteBuffer.allocate(bitmap.byteCount)
+                        bitmap.copyPixelsToBuffer(pixels)
+                        mapOf(
+                            "bytes" to pixels.array(),
+                            "rgbaStride" to bitmap.rowBytes,
+                            "width" to width,
+                            "height" to height,
+                            "pageCount" to count,
+                        )
+                    } finally {
+                        bitmap.recycle()
                     }
                 }
             }
@@ -127,29 +160,28 @@ class LocalPdfRendererPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     private fun deliverOutcome(result: MethodChannel.Result, outcome: Result<Map<String, Any>>) {
-        mainHandler.post {
-            outcome.fold(
-                onSuccess = { result.success(it) },
-                onFailure = { err ->
-                    when (err) {
-                        is SecurityException -> result.error(
-                            "PDF_ENCRYPTED",
-                            "此 PDF 已加密或受密码保护，暂不支持打开",
-                            null,
-                        )
-                        is IndexOutOfBoundsException -> result.error(
-                            "PDF_PAGE_OUT_OF_RANGE",
-                            err.message ?: "PDF 页码超出范围",
-                            null,
-                        )
-                        else -> result.error(
-                            "PDF_INVALID",
-                            err.message ?: "PDF 文件损坏或格式不受支持",
-                            null,
-                        )
-                    }
-                },
-            )
-        }
+        // MethodChannel.Result supports background replies. Encode pixels here.
+        outcome.fold(
+            onSuccess = { result.success(it) },
+            onFailure = { err ->
+                when (err) {
+                    is SecurityException -> result.error(
+                        "PDF_ENCRYPTED",
+                        "此 PDF 已加密或受密码保护，暂不支持打开",
+                        null,
+                    )
+                    is IndexOutOfBoundsException -> result.error(
+                        "PDF_PAGE_OUT_OF_RANGE",
+                        err.message ?: "PDF 页码超出范围",
+                        null,
+                    )
+                    else -> result.error(
+                        "PDF_INVALID",
+                        err.message ?: "PDF 文件损坏或格式不受支持",
+                        null,
+                    )
+                }
+            },
+        )
     }
 }

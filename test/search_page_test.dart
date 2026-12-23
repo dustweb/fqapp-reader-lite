@@ -8,6 +8,7 @@ import 'package:fqapp/models/author_profile.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/author_page.dart';
 import 'package:fqapp/pages/search_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/search_history_store.dart';
 import 'package:fqapp/widgets/search/search_author_tile.dart';
@@ -44,6 +45,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '作品');
     await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(searchVisibleKinds(tester), ['book', 'video', 'manju']);
+
+    addTearDown(() => einkModeNotifier.value = false);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(searchSegment('短剧'), findsNothing);
+    expect(searchSegment('漫剧'), findsNothing);
+    expect(searchSegment('漫画'), findsOneWidget);
+    expect(searchVisibleKinds(tester), ['book']);
+    einkModeNotifier.value = false;
     await tester.pumpAndSettle();
     expect(searchVisibleKinds(tester), ['book', 'video', 'manju']);
 

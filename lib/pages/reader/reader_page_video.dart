@@ -8,7 +8,7 @@ extension _ReaderPageVideo on _ReaderPageState {
   }
 
   Future<void> _loadVideoMatch() async {
-    if (!DramaFeaturePreferences.instance.enabled.value ||
+    if (!DramaFeaturePreferences.visible ||
         !supportsVideoPlayback ||
         widget.localOnly ||
         !_usesCore ||
@@ -43,7 +43,7 @@ extension _ReaderPageVideo on _ReaderPageState {
 
   Future<void> _openReaderVideo() async {
     final match = _videoMatch;
-    if (!DramaFeaturePreferences.instance.enabled.value ||
+    if (!DramaFeaturePreferences.visible ||
         !supportsVideoPlayback ||
         _openingVideo ||
         match == null ||
@@ -83,7 +83,7 @@ extension _ReaderPageVideo on _ReaderPageState {
       }
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
+          !DramaFeaturePreferences.visible ||
           !_controlsVisible ||
           chapterId != _chapter.itemId) {
         return;
@@ -115,7 +115,7 @@ extension _ReaderPageVideo on _ReaderPageState {
       await _persistProgress();
       if (!mounted ||
           request.isCancelled ||
-          !DramaFeaturePreferences.instance.enabled.value ||
+          !DramaFeaturePreferences.visible ||
           !_controlsVisible ||
           !_preferences.showVideoButton ||
           ModalRoute.of(context)?.isCurrent != true ||

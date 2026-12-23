@@ -42,9 +42,9 @@ class BackendRouteSnapshot {
   /// Compact status label for settings list trailing text.
   String get summaryLabel => switch (mode) {
     BackendRouteMode.localOnly => '仅本地',
-    BackendRouteMode.vpsOnly => '仅 VPS',
+    BackendRouteMode.vpsOnly => '仅远程',
     BackendRouteMode.auto =>
-      activeRoute == ActiveBackendRoute.vps ? '自动 · VPS' : '自动 · 本地',
+      activeRoute == ActiveBackendRoute.vps ? '自动 · 远程' : '自动 · 本地',
   };
 
   static const Object _unset = Object();
@@ -181,6 +181,21 @@ class FailoverBackendTransport implements BackendTransport {
     _stateEpoch++;
     _routeEpoch++;
     _probeInFlight = false;
+    final current = state.value;
+    final ready = _preferences.isVpsReady;
+    // Editing the remote endpoint invalidates pending requests, but does not
+    // establish that the local core recovered. Keep the original probe timer.
+    if (config.mode == BackendRouteMode.auto &&
+        current.mode == BackendRouteMode.auto &&
+        current.activeRoute == ActiveBackendRoute.vps &&
+        ready) {
+      state.value = current.copyWith(
+        failureThreshold: config.failureThreshold,
+        vpsConfigured: ready,
+        halfOpenProbing: false,
+      );
+      return;
+    }
     final nextRoute = switch (config.mode) {
       BackendRouteMode.localOnly => ActiveBackendRoute.local,
       BackendRouteMode.vpsOnly => ActiveBackendRoute.vps,
@@ -194,7 +209,7 @@ class FailoverBackendTransport implements BackendTransport {
       lastFailureReason: null,
       lastSwitchAt: null,
       lastRecoveryProbeAt: null,
-      vpsConfigured: _preferences.isVpsReady,
+      vpsConfigured: ready,
       halfOpenProbing: false,
     );
   }
@@ -246,7 +261,7 @@ class FailoverBackendTransport implements BackendTransport {
       localAvailable: false,
       halfOpenProbing: false,
     );
-    AppLog.w('backend', '本地核心不可用（$reason），已切换至 VPS 兜底后端');
+    AppLog.w('backend', '本地核心不可用（$reason），已切换到远程线路');
   }
 
   @override
@@ -475,7 +490,7 @@ class FailoverBackendTransport implements BackendTransport {
           );
           AppLog.w(
             'backend',
-            '本地核心连续失败 $nextFailures 次（$failureReason），已自动切换至 VPS 兜底后端',
+            '本地核心连续失败 $nextFailures 次（$failureReason），已自动切换到远程线路',
           );
         }
         return vpsResponse;
@@ -493,7 +508,7 @@ class FailoverBackendTransport implements BackendTransport {
           vpsConfigured: true,
           halfOpenProbing: false,
         );
-        AppLog.w('backend', 'VPS 兜底返回 HTTP $statusCode，保持本地线路并重置冷却');
+        AppLog.w('backend', '远程线路返回 HTTP $statusCode，保持本地线路并重置冷却');
       }
       if (localResponse != null) return localResponse;
       Error.throwWithStackTrace(localError!, localStack!);

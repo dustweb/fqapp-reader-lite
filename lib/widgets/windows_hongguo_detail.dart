@@ -1,3 +1,4 @@
+import '../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -138,6 +139,16 @@ class WindowsHongguoDetail extends StatelessWidget {
                                   child: Icon(Icons.movie_outlined, size: 42),
                                 )
                               : CachedNetworkImage(
+                                  cacheManager: PosterCache.instance,
+                                  memCacheWidth:
+                                      (posterWidth *
+                                              MediaQuery.devicePixelRatioOf(
+                                                context,
+                                              ))
+                                          .ceil()
+                                          .clamp(1, 1200),
+                                  fadeInDuration: Duration.zero,
+                                  fadeOutDuration: Duration.zero,
                                   imageUrl: coverUrl,
                                   fit: BoxFit.cover,
                                   errorWidget: (_, _, _) => const ColoredBox(

@@ -88,23 +88,24 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('rapid taps queue pages during an unfinished turn', (
-    tester,
-  ) async {
-    await _size(tester, const Size(390, 760));
-    await pumpReaderWidget(tester, _app());
-    await pumpReaderAndSettle(tester);
-    final rect = tester.getRect(_surface);
-    final right = Offset(rect.left + rect.width * .9, rect.center.dy);
-    await tester.tapAt(right);
-    await tester.pump(const Duration(milliseconds: 40));
-    await tester.tapAt(right);
-    await tester.tapAt(right);
-    await pumpReaderAndSettle(tester);
-    expect(_pager(tester).pageIndex, 3);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'rapid taps commit each interrupted turn without replaying a queue',
+    (tester) async {
+      await _size(tester, const Size(390, 760));
+      await pumpReaderWidget(tester, _app());
+      await pumpReaderAndSettle(tester);
+      final rect = tester.getRect(_surface);
+      final right = Offset(rect.left + rect.width * .9, rect.center.dy);
+      await tester.tapAt(right);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tapAt(right);
+      await tester.tapAt(right);
+      await pumpReaderAndSettle(tester);
+      expect(_pager(tester).pageIndex, 3);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   for (final style in ReaderPageTurnStyle.shaderStyles) {
     testWidgets(
@@ -141,7 +142,11 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
 
+  for (final style in ReaderPageTurnStyle.values.where(
+    (style) => style != ReaderPageTurnStyle.none,
+  )) {
     testWidgets('${style.name}: rapid taps survive a chapter rebuild', (
       tester,
     ) async {
@@ -149,7 +154,9 @@ void main() {
         'reader_font_size': 24.0,
         'reader_page_turn_style': style.name,
       });
-      await tester.runAsync(() => ReaderPageRipple.preload(style));
+      if (style.usesPageShader) {
+        await tester.runAsync(() => ReaderPageRipple.preload(style));
+      }
       await _size(tester, const Size(390, 760));
       final store = MemoryReaderStore();
       await pumpReaderWidget(tester, _app(store: store));

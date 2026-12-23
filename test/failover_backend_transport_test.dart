@@ -128,6 +128,42 @@ void main() {
   }
 
   group('Auto mode failover & recovery', () {
+    test('更新远程密钥保留自动回切计时，清除配置后停止使用远程', () async {
+      final prefs = VpsFallbackPreferences.instance;
+      final local = _FakeLocalTransport(
+        (_, _, _, _, _) async => _jsonResponse({'ok': true}),
+      );
+      final transport = buildFailover(
+        local: local,
+        vpsHandler: (_) async => http.Response('remote', 200),
+      );
+      final target = Uri.parse('${local.baseUrl}/api/v1/books/1');
+      transport.markLocalUnavailable('本地启动失败');
+      final switched = now;
+      final previousEpoch = transport.routeEpoch;
+      now = now.add(const Duration(seconds: 50));
+      await prefs.save(prefs.config.value, customSecret: 'updated-test-key');
+      expect(transport.routeEpoch, greaterThan(previousEpoch));
+      expect(transport.state.value.activeRoute, ActiveBackendRoute.vps);
+      expect(transport.state.value.lastSwitchAt, switched);
+      expect(transport.state.value.lastFailureReason, '本地启动失败');
+      expect(transport.state.value.localAvailable, isFalse);
+      await transport.send('GET', target);
+      expect(local.calls, isEmpty);
+      now = now.add(const Duration(seconds: 10));
+      await transport.send('GET', target);
+      expect(local.calls.map((call) => call.url.path), [
+        '/health',
+        target.path,
+      ]);
+      expect(transport.state.value.activeRoute, ActiveBackendRoute.local);
+
+      transport.markLocalUnavailable('本地启动失败');
+      await prefs.save(prefs.config.value, customSecret: '');
+      expect(transport.state.value.vpsConfigured, isFalse);
+      expect(transport.state.value.activeRoute, ActiveBackendRoute.local);
+    });
+
     test(
       'keeps local for first 2 failures, auto-trips on 3rd and seamlessly returns VPS response',
       () async {

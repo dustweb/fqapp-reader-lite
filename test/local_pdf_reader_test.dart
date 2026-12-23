@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -110,10 +111,11 @@ final Uint8List _validPng = Uint8List.fromList(const [
 ]);
 
 class _FakePdfRenderer implements LocalPdfRenderer {
-  _FakePdfRenderer({required this.totalPages, this.error});
+  _FakePdfRenderer({required this.totalPages, this.error, this.raw});
 
   final int totalPages;
   final Object? error;
+  final RenderedPdfPage? raw;
   final List<int> renderedPages = [];
 
   @override
@@ -130,12 +132,13 @@ class _FakePdfRenderer implements LocalPdfRenderer {
   }) async {
     if (error != null) throw error!;
     renderedPages.add(pageIndex);
-    return RenderedPdfPage(
-      bytes: _validPng,
-      width: 600,
-      height: 800,
-      pageCount: totalPages,
-    );
+    return raw ??
+        RenderedPdfPage(
+          bytes: _validPng,
+          width: 600,
+          height: 800,
+          pageCount: totalPages,
+        );
   }
 }
 
@@ -260,6 +263,120 @@ void main() {
         expect(find.textContaining('不会生成假文本替代'), findsOneWidget);
       },
     );
+
+    testWidgets('raw RGBA PDF pages preserve color and padded rows', (
+      tester,
+    ) async {
+      final renderer = _FakePdfRenderer(
+        totalPages: 1,
+        raw: RenderedPdfPage(
+          width: 1,
+          height: 2,
+          pageCount: 1,
+          rgbaStride: 8,
+          bytes: Uint8List.fromList([
+            255,
+            0,
+            0,
+            255,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            255,
+            255,
+            0,
+            0,
+            0,
+            0,
+          ]),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PdfReaderPage(
+            bookId: 'rgba',
+            title: 'PDF',
+            filePath: 'sample.pdf',
+            initialPageCount: 1,
+            readerStore: MemoryReaderStore(),
+            renderer: renderer,
+          ),
+        ),
+      );
+      final page = find.byKey(const ValueKey('pdf-page-image-0'));
+      for (var i = 0; i < 40 && page.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+      }
+      final image = tester.widget<RawImage>(page).image!;
+      // Read the painted result. Raw codec storage can still contain row padding.
+      final pixels = await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawImage(image, Offset.zero, Paint());
+        final picture = recorder.endRecording();
+        try {
+          final painted = await picture.toImage(1, 2);
+          try {
+            return await painted.toByteData(format: ui.ImageByteFormat.rawRgba);
+          } finally {
+            painted.dispose();
+          }
+        } finally {
+          picture.dispose();
+        }
+      });
+      expect(
+        pixels!.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
+        [255, 0, 0, 255, 0, 0, 255, 255],
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('slider previews locally and commits only the final page', (
+      tester,
+    ) async {
+      final store = MemoryReaderStore();
+      final renderer = _FakePdfRenderer(totalPages: 20);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PdfReaderPage(
+            bookId: 'slide',
+            title: 'PDF',
+            filePath: 'sample.pdf',
+            initialPageCount: 20,
+            readerStore: store,
+            renderer: renderer,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(renderer.renderedPages, [
+        0,
+        1,
+      ], reason: 'only the immediate neighbor is prefetched');
+      renderer.renderedPages.clear();
+      final slider = find.byKey(const ValueKey('pdf-page-slider'));
+      final drag = await tester.startGesture(tester.getCenter(slider));
+      await drag.moveBy(const Offset(100, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(50, 0));
+      await tester.pump();
+      final preview = tester.widget<Slider>(slider).value.round();
+      expect(preview, greaterThan(1));
+      expect(renderer.renderedPages, isEmpty);
+      expect((await ReaderHistory(store).load('slide'))!['episode'], 0);
+      await drag.up();
+      await tester.pump();
+      expect(renderer.renderedPages, [preview]);
+      expect((await ReaderHistory(store).load('slide'))!['episode'], preview);
+      await tester.pumpWidget(const SizedBox());
+    });
 
     testWidgets('surfaces platform/encryption renderer error cleanly', (
       tester,

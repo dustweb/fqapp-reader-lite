@@ -299,7 +299,7 @@ class _TurnPreviewRunState extends State<_TurnPreviewRun>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: ReaderPageRipple.tapDuration(widget.style),
+      duration: readerTurnDuration,
       // The preview mirrors an explicit page turn; the system "remove
       // animations" flag must not turn it into a 5%-duration flick.
       animationBehavior: AnimationBehavior.preserve,
@@ -311,9 +311,7 @@ class _TurnPreviewRunState extends State<_TurnPreviewRun>
   void _ready() {
     if (!mounted || _started || _finished) return;
     _started = true;
-    _controller
-        .animateTo(1, curve: ReaderPageRipple.tapCurve(widget.style))
-        .then((_) => _finish());
+    _controller.animateTo(1, curve: Curves.linear).then((_) => _finish());
   }
 
   void _finish() {

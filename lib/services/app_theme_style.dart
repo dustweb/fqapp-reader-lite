@@ -84,6 +84,8 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     return _loading ??= _load();
   }
 
+  static Object? _decodeLibrary(String snapshot) => jsonDecode(snapshot);
+
   Future<void> _load() async {
     final revision = _revision;
     try {
@@ -97,7 +99,9 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
       final snapshot = prefs.get(libraryKey);
       if (snapshot is String) {
         try {
-          final decoded = jsonDecode(snapshot);
+          final decoded = snapshot.length < 64 * 1024
+              ? jsonDecode(snapshot)
+              : await compute(_decodeLibrary, snapshot);
           if (decoded is Map &&
               decoded['version'] == 1 &&
               decoded['themes'] is List) {

@@ -1,3 +1,4 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -149,6 +150,10 @@ class SeriesDetailReviews extends StatelessWidget {
                 child: comment.userAvatar.isEmpty
                     ? _initial(palette, comment)
                     : CachedNetworkImage(
+                        cacheManager: PosterCache.instance,
+                        memCacheWidth: 72,
+                        fadeInDuration: Duration.zero,
+                        fadeOutDuration: Duration.zero,
                         imageUrl: ApiClient.instance.absoluteUrl(
                           comment.userAvatar,
                         ),

@@ -26,6 +26,7 @@ import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
 
@@ -400,6 +401,101 @@ void main() {
       expect(container.read(dramaProvider).items, same(dramaItems));
       expect(container.read(homeProvider).items.first.id, startsWith('5-'));
     },
+  );
+
+  testWidgets(
+    'macOS feed wheel over volume adjusts the current episode without paging',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PlayerPanelPreferences.resetVolumeForTesting();
+      addTearDown(() {
+        PlayerPanelPreferences.resetVolumeForTesting();
+        PlayerPanelPreferences.setDefaultMute(false);
+      });
+      await tester.binding.setSurfaceSize(const Size(960, 620));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final seams = _Seams(failContent: false);
+      await tester.pumpWidget(
+        _scope(
+          perTab: 4,
+          child: MaterialApp(
+            home: seams.page(
+              directoryLoader: (id, tab) async => [
+                [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final player = seams.players.single;
+      final button = find.byKey(const ValueKey('desktop-volume-button'));
+      expect(button.hitTestable(), findsOneWidget);
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: tester.getCenter(button),
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(player.calls, contains('volume:0.95'));
+      expect(seams.players.single, same(player));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(player.calls, contains('volume:0.0'));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(player.calls.last, 'volume:0.95');
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'macOS feed keeps explicit mute while the first player is being created',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PlayerPanelPreferences.resetVolumeForTesting();
+      addTearDown(() {
+        PlayerPanelPreferences.resetVolumeForTesting();
+        PlayerPanelPreferences.setDefaultMute(false);
+      });
+      await tester.binding.setSurfaceSize(const Size(960, 620));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final start = Completer<void>();
+      final seams = _Seams(failContent: false, createGate: start);
+      await tester.pumpWidget(
+        _scope(
+          perTab: 4,
+          child: MaterialApp(
+            home: seams.page(
+              directoryLoader: (id, tab) async => [
+                [Chapter(itemId: '$id-1', title: '第1集', volumeName: '剧集')],
+              ],
+            ),
+          ),
+        ),
+      );
+      await _flush(tester);
+      final player = seams.players.single;
+      final button = find.byKey(const ValueKey('desktop-volume-button'));
+      expect(button.hitTestable(), findsOneWidget);
+      expect(player.isCreated, isFalse);
+      await tester.tap(button);
+      await _flush(tester);
+      expect(PlayerPanelPreferences.defaultMute, true);
+      start.complete();
+      await tester.pumpAndSettle();
+      expect(player.calls, containsAllInOrder(['volume:0.0', 'play']));
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _flush(tester);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
 
   // P1-15：feed 的 inactive（通知栏/控制中心）继续播，hidden 暂停，
@@ -2178,11 +2274,23 @@ void main() {
     final player = seams.players.single;
     expect(player.isPlaying, true);
 
-    // 用户手动暂停：桌面 chrome 的暂停钮就是直接对播放器下 pause，
-    // 会话的 playing 随播放器事件跟随到 false。
-    await player.pause();
+    DesktopPlatform.fullscreen.value = true;
+    addTearDown(() => DesktopPlatform.fullscreen.value = false);
+    await _flush(tester);
+    final toggle = find.byTooltip('播放 / 暂停（空格）').hitTestable();
+    await tester.tap(toggle);
     await _flush(tester);
     expect(player.isPlaying, false);
+    // 暂停后即使超过 3 秒自动隐藏时间，播放按钮也应保持可见。
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(toggle, findsOneWidget);
+    expect(
+      find.descendant(of: toggle, matching: find.byIcon(Icons.play_arrow)),
+      findsOneWidget,
+    );
+    DesktopPlatform.fullscreen.value = false;
+    await _flush(tester);
     final playsAfterManualPause = player.calls
         .where((call) => call == 'play')
         .length;

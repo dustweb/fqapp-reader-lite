@@ -79,7 +79,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _historyChanges = LibraryStore.instance.historyListenable
       ..addListener(_scheduleStoreReload);
     _readTimeChanges = LibraryStore.instance.readTimeListenable
@@ -103,7 +103,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _reloadTimer?.cancel();
     _historyChanges.removeListener(_scheduleStoreReload);
     _readTimeChanges.removeListener(_scheduleStoreReload);

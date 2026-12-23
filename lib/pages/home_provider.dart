@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/app_log.dart';
 import '../services/frame_stats.dart';
 import '../services/backend_transport.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/home_feed_cache.dart';
 import '../services/home_page_affinity.dart';
 import '../services/user_facing_error.dart';
@@ -290,7 +291,14 @@ class _Attempt<T> {
 
   const _Attempt.value(T this.value) : error = null;
   const _Attempt.error(this.error) : value = null;
+  const _Attempt.skipped() : value = null, error = null;
 }
+
+// 隐藏时不发起独立的视频请求。跳过不算成功，也不推进翻页游标。
+Future<_Attempt<T>> _attemptDrama<T>(Future<T> Function() load) =>
+    DramaFeaturePreferences.visible
+    ? _attempt(load())
+    : Future.value(_Attempt<T>.skipped());
 
 Future<_Attempt<T>> _attempt<T>(Future<T> future) async {
   try {
@@ -672,6 +680,8 @@ class HomeNotifier extends Notifier<HomeState> {
         // — a flash of a different layout on every cold start. Older
         // snapshots have no cells and keep that previous behaviour.
         feed.cells = snapshot.cells;
+        // 旧快照只保留了区块结构，没有给扁平卡片标记来源。
+        feed.items = _markDramaCards(feed.items, snapshot.cells);
       }
     }
     feed.pagination = const HomePaginationLoading(HomeLoadStage.initial);
@@ -963,7 +973,10 @@ class HomeNotifier extends Notifier<HomeState> {
 
           sessionId = page.sessionId ?? sessionId;
           checkedPages++;
-          final items = _forceKind(page.items, kind);
+          final items = _forceKind(
+            _markDramaCards(page.items, page.cells),
+            kind,
+          );
           final nextOffset = page.nextOffset;
           final canAdvance = nextOffset != null && nextOffset > requestOffset;
           // 准入条件必须包含 cells：官方书城区块（`tab_type=2`）的书全嵌在
@@ -1118,8 +1131,8 @@ class HomeNotifier extends Notifier<HomeState> {
     _Attempt<_FetchedFeed> recommendation,
   ) => _assembleAllSources(
     recommendationFuture: Future.value(recommendation),
-    videoFuture: _attempt(_searchLoader('短剧')),
-    manjuFuture: _attempt(_loadAllManju()),
+    videoFuture: _attemptDrama(() => _searchLoader('短剧')),
+    manjuFuture: _loadAllManju(),
     mangaFuture: _attempt(_mangaSearchLoader()),
     audioFuture: _attempt(_requestAudioSearch()),
     previous: null,
@@ -1261,12 +1274,14 @@ class HomeNotifier extends Notifier<HomeState> {
   /// to that stream's cards, while search cells carry mostly uncoloured genre
   /// labels. The stream has no page cursor, so search still serves the pages
   /// after the first.
-  Future<_AllManjuGroup> _loadAllManju() async {
+  Future<_Attempt<_AllManjuGroup>> _loadAllManju() async {
+    if (!DramaFeaturePreferences.visible) return const _Attempt.skipped();
     try {
       final page = await _fetchHomepage(tabType: tabTypes['漫剧']!);
+      if (!DramaFeaturePreferences.visible) return const _Attempt.skipped();
       final items = _forceKind(page.items, 'manju');
       if (items.isNotEmpty) {
-        return (
+        return _Attempt<_AllManjuGroup>.value((
           items: items,
           // Search has not been consulted yet, so paging starts at its first
           // page and there is still a source to advance to.
@@ -1274,12 +1289,12 @@ class HomeNotifier extends Notifier<HomeState> {
           searchCanAdvance: true,
           searchExhausted: false,
           hasMore: true,
-        );
+        ));
       }
     } catch (_) {
       // Older backends may not expose the stream; fall through to search.
     }
-    return _loadManjuSearch();
+    return _attemptDrama(() => _loadManjuSearch());
   }
 
   /// The manju group served by search alone: the pagination path, and the
@@ -1341,7 +1356,10 @@ class HomeNotifier extends Notifier<HomeState> {
 
           latestSessionId = page.sessionId ?? latestSessionId;
           checkedPages++;
-          final items = _forceKind(page.items, kind);
+          final items = _forceKind(
+            _markDramaCards(page.items, page.cells),
+            kind,
+          );
           final nextOffset = page.nextOffset;
           final canAdvance = nextOffset != null && nextOffset > offset;
           final filteredEmpty =
@@ -1473,10 +1491,10 @@ class HomeNotifier extends Notifier<HomeState> {
     final audioOffset = feed.searchOffsets['听书'] ?? 0;
     return _assembleAllSources(
       recommendationFuture: _attempt(_loadNext(1, bookFeed)),
-      videoFuture: _attempt(_searchLoader('短剧', page: videoPage)),
+      videoFuture: _attemptDrama(() => _searchLoader('短剧', page: videoPage)),
       manjuFuture: feed.manjuSearchExhausted
           ? Future.value(const _Attempt<_AllManjuGroup>.value(_emptyManjuGroup))
-          : _attempt(_loadManjuSearch(offset: manjuOffset)),
+          : _attemptDrama(() => _loadManjuSearch(offset: manjuOffset)),
       mangaFuture: feed.mangaSearchExhausted
           ? Future.value(const _Attempt<List<SearchTab>>.value([]))
           : _attempt(_mangaSearchLoader(offset: mangaOffset)),
@@ -1639,6 +1657,37 @@ class HomeNotifier extends Notifier<HomeState> {
       nextOffset: items.isEmpty ? null : offset + 10,
       hasCursor: false,
     );
+  }
+
+  /// 扁平列表和区块分别解析，续页又只保留扁平列表。先记录仅属于视频
+  /// 区块的卡片，避免过滤区块后从兜底网格或追加流中重新露出。
+  List<MediaItem> _markDramaCards(List<MediaItem> items, List<HomeCell> cells) {
+    if (items.isEmpty || cells.isEmpty) return items;
+    final drama = <(String, String)>{};
+    final other = <(String, String)>{};
+    void visit(HomeCell cell, bool parentIsDrama) {
+      final hidden =
+          parentIsDrama || DramaFeaturePreferences.isDramaLabel(cell.name);
+      for (final item in cell.items) {
+        (hidden ? drama : other).add((item.kind, item.id));
+      }
+      for (final child in cell.children) {
+        visit(child, hidden);
+      }
+    }
+
+    for (final cell in cells) {
+      visit(cell, false);
+    }
+    drama.removeAll(other);
+    if (drama.isEmpty) return items;
+    return [
+      for (final item in items)
+        if (!item.fromDramaCell && drama.contains((item.kind, item.id)))
+          item.copyWith(fromDramaCell: true)
+        else
+          item,
+    ];
   }
 
   List<MediaItem> _forceKind(List<MediaItem> items, String kind) {

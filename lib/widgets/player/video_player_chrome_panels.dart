@@ -62,6 +62,7 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
           onDanmakuReset: () => PlayerToast.show(context, '设置成功'),
           fontScaleLabel: ShortSeriesFontScale.label,
           fontScale: widget.shortSeries,
+          showOrientation: widget.shortSeries,
           onFontScaleSelected: () {
             if (mounted) _setState(() {});
           },

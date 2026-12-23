@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/app_build_info.dart';
 import '../services/app_theme.dart';
+import '../services/renderer_capabilities.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
 import '../services/audio_preferences.dart';
@@ -51,7 +52,6 @@ import 'plugin_manager_page.dart';
 import 'api_service_page.dart';
 import 'lan_web_transfer_page.dart';
 import 'proxy_settings_page.dart';
-import 'vps_fallback_settings_page.dart';
 import 'boss_key_settings_page.dart';
 import 'playback_hotkey_settings_page.dart';
 import 'cached_library_page.dart';
@@ -98,7 +98,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     unawaited(AudioToneCatalog.instance.load());
     unawaited(ClassicShelfHeaderPreferences.instance.load());
     if (isWindowsDesktop) DesktopShellState.enterSettings();
@@ -110,7 +110,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSettings();
     _search.dispose();
     super.dispose();
@@ -234,6 +234,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsCategorySection(
             title: '显示与布局',
             items: [
+              _effectsItem(),
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
@@ -632,8 +633,8 @@ class _SettingsPageState extends State<SettingsPage> {
         icon: SettingsCategoryIcons.service,
         title: l10n.settingsNetworkTitle,
         subtitle: (isWindowsDesktop || isLinuxDesktop)
-            ? '代理、后端线路与接口服务'
-            : '后端线路、局域网传书与接口',
+            ? '线路与接口、代理设置、局域网传书'
+            : '线路与接口、局域网传书',
         group: SettingsCategoryGroup.dataAndExtensions,
         keywords: const [
           '网络设置',
@@ -655,16 +656,25 @@ class _SettingsPageState extends State<SettingsPage> {
             items: [
               SettingsItem(
                 icon: CupertinoIcons.arrow_branch,
-                title: '后端线路',
-                subtitle: '本地核心与 VPS 兜底后端自动切换',
-                keywords: const ['VPS', '兜底', '后端', '线路', '切换', '域名'],
+                title: '线路与接口',
+                subtitle: '本地核心、远程线路、接口共享与运行日志',
+                keywords: const [
+                  '后端线路',
+                  'VPS',
+                  '兜底',
+                  '切换',
+                  '域名',
+                  'HMAC',
+                  '接口服务',
+                  '本地接口',
+                  'API',
+                  '端口',
+                  '局域网共享',
+                  '调试',
+                ],
                 trailingBuilder: (_) => const _BackendRouteTrailing(),
-                onTap: (context, _) => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const VpsFallbackSettingsPage(),
-                  ),
-                ),
+                onTap: (context, _) =>
+                    Navigator.push(context, ApiServicePage.route()),
               ),
               if (isWindowsDesktop || isLinuxDesktop)
                 SettingsItem(
@@ -687,16 +697,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 onTap: (context, _) => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const LanWebTransferPage()),
-                ),
-              ),
-              SettingsItem(
-                icon: SettingsCategoryIcons.service,
-                title: '接口服务',
-                subtitle: '本地接口地址、可用端点与运行日志',
-                keywords: const ['API', '端口', '运行日志', '调试'],
-                onTap: (context, _) => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ApiServicePage()),
                 ),
               ),
             ],
@@ -936,6 +936,43 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  SettingsItem _effectsItem() => SettingsItem(
+    icon: Icons.speed,
+    title: '性能与特效',
+    subtitle: '自动模式在低内存设备上减少玻璃、模糊和动效，软件渲染时始终使用轻量模式',
+    keywords: const ['流畅', '玻璃', '轻量模式'],
+    rowBuilder: (context) => ValueListenableBuilder(
+      valueListenable: effectsMode,
+      builder: (context, mode, _) => GlassSettingMenu<EffectsMode>(
+        key: const ValueKey('settings-effects-mode'),
+        icon: Icons.speed,
+        label: '性能与特效',
+        value: mode,
+        valueLabel: usesSoftwareGpuRendering ? '轻量（软件渲染）' : mode.label,
+        options: {
+          for (final option in EffectsMode.values) option: option.label,
+        },
+        reduceMotion: MediaQuery.disableAnimationsOf(context),
+        onChanged: (choice) async {
+          effectsMode.value = choice;
+          try {
+            final sp = await SharedPreferences.getInstance();
+            if (effectsMode.value == choice &&
+                !await sp.setString(effectsModeKey, choice.name)) {
+              throw StateError('Unable to save effects mode');
+            }
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('特效已更新，但未能保存')));
+            }
+          }
+        },
+      ),
+    ),
+  );
+
   SettingsItem _themeTransitionItem() => SettingsItem(
     icon: Icons.water_drop_outlined,
     title: '主题切换动画',
@@ -1001,29 +1038,38 @@ class _SettingsPageState extends State<SettingsPage> {
     ),
   );
 
+  String get _dramaDescription => einkModeNotifier.value
+      ? DramaFeaturePreferences.hiddenReason
+      : '关闭后隐藏短剧和漫剧入口';
+
   SettingsItem _dramaFeatureItem() => SettingsItem(
     icon: LucideIcons.clapperboard,
     title: '短剧功能',
-    subtitle: '关闭后隐藏短剧和漫剧入口',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: DramaFeaturePreferences.instance.enabled,
-      builder: (context, enabled, _) => SettingsToggleRow(
+    subtitle: _dramaDescription,
+    rowBuilder: (context) => ListenableBuilder(
+      listenable: Listenable.merge([
+        DramaFeaturePreferences.visibility,
+        einkModeNotifier,
+      ]),
+      builder: (context, _) => SettingsToggleRow(
         icon: LucideIcons.clapperboard,
         title: '短剧功能',
-        description: '关闭后隐藏短剧和漫剧入口',
+        description: _dramaDescription,
         optimistic: false,
-        value: enabled,
-        onChanged: (value) async {
-          try {
-            await DramaFeaturePreferences.instance.setEnabled(value);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('短剧设置保存失败，请重试')));
-            }
-          }
-        },
+        value: DramaFeaturePreferences.visible,
+        onChanged: einkModeNotifier.value
+            ? null
+            : (value) async {
+                try {
+                  await DramaFeaturePreferences.instance.setEnabled(value);
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('短剧设置保存失败，请重试')),
+                    );
+                  }
+                }
+              },
       ),
     ),
   );
@@ -1199,10 +1245,10 @@ class _SettingsPageState extends State<SettingsPage> {
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         StartupPreferences.instance.defaultPage,
-        DramaFeaturePreferences.instance.enabled,
+        DramaFeaturePreferences.visibility,
       ]),
       builder: (context, _) {
-        final showDrama = DramaFeaturePreferences.instance.enabled.value;
+        final showDrama = DramaFeaturePreferences.visible;
         final effective = StartupPreferences.instance.resolveDefaultPage(
           dramaEnabled: showDrama,
         );

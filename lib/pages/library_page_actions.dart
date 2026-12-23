@@ -49,7 +49,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     setState(() {
       _tab = tab;
       // 编辑态与选中集合属于当前 tab，切 tab 时回到浏览态。
-      _editing = false;
+      _setEditing(false);
       _selected.clear();
     });
     if (tab == 0) unawaited(_refreshUpdates());
@@ -141,21 +141,57 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     }
   }
 
-  bool get _canExportSingleSelected {
+  String get _selectionUnit {
+    if (_tab == 2) return '部';
+    if (_tab != 0 || _selected.isEmpty) return '本';
     final selected = _selectedShelfEntries;
-    return selected.length == 1 && selected.single.item.kind == 'book';
+    final videos = selected.where((e) => isVideoKind(e.item.kind)).length;
+    if (videos == 0) return '本';
+    return videos == selected.length ? '部' : '项';
   }
 
-  Future<void> _exportSelectedBook() async {
+  bool get _canExportSelected => _selectedShelfEntries.isNotEmpty;
+
+  Future<void> _exportSelectedBooks() async {
     final selected = _selectedShelfEntries;
-    if (selected.length != 1) return;
-    final target = selected.single;
-    if (target.item.kind != 'book') {
-      _showSnack('仅小说书籍支持导出为 TXT 或 EPUB');
+    if (selected.isEmpty) return;
+    if (selected.length == 1) {
+      _exitEdit();
+      await _exportShelfBook(selected.single);
       return;
     }
-    _exitEdit();
-    await _exportShelfBook(target);
+    final books = selected.where((entry) => entry.item.kind == 'book').toList();
+    final started = await showBatchBookExportFlow(
+      context,
+      library: _cachedLibrary,
+      media: [
+        for (final entry in selected)
+          if (entry.item.kind != 'book') (item: entry.item, cached: null),
+      ],
+      books: [
+        for (final entry in books)
+          (
+            title: entry.item.title,
+            hasCache: () async {
+              final item = entry.item;
+              if (ImportedBookStore.isLocalBookId(item.id)) return true;
+              final key = historyStorageKeyFor(
+                item.seriesId ?? item.id,
+                'book',
+                source: item.source,
+              );
+              return (await _cachedLibrary.novels.cachedChapterIds(
+                key,
+              )).isNotEmpty;
+            },
+            loadCatalog: (_) => BookExportSourceResolver.loadCatalog(
+              item: entry.item,
+              cacheStore: _cachedLibrary.novels,
+            ),
+          ),
+      ],
+    );
+    if (started && mounted && _editing) _exitEdit();
   }
 
   Future<void> _editSelectedBookInfo() async {
@@ -200,6 +236,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       case ShelfQuickAction.moveCategory:
         await _moveSingleToCategory(entry);
       case ShelfQuickAction.exportEpub:
+      case ShelfQuickAction.exportMedia:
         await _exportShelfBook(entry);
       case ShelfQuickAction.remove:
         await _removeSingleFromShelf(entry);
@@ -209,7 +246,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   Future<void> _exportShelfBook(_ShelfEntry entry) async {
     if (_exportingImportedEpub) return;
     if (entry.item.kind != 'book') {
-      _showSnack('仅小说书籍支持导出为 TXT 或 EPUB');
+      await showBatchBookExportFlow(
+        context,
+        books: const [],
+        library: _cachedLibrary,
+        media: [(item: entry.item, cached: null)],
+      );
       return;
     }
     _exportingImportedEpub = true;
@@ -1002,14 +1044,14 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
 
   void _enterEdit([_ShelfEntry? entry]) {
     setState(() {
-      _editing = true;
+      _setEditing(true);
       if (entry != null) _selected.add(entry.selectionKey);
     });
   }
 
   void _exitEdit() {
     setState(() {
-      _editing = false;
+      _setEditing(false);
       _selected.clear();
     });
   }

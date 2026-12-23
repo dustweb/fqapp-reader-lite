@@ -46,6 +46,7 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
     private val orientation = ReaderOrientationSession()
     private val systemBars = ReaderSystemBarsSession()
     private val windowFocusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+        orientation.onFocusChanged(focused)
         if (focused) systemBars.reapply()
     }
     private var pendingFont: MethodChannel.Result? = null
@@ -87,7 +88,11 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
             override var requestedOrientation: Int
                 get() = binding.activity.requestedOrientation
                 set(value) { binding.activity.requestedOrientation = value }
-        })
+            override val inverted: Boolean
+                get() = DramaPortraitSensor(binding.activity, mainHandler).inverted
+            override fun watchPortrait(apply: (Int) -> Unit) =
+                DramaPortraitSensor(binding.activity, mainHandler).watch(apply)
+        }, focused = binding.activity.hasWindowFocus())
         val decor = window.decorView
         val controller = WindowCompat.getInsetsController(window, decor)
         val types = WindowInsetsCompat.Type.systemBars()
@@ -230,6 +235,11 @@ class ReaderDevicePlugin : FlutterPlugin, ActivityAware,
                     3 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
                     4 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
                     5 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                    6 -> {
+                        orientation.openAutoPortrait(id)
+                        result.success(null)
+                        return
+                    }
                     else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
                 if (requested == null) orientation.close(id) else orientation.open(id, requested)

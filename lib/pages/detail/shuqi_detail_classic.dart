@@ -8,11 +8,15 @@ part of '../shuqi_detail_page.dart';
 /// chapter list.
 ///
 /// Display only. It reads the same `_book` / `_toc` / loader state as the 档案
-/// layout, and the chapter rows stay a lazy `SliverList` so a 400+ chapter 书旗
+/// layout, and the chapter rows stay a lazy `SliverFixedExtentList` so a 400+ chapter 书旗
 /// catalogue still builds only what is on screen. Opening a chapter keeps the
 /// `shuqi:<id>` namespace and local progress store from `_openChapter`.
 extension _ShuqiDetailClassic on _ShuqiDetailPageState {
-  Widget _buildClassicPage(BuildContext context, HomePalette palette) {
+  Widget _buildClassicPage(
+    BuildContext context,
+    HomePalette palette,
+    double width,
+  ) {
     final chapters = _toc?.chapters ?? const <ShuqiChapter>[];
     final showReadBar = !_loading && _error == null && _book != null;
     return Scaffold(
@@ -56,15 +60,39 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
           ),
         ),
         actions: [
-          if (_book != null && chapters.isNotEmpty)
-            IconButton(
-              key: const Key('detail_action_export'),
-              tooltip: '导出书籍',
-              onPressed: () => unawaited(_openExportDialog()),
-              icon: Icon(
-                LucideIcons.hard_drive_download,
-                size: 20,
-                color: palette.ink,
+          if (showReadBar && chapters.isNotEmpty) ...[
+            if (width >= 360 &&
+                MediaQuery.textScalerOf(context).scale(12) <= 18) ...[
+              IconButton(
+                key: const Key('detail_action_export'),
+                tooltip: '导出书籍',
+                icon: const Icon(LucideIcons.hard_drive_download, size: 20),
+                onPressed: _openExportDialog,
+              ),
+              IconButton(
+                key: const Key('detail_action_ai'),
+                tooltip: '本书 AI 阅读优化',
+                icon: const Icon(LucideIcons.sparkles, size: 20),
+                onPressed: _openAi,
+              ),
+            ] else
+              _moreActions(),
+          ],
+          if (showReadBar)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Center(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: ShelfStore.instance.listenable,
+                  builder: (context, _, _) {
+                    final item = _book!.toMediaItem();
+                    return DetailShelfPill(
+                      inShelf: inShelf(item),
+                      enabled: true,
+                      onTap: () => toggleShelf(context, item),
+                    );
+                  },
+                ),
               ),
             ),
         ],
@@ -77,56 +105,30 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
         ),
       ),
       bottomNavigationBar: showReadBar
-          ? _classicReadBar(palette, chapters.isNotEmpty)
+          ? _classicReadBar(chapters.isNotEmpty)
           : null,
     );
   }
 
-  Widget _classicReadBar(HomePalette palette, bool enabled) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border(
-          top: BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6),
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Center(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 840),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: SizedBox(
-                width: double.infinity,
-                height: 46,
-                child: FilledButton(
-                  key: const Key('shuqi-read-button'),
-                  onPressed: enabled ? () => unawaited(_openReading()) : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: detailAccentFill(palette),
-                    foregroundColor: detailOnAccent(palette),
-                    disabledBackgroundColor: palette.soft,
-                    disabledForegroundColor: palette.muted,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    textStyle: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  child: Text(_readLabel),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _classicReadBar(bool enabled) => ValueListenableBuilder<int>(
+    valueListenable: WholeBookDownload.changes,
+    builder: (context, _, _) {
+      final task = WholeBookDownload.taskForBook(_readerId)?.value;
+      return ClassicDetailReadBar(
+        readButtonKey: const Key('shuqi-read-button'),
+        label: _readLabel,
+        opening: _opening,
+        enabled: enabled,
+        actionsEnabled: enabled,
+        onRead: _openReading,
+        onListen: () => _openReading(listen: true),
+        onDownload: _showDownloads,
+        download: task != null && task.running
+            ? (completed: task.completed, total: task.total)
+            : null,
+      );
+    },
+  );
 
   Widget _classicBody(BuildContext context, HomePalette palette) {
     if (_loading) {
@@ -173,44 +175,52 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 840),
-        child: CustomScrollView(
-          key: const Key('shuqi-detail-scroll'),
-          controller: _scroll,
-          physics: const BouncingScrollPhysics(
-            parent: AlwaysScrollableScrollPhysics(),
+        child: RefreshIndicator(
+          onRefresh: _load,
+          child: CustomScrollView(
+            key: const Key('shuqi-detail-scroll'),
+            controller: _scroll,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            slivers: [
+              SliverToBoxAdapter(
+                child: KeyedSubtree(
+                  key: contentAnchorKey('header'),
+                  child: _classicHeader(
+                    context,
+                    palette,
+                    book,
+                    toc,
+                    hasChapters: showingChapters,
+                  ),
+                ),
+              ),
+              if (!showingChapters)
+                SliverToBoxAdapter(child: _classicTocStatus(palette)),
+              if (showingChapters)
+                SliverFixedExtentList.builder(
+                  // One line, vertical padding and the separator. An explicit
+                  // extent lets a deep jump skip all the intervening widgets.
+                  itemExtent:
+                      (26 + MediaQuery.textScalerOf(context).scale(14) * 1.5)
+                          .clamp(49.0, double.infinity),
+                  itemCount: chapters.length,
+                  itemBuilder: (context, index) => _classicChapterRow(
+                    context,
+                    palette,
+                    chapters[_sourceIndex(index)],
+                    _sourceIndex(index),
+                    isLast: index == chapters.length - 1,
+                  ),
+                ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: MediaQuery.paddingOf(context).bottom + 24,
+                ),
+              ),
+            ],
           ),
-          slivers: [
-            SliverToBoxAdapter(
-              child: KeyedSubtree(
-                key: contentAnchorKey('header'),
-                child: _classicHeader(
-                  context,
-                  palette,
-                  book,
-                  toc,
-                  hasChapters: showingChapters,
-                ),
-              ),
-            ),
-            if (!showingChapters)
-              SliverToBoxAdapter(child: _classicTocStatus(palette)),
-            if (showingChapters)
-              SliverList.builder(
-                itemCount: chapters.length,
-                itemBuilder: (context, index) => _classicChapterRow(
-                  context,
-                  palette,
-                  chapters[index],
-                  index,
-                  isLast: index == chapters.length - 1,
-                ),
-              ),
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: MediaQuery.paddingOf(context).bottom + 24,
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -267,7 +277,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                           ),
                           if (book.author.isNotEmpty) ...[
                             const SizedBox(height: 6),
-                            CopyableText(
+                            _authorLink(
                               book.author,
                               style: TextStyle(
                                 color: palette.muted,
@@ -334,35 +344,19 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
             const SizedBox(height: 12),
             SurfacePanel(
               padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '简介',
-                    style: TextStyle(
-                      color: palette.ink,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  CopyableText(
-                    book.intro,
-                    textKey: const Key('shuqi-intro'),
-                    maxLines: 6,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.ink,
-                      fontSize: 13.5,
-                      height: 1.65,
-                    ),
-                  ),
-                ],
+              child: DetailDescription(
+                key: const Key('shuqi-intro'),
+                text: book.intro,
+                card: true,
+                expanded: _expanded,
+                onExpandedChanged: _changeExpanded,
               ),
             ),
           ],
-          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: DetailIdRow(id: widget.bookId, compact: true),
+          ),
           DecoratedBox(
             key: contentAnchorKey('directory'),
             decoration: BoxDecoration(
@@ -431,6 +425,11 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                     ],
                   ),
                 ),
+                if (hasChapters)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: _directoryTools(),
+                  ),
                 if (hasChapters)
                   Divider(
                     height: 1,
@@ -549,6 +548,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
                               ),
                             ),
                           ),
+                          if (index == _resumeIndex) _currentBadge(),
                           if (chapter.isVip) ...[
                             const SizedBox(width: 10),
                             Container(

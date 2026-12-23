@@ -63,10 +63,11 @@ class HomeSheetFrame extends StatelessWidget {
     final topRadius = effectiveRadius(context, palette);
     final panelCustomized =
         ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
-    // 键盘 + 手势条：内容不压在输入法或系统导航条下面。
-    final bottomInset =
-        MediaQuery.viewInsetsOf(context).bottom +
-        MediaQuery.paddingOf(context).bottom;
+    // 上层对话框弹出的键盘由它自己避让，避免横屏时挤压下层面板。
+    final keyboard = ModalRoute.isCurrentOf(context) == false
+        ? 0.0
+        : MediaQuery.viewInsetsOf(context).bottom;
+    final bottomInset = keyboard + MediaQuery.paddingOf(context).bottom;
     return ThemeContainerSurface(
       slot: 'panel',
       surfaceColor: homeSheetColor(palette),
@@ -91,14 +92,15 @@ class HomeSheetFrame extends StatelessWidget {
         ),
         child: Material(
           type: MaterialType.transparency,
-          child: Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (showHandle) _handle(palette),
-                _header(context, palette),
-                Flexible(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showHandle) _handle(palette),
+              _header(context, palette),
+              // 对话框关闭后键盘可能尚未收起，避让高度只占用内容区。
+              Flexible(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: bottomInset),
                   child: SingleChildScrollView(
                     key: scrollKey,
                     padding: contentPadding,
@@ -108,8 +110,8 @@ class HomeSheetFrame extends StatelessWidget {
                     ),
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

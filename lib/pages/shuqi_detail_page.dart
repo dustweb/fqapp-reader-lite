@@ -4,29 +4,47 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_popup_menu.dart';
+import '../models/media_item.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
 import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
+import '../services/chapter_cache_store.dart';
+import '../services/chapter_download.dart';
+import '../services/chapter_text_formatter.dart';
 import '../services/library_store.dart';
 import '../services/reader_chapter_order.dart';
 import '../services/reader_history.dart';
+import '../services/reading_progress.dart';
+import '../services/shelf_store.dart';
+import '../services/shelf_toggle.dart';
 import '../services/shuqi_reader_source.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/app_ui/content_anchor.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/copyable_text.dart';
+import '../widgets/detail/classic_detail_read_bar.dart';
 import '../widgets/detail/detail_archive.dart';
+import '../widgets/detail/detail_description.dart';
+import '../widgets/detail/detail_directory_sheet.dart';
+import '../widgets/detail/detail_download_confirm_dialog.dart';
+import '../widgets/detail/detail_id_row.dart';
 import '../widgets/detail/detail_states.dart';
 import '../widgets/detail/detail_style.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/theme_backdrop.dart';
 import '../widgets/wenku/wenku_ui.dart';
+import 'ai_reading/settings/ai_book_settings_page.dart';
+import 'cached_library_page.dart';
+import 'detail_page.dart' show openBookDetail;
 import 'reader_page.dart';
+import 'search_shuqi.dart';
 
 part 'detail/shuqi_detail_classic.dart';
+part 'detail/shuqi_detail_actions.dart';
 
 /// 书旗书籍详情 + 目录。
 ///
@@ -34,7 +52,7 @@ part 'detail/shuqi_detail_classic.dart';
 /// 行内目录和底部玻璃操作坞；经典主题走 `detail/shuqi_detail_classic.dart`
 /// 的旧版式（Material AppBar、封面头部、简介与目录行），两者共用同一个
 /// `_ShuqiDetailPageState` 和同一批 loader。书旗只读取上游内容，支持加入本机
-/// 书架与阅读进度，不提供手动下载入口。阅读器以 `localOnly: true`
+/// 书架、阅读进度和离线下载。阅读器以 `localOnly: true`
 /// 打开，使用书旗正文加载器，并以 `shuqi:` 作用域复用磁盘章节缓存；
 /// 本机历史使用相同作用域，阅读时长仍不计入统计。
 ///
@@ -50,6 +68,8 @@ class ShuqiDetailPage extends StatefulWidget {
   /// 注入点：留空走后端，与 SearchPage 的 loader 约定一致。
   final Future<Map<String, dynamic>> Function(String bookId)? bookLoader;
   final Future<Map<String, dynamic>> Function(String bookId)? tocLoader;
+  final ShuqiSearchLoader? searchLoader;
+  final ChapterCache? chapterCache;
   final ReaderStore? readerStore;
   final ChapterTextLoader? chapterLoader;
   final bool autoOpenReader;
@@ -61,6 +81,8 @@ class ShuqiDetailPage extends StatefulWidget {
     this.initialCover = '',
     this.bookLoader,
     this.tocLoader,
+    this.searchLoader,
+    this.chapterCache,
     this.readerStore,
     this.chapterLoader,
     this.autoOpenReader = false,
@@ -81,14 +103,32 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
   String? _tocError;
   Map<String, dynamic>? _savedHistory;
   bool _autoOpened = false;
+  bool _opening = false;
+  bool _reversed = false;
+  bool _expanded = false;
+  List<Chapter> _chapters = const [];
+  int _bookRequest = 0;
+  int _tocRequest = 0;
+  int _historyRequest = 0;
+
+  String get _readerId => shuqiReaderId(widget.bookId);
+  int _sourceIndex(int displayed) =>
+      _reversed ? _chapters.length - 1 - displayed : displayed;
+
+  void _changeExpanded(bool expanded) => setState(() => _expanded = expanded);
+
+  void _toggleOrder() => setState(() => _reversed = !_reversed);
 
   ReaderStore get _readerStore => widget.readerStore ?? LibraryStore.instance;
 
-  int? get _resumeIndex => ReaderChapterOrder.instance.resolveResumeSourceIndex(
-    shuqiReaderId(widget.bookId),
-    _toc?.toReaderChapters() ?? const [],
-    _savedHistory,
-  );
+  int? _resumeIndex;
+  void _updateResume() {
+    _resumeIndex = ReaderChapterOrder.instance.resolveResumeSourceIndex(
+      _readerId,
+      _chapters,
+      _savedHistory,
+    );
+  }
 
   String get _readLabel => _resumeIndex == null ? '开始阅读' : '继续阅读';
 
@@ -117,7 +157,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     final id = anchorId.substring(prefix.length);
     final chapters = _toc?.chapters ?? const <ShuqiChapter>[];
     final index = chapters.indexWhere((chapter) => chapter.chapterId == id);
-    return index < 0 ? null : index;
+    return index < 0 ? null : _sourceIndex(index);
   }
 
   @override
@@ -141,7 +181,10 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
 
   Future<void> _load() async {
     setState(() {
-      _loading = true;
+      _loading = _book == null;
+      _toc = null;
+      _chapters = const [];
+      _resumeIndex = null;
       _error = null;
       _tocLoading = true;
       _tocError = null;
@@ -157,66 +200,75 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     final toc = _toc;
     if (book == null || toc == null || toc.chapters.isEmpty) return;
     _autoOpened = true;
-    final chapters = toc.toReaderChapters();
+    final chapters = _chapters;
     final startIndex =
         _resumeIndex ??
-        ReaderChapterOrder.instance.defaultStartIndex(
-          shuqiReaderId(widget.bookId),
-          chapters,
-        );
+        ReaderChapterOrder.instance.defaultStartIndex(_readerId, chapters);
     unawaited(_openChapter(startIndex, replace: true));
   }
 
   Future<void> _loadHistory() async {
+    final request = ++_historyRequest;
     Map<String, dynamic>? saved;
     try {
-      saved = await ReaderHistory(
-        _readerStore,
-      ).load(shuqiReaderId(widget.bookId));
+      // Even a stable ID needs the reading order for progress and downloads.
+      await ReaderChapterOrder.instance.load();
+      saved = await ReaderHistory(_readerStore).load(_readerId);
       if (saved?['kind'] != null && saved?['kind'] != 'book') saved = null;
-      if (ReaderChapterOrder.instance.needsOrderForResume(saved)) {
-        await ReaderChapterOrder.instance.load();
-      }
     } catch (_) {
       // An unavailable history store must not prevent online reading.
     }
-    if (mounted) setState(() => _savedHistory = saved);
+    if (mounted && request == _historyRequest) {
+      setState(() {
+        _savedHistory = saved;
+        _updateResume();
+      });
+    }
   }
 
-  Future<void> _openReading() async {
-    // Wait for the previous reader's saves, including an exit immediately
-    // followed by reopening. Explicit catalogue choices bypass this index.
-    await _loadHistory();
-    if (!mounted) return;
-    final resumed = _resumeIndex;
-    if (resumed != null) {
-      await _openChapter(resumed);
-      return;
+  Future<void> _openReading({bool listen = false}) async {
+    if (_opening || _chapters.isEmpty) return;
+    setState(() => _opening = true);
+    final chapters = _chapters;
+    try {
+      // Wait for the previous reader's saves, including an exit immediately
+      // followed by reopening. Explicit catalogue choices bypass this index.
+      await _loadHistory();
+      if (!mounted || !identical(chapters, _chapters)) return;
+      final resumed = _resumeIndex;
+      if (resumed != null) {
+        await _openChapter(resumed, listen: listen);
+        return;
+      }
+      final fallback = ReaderChapterOrder.instance.defaultStartIndex(
+        _readerId,
+        chapters,
+      );
+      await _openChapter(fallback, listen: listen);
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
-    await ReaderChapterOrder.instance.load();
-    if (!mounted) return;
-    final chapters = _toc?.toReaderChapters() ?? const [];
-    final fallback = ReaderChapterOrder.instance.defaultStartIndex(
-      shuqiReaderId(widget.bookId),
-      chapters,
-    );
-    await _openChapter(fallback);
   }
 
   Future<void> _loadBook() async {
+    final request = ++_bookRequest;
     try {
       final loader = widget.bookLoader ?? ApiClient.instance.shuqiBook;
       final payload = await loader(widget.bookId);
-      if (!mounted) return;
+      if (!mounted || request != _bookRequest) return;
       final detail = payload['data'];
       setState(() {
+        if (detail is Map && detail['intro'] != _book?.intro) _expanded = false;
         _book = detail is Map
-            ? ShuqiBook.fromJson(Map<String, dynamic>.from(detail))
+            ? ShuqiBook.fromJson({
+                ...Map<String, dynamic>.from(detail),
+                'bookId': widget.bookId,
+              })
             : null;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _bookRequest) return;
       setState(() {
         _error = userFacingError(error);
         _loading = false;
@@ -225,6 +277,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
   }
 
   Future<void> _loadToc() async {
+    final request = ++_tocRequest;
     setState(() {
       _tocLoading = true;
       _tocError = null;
@@ -232,16 +285,18 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     try {
       final loader = widget.tocLoader ?? ApiClient.instance.shuqiToc;
       final payload = await loader(widget.bookId);
-      if (!mounted) return;
+      if (!mounted || request != _tocRequest) return;
       final toc = payload['data'];
       setState(() {
         _toc = ShuqiToc.fromJson(
           toc is Map ? Map<String, dynamic>.from(toc) : null,
         );
+        _chapters = _toc!.toReaderChapters();
+        _updateResume();
         _tocLoading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || request != _tocRequest) return;
       setState(() {
         _tocError = userFacingError(error);
         _tocLoading = false;
@@ -249,28 +304,32 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     }
   }
 
-  Future<void> _openChapter(int index, {bool replace = false}) async {
+  Future<void> _openChapter(
+    int index, {
+    bool replace = false,
+    bool listen = false,
+  }) async {
     final book = _book;
     final toc = _toc;
     if (book == null || toc == null || toc.chapters.isEmpty) return;
     final start = index < 0 ? 0 : (index >= toc.chapters.length ? 0 : index);
-    final route = MaterialPageRoute<void>(
-      builder: (_) => ReaderPage(
-        bookId: shuqiReaderId(widget.bookId),
-        title: book.name,
-        cover: book.coverUrl,
-        shelfItem: book.toMediaItem(),
-        chapters: toc.toReaderChapters(),
-        startIndex: start,
-        localOnly: true,
-        canRefreshChapter: true,
-        // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
-        readerStore: _readerStore,
-        chapterLoader:
-            widget.chapterLoader ??
-            (chapter) => loadShuqiChapter(widget.bookId, chapter),
-      ),
+    if (ModalRoute.isCurrentOf(context) != true) return;
+    final page = ReaderPage(
+      bookId: _readerId,
+      title: book.name,
+      cover: book.coverUrl,
+      shelfItem: book.toMediaItem(),
+      chapters: _chapters,
+      listenOnOpen: listen,
+      startIndex: start,
+      localOnly: true,
+      canRefreshChapter: true,
+      // `localOnly` 关闭番茄在线功能，不禁止书旗独立作用域的自动缓存。
+      readerStore: _readerStore,
+      chapterCache: widget.chapterCache,
+      chapterLoader: _chapterLoader,
     );
+    final route = MaterialPageRoute<void>(builder: (_) => page);
     if (replace) {
       await Navigator.pushReplacement(context, route);
       return;
@@ -292,7 +351,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       item: book.toMediaItem(),
       authorOverride: book.author,
       coverOverride: book.coverUrl,
-      initialChapters: toc.toReaderChapters(),
+      initialChapters: _chapters,
     );
   }
 
@@ -301,10 +360,20 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     final palette = HomePalette.of(context);
     final style = AppUiScope.of(context);
     _anchors.noteLayoutStyle(style);
-    if (style != AppThemeStyle.archive) {
-      return _buildClassicPage(context, palette);
-    }
-    final canExport = _book != null && (_toc?.chapters.isNotEmpty ?? false);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width =
+            constraints.maxWidth - MediaQuery.paddingOf(context).horizontal;
+        if (style != AppThemeStyle.archive) {
+          return _buildClassicPage(context, palette, width);
+        }
+        return _buildArchivePage(context, width);
+      },
+    );
+  }
+
+  Widget _buildArchivePage(BuildContext context, double width) {
+    final showActions = _book != null && _error == null && _chapters.isNotEmpty;
     return WenkuPage(
       header: ArchiveHeaderBar(
         leading: GlassIconButton(
@@ -324,13 +393,16 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
           ),
         ),
         actions: [
-          if (canExport)
+          if (showActions) ...[
             GlassIconButton(
-              key: const Key('detail_action_export'),
-              icon: CupertinoIcons.cloud_download,
-              label: '导出书籍',
-              onPressed: () => unawaited(_openExportDialog()),
+              key: const Key('detail_action_听书'),
+              icon: CupertinoIcons.headphones,
+              label: '听书',
+              onPressed: () => _openReading(listen: true),
             ),
+            if (width >= 400) _archiveDownloadButton(),
+            _moreActions(includeDownload: width < 400),
+          ],
         ],
       ),
       child: Builder(
@@ -393,78 +465,93 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     final geometry = glassActionDockGeometry(
       context,
       primary: chapters.isEmpty ? '暂无章节' : _readLabel,
-      secondary: '',
+      secondary: '加入书架',
     );
-    // 目录条目可能上万章，只有真正进入视口的行才构建（上游目录同样是
-    // SliverList.builder）；头部/简介/目录标题放在一个 adapter sliver 里。
+    // 单行目录按字号确定行高，跨数千章定位时无需逐行布局。
     final showingChapters = _tocError == null && !_tocLoading;
     return Stack(
       children: [
         Positioned.fill(
-          child: CustomScrollView(
-            key: const Key('shuqi-detail-scroll'),
-            controller: _scroll,
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  horizontal,
-                  safe.top + FrostedHeader.toolbarHeight + 24,
-                  edge + safe.right,
-                  0,
-                ),
-                sliver: SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      KeyedSubtree(
-                        key: contentAnchorKey('header'),
-                        child: _identity(context, book),
-                      ),
-                      if (book.intro.isNotEmpty) ...[
-                        const SizedBox(height: 28),
-                        DetailArchiveSynopsis(text: book.intro),
-                      ],
-                      const SizedBox(height: 30),
-                      KeyedSubtree(
-                        key: contentAnchorKey('directory'),
-                        child: _contentsHeading(context, toc, chapters),
-                      ),
-                      if (_tocError != null)
-                        DetailInlineError(
-                          message: _tocError!,
-                          onRetry: () => unawaited(_loadToc()),
-                        )
-                      else if (_tocLoading)
-                        const SizedBox(
-                          height: 40,
-                          child: LoadingSkeleton(
-                            layout: SkeletonLayout.inline,
-                            label: '正在加载目录',
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
+          child: RefreshIndicator(
+            onRefresh: _load,
+            edgeOffset: safe.top + FrostedHeader.toolbarHeight,
+            child: CustomScrollView(
+              key: const Key('shuqi-detail-scroll'),
+              controller: _scroll,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
               ),
-              if (showingChapters)
+              slivers: [
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(
                     horizontal,
-                    0,
+                    safe.top + FrostedHeader.toolbarHeight + 24,
                     edge + safe.right,
                     0,
                   ),
-                  sliver: SliverList.builder(
-                    itemCount: chapters.length,
-                    itemBuilder: (context, index) =>
-                        _chapterRow(context, chapters[index], index),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        KeyedSubtree(
+                          key: contentAnchorKey('header'),
+                          child: _identity(context, book),
+                        ),
+                        if (book.intro.isNotEmpty) ...[
+                          const SizedBox(height: 28),
+                          DetailArchiveSynopsis(
+                            text: book.intro,
+                            expanded: _expanded,
+                            onExpandedChanged: _changeExpanded,
+                          ),
+                        ],
+                        DetailIdRow(id: widget.bookId),
+                        KeyedSubtree(
+                          key: contentAnchorKey('directory'),
+                          child: _contentsHeading(context, toc, chapters),
+                        ),
+                        if (_chapters.isNotEmpty) _directoryTools(),
+                        if (_tocError != null)
+                          DetailInlineError(
+                            message: _tocError!,
+                            onRetry: () => unawaited(_loadToc()),
+                          )
+                        else if (_tocLoading)
+                          const SizedBox(
+                            height: 40,
+                            child: LoadingSkeleton(
+                              layout: SkeletonLayout.inline,
+                              label: '正在加载目录',
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-              SliverToBoxAdapter(child: SizedBox(height: geometry.extent + 20)),
-            ],
+                if (showingChapters)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontal,
+                      0,
+                      edge + safe.right,
+                      0,
+                    ),
+                    sliver: SliverFixedExtentList.builder(
+                      itemExtent:
+                          34 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
+                      itemCount: chapters.length,
+                      itemBuilder: (context, index) => _chapterRow(
+                        context,
+                        chapters[_sourceIndex(index)],
+                        _sourceIndex(index),
+                      ),
+                    ),
+                  ),
+                SliverToBoxAdapter(
+                  child: SizedBox(height: geometry.extent + 20),
+                ),
+              ],
+            ),
           ),
         ),
         Positioned(
@@ -486,10 +573,22 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
               constraints: const BoxConstraints(
                 maxWidth: DockLayout.actionMaxWidth,
               ),
-              child: DetailArchiveDock(
-                primaryLabel: chapters.isEmpty ? '暂无章节' : _readLabel,
-                primaryIcon: CupertinoIcons.play_fill,
-                onPrimary: chapters.isEmpty ? null : _openReading,
+              child: ValueListenableBuilder<int>(
+                valueListenable: ShelfStore.instance.listenable,
+                builder: (context, _, _) {
+                  final item = book.toMediaItem();
+                  final added = inShelf(item);
+                  return DetailArchiveDock(
+                    secondaryLabel: added ? '已加书架' : '加入书架',
+                    secondaryIcon: added
+                        ? CupertinoIcons.bookmark_fill
+                        : CupertinoIcons.bookmark,
+                    onSecondary: () => toggleShelf(context, item),
+                    primaryLabel: chapters.isEmpty ? '暂无章节' : _readLabel,
+                    primaryIcon: CupertinoIcons.play_fill,
+                    onPrimary: chapters.isEmpty ? null : _openReading,
+                  );
+                },
               ),
             ),
           ),
@@ -543,7 +642,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
             ),
             const SizedBox(height: 8),
             if (book.author.isNotEmpty)
-              AppText(
+              _authorLink(
                 book.author,
                 style: const TextStyle(
                   fontSize: 15,
@@ -636,10 +735,17 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
         child: Row(
           children: [
             SizedBox(
-              width: 36,
-              child: AppText(
-                (index + 1).toString().padLeft(2, '0'),
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              width: 44,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: AppText(
+                  (index + 1).toString().padLeft(2, '0'),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ),
             Expanded(
@@ -654,6 +760,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
                 ),
               ),
             ),
+            if (index == _resumeIndex) _currentBadge(),
             if (chapter.isVip) ...[
               const SizedBox(width: 10),
               AppText(

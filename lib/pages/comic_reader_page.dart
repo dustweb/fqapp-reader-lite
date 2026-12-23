@@ -127,6 +127,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
   ComicPageLayout? _previousLayout;
   double _layoutWidth = 0;
   int _layoutRevision = 0;
+  final _stripRevision = ValueNotifier<int>(0);
   int _builtLayoutRevision = -1;
   double? _restoreAnchor;
   int _restoreTicket = 0;
@@ -221,6 +222,7 @@ class _ComicReaderPageState extends State<ComicReaderPage>
     _settleReadTime();
     _sessionActive = false;
     unawaited(_saveProgress());
+    _stripRevision.dispose();
     _scroll.dispose();
     _pageController?.dispose();
     super.dispose();

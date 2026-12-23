@@ -7,6 +7,7 @@ import 'ai_coordinator.dart';
 import 'ai_models.dart';
 import 'ai_store.dart';
 import 'ai_protocol.dart';
+import 'ai_request_foreground.dart';
 import 'ai_settings.dart';
 
 class AiTrialChapter {
@@ -47,6 +48,8 @@ class AiTrialService {
     required List<AiFeedbackCase> feedbackCases,
     bool confirmedOverBudget = false,
   }) async {
+    final stopEpoch = AiRequestForeground.stopEpoch.value;
+    bool stopped() => AiRequestForeground.stopEpoch.value != stopEpoch;
     final effective = _settings.resolve(bookId);
     final restoreCensoredWords = effective.global.restoreCensoredWords;
     final now = DateTime.now();
@@ -83,6 +86,22 @@ class AiTrialService {
       state: 'running',
     );
     await _store.putTrial(trial);
+    Future<AiTrialRecord> finish(String state) async {
+      final finished = AiTrialRecord(
+        trialId: trial.trialId,
+        bookId: trial.bookId,
+        candidateHash: trial.candidateHash,
+        configSnapshotHash: trial.configSnapshotHash,
+        feedbackSnapshotHash: trial.feedbackSnapshotHash,
+        feedbackCaseRevisions: trial.feedbackCaseRevisions,
+        chapterHashes: trial.chapterHashes,
+        startedAt: trial.startedAt,
+        state: state,
+      );
+      await _store.putTrial(finished);
+      return finished;
+    }
+
     var anySuccess = false;
     var anyFailure = false;
     try {
@@ -90,6 +109,7 @@ class AiTrialService {
       // protection and feedback are chapter-scoped even when text is identical.
       final resultsByHash = <String, AiTaskResult>{};
       for (final chapter in chapters) {
+        if (stopped()) return await finish('cancelled');
         final snapshot = AiChapterSnapshotBuilder.fromContent(
           chapter.content,
           chapter.title,
@@ -107,6 +127,10 @@ class AiTrialService {
             behaviorPromptOverride: candidatePrompt,
             restoreCensoredWords: restoreCensoredWords,
           );
+          // A notification stop can arrive in flight or between chapter leases.
+          if (stopped() || result.errorCodes.contains('REQUEST_ABORTED')) {
+            return await finish('cancelled');
+          }
           if (result.needsBudgetConfirmation) {
             throw AiTrialNeedsBudget(result.budgetMessage ?? '本次试验将超出预算');
           }
@@ -152,34 +176,13 @@ class AiTrialService {
         }
       }
     } catch (_) {
-      await _store.putTrial(
-        AiTrialRecord(
-          trialId: trial.trialId,
-          bookId: trial.bookId,
-          candidateHash: trial.candidateHash,
-          configSnapshotHash: trial.configSnapshotHash,
-          feedbackSnapshotHash: trial.feedbackSnapshotHash,
-          feedbackCaseRevisions: trial.feedbackCaseRevisions,
-          chapterHashes: trial.chapterHashes,
-          startedAt: trial.startedAt,
-          state: 'failed',
-        ),
-      );
+      await finish('failed');
       rethrow;
     }
-    final finished = AiTrialRecord(
-      trialId: trial.trialId,
-      bookId: trial.bookId,
-      candidateHash: trial.candidateHash,
-      configSnapshotHash: trial.configSnapshotHash,
-      feedbackSnapshotHash: trial.feedbackSnapshotHash,
-      feedbackCaseRevisions: trial.feedbackCaseRevisions,
-      chapterHashes: trial.chapterHashes,
-      startedAt: trial.startedAt,
-      state: anyFailure ? (anySuccess ? 'partial' : 'failed') : 'completed',
+    if (stopped()) return finish('cancelled');
+    return finish(
+      anyFailure ? (anySuccess ? 'partial' : 'failed') : 'completed',
     );
-    await _store.putTrial(finished);
-    return finished;
   }
 
   /// Recomputes verdicts from stored raw edits without sending a request.

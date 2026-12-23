@@ -2,7 +2,6 @@
 // revisions of the two releases. See README.md for the phase order.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -119,17 +118,8 @@ void main() {
         await cache.saveOfflineIllustration(id, stamp, url, base64Decode(png)),
         'offline image write',
       );
-      for (final name in [
-        'shelf',
-        'history',
-        'reader_bookmarks_v1',
-        'reader_underlines_v1',
-        'chapter_cache_v1',
-        'chapter_cache_catalog_v1',
-      ]) {
-        await Hive.box<dynamic>(name).flush();
-      }
-      await Hive.lazyBox<Uint8List>('chapter_offline_images_v1').flush();
+      // Both versions run this probe. The chapter box can be eager or lazy.
+      await Hive.flush();
       note('flushed $stamp');
     }
 

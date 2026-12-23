@@ -149,17 +149,26 @@ class ReaderFindPanel extends StatefulWidget {
     this.autofocus = false,
     this.initialQuery = '',
     this.initialOptions = const ReaderSearchOptions(),
+    this.preferredParagraph,
+    this.preferredOffset,
     this.onCancellationStartedForTesting,
   });
 
   final List<ReaderFindParagraph> paragraphs;
   final ReaderThemePreset preset;
   final bool autofocus;
-  final String initialQuery;
   final ReaderSearchOptions initialOptions;
+
+  /// 来自校对报告的定位目标：结果列表优先展示该段、离 [preferredOffset]
+  /// 最近的命中。
+  final int? preferredParagraph;
+  final int? preferredOffset;
 
   @visibleForTesting
   final ValueChanged<ReaderSearchCancellation>? onCancellationStartedForTesting;
+
+  /// 预填的查找词。重复与冗余报告用它把用户带到重复的那一句。
+  final String initialQuery;
 
   /// Both debounce and explicit submission must wait for the IME to commit.
   static bool isComposing(TextEditingValue value) =>
@@ -187,7 +196,10 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
   @override
   void initState() {
     super.initState();
-    _query.text = widget.initialQuery;
+    if (widget.initialQuery.trim().isNotEmpty) {
+      // 先填词再挂监听，避免赋值时触发 setState。
+      _query.text = widget.initialQuery;
+    }
     _options = widget.initialOptions;
     _query.addListener(_edited);
     if (widget.initialQuery.trim().isNotEmpty) {
@@ -271,7 +283,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
       );
       if (!mounted || generation != _generation) return;
       setState(() {
-        _result = result;
+        _result = _prioritize(result);
         _searching = false;
       });
       if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -288,6 +300,31 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
         _searching = false;
       });
     }
+  }
+
+  ReaderFindResult _prioritize(ReaderFindResult result) {
+    final preferredParagraph = widget.preferredParagraph;
+    if (preferredParagraph == null ||
+        result.matches.isEmpty ||
+        !result.matches.any((m) => m.paragraph == preferredParagraph)) {
+      return result;
+    }
+    final preferredOffset = widget.preferredOffset;
+    final indexed = result.matches.indexed.toList(growable: false);
+    indexed.sort((a, b) {
+      final aPreferred = a.$2.paragraph == preferredParagraph;
+      final bPreferred = b.$2.paragraph == preferredParagraph;
+      if (aPreferred != bPreferred) return aPreferred ? -1 : 1;
+      if (aPreferred && preferredOffset != null) {
+        final aDistance = (a.$2.start - preferredOffset).abs();
+        final bDistance = (b.$2.start - preferredOffset).abs();
+        if (aDistance != bDistance) return aDistance.compareTo(bDistance);
+      }
+      return a.$1.compareTo(b.$1);
+    });
+    return ReaderFindResult([
+      for (final item in indexed) item.$2,
+    ], truncated: result.truncated);
   }
 
   String get _status {

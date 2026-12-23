@@ -9,12 +9,17 @@ import '../models/media_item.dart';
 import '../services/book_epub_export.dart';
 import '../services/book_export_service.dart';
 import '../services/book_txt_export.dart';
+import '../services/chapter_cache_store.dart';
+import '../services/cached_library.dart';
+import '../services/media_export.dart';
 import '../services/export_directory_preferences.dart';
 import '../services/imported_book_store.dart';
 import '../services/last_read_launcher.dart';
 import '../services/txt_text_pipeline.dart';
 import 'detail/detail_style.dart';
 import 'home/home_design.dart';
+
+part 'book_batch_export.dart';
 
 /// Optional dependency hooks for widget tests.
 class BookExportFlowHooks {
@@ -50,13 +55,17 @@ class BookExportFlowHooks {
 class _BookExportConfig {
   const _BookExportConfig({
     required this.catalog,
+    required this.comicFormat,
+    required this.skipped,
     required this.format,
     required this.range,
     required this.txtOptions,
     required this.directory,
   });
 
-  final BookExportCatalog catalog;
+  final BookExportCatalog? catalog;
+  final ComicExportFormat comicFormat;
+  final Map<int, String> skipped;
   final BookExportFormat format;
   final BookExportRange range;
   final TxtExportOptions txtOptions;
@@ -76,6 +85,8 @@ Future<BookExportResult?> showBookExportFlow(
   String? coverOverride,
   List<Chapter>? initialChapters,
   Set<String>? initialCachedChapterIds,
+  ChapterCacheStore? cacheStore,
+  bool preferCached = false,
   BookExportFlowHooks? hooks,
 }) async {
   final navigator = Navigator.maybeOf(context, rootNavigator: true);
@@ -101,10 +112,13 @@ Future<BookExportResult?> showBookExportFlow(
         coverOverride: coverOverride,
         initialChapters: initialChapters,
         initialCachedChapterIds: initialCachedChapterIds,
+        cacheStore: cacheStore,
+        preferCached: preferCached,
         hooks: hooks,
       ),
     );
     if (config == null || !context.mounted) return null;
+    final catalog = config.catalog!;
 
     final runner = BookExportRunner(
       txtSinkFactory: hooks?.txtSinkFactory,
@@ -115,7 +129,7 @@ Future<BookExportResult?> showBookExportFlow(
     unawaited(() async {
       try {
         final result = await runner.run(
-          catalog: config.catalog,
+          catalog: catalog,
           format: config.format,
           range: config.range,
           directory: config.directory,
@@ -131,9 +145,9 @@ Future<BookExportResult?> showBookExportFlow(
               succeeded: false,
               cancelled: false,
               format: config.format,
-              title: config.catalog.title,
+              title: catalog.title,
               exportedCount: 0,
-              totalSelected: config.catalog.chapters.length,
+              totalSelected: catalog.chapters.length,
               failedChapters: const [],
               message: '导出失败：${formatExportFailureReason(error)}',
             ),
@@ -146,7 +160,7 @@ Future<BookExportResult?> showBookExportFlow(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => _BookExportProgressDialog(
-        title: config.catalog.title,
+        title: catalog.title,
         format: config.format,
         runner: runner,
         resultFuture: resultCompleter.future,
@@ -181,19 +195,30 @@ Future<BookExportResult?> showBookExportFlow(
 
 class _BookExportConfigSheet extends StatefulWidget {
   const _BookExportConfigSheet({
-    required this.item,
+    this.item,
+    this.books = const [],
+    this.library,
+    this.media = const [],
     this.authorOverride,
     this.coverOverride,
     this.initialChapters,
     this.initialCachedChapterIds,
+    this.cacheStore,
+    required this.preferCached,
     this.hooks,
   });
 
-  final MediaItem item;
+  final MediaItem? item;
+  final List<BatchExportBook> books;
+  final CachedLibrary? library;
+  int get batchCount => books.length + media.length;
+  final List<MediaExportItem> media;
   final String? authorOverride;
   final String? coverOverride;
   final List<Chapter>? initialChapters;
   final Set<String>? initialCachedChapterIds;
+  final ChapterCacheStore? cacheStore;
+  final bool preferCached;
   final BookExportFlowHooks? hooks;
 
   @override
@@ -201,6 +226,12 @@ class _BookExportConfigSheet extends StatefulWidget {
 }
 
 class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
+  bool get _batch => widget.batchCount > 0;
+  bool get _onlyMedia => _batch && widget.media.length == widget.batchCount;
+  bool get _singleMedia => _onlyMedia && widget.batchCount == 1;
+  String get _unit => widget.media.isEmpty ? '本' : '项';
+  ComicExportFormat _comicFormat = ComicExportFormat.cbz;
+
   BookExportCatalog? _catalog;
   String? _loadError;
   bool _loadingCatalog = true;
@@ -217,6 +248,57 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
   late ExportDirectorySelection _directory;
   String? _defaultDirPath;
   bool _pickingDirectory = false;
+  bool get _selectMacFolder =>
+      widget.media.isNotEmpty && defaultTargetPlatform == TargetPlatform.macOS;
+
+  final _checks = <MediaExportCheck>[];
+  final _noCachedBook = <int, String>{};
+  bool _checkingBooks = false;
+  bool _checkedBooks = false;
+  bool _showChecks = false;
+  bool get _checking =>
+      _checks.length < widget.media.length ||
+      (_rangeMode == BookExportRangeMode.cached && _checkingBooks);
+
+  Map<int, String> get _skipped => {
+    if (_rangeMode == BookExportRangeMode.cached) ..._noCachedBook,
+    for (final (i, check) in _checks.indexed)
+      if (!check.canExport) widget.books.length + i: check.summary,
+  };
+
+  Future<void> _checkMedia() async {
+    if (widget.media.isEmpty) return;
+    final exporter = MediaExporter(
+      widget.library ?? CachedLibrary(),
+      _directory,
+      _comicFormat,
+    );
+    for (final item in widget.media) {
+      if (!mounted) return;
+      final check = await exporter.inspect(item, stopped: () => !mounted);
+      if (!mounted) return;
+      setState(() => _checks.add(check));
+    }
+  }
+
+  Future<void> _checkCachedBooks() async {
+    if (_checkingBooks || _checkedBooks || widget.books.isEmpty) return;
+    _checkingBooks = true;
+    for (final (i, book) in widget.books.indexed) {
+      if (!mounted) return;
+      try {
+        if (!await book.hasCache()) _noCachedBook[i] = '暂无已缓存章节';
+      } catch (_) {
+        _noCachedBook[i] = '缓存读取失败';
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkedBooks = true;
+      _checkingBooks = false;
+    });
+  }
+
   String? _directoryHint;
 
   bool get _supportsCustomDirectory =>
@@ -226,9 +308,21 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
   @override
   void initState() {
     super.initState();
-    _directory = ExportDirectoryPreferences.instance.value;
+    // macOS sandbox permissions from an earlier session may have expired.
+    _directory = _selectMacFolder
+        ? ExportDirectorySelection.defaultDirectory
+        : ExportDirectoryPreferences.instance.value;
     unawaited(_loadDefaultDirectory());
-    unawaited(_loadCatalog());
+    if (_batch) {
+      _loadingCatalog = false;
+      if (widget.preferCached) {
+        _rangeMode = BookExportRangeMode.cached;
+        unawaited(_checkCachedBooks());
+      }
+      unawaited(_checkMedia());
+    } else {
+      unawaited(_loadCatalog());
+    }
   }
 
   @override
@@ -247,7 +341,8 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
     setState(() => _defaultDirPath = path);
   }
 
-  Future<void> _loadCatalog() async {
+  bool _refreshedDirectory = false;
+  Future<void> _loadCatalog({bool refresh = false}) async {
     setState(() {
       _loadingCatalog = true;
       _loadError = null;
@@ -256,11 +351,13 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       final catalog = widget.hooks?.catalogLoader != null
           ? await widget.hooks!.catalogLoader!()
           : await BookExportSourceResolver.loadCatalog(
-              item: widget.item,
+              item: widget.item!,
               authorOverride: widget.authorOverride,
               coverOverride: widget.coverOverride,
               initialChapters: widget.initialChapters,
+              refreshDirectory: refresh,
               initialCachedChapterIds: widget.initialCachedChapterIds,
+              cacheStore: widget.cacheStore,
             );
       if (!mounted) return;
       final total = catalog.chapters.length;
@@ -269,7 +366,11 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       setState(() {
         _catalog = catalog;
         _loadingCatalog = false;
-        if (catalog.offlineFallback && catalog.cachedCount > 0) {
+        _refreshedDirectory = refresh && !catalog.offlineFallback;
+        if (refresh && !catalog.offlineFallback) {
+          _rangeMode = BookExportRangeMode.all;
+        } else if ((widget.preferCached || catalog.offlineFallback) &&
+            catalog.cachedCount > 0) {
           _rangeMode = BookExportRangeMode.cached;
         }
       });
@@ -303,20 +404,20 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
       final picked = widget.hooks?.directoryPicker != null
           ? await widget.hooks!.directoryPicker!()
           : await ExportDirectoryPreferences.instance
-                .pickAndSaveCustomDirectory();
+                .pickAndSaveCustomDirectory(remember: !_selectMacFolder);
       if (!mounted) return;
       if (picked != null) {
-        if (widget.hooks?.directoryPicker != null && picked.isCustom) {
+        if (!_selectMacFolder &&
+            widget.hooks?.directoryPicker != null &&
+            picked.isCustom) {
           await ExportDirectoryPreferences.instance.setCustomDirectory(
             uri: picked.uri!,
             displayPath: picked.displayPath ?? picked.uri!,
           );
         }
         setState(() {
-          _directory = ExportDirectoryPreferences.instance.value.isCustom
-              ? ExportDirectoryPreferences.instance.value
-              : picked;
-          _directoryHint = '已记住此导出位置';
+          _directory = picked;
+          _directoryHint = _selectMacFolder ? '本次导出将保存到此处' : '已记住此导出位置';
         });
       }
     } on PlatformException catch (error) {
@@ -347,17 +448,22 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
 
   void _submit() {
     final catalog = _catalog;
-    if (catalog == null) return;
     final range = _currentRange();
-    final error = range.validate(
-      catalog.chapters.length,
-      cachedCount: catalog.cachedCount,
-    );
-    if (error != null) return;
+    if (!_batch &&
+        (catalog == null ||
+            range.validate(
+                  catalog.chapters.length,
+                  cachedCount: catalog.cachedCount,
+                ) !=
+                null)) {
+      return;
+    }
     Navigator.pop(
       context,
       _BookExportConfig(
         catalog: catalog,
+        comicFormat: _comicFormat,
+        skipped: _skipped,
         format: _format,
         range: range,
         txtOptions: TxtExportOptions(encoding: _encoding, body: _body),
@@ -375,7 +481,12 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
     final total = catalog?.chapters.length ?? 0;
     final cachedCount = catalog?.cachedCount ?? 0;
     final range = _currentRange();
-    final rangeError = catalog == null
+    final rangeError =
+        catalog != null &&
+            catalog.offlineFallback &&
+            _rangeMode == BookExportRangeMode.all
+        ? '无法确认最新目录'
+        : catalog == null
         ? null
         : range.validate(total, cachedCount: cachedCount);
     final selectedSlice = catalog != null && rangeError == null
@@ -393,6 +504,7 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
         : selectedSlice.chapters
               .where((c) => !catalog.cachedChapterIds.contains(c.itemId))
               .length;
+    final eligible = widget.batchCount - _skipped.length;
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
@@ -403,7 +515,11 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '导出《${catalog?.title ?? widget.item.title}》',
+                  _batch
+                      ? (_singleMedia
+                            ? '导出《${widget.media.single.item.title}》'
+                            : '批量导出（${widget.batchCount} $_unit）')
+                      : '导出《${catalog?.title ?? widget.item!.title}》',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -414,7 +530,11 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _loadingCatalog
+                  _batch
+                      ? (widget.media.isEmpty
+                            ? '每本小说单独保存为一个文件'
+                            : '漫画、视频和听书仅导出已完整缓存的内容')
+                      : _loadingCatalog
                       ? '正在加载目录与缓存信息…'
                       : _loadError != null
                       ? '目录加载失败'
@@ -499,92 +619,122 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _sectionTitle('导出格式', palette),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _FormatChoiceCard(
-                      key: const Key('export_format_txt'),
-                      title: 'TXT',
-                      subtitle: '章节标题正文齐全',
-                      icon: LucideIcons.file_text,
-                      selected: _format == BookExportFormat.txt,
-                      palette: palette,
-                      accentFill: accentFill,
-                      onTap: () =>
-                          setState(() => _format = BookExportFormat.txt),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _FormatChoiceCard(
-                      key: const Key('export_format_epub'),
-                      title: 'EPUB',
-                      subtitle: '含目录、封面与章节',
-                      icon: LucideIcons.book_open,
-                      selected: _format == BookExportFormat.epub,
-                      palette: palette,
-                      accentFill: accentFill,
-                      onTap: () =>
-                          setState(() => _format = BookExportFormat.epub),
-                    ),
-                  ),
-                ],
-              ),
-              if (_format == BookExportFormat.txt) ...[
+              if (_batch) _preflight(palette, accentFill, eligible),
+              if (widget.media.isNotEmpty)
+                ..._mediaOptions(palette, accentFill),
+              if (!_onlyMedia) ...[
+                _sectionTitle(widget.media.isEmpty ? '导出格式' : '小说格式', palette),
                 const SizedBox(height: 8),
-                _buildTxtAdvancedOptions(palette, accentFill),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _FormatChoiceCard(
+                        key: const Key('export_format_txt'),
+                        title: 'TXT',
+                        subtitle: '章节标题正文齐全',
+                        icon: LucideIcons.file_text,
+                        selected: _format == BookExportFormat.txt,
+                        palette: palette,
+                        accentFill: accentFill,
+                        onTap: () =>
+                            setState(() => _format = BookExportFormat.txt),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _FormatChoiceCard(
+                        key: const Key('export_format_epub'),
+                        title: 'EPUB',
+                        subtitle: '含目录、封面与章节',
+                        icon: LucideIcons.book_open,
+                        selected: _format == BookExportFormat.epub,
+                        palette: palette,
+                        accentFill: accentFill,
+                        onTap: () =>
+                            setState(() => _format = BookExportFormat.epub),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_format == BookExportFormat.txt) ...[
+                  const SizedBox(height: 8),
+                  _buildTxtAdvancedOptions(palette, accentFill),
+                ],
+                const SizedBox(height: 18),
+                _sectionTitle(
+                  widget.media.isEmpty ? '章节范围' : '小说章节范围',
+                  palette,
+                ),
+                const SizedBox(height: 8),
+                _RangeChoiceTile(
+                  key: const Key('export_range_all'),
+                  title: '全本',
+                  subtitle: _batch
+                      ? '按最新目录逐本导出，自动拉取未缓存的章节'
+                      : catalog!.offlineFallback
+                      ? '无法确认最新目录，点击重试或选择已缓存'
+                      : widget.preferCached &&
+                            !_refreshedDirectory &&
+                            !catalog.isLocal
+                      ? '重新获取最新目录，补齐未缓存的章节'
+                      : catalog.isLocal
+                      ? '导出全部 $total 章'
+                      : cachedCount == total
+                      ? '全部 $total 章均已缓存'
+                      : '共 $total 章，未缓存的 ${total - cachedCount} 章将自动拉取',
+                  selected: _rangeMode == BookExportRangeMode.all,
+                  enabled: _batch || total > 0,
+                  palette: palette,
+                  accentFill: accentFill,
+                  onTap: () {
+                    if (!_batch &&
+                        !catalog!.isLocal &&
+                        (catalog.offlineFallback ||
+                            (widget.preferCached && !_refreshedDirectory))) {
+                      unawaited(_loadCatalog(refresh: true));
+                      return;
+                    }
+                    setState(() => _rangeMode = BookExportRangeMode.all);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _RangeChoiceTile(
+                  key: const Key('export_range_cached'),
+                  title: '已缓存',
+                  subtitle: _batch
+                      ? '仅导出各书已缓存的章节，本地书导出全本'
+                      : cachedCount > 0
+                      ? '仅导出已缓存的 $cachedCount 章（无需联网）'
+                      : '暂无已缓存章节',
+                  selected: _rangeMode == BookExportRangeMode.cached,
+                  enabled: _batch || cachedCount > 0,
+                  palette: palette,
+                  accentFill: accentFill,
+                  onTap: () {
+                    setState(() => _rangeMode = BookExportRangeMode.cached);
+                    if (_batch) unawaited(_checkCachedBooks());
+                  },
+                ),
+                if (!_batch) ...[
+                  const SizedBox(height: 8),
+                  _RangeChoiceTile(
+                    key: const Key('export_range_custom'),
+                    title: '自定义起止章',
+                    subtitle: '输入起止章节序号（1 ~ $total）',
+                    selected: _rangeMode == BookExportRangeMode.custom,
+                    enabled: total > 0,
+                    palette: palette,
+                    accentFill: accentFill,
+                    onTap: () =>
+                        setState(() => _rangeMode = BookExportRangeMode.custom),
+                  ),
+                  if (_rangeMode == BookExportRangeMode.custom) ...[
+                    const SizedBox(height: 10),
+                    _buildCustomRangeInputs(palette, catalog!, rangeError),
+                  ],
+                ],
+                const SizedBox(height: 18),
               ],
-              const SizedBox(height: 18),
-              _sectionTitle('章节范围', palette),
-              const SizedBox(height: 8),
-              _RangeChoiceTile(
-                key: const Key('export_range_all'),
-                title: '全本',
-                subtitle: catalog!.isLocal
-                    ? '导出全部 $total 章'
-                    : cachedCount == total
-                    ? '全部 $total 章均已缓存'
-                    : '共 $total 章，未缓存的 ${total - cachedCount} 章将自动拉取',
-                selected: _rangeMode == BookExportRangeMode.all,
-                enabled: total > 0,
-                palette: palette,
-                accentFill: accentFill,
-                onTap: () =>
-                    setState(() => _rangeMode = BookExportRangeMode.all),
-              ),
-              const SizedBox(height: 8),
-              _RangeChoiceTile(
-                key: const Key('export_range_cached'),
-                title: '已缓存',
-                subtitle: cachedCount > 0
-                    ? '仅导出已缓存的 $cachedCount 章（无需联网）'
-                    : '暂无已缓存章节',
-                selected: _rangeMode == BookExportRangeMode.cached,
-                enabled: cachedCount > 0,
-                palette: palette,
-                accentFill: accentFill,
-                onTap: () =>
-                    setState(() => _rangeMode = BookExportRangeMode.cached),
-              ),
-              const SizedBox(height: 8),
-              _RangeChoiceTile(
-                key: const Key('export_range_custom'),
-                title: '自定义起止章',
-                subtitle: '输入起止章节序号（1 ~ $total）',
-                selected: _rangeMode == BookExportRangeMode.custom,
-                enabled: total > 0,
-                palette: palette,
-                accentFill: accentFill,
-                onTap: () =>
-                    setState(() => _rangeMode = BookExportRangeMode.custom),
-              ),
-              if (_rangeMode == BookExportRangeMode.custom) ...[
-                const SizedBox(height: 10),
-                _buildCustomRangeInputs(palette, catalog, rangeError),
-              ],
-              const SizedBox(height: 18),
               _sectionTitle('导出位置', palette),
               const SizedBox(height: 8),
               _buildDirectoryCard(palette, accentFill),
@@ -621,10 +771,15 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
             child: FilledButton(
               key: const Key('export_start_button'),
               onPressed:
-                  (_loadingCatalog ||
-                      catalog == null ||
-                      rangeError != null ||
-                      selectedCount <= 0)
+                  _pickingDirectory ||
+                      _checking ||
+                      (_batch && eligible == 0) ||
+                      (_selectMacFolder && !_directory.isCustom) ||
+                      (!_batch &&
+                          (_loadingCatalog ||
+                              catalog == null ||
+                              rangeError != null ||
+                              selectedCount <= 0))
                   ? null
                   : _submit,
               style: FilledButton.styleFrom(
@@ -633,7 +788,13 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                 minimumSize: const Size.fromHeight(44),
               ),
               child: Text(
-                selectedCount > 0 && rangeError == null
+                _checking
+                    ? '正在检测…'
+                    : _batch && eligible == 0
+                    ? '暂无可导出内容'
+                    : _batch
+                    ? (_singleMedia ? '开始导出' : '开始导出（$eligible $_unit）')
+                    : selectedCount > 0 && rangeError == null
                     ? '开始导出（$selectedCount 章）'
                     : '开始导出',
               ),
@@ -915,8 +1076,150 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
     );
   }
 
+  Widget _preflight(HomePalette palette, Color accent, int eligible) {
+    final skipped = _skipped;
+    final protected = <String, int>{};
+    for (final check in _checks) {
+      if (check.protected > 0) {
+        protected[check.unit] = (protected[check.unit] ?? 0) + check.protected;
+      }
+    }
+    final summary = _checking
+        ? (_checks.length < widget.media.length
+              ? '正在检测媒体 ${_checks.length + 1}/${widget.media.length}…'
+              : '正在检测小说缓存…')
+        : '可导出 $eligible $_unit${skipped.isEmpty ? '' : ' · 将跳过 ${skipped.length} $_unit'}';
+    final lines = <String>[
+      for (final (i, book) in widget.books.indexed)
+        if (skipped.containsKey(i)) '${book.title} · ${skipped[i]}',
+      for (final (i, check) in _checks.indexed)
+        '${widget.media[i].item.title}${widget.media[i].cached?.toneId == null ? '' : ' · 音色 ${widget.media[i].cached!.toneId}'} · ${check.summary}',
+    ];
+    final expanded = _showChecks || lines.length == 1;
+    return Container(
+      key: const Key('export-preflight'),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.soft,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _checking
+                    ? Icons.hourglass_empty
+                    : skipped.isEmpty &&
+                          protected.isEmpty &&
+                          !_checks.any((check) => check.problem != null)
+                    ? Icons.check_circle_outline
+                    : Icons.info_outline,
+                size: 18,
+                color: accent,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  summary,
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              if (lines.length > 1 && !_checking)
+                TextButton(
+                  onPressed: () => setState(() => _showChecks = !_showChecks),
+                  child: Text(expanded ? '收起' : '明细'),
+                ),
+            ],
+          ),
+          if (protected.isNotEmpty && lines.length > 1)
+            Text(
+              '${protected.entries.map((e) => '${e.value} ${e.key}').join('、')}受保护，将自动跳过',
+              style: TextStyle(color: palette.muted, fontSize: 13),
+            ),
+          if (widget.books.isNotEmpty && _rangeMode == BookExportRangeMode.all)
+            Text(
+              '小说将在导出时逐本确认最新目录',
+              style: TextStyle(color: palette.muted, fontSize: 13),
+            ),
+          if (expanded && !_checking)
+            for (final line in lines)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  line,
+                  style: TextStyle(color: palette.muted, fontSize: 13),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _mediaOptions(HomePalette palette, Color accent) {
+    final kinds = widget.media.map((m) => m.item.kind).toSet();
+    final audio = kinds.contains('audio');
+    final video = kinds.any(isVideoKind);
+    return [
+      if (kinds.contains('manga')) ...[
+        _sectionTitle('漫画格式', palette),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final format in ComicExportFormat.values)
+              ChoiceChip(
+                key: Key('comic-export-${format.name}'),
+                label: Text(
+                  format == ComicExportFormat.images
+                      ? '图片文件夹'
+                      : format.name.toUpperCase(),
+                ),
+                selected: _comicFormat == format,
+                selectedColor: accent.withValues(alpha: .14),
+                onSelected: (_) => setState(() => _comicFormat = format),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _comicFormat == ComicExportFormat.images
+              ? '每部漫画一个文件夹，按话数和页码保存原图。'
+              : '每部漫画一个压缩包，按话数和页码排序。',
+          style: TextStyle(fontSize: 13, color: palette.muted),
+        ),
+        const SizedBox(height: 16),
+      ],
+      if (audio || video) ...[
+        _sectionTitle('音视频文件', palette),
+        const SizedBox(height: 8),
+        if (video) const Text('短剧和漫剧按集保存为 MP4。'),
+        if (audio) const Text('听书按音色和章节保存，保留原音频格式。'),
+        const SizedBox(height: 6),
+        Text(
+          '受保护的内容将跳过，并在结果中列出。',
+          style: TextStyle(fontSize: 13, color: palette.muted),
+        ),
+        const SizedBox(height: 16),
+      ],
+    ];
+  }
+
   Widget _buildDirectoryCard(HomePalette palette, Color accentFill) {
-    final pathDisplay = _directory.isCustom
+    final iosMedia =
+        widget.media.isNotEmpty && defaultTargetPlatform == TargetPlatform.iOS;
+    final pathDisplay = iosMedia
+        ? '按作品打开系统分享面板，可选择“存储到文件”'
+        : _selectMacFolder && !_directory.isCustom
+        ? '请为本次导出选择一个可写文件夹'
+        : _directory.isCustom
         ? (_directory.displayPath ?? _directory.uri!)
         : (_defaultDirPath ?? '系统 Download 文件夹');
 
@@ -937,7 +1240,13 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  _directory.isCustom ? '自定义导出文件夹（已记住）' : '默认：系统下载目录',
+                  iosMedia
+                      ? '媒体导出位置'
+                      : _selectMacFolder
+                      ? '本次导出位置'
+                      : _directory.isCustom
+                      ? '自定义导出文件夹（已记住）'
+                      : '默认：系统下载目录',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -970,9 +1279,15 @@ class _BookExportConfigSheetState extends State<_BookExportConfigSheet> {
                   key: const Key('export_pick_directory'),
                   onPressed: _pickingDirectory ? null : _pickDirectory,
                   icon: const Icon(LucideIcons.folder, size: 15),
-                  label: Text(_pickingDirectory ? '正在打开…' : '更改导出目录'),
+                  label: Text(
+                    _pickingDirectory
+                        ? '正在打开…'
+                        : _selectMacFolder && !_directory.isCustom
+                        ? '选择导出目录'
+                        : '更改导出目录',
+                  ),
                 ),
-                if (_directory.isCustom)
+                if (_directory.isCustom && !_selectMacFolder)
                   TextButton.icon(
                     key: const Key('export_reset_directory'),
                     onPressed: _pickingDirectory ? null : _resetDirectory,
@@ -1084,51 +1399,52 @@ class _RangeChoiceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Opacity(
-      opacity: enabled ? 1 : 0.45,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: enabled ? onTap : null,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected ? accentFill.withValues(alpha: 0.1) : palette.soft,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected ? accentFill : palette.line,
-              width: selected ? 1.5 : (palette.eink ? 1 : 0.6),
+    Color tone(Color color) =>
+        enabled ? color : color.withValues(alpha: color.a * .45);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: enabled ? onTap : null,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: tone(
+            selected ? accentFill.withValues(alpha: 0.1) : palette.soft,
+          ),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: tone(selected ? accentFill : palette.line),
+            width: selected ? 1.5 : (palette.eink ? 1 : 0.6),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              selected ? LucideIcons.circle_check : LucideIcons.circle,
+              size: 18,
+              color: tone(selected ? accentFill : palette.muted),
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                selected ? LucideIcons.circle_check : LucideIcons.circle,
-                size: 18,
-                color: selected ? accentFill : palette.muted,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: palette.ink,
-                      ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: tone(palette.ink),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: TextStyle(fontSize: 12, color: palette.muted),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: 12, color: tone(palette.muted)),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

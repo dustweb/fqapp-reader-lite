@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:ui' as ui;
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../services/library_store.dart';
 import '../services/local_pdf_document.dart';
 import '../services/reader_history.dart';
+import '../services/renderer_capabilities.dart';
 
 /// Dedicated local PDF viewer preserving physical page identity and progress.
 ///
@@ -41,7 +44,13 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     widget.readerStore ?? LibraryStore.instance,
   );
   final TransformationController _transform = TransformationController();
-  final Map<int, RenderedPdfPage> _pageCache = {};
+  final Map<int, _PdfSurface> _pageCache = {};
+  int get _cacheBudget => (lowRamDevice.value ? 24 : 48) * 1024 * 1024;
+  int? _preview;
+  int? _visiblePage;
+  Future<void>? _worker;
+  Timer? _prefetch;
+  bool _inspected = false;
 
   late int _pageCount = widget.initialPageCount.clamp(1, 20000);
   late int _currentPage = widget.startPage.clamp(0, _pageCount - 1);
@@ -58,15 +67,24 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   @override
   void dispose() {
+    ++_renderGeneration;
+    _prefetch?.cancel();
+    for (final surface in _pageCache.values) {
+      surface.dispose();
+    }
+    final renderer = _renderer;
+    if (renderer is MethodChannelLocalPdfRenderer) {
+      unawaited(renderer.close(widget.filePath));
+    }
     _transform.dispose();
     super.dispose();
   }
 
   int _targetWidthFor(BuildContext context) {
-    final media = MediaQuery.maybeOf(context);
-    if (media == null) return 1080;
-    final px = (media.size.width * media.devicePixelRatio).round();
-    return px.clamp(600, 1800);
+    final px =
+        MediaQuery.sizeOf(context).width *
+        MediaQuery.devicePixelRatioOf(context);
+    return px.round().clamp(600, 1800);
   }
 
   Future<void> _openAndRender(int pageIndex) async {
@@ -78,98 +96,103 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
     try {
       final realCount = await _renderer.pageCount(widget.filePath);
       if (!mounted || generation != _renderGeneration) return;
-      final clampedCount = realCount.clamp(1, 20000);
-      final clampedPage = pageIndex.clamp(0, clampedCount - 1);
-      final width = _targetWidthFor(context);
-      final rendered = await _renderer.renderPage(
-        widget.filePath,
-        pageIndex: clampedPage,
-        targetWidth: width,
-      );
-      if (!mounted || generation != _renderGeneration) return;
-      _putCache(clampedPage, rendered);
-      setState(() {
-        _pageCount = rendered.pageCount.clamp(1, 20000);
-        _currentPage = clampedPage;
-        _loading = false;
-      });
-      await _persistPage(clampedPage, _pageCount);
-    } on LocalPdfException catch (error) {
-      if (!mounted || generation != _renderGeneration) return;
-      setState(() {
-        _loading = false;
-        _error = error.message;
-      });
+      _pageCount = realCount.clamp(1, 20000);
+      _inspected = true;
+      await _goToPage(pageIndex);
     } catch (error) {
-      if (!mounted || generation != _renderGeneration) return;
-      setState(() {
-        _loading = false;
-        _error = 'PDF 渲染失败：$error';
-      });
+      _fail(generation, error);
     }
+  }
+
+  void _fail(int generation, Object error) {
+    if (!mounted || generation != _renderGeneration) return;
+    setState(() {
+      _loading = false;
+      _error = error is LocalPdfException ? error.message : 'PDF 渲染失败：$error';
+    });
   }
 
   Future<void> _goToPage(int target) async {
-    final clamped = target.clamp(0, _pageCount - 1);
-    if (clamped == _currentPage &&
-        _pageCache.containsKey(clamped) &&
-        !_loading) {
-      return;
-    }
-    _transform.value = Matrix4.identity();
-    final cached = _pageCache[clamped];
-    if (cached != null) {
-      setState(() {
-        _currentPage = clamped;
-        _loading = false;
-        _error = null;
-      });
-      await _persistPage(clamped, _pageCount);
-      return;
-    }
+    final page = target.clamp(0, _pageCount - 1);
+    _prefetch?.cancel();
     final generation = ++_renderGeneration;
+    _transform.value = Matrix4.identity();
     setState(() {
-      _currentPage = clamped;
-      _loading = true;
+      _preview = null;
+      _currentPage = page;
+      _loading = !_pageCache.containsKey(page);
       _error = null;
     });
     try {
-      final width = _targetWidthFor(context);
-      final rendered = await _renderer.renderPage(
-        widget.filePath,
-        pageIndex: clamped,
-        targetWidth: width,
-      );
+      if (_loading) await _ensurePage(page, generation);
       if (!mounted || generation != _renderGeneration) return;
-      _putCache(clamped, rendered);
+      final previous = _visiblePage;
       setState(() {
-        _pageCount = rendered.pageCount.clamp(1, 20000);
+        _visiblePage = page;
         _loading = false;
       });
-      await _persistPage(clamped, _pageCount);
-    } on LocalPdfException catch (error) {
-      if (!mounted || generation != _renderGeneration) return;
-      setState(() {
-        _loading = false;
-        _error = error.message;
-      });
+      final neighbor = page + (previous != null && previous > page ? -1 : 1);
+      if (neighbor >= 0 &&
+          neighbor < _pageCount &&
+          !_pageCache.containsKey(neighbor) &&
+          (_pageCache[page]?.cost ?? 0) <= _cacheBudget ~/ 2) {
+        _prefetch = Timer(const Duration(milliseconds: 180), () async {
+          if (!mounted || generation != _renderGeneration || _preview != null) {
+            return;
+          }
+          try {
+            await _ensurePage(neighbor, generation);
+          } catch (_) {
+            // A speculative failure must never replace a readable page.
+          }
+        });
+      }
+      await _persistPage(page, _pageCount);
     } catch (error) {
-      if (!mounted || generation != _renderGeneration) return;
-      setState(() {
-        _loading = false;
-        _error = 'PDF 渲染失败：$error';
-      });
+      _fail(generation, error);
     }
   }
 
-  void _putCache(int pageIndex, RenderedPdfPage page) {
-    _pageCache[pageIndex] = page;
-    // Keep at most 5 rendered bitmaps in memory to stay light on low-RAM devices.
-    while (_pageCache.length > 5) {
-      final farthest = _pageCache.keys.reduce(
-        (a, b) => (a - pageIndex).abs() >= (b - pageIndex).abs() ? a : b,
+  // Only one bitmap may be in flight. After it completes only the latest
+  // selection may enter the native queue, even if it was a cache hit.
+  Future<void> _ensurePage(int page, int generation) async {
+    while (_worker != null) {
+      await _worker;
+      if (!mounted || generation != _renderGeneration) return;
+    }
+    if (_pageCache.containsKey(page)) return;
+    final done = Completer<void>();
+    _worker = done.future;
+    try {
+      final rendered = await _renderer.renderPage(
+        widget.filePath,
+        pageIndex: page,
+        targetWidth: _targetWidthFor(context),
       );
-      _pageCache.remove(farthest);
+      if (!mounted || generation != _renderGeneration) return;
+      final surface = await _PdfSurface.create(rendered);
+      if (!mounted || generation != _renderGeneration) {
+        surface.dispose();
+        return;
+      }
+      _pageCache[page] = surface;
+      // Native pages have their own decoded cache, outside Flutter ImageCache.
+      // Keep the visible page and its nearest neighbors under a byte budget.
+      while (_pageCache.length > 1 &&
+          (_pageCache.length > 5 ||
+              _pageCache.values.fold<int>(0, (sum, item) => sum + item.cost) >
+                  _cacheBudget)) {
+        final farthest = _pageCache.keys
+            .where((key) => key != _currentPage)
+            .reduce(
+              (a, b) =>
+                  (a - _currentPage).abs() >= (b - _currentPage).abs() ? a : b,
+            );
+        _pageCache.remove(farthest)!.dispose();
+      }
+    } finally {
+      _worker = null;
+      done.complete();
     }
   }
 
@@ -253,7 +276,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
 
   @override
   Widget build(BuildContext context) {
-    final rendered = _pageCache[_currentPage];
+    final rendered = _pageCache[_visiblePage];
     return Scaffold(
       backgroundColor: const Color(0xFF1F2124),
       appBar: _chromeVisible
@@ -268,7 +291,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                   key: const ValueKey('pdf-jump-button'),
                   tooltip: '跳转页码',
                   icon: const Icon(Icons.pin_outlined),
-                  onPressed: _showJumpDialog,
+                  onPressed: _inspected ? _showJumpDialog : null,
                 ),
                 IconButton(
                   key: const ValueKey('pdf-capability-info'),
@@ -319,11 +342,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                   transformationController: _transform,
                   minScale: 1.0,
                   maxScale: 4.0,
-                  child: Image.memory(
-                    rendered.bytes,
-                    key: ValueKey('pdf-page-image-$_currentPage'),
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
+                  child: rendered.widget(
+                    ValueKey('pdf-page-image-$_visiblePage'),
                   ),
                 ),
         ),
@@ -346,7 +366,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                           IconButton(
                             key: const ValueKey('pdf-prev-page'),
                             tooltip: '上一页',
-                            onPressed: _currentPage > 0
+                            onPressed: _inspected && _currentPage > 0
                                 ? () => unawaited(_goToPage(_currentPage - 1))
                                 : null,
                             icon: const Icon(Icons.chevron_left),
@@ -355,11 +375,17 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                             child: _pageCount > 1
                                 ? Slider(
                                     key: const ValueKey('pdf-page-slider'),
-                                    value: _currentPage.toDouble(),
+                                    value: (_preview ?? _currentPage)
+                                        .toDouble(),
                                     min: 0,
                                     max: (_pageCount - 1).toDouble(),
                                     divisions: _pageCount - 1,
-                                    onChanged: (value) =>
+                                    onChanged: _inspected
+                                        ? (value) => setState(
+                                            () => _preview = value.round(),
+                                          )
+                                        : null,
+                                    onChangeEnd: (value) =>
                                         unawaited(_goToPage(value.round())),
                                   )
                                 : const SizedBox.shrink(),
@@ -367,7 +393,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                           IconButton(
                             key: const ValueKey('pdf-next-page'),
                             tooltip: '下一页',
-                            onPressed: _currentPage + 1 < _pageCount
+                            onPressed:
+                                _inspected && _currentPage + 1 < _pageCount
                                 ? () => unawaited(_goToPage(_currentPage + 1))
                                 : null,
                             icon: const Icon(Icons.chevron_right),
@@ -375,7 +402,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                         ],
                       ),
                       Text(
-                        '第 ${_currentPage + 1} / $_pageCount 页 · 原版面 PDF（不支持文本选区与检索）',
+                        '第 ${(_preview ?? _currentPage) + 1} / $_pageCount 页 · 原版面 PDF（不支持文本选区与检索）',
                         key: const ValueKey('pdf-page-indicator'),
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
@@ -386,5 +413,54 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
             )
           : null,
     );
+  }
+}
+
+class _PdfSurface {
+  const _PdfSurface(this.image, this.encoded, this.cost);
+  final ui.Image? image;
+  final Uint8List? encoded;
+  final int cost;
+
+  static Future<_PdfSurface> create(RenderedPdfPage page) async {
+    final stride = page.rgbaStride;
+    if (stride == null) {
+      return _PdfSurface(null, page.bytes, page.width * page.height * 4);
+    }
+    final buffer = await ui.ImmutableBuffer.fromUint8List(page.bytes);
+    try {
+      final descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: page.width,
+        height: page.height,
+        rowBytes: stride,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      try {
+        final codec = await descriptor.instantiateCodec();
+        try {
+          return _PdfSurface(
+            (await codec.getNextFrame()).image,
+            null,
+            page.height * stride,
+          );
+        } finally {
+          codec.dispose();
+        }
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  }
+
+  Widget widget(Key key) => image != null
+      ? RawImage(key: key, image: image, fit: BoxFit.contain)
+      : Image.memory(encoded!, key: key, fit: BoxFit.contain);
+
+  void dispose() {
+    image?.dispose();
+    if (encoded != null) unawaited(MemoryImage(encoded!).evict());
   }
 }

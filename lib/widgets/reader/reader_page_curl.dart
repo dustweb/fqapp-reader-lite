@@ -11,10 +11,10 @@ import 'package:material_ui/material_ui.dart';
 /// 代价大，这里用裁剪 + 镜像变换做同样的视觉效果：
 ///
 /// - 去页被折线切成两部分：未卷部分原样显示，已卷部分镜像翻回折线另一侧
-///   当作纸背，并叠一层暗色模拟纸背。
+///   当作纸背。纸背透出淡墨，外缘随卷起幅度弯曲。
 /// - 折线两侧各一道渐变阴影：去页侧（纸背侧）与来页侧（露出侧）都在折线处
 ///   最暗、向外淡出。
-/// - 折线带一点倾斜：正向翻页从右下角卷起，折线顶端落后于底端；反向对称。
+/// - 折线带一点倾斜：正向从上部或下部起手时倾斜，中间区域及反向保持竖直。
 ///   倾斜随进度呈正弦变化，起止时折线竖直，不会出现折线越界。
 ///
 /// [progress] 0 表示尚未翻页，1 表示翻完；[forward] 为 true 时从右向左翻。
@@ -23,7 +23,9 @@ class ReaderPageCurl extends StatelessWidget {
   final Widget incoming;
   final double progress;
   final bool forward;
+  final double originY;
   final Color backgroundColor;
+  final bool preserveBackdrop;
 
   const ReaderPageCurl({
     super.key,
@@ -31,7 +33,9 @@ class ReaderPageCurl extends StatelessWidget {
     required this.incoming,
     required this.progress,
     required this.forward,
+    this.originY = .5,
     required this.backgroundColor,
+    this.preserveBackdrop = false,
   });
 
   @override
@@ -46,7 +50,16 @@ class ReaderPageCurl extends StatelessWidget {
           size: size,
           progress: progress,
           forward: forward,
+          originY: originY,
         );
+        final darkPaper = backgroundColor.computeLuminance() < .25;
+        // A solid paper wash softens mirrored text, but would bleach the
+        // texture or photograph already painted into a custom sheet.
+        final textured = preserveBackdrop || backgroundColor.a < 1;
+        final back = Color.alphaBlend(
+          darkPaper ? const Color(0x0FFFFFFF) : const Color(0x0C000000),
+          backgroundColor,
+        ).withValues(alpha: textured ? .30 : .79);
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -65,9 +78,7 @@ class ReaderPageCurl extends StatelessWidget {
                     fit: StackFit.expand,
                     children: [
                       outgoing,
-                      const Positioned.fill(
-                        child: ColoredBox(color: Color.fromRGBO(0, 0, 0, 0.12)),
-                      ),
+                      Positioned.fill(child: ColoredBox(color: back)),
                     ],
                   ),
                 ),
@@ -87,24 +98,41 @@ class ReaderPageCurlGeometry {
   final Size size;
   final double progress;
   final bool forward;
+  final double originY;
 
   ReaderPageCurlGeometry({
     required this.size,
     required double progress,
     required this.forward,
+    this.originY = .5,
   }) : progress = progress.clamp(0.0, 1.0);
 
-  double get _tilt => size.height * 0.18 * math.sin(math.pi * progress);
+  // A continuous ramp at the middle third avoids switching corners abruptly.
+  // Keep the maximum slope below width / pi so both ends travel monotonically.
+  late final double _corner = forward
+      ? ((originY - .5).abs() * 6 - 1).clamp(0.0, 1.0)
+      : 0;
+  late final double _lift = math.sin(math.pi * progress);
+  late final double _tilt =
+      math.min(size.height * .16, size.width * .27) * _corner * _lift;
+  bool get _fromTop => _corner > 0 && originY < .5;
 
-  /// 折线顶端点。
-  Offset get foldTop => forward
-      ? Offset(size.width * (1 - progress) + _tilt, 0)
+  late final Offset foldTop = forward
+      ? Offset(size.width * (1 - progress) + (_fromTop ? 0 : _tilt), 0)
       : Offset(size.width * progress, 0);
 
-  /// 折线底端点。
-  Offset get foldBottom => forward
-      ? Offset(size.width * (1 - progress), size.height)
-      : Offset(size.width * progress - _tilt, size.height);
+  late final Offset foldBottom = forward
+      ? Offset(
+          size.width * (1 - progress) + (_fromTop ? _tilt : 0),
+          size.height,
+        )
+      : Offset(size.width * progress, size.height);
+
+  // Fade the contact shadow at both endpoints instead of popping a full
+  // dark strip into view with the first or last pixel of movement.
+  late final double shadowStrength = (_lift * 3.5).clamp(0.0, 1.0);
+  late final double _shadowWidth =
+      math.min(32.0, size.width * .08) * (.45 + .55 * _lift);
 
   /// 去页仍可见的区域：折线未卷过去的一侧。
   late final Path visiblePath = _buildVisiblePath();
@@ -133,23 +161,19 @@ class ReaderPageCurlGeometry {
   late final Path flapPath = _buildFlapPath();
 
   Path _buildFlapPath() {
-    final path = Path();
-    if (forward) {
-      path
-        ..moveTo(foldTop.dx, 0)
-        ..lineTo(size.width, 0)
-        ..lineTo(size.width, size.height)
-        ..lineTo(foldBottom.dx, size.height)
-        ..close();
-    } else {
-      path
-        ..moveTo(0, 0)
-        ..lineTo(foldTop.dx, 0)
-        ..lineTo(foldBottom.dx, size.height)
-        ..lineTo(0, size.height)
-        ..close();
-    }
-    return path;
+    final outer = forward ? size.width : 0.0;
+    final bend = math.min(size.width * .05, 24.0) * _lift;
+    return Path()
+      ..moveTo(foldTop.dx, 0)
+      ..lineTo(outer, 0)
+      ..quadraticBezierTo(
+        outer + (forward ? -bend : bend),
+        size.height / 2,
+        outer,
+        size.height,
+      )
+      ..lineTo(foldBottom.dx, size.height)
+      ..close();
   }
 
   /// 沿折线做镜像的仿射矩阵：P' = (I - 2nnᵀ)P + 2(n·B)n，其中 n 是折线
@@ -175,37 +199,30 @@ class ReaderPageCurlGeometry {
 
   /// 指向来页露出侧的折线单位法向量：取折线法向量中指向已知露出侧
   /// （正向是右边缘，反向是左边缘）的一支。
-  Offset get _incomingNormal {
+  late final Offset _incomingNormal = _normal();
+
+  Offset _normal() {
     final d = foldBottom - foldTop;
     final length = d.distance;
-    if (length < 0.001) {
-      return forward ? const Offset(1, 0) : const Offset(-1, 0);
-    }
-    var normal = Offset(-d.dy / length, d.dx / length);
-    final mid = (foldTop + foldBottom) / 2;
-    final sidePoint = forward
-        ? Offset(size.width, size.height / 2)
-        : Offset(0, size.height / 2);
-    if ((sidePoint - mid).dx * normal.dx + (sidePoint - mid).dy * normal.dy <
-        0) {
-      normal = -normal;
-    }
-    return normal;
+    if (length < .001) return Offset.zero;
+    // The line always runs top to bottom. The revealed side is to the
+    // right for forward turns even at the first pixels of a corner lift.
+    return Offset(d.dy, -d.dx) * ((forward ? 1 : -1) / length);
   }
 
-  /// 来页侧阴影四边形：沿折线向外延伸 30px，折线处最暗。
+  /// 来页侧的投影宽度随纸面抬起而增加。
   late final List<Offset> incomingShadowQuad = _buildIncomingShadowQuad();
 
   List<Offset> _buildIncomingShadowQuad() {
-    final n = _incomingNormal * 30;
+    final n = _incomingNormal * _shadowWidth;
     return [foldTop, foldBottom, foldBottom + n, foldTop + n];
   }
 
-  /// 纸背侧阴影四边形：沿折线向内延伸 30px，折线处最暗。
+  /// 纸背侧的渐变沿折线向内延伸。
   late final List<Offset> flapShadowQuad = _buildFlapShadowQuad();
 
   List<Offset> _buildFlapShadowQuad() {
-    final n = _incomingNormal * 30;
+    final n = _incomingNormal * _shadowWidth;
     return [foldTop, foldBottom, foldBottom - n, foldTop - n];
   }
 
@@ -221,10 +238,12 @@ class ReaderPageCurlGeometry {
       other is ReaderPageCurlGeometry &&
           other.size == size &&
           other.progress == progress &&
-          other.forward == forward;
+          other.forward == forward &&
+          other._fromTop == _fromTop &&
+          other._corner == _corner;
 
   @override
-  int get hashCode => Object.hash(size, progress, forward);
+  int get hashCode => Object.hash(size, progress, forward, _fromTop, _corner);
 }
 
 class _CurlPathClipper extends CustomClipper<Path> {
@@ -251,17 +270,35 @@ class _CurlShadowPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    _paintQuad(canvas, geo.incomingShadowQuad, geo.incomingShadowPath, 0.32);
-    _paintQuad(canvas, geo.flapShadowQuad, geo.flapShadowPath, 0.28);
+    _paintQuad(canvas, geo.incomingShadowQuad, geo.incomingShadowPath, false);
+    _paintQuad(canvas, geo.flapShadowQuad, geo.flapShadowPath, true);
   }
 
-  void _paintQuad(Canvas canvas, List<Offset> quad, Path path, double alpha) {
+  void _paintQuad(Canvas canvas, List<Offset> quad, Path path, bool back) {
     final foldMid = (quad[0] + quad[1]) / 2;
     final outerMid = (quad[2] + quad[3]) / 2;
-    _curlShadowPaint.shader = ui.Gradient.linear(foldMid, outerMid, [
-      Color.fromRGBO(0, 0, 0, alpha),
-      const Color.fromRGBO(0, 0, 0, 0),
-    ]);
+    final weight = geo.shadowStrength;
+    _curlShadowPaint.shader = back
+        ? ui.Gradient.linear(
+            foldMid,
+            outerMid,
+            [
+              Color.fromRGBO(0, 0, 0, .22 * weight),
+              Color.fromRGBO(255, 255, 255, .085 * weight),
+              const Color(0x00FFFFFF),
+            ],
+            const [0, .36, 1],
+          )
+        : ui.Gradient.linear(
+            foldMid,
+            outerMid,
+            [
+              Color.fromRGBO(0, 0, 0, .38 * weight),
+              Color.fromRGBO(0, 0, 0, .12 * weight),
+              const Color(0x00000000),
+            ],
+            const [0, .4, 1],
+          );
     canvas.drawPath(path, _curlShadowPaint);
   }
 

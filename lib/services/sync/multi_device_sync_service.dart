@@ -1060,18 +1060,19 @@ class MultiDeviceSyncService extends ChangeNotifier
     final firstCapture = _box!.get(_profile) == null;
     final changed = captured.changes.isNotEmpty;
     for (final key in captured.changes.keys) {
+      final value = current.values[key];
+      // Publish the read time in wall as well for older peers.
       _document.change(
         key,
-        current.values[key],
+        value,
         actor: _actor,
-        wall: firstCapture
-            ? ((current.values[key]?['time'] ??
-                          current.values[key]?['addedAt'] ??
-                          current.values[key]?['at'] ??
-                          0)
-                      as num)
-                  .toInt()
-            : DateTime.now().millisecondsSinceEpoch,
+        wall:
+            bookProgressTime(key, value) ??
+            (firstCapture
+                ? ((value?['time'] ?? value?['addedAt'] ?? value?['at'] ?? 0)
+                          as num)
+                      .toInt()
+                : DateTime.now().millisecondsSinceEpoch),
       );
     }
     _baseline = current;

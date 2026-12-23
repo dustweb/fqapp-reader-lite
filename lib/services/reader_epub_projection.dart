@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show compute;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:material_ui/material_ui.dart'
@@ -47,6 +48,28 @@ class ReaderEpubProjection {
     'title': title,
   };
 
+  static Future<ReaderEpubProjection> prepare({
+    required String html,
+    required ReaderChapterLayout layout,
+    required String sectionPath,
+    bool legacySource = false,
+    bool allowEditedSource = false,
+    String Function(String uri)? mediaSourceResolver,
+  }) async {
+    final input = (html, sectionPath, legacySource);
+    final parsed = html.length < 32 * 1024
+        ? _parseSource(input)
+        : await compute(_parseSource, input);
+    return _ProjectionBuilder(
+      html,
+      layout,
+      sectionPath,
+      legacySource,
+      allowEditedSource,
+      mediaSourceResolver,
+    ).build(parsed);
+  }
+
   static ReaderEpubProjection build({
     required String html,
     required ReaderChapterLayout layout,
@@ -62,6 +85,46 @@ class ReaderEpubProjection {
     allowEditedSource,
     mediaSourceResolver,
   ).build();
+}
+
+// Keep Flutter layout and asset handles on the UI isolate. The worker only
+// receives source strings and returns the sanitized DOM and logical blocks.
+(dom.Document, ChapterContent) _parseSource((String, String, bool) input) {
+  final (source, sectionPath, legacySource) = input;
+  final document = html.parse(source, generateSpans: true);
+  final body =
+      document.body ?? (throw const ReaderEpubProjectionException('缺少 body'));
+  for (final element in document.querySelectorAll(
+    'script,iframe,object,embed,base,nav',
+  )) {
+    element.remove();
+  }
+  for (final element in document.querySelectorAll('*')) {
+    element.attributes.removeWhere((key, value) {
+      final name = key.toString().toLowerCase();
+      return name.startsWith('on') ||
+          name == 'srcdoc' ||
+          const {
+                'href',
+                'src',
+                'xlink:href',
+                'action',
+                'formaction',
+              }.contains(name) &&
+              value
+                  .replaceAll(RegExp(r'[\x00-\x20]'), '')
+                  .toLowerCase()
+                  .startsWith('javascript:');
+    });
+  }
+  final parsed = parseChapterContent(
+    source,
+    parsedBody: body,
+    imageUrlResolver: legacySource
+        ? null
+        : (raw) => readerEpubImageUrl(sectionPath, raw),
+  );
+  return (document, parsed);
 }
 
 class _TextSlot {
@@ -229,41 +292,11 @@ class _ProjectionBuilder {
     'ul',
   };
 
-  ReaderEpubProjection build() {
-    _document = html.parse(source, generateSpans: true);
-    _body =
-        _document.body ??
-        (throw const ReaderEpubProjectionException('缺少 body'));
-    for (final element in _document.querySelectorAll(
-      'script,iframe,object,embed,base,nav',
-    )) {
-      element.remove();
-    }
-    for (final element in _document.querySelectorAll('*')) {
-      element.attributes.removeWhere((key, value) {
-        final name = key.toString().toLowerCase();
-        return name.startsWith('on') ||
-            name == 'srcdoc' ||
-            const {
-                  'href',
-                  'src',
-                  'xlink:href',
-                  'action',
-                  'formaction',
-                }.contains(name) &&
-                value
-                    .replaceAll(RegExp(r'[\x00-\x20]'), '')
-                    .toLowerCase()
-                    .startsWith('javascript:');
-      });
-    }
-    final parsed = parseChapterContent(
-      source,
-      parsedBody: _body,
-      imageUrlResolver: legacySource
-          ? null
-          : (raw) => readerEpubImageUrl(sectionPath, raw),
-    );
+  ReaderEpubProjection build([(dom.Document, ChapterContent)? prepared]) {
+    final (document, parsed) =
+        prepared ?? _parseSource((source, sectionPath, legacySource));
+    _document = document;
+    _body = document.body!;
     _index(_body);
     for (final child in _body.nodes.toList()) {
       _walk(child);

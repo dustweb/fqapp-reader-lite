@@ -192,6 +192,7 @@ extension _ReaderPageProgress on _ReaderPageState {
       layout = layout.withPageStartAt(_textOffset);
     }
     _chapterLayout = layout;
+    _desktopComments?.rememberQuote(_chapter, layout);
     _pageIndex = layout.pageForOffset(_textOffset);
     _needsRestore = false;
     _progressReady = false;
@@ -216,6 +217,16 @@ extension _ReaderPageProgress on _ReaderPageState {
         _readStart = DateTime.now();
       }
       unawaited(_persistProgress(createHistory: initialRestore));
+      if (widget.listenOnOpen && !_initialListenHandled) {
+        _initialListenHandled = true;
+        if (_appActive &&
+            ModalRoute.isCurrentOf(context) == true &&
+            widget.startIndex >= 0 &&
+            widget.startIndex < widget.chapters.length &&
+            _chapter.itemId == widget.chapters[widget.startIndex].itemId) {
+          unawaited(_openListening(fromPage: true));
+        }
+      }
     });
     // Keep what we just measured: flipping back to this chapter should not
     // measure it again. The entry carries the same inputs _takePreparedLayout
@@ -309,6 +320,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     // on screen in the new page mode; its scroll offset must not overwrite the
     // reading position before the fresh layout restores it.
     if (!_progressReady || _paged || _layoutInTransition) return;
+    _desktopFontAnchor = null;
     if (_progressPreviewActive || _settingsPreviewActive) {
       _captureScrollProgress(updateTextOffset: !_settingsPreviewActive);
       return;
@@ -402,9 +414,8 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
     if (_progressPreviewActive || _settingsPreviewActive) return;
     _keepChapterEndAnchor = false;
-    // PageView reports the new page around the animation midpoint. Do not
-    // start Hive writes, sync capture and AI prefetch in the remaining frames.
-    // Consecutive turns coalesce; chapter changes and dispose still save directly.
+    // Coalesce progress writes and AI prefetch during consecutive turns.
+    // Chapter changes and disposal still save directly.
     _saveTimer?.cancel();
     void save() {
       if (!mounted) return;
@@ -532,7 +543,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     if (!_progressReady || _changingChapter || _loading) return;
     if (direction < 0) {
       if (_index == 0) {
-        _showMessage('已是第一页');
+        _showMessage('已是第一页', pageBoundary: true);
       } else {
         await _prev(startAtEnd: true, fromGesture: _autoReadResumeAfterGesture);
       }
@@ -572,9 +583,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         pageCount: _readerPageCount,
         progress: _chapterProgress(),
       ),
-      queuedDirections: _preferences.pageTurnStyle.usesPageShader
-          ? _pagedKey.currentState?.pendingTurnDirections ?? <int>[]
-          : <int>[],
+      queuedDirections:
+          _pagedKey.currentState?.pendingTurnDirections ?? <int>[],
     );
   }
 
@@ -615,6 +625,11 @@ extension _ReaderPageProgress on _ReaderPageState {
     // Turning AI display off is also a signal to stop spending on chapters
     // the reader may never display in optimized mode.
     if (effective.displayMode != AiDisplayMode.aiOptimized) return;
+    // 与 maybePrefetch 保持同一门槛：未同意/本机停用时不拉评论也不预取。
+    if (!controller.settings.device.hasCloudConsent ||
+        controller.settings.device.deviceDisabled) {
+      return;
+    }
     if (_index + 1 >= _chapters.length) return;
     final progress = _paged
         ? ((_readerPageCount ?? 1) > 1
@@ -623,6 +638,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         : (_lastMaxScroll > 0
               ? (_lastPosition / _lastMaxScroll).clamp(0.0, 1.0)
               : 0.0);
+    // 进度未到阈值时不排预取，避免每滚动一次都拉正文和读者评论。
+    if (progress < effective.prefetchTriggerRatio) return;
     final sourceIndex = _index;
     final ahead = effective.maxPrefetchChapters.clamp(1, 3);
     for (var offset = 1; offset <= ahead; offset++) {
@@ -660,6 +677,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       final content = ChapterContent.fromCacheText(loaded.text);
+      // 预取的结果要和用户自己点校对时一致，所以同样带上读者留言；评论改
+      // 成惰性加载，只有真正要发模型请求（未命中正式缓存等）时才拉取。
       await AiReadingController.instance.maybePrefetch(
         bookId: widget.bookId,
         nextChapterId: chapter.itemId,
@@ -667,6 +686,12 @@ extension _ReaderPageProgress on _ReaderPageState {
         nextContent: content,
         nextChapterVersion: chapter.version,
         chapterProgress: progress,
+        commentsLoader: () => _chapterReaderComments(
+          itemId: chapter.itemId,
+          version: chapter.version,
+          content: content,
+          title: chapter.title,
+        ),
       );
     } catch (_) {
       // Prefetch is opportunistic; reading stays on the current chapter.
@@ -675,7 +700,10 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
-  Future<void> _persistProgress({bool createHistory = false}) async {
+  Future<void> _persistProgress({
+    bool createHistory = false,
+    bool lifecycleFlush = false,
+  }) async {
     if (!_progressReady || _progressPreviewActive || _settingsPreviewActive) {
       return;
     }
@@ -726,7 +754,11 @@ extension _ReaderPageProgress on _ReaderPageState {
       'cover': widget.cover,
       'time': DateTime.now().millisecondsSinceEpoch,
     };
-    await _history.save(entry, createHistory: createHistory);
+    await _history.save(
+      entry,
+      createHistory: createHistory,
+      skipUnchanged: lifecycleFlush,
+    );
   }
 
   double _pagedProgressFor(
@@ -832,7 +864,10 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       final turn = _captureChapterTurn(-1);
-      _setState(() => _index--);
+      _setState(() {
+        _index--;
+        _followDesktopChapter();
+      });
       await _load(startAtEnd: startAtEnd, chapterTurn: turn);
     } finally {
       _changingChapter = false;
@@ -856,7 +891,7 @@ extension _ReaderPageProgress on _ReaderPageState {
     if (_changingChapter) return;
     if (_index >= _chapters.length - 1) {
       if (automatic) {
-        _showMessage('已是最后一章');
+        _showMessage('已是最后一章', pageBoundary: true);
       } else {
         unawaited(_maybeOfferBookEndRecommendation());
       }
@@ -878,7 +913,10 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       final turn = _captureChapterTurn(1);
-      _setState(() => _index++);
+      _setState(() {
+        _index++;
+        _followDesktopChapter();
+      });
       await _load(chapterTurn: turn);
     } finally {
       _changingChapter = false;
@@ -932,7 +970,10 @@ extension _ReaderPageProgress on _ReaderPageState {
           isCurrent?.call() == false) {
         return;
       }
-      _setState(() => _index = index);
+      _setState(() {
+        _index = index;
+        _followDesktopChapter();
+      });
       await _load();
     } finally {
       _changingChapter = false;
@@ -942,7 +983,18 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
-  Future<void> _turnPage(int direction, {bool automatic = false}) async {
+  Future<void> _turnPage(
+    int direction, {
+    bool automatic = false,
+    bool fromKey = false,
+  }) async {
+    if (fromKey &&
+        _paged &&
+        (_changingChapter ||
+            _loading ||
+            (_pagedKey.currentState?.isTurning ?? false))) {
+      return;
+    }
     if (!automatic) {
       _pauseAutoReadForGesture();
       if (_autoRead.isActive) _resetAutoRead();
@@ -962,7 +1014,8 @@ extension _ReaderPageProgress on _ReaderPageState {
         if (!automatic &&
             _paged &&
             !einkModeNotifier.value &&
-            _preferences.pageTurnStyle.usesPageShader) {
+            _preferences.pageTurnStyle != ReaderPageTurnStyle.none &&
+            !_preferences.instantSwipeTurn) {
           if (turn != null && turn.queuedDirections.length < 3) {
             turn.queuedDirections.add(direction.sign);
           } else if (turn == null &&
@@ -1004,7 +1057,11 @@ extension _ReaderPageProgress on _ReaderPageState {
         return;
       }
       if (_paged) {
-        await _pagedKey.currentState?.turnPage(direction, animate: !automatic);
+        await _pagedKey.currentState?.turnPage(
+          direction,
+          animate: !automatic,
+          fromKey: fromKey,
+        );
         return;
       }
       // 滚动模式的离散翻页（音量键/点按边缘/自动翻页）记一次，连续拖拽不计入。

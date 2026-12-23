@@ -185,7 +185,9 @@ class CachedLibrary {
             'book',
           ),
           chapters: summary.book.chapters,
-          cachedIds: await novels.cachedChapterIds(summary.book.id),
+          cachedIds:
+              summary.verifiedChapterIds ??
+              await novels.cachedChapterIds(summary.book.id),
           bytes: summary.stats.byteCount + (imageBytes[summary.book.id] ?? 0),
           pinned: summary.pinned,
           downloading:
@@ -379,22 +381,25 @@ class CachedLibrary {
     if (kind == 'video' || kind == 'manju') {
       final summaries = await videos.dramas();
       final kinds = _videoKinds();
-      final selected = summaries
-          .where((summary) {
-            final savedKind = summary.drama.kind ?? kinds[summary.drama.id];
-            return (savedKind ?? 'video') == kind;
-          })
-          .toList(growable: false);
+      bool matches(CachedDrama drama) =>
+          (drama.kind ?? kinds[drama.id] ?? 'video') == kind;
       final downloader = dramaDownloader;
       await downloader.clearKindAndWait(
-        matches: (drama) => (drama.kind ?? kinds[drama.id] ?? 'video') == kind,
+        matches: matches,
         itemIdsBySeries: {
-          for (final summary in selected)
-            summary.drama.id: summary.episodes.map((episode) => episode.itemId),
+          for (final summary in summaries)
+            if (matches(summary.drama))
+              summary.drama.id: summary.episodes.map(
+                (episode) => episode.itemId,
+              ),
         },
         removeStore: () async {
-          for (final summary in selected) {
-            await videos.removeDrama(summary.drama.id);
+          // A commit may finish between reading the inventory and draining
+          // the runs. Remove records from the settled inventory as well.
+          for (final summary in await videos.dramas()) {
+            if (matches(summary.drama)) {
+              await videos.removeDrama(summary.drama.id);
+            }
           }
         },
       );

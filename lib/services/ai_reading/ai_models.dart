@@ -186,6 +186,19 @@ enum AiFeedbackKind {
   };
 }
 
+/// 一条反馈的来源。旧数据没有这个字段，按最早的手动改错/不改/认定来解析。
+enum AiFeedbackSource {
+  edit,
+  missedSelection,
+  readerComment;
+
+  static AiFeedbackSource parse(Object? value) => switch (value) {
+    'missedSelection' => AiFeedbackSource.missedSelection,
+    'readerComment' => AiFeedbackSource.readerComment,
+    _ => AiFeedbackSource.edit,
+  };
+}
+
 enum AiFeedbackStatus {
   active,
   archived,
@@ -385,16 +398,23 @@ class AiChapterSnapshot {
   int? paragraphIndexAt(int offset, {bool endBias = false}) {
     if (paragraphs.isEmpty) return null;
     final target = offset.clamp(0, requestText.length);
-    for (var i = 0; i < paragraphs.length; i++) {
-      final start = paragraphStarts[i];
-      final end = start + paragraphs[i].length;
-      if (target >= start && (target < end || (endBias && target == end))) {
-        return i;
+    // paragraphStarts 严格递增：二分找到最后一个起点不超过 target 的段落。
+    var low = 0;
+    var high = paragraphStarts.length - 1;
+    while (low < high) {
+      final mid = (low + high + 1) >> 1;
+      if (paragraphStarts[mid] <= target) {
+        low = mid;
+      } else {
+        high = mid - 1;
       }
     }
-    if (target == requestText.length && paragraphs.isNotEmpty) {
-      return paragraphs.length - 1;
+    final start = paragraphStarts[low];
+    final end = start + paragraphs[low].length;
+    if (target >= start && (target < end || (endBias && target == end))) {
+      return low;
     }
+    if (target == requestText.length) return paragraphs.length - 1;
     return null;
   }
 
@@ -634,31 +654,66 @@ class AiModelCapability {
   }
 }
 
+/// 当前云端同意覆盖的范围版本。
+///
+/// 1 = 仅章节正文（旧版）；2 = 章节正文 + 读者评论。
+const int kAiCloudConsentScopeVersion = 2;
+
 @immutable
 class AiDeviceSettings {
   const AiDeviceSettings({
     this.cloudConsent = false,
+    this.cloudConsentVersion = kAiCloudConsentScopeVersion,
     this.deviceDisabled = false,
   });
 
   final bool cloudConsent;
+
+  /// 用户同意时的范围版本。旧版存档没有这个字段，按 1 处理。
+  final int cloudConsentVersion;
   final bool deviceDisabled;
+
+  /// 当前同意是否覆盖章节正文与读者评论。
+  bool get hasCloudConsent =>
+      cloudConsent && cloudConsentVersion >= kAiCloudConsentScopeVersion;
+
+  /// 旧版用户同意过正文上传，但还没同意当前更宽的范围，需要重新征询。
+  bool get needsConsentRenewal => cloudConsent && !hasCloudConsent;
+
+  /// 没有当前范围的云端同意时给用户看的原因；已同意时返回 null。
+  String? get cloudConsentBlockedReason => hasCloudConsent
+      ? null
+      : needsConsentRenewal
+      ? '云端内容上传授权已更新，需要重新同意发送章节正文与读者评论'
+      : '需要同意上传章节正文与读者评论';
 
   Map<String, dynamic> toJson() => {
     'cloudConsent': cloudConsent,
+    'cloudConsentVersion': cloudConsentVersion,
     'deviceDisabled': deviceDisabled,
   };
 
-  AiDeviceSettings copyWith({bool? cloudConsent, bool? deviceDisabled}) =>
-      AiDeviceSettings(
-        cloudConsent: cloudConsent ?? this.cloudConsent,
-        deviceDisabled: deviceDisabled ?? this.deviceDisabled,
-      );
+  AiDeviceSettings copyWith({
+    bool? cloudConsent,
+    int? cloudConsentVersion,
+    bool? deviceDisabled,
+  }) => AiDeviceSettings(
+    cloudConsent: cloudConsent ?? this.cloudConsent,
+    cloudConsentVersion:
+        cloudConsentVersion ??
+        (cloudConsent == true
+            ? kAiCloudConsentScopeVersion
+            : this.cloudConsentVersion),
+    deviceDisabled: deviceDisabled ?? this.deviceDisabled,
+  );
 
   static AiDeviceSettings fromJson(Object? raw) {
     final map = _mapOrNull(raw);
+    final version = map?['cloudConsentVersion'];
     return AiDeviceSettings(
       cloudConsent: map?['cloudConsent'] == true,
+      // 旧版记录只同意上传章节正文。
+      cloudConsentVersion: version is num ? version.toInt() : 1,
       deviceDisabled: map?['deviceDisabled'] == true,
     );
   }
@@ -1029,6 +1084,7 @@ class AiFeedbackCase {
     required this.kind,
     required this.assertion,
     required this.comment,
+    this.source = AiFeedbackSource.edit,
     required this.caseRevision,
     required this.history,
     required this.status,
@@ -1047,6 +1103,7 @@ class AiFeedbackCase {
   final AiFeedbackKind kind;
   final AiFeedbackAssertion assertion;
   final String comment;
+  final AiFeedbackSource source;
   final int caseRevision;
   final List<AiFeedbackHistoryEntry> history;
   final AiFeedbackStatus status;
@@ -1061,6 +1118,7 @@ class AiFeedbackCase {
     AiFeedbackKind? kind,
     AiFeedbackAssertion? assertion,
     String? comment,
+    AiFeedbackSource? source,
     int? caseRevision,
     List<AiFeedbackHistoryEntry>? history,
     AiFeedbackStatus? status,
@@ -1077,6 +1135,7 @@ class AiFeedbackCase {
     kind: kind ?? this.kind,
     assertion: assertion ?? this.assertion,
     comment: comment ?? this.comment,
+    source: source ?? this.source,
     caseRevision: caseRevision ?? this.caseRevision,
     history: history ?? this.history,
     status: status ?? this.status,
@@ -1096,6 +1155,7 @@ class AiFeedbackCase {
     'kind': kind.name,
     'assertion': assertion.toJson(),
     'comment': comment,
+    'source': source.name,
     'caseRevision': caseRevision,
     'history': history.map((e) => e.toJson()).toList(),
     'status': status.name,
@@ -1130,6 +1190,7 @@ class AiFeedbackCase {
       kind: AiFeedbackKind.parse(map['kind']),
       assertion: AiFeedbackAssertion.fromJson(map['assertion']),
       comment: map['comment'] is String ? map['comment'] as String : '',
+      source: AiFeedbackSource.parse(map['source']),
       caseRevision: _intOrNull(map['caseRevision']) ?? 1,
       history: [
         for (final entry in (map['history'] as List? ?? const []))
@@ -1719,6 +1780,7 @@ class AiRunRecord {
   final String? detail;
 
   AiRunRecord copyWith({
+    String? configSnapshotHash,
     AiRunState? state,
     int? attemptCount,
     DateTime? finishedAt,
@@ -1730,7 +1792,7 @@ class AiRunRecord {
     bookId: bookId,
     chapterId: chapterId,
     canonicalHash: canonicalHash,
-    configSnapshotHash: configSnapshotHash,
+    configSnapshotHash: configSnapshotHash ?? this.configSnapshotHash,
     state: state ?? this.state,
     attemptCount: attemptCount ?? this.attemptCount,
     formalEligible: formalEligible,

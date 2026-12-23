@@ -41,13 +41,170 @@ void main() {
     },
   );
 
+  test(
+    'cold reads and subsequent writes avoid decoding unrelated bodies',
+    () async {
+      var reads = 0;
+      Hive.registerAdapter(_BodyMarkerAdapter(() => reads++), override: true);
+      final store = ChapterCacheStore();
+      await _write(store, 'other', 'a', '另一章正文');
+      await _write(store, 'download', 'p', '离线正文', pinned: true);
+      await _write(store, 'recent', 'b', '当前章节');
+      await Hive.close();
+
+      // Simulate an existing on-disk cache. The marker is decoded only if Hive
+      // reads the value, independently of machine speed or disk caching.
+      final seed = await Hive.openBox<dynamic>('chapter_cache_v1');
+      const key = 'chapter:["other","a"]';
+      await seed.put(key, {...seed.get(key) as Map, 'marker': _BodyMarker()});
+      await Hive.close();
+      reads = 0;
+
+      final reopened = ChapterCacheStore(maxEntries: 3);
+      expect(
+        await reopened.read(bookId: 'recent', chapterId: 'missing'),
+        isNull,
+      );
+      expect(await reopened.read(bookId: 'recent', chapterId: 'b'), '当前章节');
+      expect(reads, 0);
+      await _write(reopened, 'recent', 'c', '下一章');
+      expect(reads, 0);
+      expect(await reopened.read(bookId: 'other', chapterId: 'a'), '另一章正文');
+      expect(reads, 1);
+
+      // At capacity, a second eviction reuses metadata, not chapter text.
+      await _write(reopened, 'recent', 'd', '第四章');
+      final afterFirstTrim = reads;
+      await _write(reopened, 'recent', 'e', '第五章');
+      expect(reads, afterFirstTrim);
+      expect(await reopened.cachedChapterIds('recent'), {'d', 'e'});
+      expect(await reopened.cachedChapterIds('other'), {'a'});
+      expect(await reopened.read(bookId: 'download', chapterId: 'p'), '离线正文');
+    },
+  );
+
+  for (final mode in ['stale', 'interrupted', 'legacy']) {
+    test(
+      'repair automatic byte budget after same-key replacement ($mode)',
+      () async {
+        final store = ChapterCacheStore(maxBytes: 8);
+        await _write(store, 'a', '1', 'a');
+        await _write(store, 'manual', '1', 'manual', pinned: true);
+        final catalog = Hive.box<dynamic>('chapter_cache_catalog_v1');
+        final before = catalog.get('book:a');
+        await _write(store, 'a', '1', '12345678');
+        // Simulate an old catalogue surviving the replacement of the body.
+        await catalog.put('book:a', before);
+        if (mode == 'interrupted') await catalog.put('size:a', -1);
+        if (mode == 'legacy') await catalog.delete('size:a');
+        await Hive.close();
+
+        final reopened = ChapterCacheStore(maxBytes: 8);
+        await _write(reopened, 'a', '2', 'abc');
+        expect(await reopened.read(bookId: 'a', chapterId: '1'), isNull);
+        expect(await reopened.read(bookId: 'a', chapterId: '2'), 'abc');
+        expect((await reopened.stats(bookId: 'a')).byteCount, 3);
+        expect(await reopened.cachedChapterIds('a'), {'2'});
+        expect(await reopened.read(bookId: 'manual', chapterId: '1'), 'manual');
+        await reopened.clear(bookId: 'a');
+        expect(
+          Hive.box('chapter_cache_catalog_v1').containsKey('size:a'),
+          isFalse,
+        );
+      },
+    );
+  }
+
+  test('budget recovery is scoped to the affected automatic book', () async {
+    var reads = 0;
+    Hive.registerAdapter(_BodyMarkerAdapter(() => reads++), override: true);
+    final store = ChapterCacheStore();
+    await _write(store, 'other', '1', 'healthy');
+    await _write(store, 'manual', '1', 'manual', pinned: true);
+    await _write(store, 'stale', '1', 'a');
+    final catalog = Hive.box('chapter_cache_catalog_v1');
+    await catalog.put('size:stale', -1);
+    final data = Hive.lazyBox('chapter_cache_v1');
+    for (final key in data.keys.toList()) {
+      final body = await data.get(key) as Map;
+      await data.put(key, {
+        ...body,
+        if (body['bookId'] == 'stale') ...{
+          'bytes': 8,
+          'text': '12345678',
+        } else
+          'marker': _BodyMarker(),
+      });
+    }
+    await Hive.close();
+    reads = 0;
+    final reopened = ChapterCacheStore();
+    await _write(reopened, 'new', '1', 'abc');
+    expect((await reopened.stats(bookId: 'stale')).byteCount, 8);
+    expect(reads, 0);
+    expect(await reopened.read(bookId: 'manual', chapterId: '1'), 'manual');
+    expect(reads, 1);
+  });
+
+  test(
+    'replacing a mismatched body charges its full size without a foreign pin',
+    () async {
+      final store = ChapterCacheStore(maxBytes: 8);
+      await _write(store, 'a', '1', 'abc');
+      final data = Hive.lazyBox('chapter_cache_v1');
+      await data.put('chapter:["a","2"]', {
+        'bookId': 'other',
+        'chapterId': '2',
+        'text': 'xxx',
+        'pinned': true,
+      });
+      expect((await store.verifiedBooks()).single.verifiedChapterIds, {'1'});
+      await _write(store, 'a', '2', '123456');
+      expect(await store.cachedChapterIds('a'), {'2'});
+      expect((await store.stats()).byteCount, 6);
+      expect((await store.books()).single.pinned, isFalse);
+    },
+  );
+
+  test('one invalid chapter does not trigger repeated full scans', () async {
+    var reads = 0;
+    Hive.registerAdapter(_BodyMarkerAdapter(() => reads++), override: true);
+    final store = ChapterCacheStore();
+    for (var i = 0; i < 4; i++) {
+      await _write(store, 'b$i', '1', 'text', pinned: true);
+    }
+    await Hive.close();
+    final seed = await Hive.openBox<dynamic>('chapter_cache_v1');
+    for (final key in seed.keys.toList()) {
+      await seed.put(key, {...seed.get(key) as Map, 'marker': _BodyMarker()});
+    }
+    await seed.put('chapter:["b0","invalid"]', {'text': 42});
+    await Hive.close();
+
+    final reopened = ChapterCacheStore();
+    await reopened.read(bookId: 'b0', chapterId: '1');
+    final books = await reopened.verifiedBooks();
+    expect(books, hasLength(4));
+    reads = 0;
+    for (final summary in books) {
+      expect(summary.verifiedChapterIds, {'1'});
+      expect(await reopened.cachedChapterIds(summary.book.id), {'1'});
+    }
+    expect(reads, 0);
+    // A valid replacement must immediately count towards coverage again.
+    await _write(reopened, 'b0', 'invalid', 'fixed', pinned: true);
+    expect(await reopened.cachedChapterIds('b0'), {'1', 'invalid'});
+    expect((await reopened.stats()).chapterCount, 5);
+    expect(reads, 0);
+  });
+
   test('refreshing a pinned chapter keeps its persisted pin state', () async {
     final store = ChapterCacheStore(maxEntries: 1);
     await _write(store, 'a', '1', '下载时的正文', pinned: true);
     await _write(store, 'a', '1', '刷新后的正文');
 
-    final box = await Hive.openBox<dynamic>('chapter_cache_v1');
-    final record = box.get('chapter:["a","1"]') as Map;
+    final box = Hive.lazyBox<dynamic>('chapter_cache_v1');
+    final record = await box.get('chapter:["a","1"]') as Map;
     expect(record['text'], '刷新后的正文');
     expect(record['pinned'], isTrue);
 
@@ -74,7 +231,10 @@ void main() {
       expect(await store.cachedChapterIds('a'), {'1'});
       expect((await store.stats(bookId: 'a')).byteCount, 18);
       final body =
-          Hive.box<dynamic>('chapter_cache_v1').get('chapter:["a","1"]') as Map;
+          await Hive.lazyBox<dynamic>(
+                'chapter_cache_v1',
+              ).get('chapter:["a","1"]')
+              as Map;
       expect(body['pinned'], isTrue);
     },
   );
@@ -261,7 +421,7 @@ void main() {
       final store = ChapterCacheStore(maxBytes: 8);
       await store.saveBook(_book('a'));
       await store.read(bookId: 'a', chapterId: '__open__');
-      final box = Hive.box('chapter_cache_v1');
+      final box = Hive.lazyBox('chapter_cache_v1');
       await box.put('chapter:["a","same"]', {
         'bookId': 'a',
         'chapterId': 'same',
@@ -285,7 +445,7 @@ void main() {
       final store = ChapterCacheStore(maxBytes: 8);
       await store.saveBook(_book('a'));
       await store.read(bookId: 'a', chapterId: '__open__');
-      final box = Hive.box('chapter_cache_v1');
+      final box = Hive.lazyBox('chapter_cache_v1');
       // 1000 个汉字：UTF-16 长度 1000，真实 UTF-8 是 3000 字节。旧的
       // [len, len*3] 校验会把这个少报的 len 当成合法测量值，容量上限失效。
       await box.put('chapter:["a","same"]', {
@@ -305,7 +465,7 @@ void main() {
       final store = ChapterCacheStore();
       await store.saveBook(_book('a'));
       await store.read(bookId: 'a', chapterId: '__open__');
-      final box = Hive.box('chapter_cache_v1');
+      final box = Hive.lazyBox('chapter_cache_v1');
       await box.put('chapter:["a","same"]', {
         'bookId': 'a',
         'chapterId': 'same',
@@ -325,7 +485,7 @@ void main() {
       await store.saveBook(_book('ab'));
       await _write(store, 'ab', 'same', 'Unrelated content');
       await store.read(bookId: 'a', chapterId: '__open__');
-      final box = Hive.box('chapter_cache_v1');
+      final box = Hive.lazyBox('chapter_cache_v1');
       await box.put('chapter:["a","same"]', {'text': 42});
       await box.put('chapter:["a","truncated"]', 'truncated data');
       await store.clear(bookId: 'a');
@@ -436,6 +596,23 @@ void main() {
     },
   );
 
+  test('eviction accounts for replaced bodies and reopened boxes', () async {
+    final store = ChapterCacheStore(maxBytes: 6);
+    await _write(store, 'a', '1', 'aa');
+    await _write(store, 'a', '2', 'bb');
+    await _write(store, 'a', '3', 'ccc');
+    expect(await store.cachedChapterIds('a'), {'2', '3'});
+    await _write(store, 'a', '2', 'bbbb');
+    expect(await store.cachedChapterIds('a'), {'2'});
+
+    await Hive.close();
+    await _write(ChapterCacheStore(), 'a', '2', 'aa');
+    await _write(store, 'a', '4', 'bb');
+    await _write(store, 'a', '5', 'cccc');
+    expect(await store.cachedChapterIds('a'), {'4', '5'});
+    expect((await store.stats()).byteCount, 6);
+  });
+
   test('a pinned download runs past the cap intact', () async {
     final store = ChapterCacheStore(maxEntries: 3);
     for (var index = 1; index <= 6; index++) {
@@ -457,11 +634,34 @@ void main() {
   });
 }
 
+class _BodyMarker {}
+
+class _BodyMarkerAdapter extends TypeAdapter<_BodyMarker> {
+  const _BodyMarkerAdapter(this.onRead);
+
+  final void Function() onRead;
+
+  @override
+  final int typeId = 97;
+
+  @override
+  _BodyMarker read(BinaryReader reader) {
+    onRead();
+    return _BodyMarker();
+  }
+
+  @override
+  void write(BinaryWriter writer, _BodyMarker obj) {}
+}
+
 class _ReadOnlyHive extends Fake implements HiveInterface {
   @override
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.memberName == #openBox) {
-      return Future<Box<dynamic>>.value(_ReadOnlyBox());
+      return Future<Box<dynamic>>.value(_ReadOnlyCatalogue());
+    }
+    if (invocation.memberName == #openLazyBox) {
+      return Future<LazyBox<dynamic>>.value(_ReadOnlyBox());
     }
     if (invocation.memberName == #isBoxOpen) {
       return false;
@@ -473,12 +673,17 @@ class _ReadOnlyHive extends Fake implements HiveInterface {
   }
 }
 
-class _ReadOnlyBox extends Fake implements Box<dynamic> {
+class _ReadOnlyCatalogue extends Fake implements Box<dynamic> {
+  @override
+  bool get isOpen => true;
+}
+
+class _ReadOnlyBox extends Fake implements LazyBox<dynamic> {
   @override
   bool get isOpen => true;
 
   @override
-  dynamic get(dynamic key, {dynamic defaultValue}) => {
+  Future<dynamic> get(dynamic key, {dynamic defaultValue}) async => {
     'bookId': 'a',
     'chapterId': 'same',
     'text': 'Readable content',
@@ -513,8 +718,15 @@ class _FailingCatalogueHive extends Fake implements HiveInterface {
     if (invocation.memberName == #boxExists) {
       return Hive.boxExists(invocation.positionalArguments.first as String);
     }
-    if (invocation.memberName == #box) {
-      return Hive.box<dynamic>(invocation.positionalArguments.first as String);
+    if (invocation.memberName == #openLazyBox) {
+      return Hive.openLazyBox<dynamic>(
+        invocation.positionalArguments.first as String,
+      );
+    }
+    if (invocation.memberName == #lazyBox) {
+      return Hive.lazyBox<dynamic>(
+        invocation.positionalArguments.first as String,
+      );
     }
     if (invocation.memberName == #isBoxOpen) {
       return Hive.isBoxOpen(invocation.positionalArguments.first as String);

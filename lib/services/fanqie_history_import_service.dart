@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/fanqie_history.dart';
 import 'platform_channel.dart';
@@ -9,7 +10,9 @@ class FanqieHistoryImportService {
 
   Future<FanqieHistoryPreview?> pickFile() async {
     final bytes = await _files.invokeMethod<Uint8List>('openBackup');
-    return bytes == null ? null : FanqieHistoryPreview.fromBytes(bytes);
+    if (bytes == null) return null;
+    if (bytes.length < 128 * 1024) return FanqieHistoryPreview.fromBytes(bytes);
+    return compute(FanqieHistoryPreview.fromBytes, bytes);
   }
 
   Future<void> clearSession() => _account.invokeMethod<void>('clearSession');

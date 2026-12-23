@@ -6,6 +6,8 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/audio_playback_choice.dart';
+import 'package:fqapp/widgets/audio/audio_sleep_timer.dart';
 import 'package:fqapp/widgets/audio/audio_quick_rows.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
@@ -27,6 +29,56 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
     oledModeNotifier.value = false;
     einkModeNotifier.value = false;
+  });
+
+  testWidgets('sleep timer stays usable on a narrow screen with large text', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    SleepTimerChoice? choice;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.dark),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                choice = await showHomeSheet<SleepTimerChoice>(
+                  context: context,
+                  title: '定时关闭',
+                  children: const [
+                    AudioSleepTimerOptions(
+                      current: SleepTimerChoice.chapters(999),
+                      autoAdvance: false,
+                    ),
+                  ],
+                );
+              },
+              child: const Text('定时'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('定时'));
+    await tester.pumpAndSettle();
+    expect(find.text('听完 999 章'), findsOneWidget);
+    await tester.ensureVisible(find.text('自定义时长'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自定义时长'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('sleep_custom_value')),
+      '1440',
+    );
+    await tester.pump();
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    expect(choice, const SleepTimerChoice.minutes(1440));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

@@ -71,7 +71,7 @@ class StartupPreferences {
     final visible = isEntryVisible != null
         ? isEntryVisible(target)
         : target != StartupPage.drama ||
-              (dramaEnabled ?? DramaFeaturePreferences.instance.enabled.value);
+              (dramaEnabled ?? DramaFeaturePreferences.visible);
     return visible ? target : StartupPage.shelf;
   }
 

@@ -960,6 +960,101 @@ void main() {
     );
   }
 
+  testWidgets(
+    'bookmark to an emptied chapter reports unavailable without waiting for layout',
+    (tester) async {
+      final bookmarks = _Bookmarks();
+      addTearDown(bookmarks.changes.dispose);
+      bookmarks.records.add(
+        ReaderBookmark(
+          bookId: _book.id,
+          chapterId: 'target',
+          title: '目标章',
+          text: '待清空的摘录',
+          sourceOffset: 0,
+          createdAt: 1,
+        ),
+      );
+      final style = AppThemeStyleStore();
+      addTearDown(style.dispose);
+      await style.select(AppThemeStyle.classic);
+      final replacements = TextReplacementStore();
+      addTearDown(replacements.dispose);
+      await replacements.save(
+        enabled: true,
+        rules: [
+          const TextReplacementRule(
+            id: 'empty',
+            pattern: '待清空的摘录',
+            replacement: '',
+          ),
+        ],
+      );
+      final engine = TextReplacementEngine();
+      final chapters = [
+        Chapter(itemId: 'origin', title: '起始章', volumeName: ''),
+        Chapter(itemId: 'target', title: '目标章', volumeName: ''),
+      ];
+      final contents = {
+        'origin': ChapterContent.fromPlainText(
+          '起始章的正文。',
+          illustrationsChecked: true,
+        ),
+        'target': ChapterContent.fromPlainText(
+          '待清空的摘录',
+          illustrationsChecked: true,
+        ),
+      };
+      for (final chapter in chapters) {
+        await tester.runAsync(
+          () => engine.transform(
+            source: contents[chapter.itemId]!,
+            chapterTitle: chapter.title,
+            snapshot: replacements.snapshot,
+          ),
+        );
+      }
+      _size(tester, const Size(390, 800));
+      await pumpReaderWidget(
+        tester,
+        AppUiHost(
+          store: style,
+          home: ReaderPage(
+            bookId: _book.id,
+            title: _book.title,
+            chapters: chapters,
+            startIndex: 0,
+            localOnly: true,
+            bookDetail: _detail,
+            readerDevice: _Device(),
+            readerStore: MemoryReaderStore(),
+            chapterCache: MemoryChapterCache(),
+            bookmarkStore: bookmarks,
+            replacementStore: replacements,
+            replacementEngine: engine,
+            chapterLoader: (chapter) async =>
+                contents[chapter.itemId]!.toCacheText(),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      await _openReaderPanel(tester);
+      await _tap(tester, find.text('书签'));
+      await tester.tap(find.text('待清空的摘录'));
+      for (
+        var i = 0;
+        i < 30 && find.text('正文尚未就绪，请稍后打开书签').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.text('本章正文已被替换规则清空'), findsOneWidget);
+      expect(find.text('正文尚未就绪，请稍后打开书签'), findsOneWidget);
+      await pumpReaderWidget(tester, const SizedBox());
+      await pumpReaderAndSettle(tester);
+    },
+  );
+
   for (final kind in [
     'paragraph-id',
     'paragraph-ordinal',
@@ -1160,8 +1255,7 @@ class _Device extends ReaderDevice {
   }) async => true;
   @override
   Future<void> suspend() async {}
-  @override
-  Future<void> close() async {}
+
   @override
   Future<ReaderFont?> pickFont() async => null;
 }

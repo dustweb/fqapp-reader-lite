@@ -380,6 +380,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
         _keepChapterEndAnchor = false;
         _chapterLayout = chapter.layout;
         _ideas = chapter.ideas;
+        _followDesktopChapter(joinedIdeas: chapter.ideas);
         _underlines = chapter.underlines;
         _paragraphUnderlineColors = {
           for (final entry in chapter.paragraphUnderlineColors.entries)
@@ -454,13 +455,42 @@ extension _ReaderJoinedContent on _ReaderPageState {
           sourceIdeas: chapter.ideas,
         ),
       ),
-      onPosition: _onJoinedPosition,
+      onPosition: (position) {
+        // Rebuilding the highlight reports the top visible chapter again.
+        // Keep the selected chapter active until the mouse selection ends
+        // or the reader actually scrolls.
+        if (_mouseSelection &&
+            _selection != null &&
+            _mouseSelectionScroll == _scrollController.offset) {
+          return;
+        }
+        _onJoinedPosition(position);
+      },
       onDragStart: () {
         _closeSelectionBar(clearSelection: true);
         _hideControlsOnDrag();
       },
       blockBuilder: (index, chapterLayout, block) {
         final active = index == _index;
+        bool activate() {
+          if (_index == index) return true;
+          final state = _joinedKey.currentState;
+          final chapter = state?.chapterAt(index);
+          if (state == null || chapter == null) return false;
+          _onJoinedPosition(
+            JoinedReaderPosition(
+              index,
+              chapter,
+              (_scrollController.offset - state.chapterStart(index)).clamp(
+                0,
+                double.infinity,
+              ),
+              state.chapterStart(index),
+            ),
+          );
+          return _index == index && _progressReady;
+        }
+
         return ReaderBlockContent(
           block: block,
           spec: chapterLayout.spec,
@@ -469,13 +499,14 @@ extension _ReaderJoinedContent on _ReaderPageState {
           // their paragraph indices in the active chapter's selection map.
           selectionScope: active
               ? scope
-              : _preferences.dialogueHighlight
+              : _preferences.dialogueHighlight || isMediaDesktop
               ? adjacentScopes.putIfAbsent(
                   chapterLayout,
                   () => _marksScopeFor(
                     _effectivePreset,
                     chapterLayout,
                     active: false,
+                    activateForMouse: activate,
                   ),
                 )
               : null,
@@ -483,23 +514,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
           rangeUnderlines: active ? _displayRangeUnderlines : const [],
           narrationRange: active ? _narrationRange : null,
           onParagraphLongPress: (block, global) {
-            if (!active) {
-              final state = _joinedKey.currentState;
-              final chapter = state?.chapterAt(index);
-              if (state == null || chapter == null) return;
-              _onJoinedPosition(
-                JoinedReaderPosition(
-                  index,
-                  chapter,
-                  (_scrollController.offset - state.chapterStart(index)).clamp(
-                    0,
-                    double.infinity,
-                  ),
-                  state.chapterStart(index),
-                ),
-              );
-              if (_index != index) return;
-            }
+            if (!activate()) return;
             unawaited(_onParagraphLongPress(block, global));
           },
           onParagraphLongPressMoveUpdate: active

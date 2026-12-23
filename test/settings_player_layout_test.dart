@@ -13,6 +13,7 @@ import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
+import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 import 'package:fqapp/widgets/wenku/wenku_overlay.dart';
 
 import 'support/app_ui_host.dart';
@@ -105,6 +106,32 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('墨水屏下短剧开关说明隐藏原因且无法改写偏好', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await mountSettings(tester);
+    await openCategory(tester, '听书与短剧');
+    await tester.scrollUntilVisible(
+      find.text('短剧功能'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    SettingsToggleRow toggle() => tester.widget<SettingsToggleRow>(
+      find.widgetWithText(SettingsToggleRow, '短剧功能'),
+    );
+    expect(toggle().value, isTrue);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('墨水屏模式下自动隐藏短剧和漫剧'), findsOneWidget);
+    expect(toggle().onChanged, isNull);
+    expect(toggle().value, isFalse);
+    expect(find.text('播放页布局'), findsNothing);
+    expect(DramaFeaturePreferences.instance.enabled.value, isTrue);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(toggle().value, isTrue);
+    expect(toggle().onChanged, isNotNull);
+  });
 
   testWidgets('关闭短剧后隐藏播放设置，开关仍能重新打开', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;

@@ -19,6 +19,7 @@ import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/text_replacement_page.dart';
 import 'package:fqapp/pages/theme_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
@@ -103,6 +104,46 @@ void main() {
     expect(homeTab('听书'), findsWidgets);
     expect(rootTab(tester), 0);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Android Lite ignores saved drama access across e-ink changes', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'drama_feature_enabled': true});
+    final prefs = await SharedPreferences.getInstance();
+    final drama = DramaFeaturePreferences.instance;
+    drama.load(prefs);
+    addTearDown(() => einkModeNotifier.value = false);
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    for (final value in [true, false]) {
+      await setAppAppearance(mode: ThemeMode.system, eink: value);
+      await pumpReaderAndSettle(tester);
+      expect(DramaFeaturePreferences.visibility.value, isFalse);
+      for (final label in ['短剧', '漫剧', '漫画', '看剧']) {
+        expect(DramaFeaturePreferences.allowsLabel(label), isFalse);
+        expect(find.text(label), findsNothing);
+      }
+      for (final kind in ['video', 'manju', 'manga']) {
+        expect(DramaFeaturePreferences.allowsKind(kind), isFalse);
+      }
+      for (final label in ['小说', '听书']) {
+        expect(
+          find.descendant(
+            of: find.byType(HomePage),
+            matching: find.text(label),
+          ),
+          findsWidgets,
+        );
+      }
+      expect(prefs.getBool('drama_feature_enabled'), isTrue);
+      expect(rootTab(tester), 0);
+    }
   });
 
   testWidgets('tablet navigation follows the preference and window width', (

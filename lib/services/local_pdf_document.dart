@@ -21,12 +21,16 @@ class LocalPdfMetadata {
 class RenderedPdfPage {
   const RenderedPdfPage({
     required this.bytes,
+    this.rgbaStride,
     required this.width,
     required this.height,
     required this.pageCount,
   });
 
   final Uint8List bytes;
+
+  /// Bytes per row of RGBA8888, or null for legacy encoded images.
+  final int? rgbaStride;
   final int width;
   final int height;
   final int pageCount;
@@ -121,6 +125,16 @@ class MethodChannelLocalPdfRenderer implements LocalPdfRenderer {
 
   final MethodChannel _channel;
 
+  Future<void> close(String path) async {
+    try {
+      await _channel.invokeMethod<void>('closePdf', {'path': path});
+    } on MissingPluginException {
+      // Unsupported platform or legacy renderer.
+    } on PlatformException {
+      // Best effort on route disposal.
+    }
+  }
+
   @override
   Future<int> pageCount(String path) async {
     try {
@@ -162,8 +176,18 @@ class MethodChannelLocalPdfRenderer implements LocalPdfRenderer {
       final height = raw?['height'];
       final count = raw?['pageCount'];
       if (bytes is Uint8List && width is int && height is int && count is int) {
+        final stride = raw?['rgbaStride'];
+        if (stride != null &&
+            (stride is! int ||
+                width <= 0 ||
+                height <= 0 ||
+                stride < width * 4 ||
+                bytes.length < stride * height)) {
+          throw const LocalPdfException('PDF_INVALID', 'PDF 像素数据不完整');
+        }
         return RenderedPdfPage(
           bytes: bytes,
+          rgbaStride: stride as int?,
           width: width,
           height: height,
           pageCount: count,

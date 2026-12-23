@@ -254,13 +254,7 @@ class _LiquidPainter extends CustomPainter {
     if (size != imageSize) return;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    canvas.clipPath(
-      Path.combine(
-        PathOperation.difference,
-        Path()..addRect(Offset.zero & size),
-        _liquidPath(size, origin, animation.value),
-      ),
-    );
+    canvas.clipPath(_unrevealedArea(size, origin, animation.value));
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -280,7 +274,7 @@ double _smooth(double value) {
   return t * t * (3 - 2 * t);
 }
 
-Path _liquidPath(Size size, Offset origin, double p) {
+Path _unrevealedArea(Size size, Offset origin, double p) {
   final w = size.width, h = size.height, x = origin.dx, y = origin.dy;
   final path = Path();
   final fill = _smooth((p - .24) / .76);
@@ -297,7 +291,8 @@ Path _liquidPath(Size size, Offset origin, double p) {
     );
   }
 
-  if (end > y && taper > .001) {
+  final hasStream = end > y && taper > .001;
+  if (hasStream) {
     final left = <Offset>[], right = <Offset>[];
     for (var i = 0; i <= 24; i++) {
       final t = i / 24;
@@ -389,5 +384,14 @@ Path _liquidPath(Size size, Offset origin, double p) {
       }
     }
   }
-  return path;
+  final bounds = Offset.zero & size;
+  // After the splash and stream vanish the wave is one simple contour.
+  // Inside the existing viewport clip its inverse needs no boolean operation.
+  if (!hasStream && p >= .42) {
+    return path
+      ..fillType = PathFillType.evenOdd
+      ..addRect(bounds);
+  }
+  // Droplets overlap during impact. Even-odd would open holes in the water.
+  return Path.combine(PathOperation.difference, Path()..addRect(bounds), path);
 }

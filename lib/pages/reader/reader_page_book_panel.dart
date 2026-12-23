@@ -176,6 +176,7 @@ extension _ReaderBookPanel on _ReaderPageState {
         _showMessage('目录中已找不到这条记录的章节');
         return;
       }
+      final origin = _desktopAnchor();
       if (target != _index) {
         await _jumpToChapter(target, navigationGeneration: generation);
       }
@@ -188,6 +189,7 @@ extension _ReaderBookPanel on _ReaderPageState {
         return;
       }
       await land();
+      if (generation == _readerNavigationGeneration) _recordDesktopJump(origin);
     }();
     _bookmarkNavigationTask = task;
     try {

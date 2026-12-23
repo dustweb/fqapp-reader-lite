@@ -2,6 +2,40 @@ import 'package:flutter/widgets.dart';
 
 import '../../services/reader_preferences.dart';
 
+const readerTurnDuration = Duration(milliseconds: 300);
+
+/// Once a horizontal drag has picked a neighbour, all renderers use the same
+/// page-relative distance. Measure a reversal from the most recent extreme
+/// so several subpixel samples count just as much as one larger move.
+class ReaderTurnDrag {
+  ReaderTurnDrag({
+    required this.startX,
+    required this.direction,
+    required this.width,
+  }) : assert(width > 0),
+       assert(direction == 1 || direction == -1);
+
+  final double startX;
+  final int direction;
+  final double width;
+  double _extreme = 0;
+  double _distance = 0;
+  bool _retreating = false;
+
+  double get distance => _distance;
+  double get progress => _distance / width;
+  bool get advances => !_retreating && _distance > 0;
+
+  void update(double x) {
+    _distance = ((startX - x) * direction).clamp(0.0, width);
+    final change = _distance - _extreme;
+    if ((_retreating ? change < 0 : change > 0) || change.abs() > 2) {
+      _extreme = _distance;
+      _retreating = change < 0;
+    }
+  }
+}
+
 /// Resolve display policy without rewriting the user's saved animation.
 ///
 /// 用户显式选择的翻页方式（仿真/覆盖/平移，以及水墨消散等）照常生效：

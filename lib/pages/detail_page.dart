@@ -156,12 +156,16 @@ class DetailPage extends StatefulWidget {
     this.chapterLoader,
     this.connectivity,
     this.autoOpenReader = false,
+    this.resumePlayback = false,
   });
 
   /// 「点击书籍直接进入阅读」（issue #19 第 3 条）：详情页加载出目录后，
   /// 直接按上次进度进阅读器，并用 pushReplacement 顶掉详情页。仅小说/漫画
   /// 走这条路；听书/短剧仍停留在详情页，加载失败时也停留在详情页。
   final bool autoOpenReader;
+
+  /// Explicit continue action from history, independent of book tap settings.
+  final bool resumePlayback;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -194,6 +198,7 @@ class _DetailPageState extends State<DetailPage> {
   bool _autoOpened = false;
   bool _confirmingDownload = false;
   ChapterDownload? _download;
+  Timer? _downloadRefresh;
 
   /// 目录联网失败时查到的本地整本缓存；非空即给出「从缓存阅读」入口。
   CachedBook? _cachedBook;
@@ -372,7 +377,7 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _tab = _isVideo ? '短剧' : kindLabels[widget.item.kind] ?? '小说';
     // A whole-book download outlives this page: coming back re-attaches to the
     // same batch instead of starting a second one.
@@ -420,9 +425,10 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _anchors.detach();
     _scroll.dispose();
+    _downloadRefresh?.cancel();
     final download = _download;
     if (download != null) {
       download.removeListener(_onDownloadChanged);
@@ -778,7 +784,7 @@ class _DetailPageState extends State<DetailPage> {
     if (!DramaFeaturePreferences.allowsKind(widget.item.kind)) {
       return Scaffold(
         appBar: AppBar(),
-        body: const Center(child: Text('短剧功能已关闭')),
+        body: Center(child: Text(DramaFeaturePreferences.hiddenReason)),
       );
     }
     final palette = HomePalette.of(context);
@@ -2798,6 +2804,8 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _attachDownload(ChapterDownload download) {
+    _downloadRefresh?.cancel();
+    _downloadRefresh = null;
     _download?.removeListener(_onDownloadChanged);
     _download = download;
     download.addListener(_onDownloadChanged);
@@ -2809,6 +2817,16 @@ class _DetailPageState extends State<DetailPage> {
     final download = _download;
     if (download == null) return;
     final state = download.value;
+    // Coalesce bursts but never delay a paused, completed or failed state.
+    if (state.running && !state.paused) {
+      _downloadRefresh ??= Timer(const Duration(milliseconds: 120), () {
+        _downloadRefresh = null;
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    _downloadRefresh?.cancel();
+    _downloadRefresh = null;
     if (!state.running && !state.paused) {
       download.removeListener(_onDownloadChanged);
       _download = null;
@@ -2993,10 +3011,10 @@ class _DetailPageState extends State<DetailPage> {
   /// 阅读器。目录为空（加载失败/无章节）时不触发，用户留在详情页看错误
   /// 与重试；`_autoOpened` 保证同一详情页实例只自动进一次。
   Future<void> _maybeAutoOpenReader() async {
-    if (!widget.autoOpenReader ||
-        _autoOpened ||
-        !(_isBook || _isManga) ||
-        _allChapters.isEmpty) {
+    final autoOpen = (_isBook || _isManga)
+        ? widget.autoOpenReader
+        : (_isVideo || _isAudio) && widget.resumePlayback;
+    if (!autoOpen || _autoOpened || _allChapters.isEmpty) {
       return;
     }
     _autoOpened = true;
@@ -3080,7 +3098,9 @@ class _DetailPageState extends State<DetailPage> {
         historyStore: widget.readerStore,
         chapters: _allChapters,
         startIndex: startIndex,
-        resumeSession: false,
+        // Only the explicit history shortcut should reuse an active session
+        // or restore seconds. Manual chapter picks still start at the beginning.
+        resumeSession: replace && widget.resumePlayback,
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,
@@ -3112,6 +3132,8 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _push(Widget page, {bool replace = false}) async {
     if (replace) {
+      // A popped route remains mounted during its reverse animation.
+      if (ModalRoute.isCurrentOf(context) != true) return;
       // 直接进入阅读：顶掉详情页，阅读器返回时回到点书的页面，而不是详情页。
       await Navigator.pushReplacement(
         context,
@@ -3177,6 +3199,7 @@ Future<void> openBookDetail(
   BuildContext context,
   MediaItem item, {
   BookOpenEntry entry = BookOpenEntry.discover,
+  bool resume = false,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
   // 本地导入书没有远端详情页可加载；我的页记录、统计页、首页继续阅读和
@@ -3192,7 +3215,11 @@ Future<void> openBookDetail(
     return;
   }
   if (LegadoReaderBridge.isLegadoItem(item)) {
-    await LegadoReaderBridge.openFromShelfOrHistory(context, item);
+    await LegadoReaderBridge.openFromShelfOrHistory(
+      context,
+      item,
+      resume: resume,
+    );
     return;
   }
   // 书旗条目走自己的详情页：它的 bookId 是另一套命名空间，番茄的 DetailPage
@@ -3200,7 +3227,10 @@ Future<void> openBookDetail(
   if (isShuqiItem(item)) {
     final preferences = BookOpenPreferences.instance;
     await preferences.load();
-    if (!context.mounted) return;
+    if (!context.mounted ||
+        (resume && ModalRoute.isCurrentOf(context) == false)) {
+      return;
+    }
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
@@ -3208,7 +3238,7 @@ Future<void> openBookDetail(
           bookId: item.id,
           initialTitle: item.title,
           initialCover: item.cover,
-          autoOpenReader: preferences.directReaderFor(entry),
+          autoOpenReader: resume || preferences.directReaderFor(entry),
         ),
       ),
     );
@@ -3274,6 +3304,7 @@ Future<void> openBookDetail(
           initialTitle: item.title,
           initialItem: discoverItem,
           channelId: channelId,
+          autoOpenReader: resume,
         ),
       ),
     );
@@ -3281,7 +3312,9 @@ Future<void> openBookDetail(
   }
   final preferences = BookOpenPreferences.instance;
   await preferences.load();
-  if (!context.mounted || !DramaFeaturePreferences.allowsKind(item.kind)) {
+  if (!context.mounted ||
+      !DramaFeaturePreferences.allowsKind(item.kind) ||
+      (resume && ModalRoute.isCurrentOf(context) == false)) {
     return;
   }
   await Navigator.push(
@@ -3289,7 +3322,8 @@ Future<void> openBookDetail(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
         item: item,
-        autoOpenReader: preferences.directReaderFor(entry),
+        autoOpenReader: resume || preferences.directReaderFor(entry),
+        resumePlayback: resume,
       ),
     ),
   );

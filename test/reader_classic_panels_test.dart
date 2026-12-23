@@ -57,6 +57,86 @@ void main() {
   });
 
   group('目录', () {
+    testWidgets('目录菜单位于工具栏下方，整行切换字数并反映当前状态', (tester) async {
+      final store = await _style(AppThemeStyle.classic);
+      await _launch<int>(
+        tester,
+        store,
+        _directory(
+          chapters: [
+            Chapter(itemId: 'c0', title: '晨光', volumeName: '', wordCount: 1234),
+          ],
+        ),
+      );
+      final menu = find.byTooltip('目录菜单');
+      final wordCount = find.text('显示字数');
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.text('目录反序')).dy,
+        greaterThan(tester.getBottomRight(menu).dy),
+      );
+      for (final label in ['目录反序', '使用替换规则', '显示字数']) {
+        expect(
+          tester.getSemantics(find.text(label)).flagsCollection.isToggled,
+          Tristate.isFalse,
+        );
+      }
+      await tester.tap(wordCount);
+      await tester.pumpAndSettle();
+      expect(find.text('1234 字'), findsOneWidget);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(wordCount).flagsCollection.isToggled,
+        Tristate.isTrue,
+      );
+      await tester.tap(find.byIcon(Icons.toggle_on_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('1234 字'), findsNothing);
+    });
+
+    testWidgets('窄屏大字号下 TXT 操作和书签导出菜单独立显示', (tester) async {
+      final store = await _style(AppThemeStyle.classic);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _launch<int>(
+        tester,
+        store,
+        ReaderDirectorySheet(
+          chapters: _volumes,
+          currentIndex: 0,
+          cachedIds: const {},
+          bookId: 'directory-txt',
+          aiStatuses: const [],
+          aiController: AiReadingController.instance,
+          preset: ReaderThemePreset.dark,
+          onResplitToc: () {},
+          canExportOriginalTxt: true,
+        ),
+        size: const Size(320, 700),
+        textScale: 1.6,
+      );
+      final menu = find.byTooltip('目录菜单');
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('TXT 目录规则与重切'), findsOneWidget);
+      expect(find.text('导出导入时原文'), findsOneWidget);
+      expect(find.text('导出书签 JSON'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(10, 20));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('书签'));
+      await tester.pumpAndSettle();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      expect(find.text('导出书签 JSON'), findsOneWidget);
+      expect(find.text('导出书签 Markdown'), findsOneWidget);
+      expect(find.text('目录反序'), findsNothing);
+      expect(find.text('导出导入时原文'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'publisher EPUB navigation expands and returns its fragment target',
       (tester) async {
@@ -1818,9 +1898,12 @@ void main() {
       textScale: 2,
     );
 
-    final paragraph = find.byKey(const ValueKey('reader-paragraph-0'));
-    await tester.ensureVisible(paragraph);
-    await tester.pumpAndSettle();
+    // A split paragraph can also be mounted on a cached adjacent page.
+    // Long-press the visible fragment, not the unclipped text block.
+    final paragraph = find
+        .byKey(const ValueKey('reader-paragraph-press-0'))
+        .hitTestable();
+    expect(paragraph, findsOneWidget);
     await tester.longPress(paragraph);
     await tester.pumpAndSettle();
 

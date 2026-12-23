@@ -32,7 +32,7 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
   final _childKey = GlobalKey();
 
   void _select(int index) {
-    if (index == 1 && !DramaFeaturePreferences.instance.enabled.value) return;
+    if (index == 1 && !DramaFeaturePreferences.visible) return;
     DesktopPlatform.navigatorKey.currentState?.popUntil(
       (route) => route.isFirst,
     );
@@ -246,7 +246,7 @@ class _DesktopNavPane extends StatelessWidget {
                             builder: (context, inSettings, _) =>
                                 ValueListenableBuilder<bool>(
                                   valueListenable:
-                                      DramaFeaturePreferences.instance.enabled,
+                                      DramaFeaturePreferences.visibility,
                                   builder: (context, showDrama, _) => Column(
                                     children: [
                                       const SizedBox(height: 6),

@@ -1,3 +1,4 @@
+import '../widgets/app_popup_menu.dart';
 import '../widgets/tablet_layout.dart';
 
 import 'package:flutter/gestures.dart';
@@ -6,6 +7,13 @@ import '../services/desktop_platform.dart';
 import '../services/audio_floating_routes.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 import '../widgets/desktop_shell_scope.dart';
+import '../widgets/reader/desktop_reader_top_bar.dart';
+import '../widgets/reader/desktop_reader_layout.dart';
+import '../widgets/reader/reader_tap_zone_sheet.dart';
+import '../widgets/audio/default_voice_sheet.dart';
+import 'legado_http_tts_page.dart';
+import 'system_tts_settings_page.dart';
+import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 
 import 'dart:async';
 import 'dart:collection';
@@ -48,8 +56,11 @@ import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
+import '../services/ai_reading/ai_chapter_snapshot.dart';
+import '../services/ai_reading/ai_comment_hints.dart';
 import '../services/ai_reading/ai_controller.dart';
 import '../services/ai_reading/ai_coordinator.dart';
+import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
 import '../services/text_replacement_engine.dart';
@@ -174,6 +185,9 @@ part 'reader/reader_page_book_end.dart';
 part 'reader/reader_page_full_search.dart';
 part 'reader/reader_page_progress.dart';
 part 'reader/reader_page_build.dart';
+part 'reader/reader_page_desktop.dart';
+part 'reader/reader_page_desktop_history.dart';
+part 'reader/reader_page_desktop_settings.dart';
 part 'reader/reader_page_content.dart';
 part 'reader/reader_page_joined_content.dart';
 part 'reader/reader_page_video.dart';
@@ -200,6 +214,9 @@ class ReaderPage extends StatefulWidget {
   final String cover;
   final List<Chapter> chapters;
   final int startIndex;
+
+  /// Start narration once, after restoring the first visible reading position.
+  final bool listenOnOpen;
 
   /// Disable Fanqie-specific online reader actions (comments, listening/video,
   /// manual downloads and share). This is not a source identifier or a blanket
@@ -247,6 +264,7 @@ class ReaderPage extends StatefulWidget {
     required this.chapters,
     required this.startIndex,
     this.localOnly = false,
+    this.listenOnOpen = false,
     this.chapterLoader,
     this.canRefreshChapter,
     this.readerStore,
@@ -292,6 +310,7 @@ class _ReaderPageState extends State<ReaderPage>
   Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
 
   bool _autoReadDisposed = false;
+  late final VoidCallback _desktopFullscreenListener = _syncDesktopImmersion;
   late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
   late final VoidCallback _ruleConfigurationChangedListener =
       _onRuleConfigurationChanged;
@@ -453,7 +472,7 @@ class _ReaderPageState extends State<ReaderPage>
     _index = _chapters.isEmpty
         ? 0
         : widget.startIndex.clamp(0, _chapters.length - 1);
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _chrome = AnimationController(
       vsync: this,
       duration: WenkuMotion.enter,
@@ -504,6 +523,9 @@ class _ReaderPageState extends State<ReaderPage>
     );
     unawaited(_refreshPageBookmarks());
     _preferencesFuture = _loadPreferences();
+    if (isMediaDesktop) {
+      ShelfStore.instance.listenable.addListener(_onDesktopShelfChanged);
+    }
     if (_sourceChapters.isEmpty) {
       _loading = false;
       _error = '暂无可阅读章节';
@@ -528,6 +550,8 @@ class _ReaderPageState extends State<ReaderPage>
       nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
     }
     if (oldWidget.bookId != widget.bookId) {
+      _desktopComments = null;
+      _resetDesktopNavigation();
       _stopAutoTurn();
       _tocWordCounts.clear();
     }
@@ -563,6 +587,7 @@ class _ReaderPageState extends State<ReaderPage>
     }
     final current = ModalRoute.isCurrentOf(context) ?? true;
     _device.updateOrientationRoute(context, (settings) {
+      if (!mounted) return;
       if (settings != null) setState(() => _menuSettings = settings);
       _syncOrientation();
     });
@@ -628,9 +653,22 @@ class _ReaderPageState extends State<ReaderPage>
     _unsubscribeChapterOrder?.call();
     _autoReadDisposed = true;
     _autoRead.removeListener(_autoReadChangedListener);
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
-    if (isWindowsDesktop) {
-      DesktopShellState.clearReaderChrome(_desktopShellOwner);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
+    _desktopReturnTimer?.cancel();
+    _desktopFontHint?.cancel();
+    _desktopExitHint?.cancel();
+    if (_desktopImmersive) {
+      DesktopPlatform.fullscreen.removeListener(_desktopFullscreenListener);
+      if (!_desktopImmersion!.fullscreen) {
+        unawaited(DesktopPlatform.instance.setFullscreen(false));
+      }
+    }
+    _desktopHover.dispose();
+    if (isMediaDesktop) {
+      ShelfStore.instance.listenable.removeListener(_onDesktopShelfChanged);
+      if (isWindowsDesktop) {
+        DesktopShellState.clearReaderChrome(_desktopShellOwner);
+      }
       if (DesktopPlatform.miniWindowMode.value ==
           DesktopMiniWindowMode.reader) {
         unawaited(DesktopPlatform.instance.exitMiniWindow());
@@ -687,7 +725,7 @@ class _ReaderPageState extends State<ReaderPage>
     _saveTimer?.cancel();
     _settleReadTime();
     _sessionActive = false;
-    unawaited(_persistProgress());
+    unawaited(_persistProgress(lifecycleFlush: true));
     EinkRefreshService.instance.flashRequest.removeListener(
       _onEinkFlashRequest,
     );
@@ -727,7 +765,7 @@ class _ReaderPageState extends State<ReaderPage>
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
-      unawaited(_persistProgress());
+      unawaited(_persistProgress(lifecycleFlush: true));
     } else if (resumed && !_appActive) {
       _appActive = true;
       if (!_loading && _content.isNotEmpty) {
@@ -796,22 +834,6 @@ class _ReaderPageState extends State<ReaderPage>
       ),
       child: Builder(builder: _buildReader),
     );
-    if (!isMediaDesktop) return reader;
-    // Windows handles desktop shortcuts (including find, sidebar, fullscreen,
-    // mini-window and space/arrow/page paging) inside _buildReader so the
-    // FocusNode stays synced with sidebar/fullscreen/mini-window state.
-    if (isWindowsDesktop) return reader;
-    return Focus(
-      focusNode: _desktopFocusNode,
-      autofocus: true,
-      onKeyEvent: (node, event) => _handleDesktopKeyEvent(
-        node,
-        event,
-        canDockSidebar: false,
-        fullscreen: DesktopPlatform.fullscreen.value,
-        miniWindow: false,
-      ),
-      child: reader,
-    );
+    return reader;
   }
 }

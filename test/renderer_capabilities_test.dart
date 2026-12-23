@@ -52,6 +52,43 @@ void main() {
     },
   );
 
+  testWidgets('keyboard insets update without recreating the Wenku theme', (
+    tester,
+  ) async {
+    final insets = ValueNotifier(0.0);
+    addTearDown(insets.dispose);
+    late double bottom;
+    late ThemeData theme;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<double>(
+          valueListenable: insets,
+          builder: (context, inset, _) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(viewInsets: EdgeInsets.only(bottom: inset)),
+            child: WenkuScope(
+              entrance: false,
+              child: Builder(
+                builder: (context) {
+                  theme = context.findAncestorWidgetOfExactType<Theme>()!.data;
+                  bottom = MediaQuery.viewInsetsOf(context).bottom;
+                  return const SizedBox();
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final initial = theme;
+    expect(bottom, 0);
+    insets.value = 280;
+    await tester.pump();
+    expect(bottom, 280);
+    expect(theme, same(initial));
+  });
+
   testWidgets(
     'WenkuScope disables shaders, blur, and motion on software GLES',
     (tester) async {

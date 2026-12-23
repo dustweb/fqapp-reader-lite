@@ -25,22 +25,22 @@ extension _PlayerPageProgress on _PlayerPageState {
         ? positionMs / durationMs
         : 0.0;
     return {
-      'id': widget.bookId,
+      'id': _page.bookId,
       'kind': _historyKind,
-      'title': widget.title,
-      'bookId': widget.bookId,
-      'seriesId': widget.bookId,
-      'episodeId': widget.eps[index].itemId,
-      'chapterId': widget.eps[index].itemId,
-      if (widget.eps[index].hasKnownIndex) 'episode': index,
-      if (hasCompleteEpisodeCatalogue(widget.eps))
-        'chapterCount': widget.eps.length,
+      'title': _page.title,
+      'bookId': _page.bookId,
+      'seriesId': _page.bookId,
+      'episodeId': _page.eps[index].itemId,
+      'chapterId': _page.eps[index].itemId,
+      if (_page.eps[index].hasKnownIndex) 'episode': index,
+      if (hasCompleteEpisodeCatalogue(_page.eps))
+        'chapterCount': _page.eps.length,
       'progress': unitProgress,
       if (completed) 'completed': true,
       'position': positionMs / 1000,
       'duration': durationMs / 1000,
       'maxScroll': durationMs / 1000,
-      'cover': widget.cover,
+      'cover': _page.cover,
       'time': DateTime.now().millisecondsSinceEpoch,
     };
   }

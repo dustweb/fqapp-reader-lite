@@ -12,6 +12,7 @@ import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_page_curl.dart';
 import 'package:fqapp/widgets/reader/reader_page_ripple.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_turn_motion.dart';
 import 'package:fqapp/widgets/wenku/src/performance_preferences.dart';
 
 void main() {
@@ -61,15 +62,77 @@ void main() {
         size: size,
         progress: 0,
         forward: true,
+        originY: .9,
       );
       final mid = ReaderPageCurlGeometry(
         size: size,
         progress: 0.5,
         forward: true,
+        originY: .9,
       );
       expect(start.foldTop.dx, moreOrLessEquals(start.foldBottom.dx));
       expect(mid.foldTop.dx, greaterThan(mid.foldBottom.dx));
     });
+
+    test(
+      'forward curl starts from the touched corner, center and reverse fold straight',
+      () {
+        ReaderPageCurlGeometry fold(double y, {bool forward = true}) =>
+            ReaderPageCurlGeometry(
+              size: size,
+              progress: .5,
+              forward: forward,
+              originY: y,
+            );
+        final top = fold(.1);
+        final bottom = fold(.9);
+        expect(top.foldTop.dx, lessThan(top.foldBottom.dx));
+        expect(top.foldBottom.dx, bottom.foldTop.dx);
+        expect(top, isNot(bottom));
+        for (final straight in [
+          fold(.4),
+          fold(.6),
+          fold(.1, forward: false),
+          fold(.9, forward: false),
+        ]) {
+          expect(straight.foldTop.dx, straight.foldBottom.dx);
+          expect(straight, isNot(top));
+          expect(straight, isNot(bottom));
+        }
+      },
+    );
+
+    test(
+      'curl stays inside tall screens and tilt varies smoothly near the center',
+      () {
+        for (final y in [.01, .99]) {
+          var previous = 320.0;
+          for (var i = 0; i <= 100; i++) {
+            final geometry = ReaderPageCurlGeometry(
+              size: const Size(320, 900),
+              progress: i / 100,
+              forward: true,
+              originY: y,
+            );
+            final farEdge = y < .5
+                ? geometry.foldBottom.dx
+                : geometry.foldTop.dx;
+            expect(farEdge, inInclusiveRange(0, previous));
+            previous = farEdge;
+          }
+        }
+        final almostCenter = ReaderPageCurlGeometry(
+          size: size,
+          progress: .5,
+          forward: true,
+          originY: .333,
+        );
+        expect(
+          (almostCenter.foldTop.dx - almostCenter.foldBottom.dx).abs(),
+          lessThan(1),
+        );
+      },
+    );
 
     test('reflection fixes the fold line', () {
       for (final forward in [true, false]) {
@@ -77,6 +140,7 @@ void main() {
           size: size,
           progress: 0.5,
           forward: forward,
+          originY: .9,
         );
         final top = MatrixUtils.transformPoint(geo.reflection, geo.foldTop);
         final bottom = MatrixUtils.transformPoint(
@@ -95,6 +159,7 @@ void main() {
         size: size,
         progress: 0.5,
         forward: true,
+        originY: .9,
       );
       // A point on the flap side of the (tilted) fold lands on the visible
       // side after reflection: the signed distance to the fold line flips.
@@ -165,6 +230,34 @@ void main() {
     expect(loaded.pageTurnStyle, ReaderPageTurnStyle.curl);
   });
 
+  test('finger travel mirrors both directions at any starting point', () {
+    for (final width in [400.0, 800.0]) {
+      for (final origin in [.05, .5, .95]) {
+        final forward = ReaderTurnDrag(
+          startX: origin * width,
+          direction: 1,
+          width: width,
+        );
+        final back = ReaderTurnDrag(
+          startX: (1 - origin) * width,
+          direction: -1,
+          width: width,
+        );
+        var previous = -1.0;
+        for (var step = 0; step <= 11; step++) {
+          final distance = width * step / 10;
+          forward.update(forward.startX - distance);
+          back.update(back.startX + distance);
+          expect(forward.progress, inInclusiveRange(0.0, 1.0));
+          expect(forward.progress, greaterThanOrEqualTo(previous));
+          expect(forward.progress, closeTo((step / 10).clamp(0, 1), .00001));
+          expect(back.progress, closeTo(forward.progress, .00001));
+          previous = forward.progress;
+        }
+      }
+    }
+  });
+
   for (final style in ReaderPageTurnStyle.shaderStyles) {
     group('${style.name} settlement', () {
       setUpAll(() async {
@@ -177,55 +270,29 @@ void main() {
         expect((await ReaderPreferences.load()).pageTurnStyle, style);
       });
 
-      test('finger progress mirrors the selected front in both directions', () {
-        for (final size in [const Size(400, 800), const Size(800, 400)]) {
-          for (final origin in [0.05, 0.5, 0.95]) {
-            var previous = -1.0;
-            for (var step = 0; step <= 10; step++) {
-              final x = size.width * (1 - step / 10);
-              final progress = ReaderPageRipple.progressAtFinger(
-                x: x,
-                size: size,
-                forward: true,
-                originY: origin,
-                style: style,
-              );
-              expect(progress, inInclusiveRange(0.0, 1.0));
-              expect(progress, greaterThanOrEqualTo(previous));
-              expect(
-                ReaderPageRipple.progressAtFinger(
-                  x: size.width - x,
-                  size: size,
-                  forward: false,
-                  originY: origin,
-                  style: style,
-                ),
-                closeTo(progress, .00001),
-              );
-              previous = progress;
-            }
-            final progress = ReaderPageRipple.progressAtFinger(
-              x: 160,
-              size: size,
-              forward: true,
-              originY: origin,
-              style: style,
+      testWidgets(
+        'short drag advances from the page edge regardless of touch origin',
+        (tester) async {
+          final pages = <int>[];
+          final state = await _pumpRipple(tester, pages, style: style);
+          for (final x in [210.0, 370.0]) {
+            final finger = await tester.startGesture(Offset(x, 140));
+            await finger.moveBy(const Offset(-40, 0));
+            await tester.pump();
+            final effect = tester.widget<ReaderPageRipple>(
+              find.byType(ReaderPageRipple),
             );
-            expect(progress, greaterThan(0));
-            expect(progress, lessThan(1));
-            expect(
-              ReaderPageRipple.progressAtFinger(
-                x: size.width - 160,
-                size: size,
-                forward: false,
-                originY: origin,
-                style: style,
-              ),
-              closeTo(progress, 0.00001),
-            );
+            expect(effect.progress.value, closeTo(.10, .001));
+            await finger.moveBy(const Offset(36, 0));
+            await tester.pump();
+            expect(effect.progress.value, closeTo(.01, .001));
+            await finger.up();
+            await _settleRipple(tester, state);
+            expect(state.currentPage, 0);
+            expect(pages, isEmpty);
           }
-        }
-      });
+        },
+      );
 
       testWidgets('retreat cancels without committing the page', (
         tester,
@@ -293,6 +360,25 @@ void main() {
           expect(state.isTurning, isFalse);
         },
       );
+
+      testWidgets('pointer down takes over even before textures are ready', (
+        tester,
+      ) async {
+        final pages = <int>[];
+        final state = await _pumpRipple(tester, pages, style: style);
+        final first = state.turnPage(1);
+        final gesture = await tester.startGesture(const Offset(350, 400));
+        expect(state.currentPage, 1);
+        expect(pages, [1]);
+        await gesture.moveBy(const Offset(-120, 0));
+        await gesture.moveBy(const Offset(40, 0));
+        await gesture.up();
+        await _settleRipple(tester, state);
+        await first;
+        expect(pages, [1]);
+        expect(state.currentPage, 1);
+        expect(state.isTurning, isFalse);
+      });
 
       testWidgets('rapid turns settle in order and can reverse', (
         tester,
@@ -673,7 +759,12 @@ void main() {
       final second = await tester.startGesture(center);
       await second.moveBy(const Offset(-100, 0));
       await tester.pump();
-      expect(state.currentPage, 0);
+      expect(state.currentPage, 1);
+      expect(state.pendingTurnDirections, isEmpty);
+      expect(
+        tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress,
+        closeTo(.25, .001),
+      );
       return second;
     }
 
@@ -688,7 +779,10 @@ void main() {
       expect(state.currentPage, 1);
       expect(find.byKey(const ValueKey('reader-text-page-0')), findsNothing);
       expect(find.byKey(const ValueKey('reader-text-page-1')), findsOneWidget);
-      expect(find.byType(ReaderPageCurl), findsNothing);
+      expect(
+        tester.widget<ReaderPageCurl>(find.byType(ReaderPageCurl)).progress,
+        closeTo(.25, .001),
+      );
       expect(state.isTurning, isTrue);
     }
 
@@ -815,7 +909,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('opposite queued swipes run in order after the pending turn', (
+    testWidgets('opposite swipes interrupt and commit each preceding turn', (
       tester,
     ) async {
       final pages = <int>[];
@@ -1028,7 +1122,7 @@ void main() {
       },
     );
 
-    testWidgets('replacing the layout clears a held queued curl swipe', (
+    testWidgets('replacing the layout clears a held second curl swipe', (
       tester,
     ) async {
       final pages = <int>[];

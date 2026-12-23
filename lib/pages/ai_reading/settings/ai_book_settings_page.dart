@@ -29,11 +29,13 @@ class AiBookSettingsPage extends StatefulWidget {
     super.key,
     required this.bookId,
     required this.title,
+    this.shelfItem,
     this.chapters,
   });
 
   final String bookId;
   final String title;
+  final MediaItem? shelfItem;
 
   /// Optional directory for future chapter pickers; not required by this page.
   final List<Chapter>? chapters;
@@ -124,12 +126,12 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
       ],
     );
     if (choice == null || !mounted) return;
-    if (choice == 'on' && !_settings.device.cloudConsent) {
-      final profile = _settings.provider(_settings.global.providerId);
+    if (choice == 'on' && !_settings.device.hasCloudConsent) {
+      final profile = _settings.provider(effective.providerId);
       final agreed = await showAiConsentDialog(
         context,
         host: profile?.host ?? '尚未配置的提供商',
-        model: _settings.global.modelId,
+        model: effective.modelId,
       );
       if (!agreed || !mounted) return;
       await AiReadingController.instance.setCloudConsent(true);
@@ -637,9 +639,13 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                     subtitle: '从第一章逐章校对整本，可随时停止',
                     onTap: () => Navigator.of(context).push<void>(
                       MaterialPageRoute(
+                        settings: RouteSettings(
+                          name: AiBookProofreadPage.routeName(widget.bookId),
+                        ),
                         builder: (_) => AiBookProofreadPage(
                           bookId: widget.bookId,
                           title: widget.title,
+                          shelfItem: widget.shelfItem,
                           chapters: widget.chapters ?? const [],
                           cache: ChapterCacheStore.instance,
                         ),
@@ -649,7 +655,7 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                   SettingsRow(
                     icon: Icons.toll_outlined,
                     title: '预算',
-                    value:
+                    subtitle:
                         '${aiFormatTokens(_settings.global.bookTokenLimit)} tokens / '
                         '${_settings.global.bookRequestLimit} 次',
                     onTap: () => Navigator.of(context).push<void>(
@@ -672,7 +678,7 @@ class _AiBookSettingsPageState extends State<AiBookSettingsPage> {
                   SettingsRow(
                     icon: Icons.record_voice_over_outlined,
                     title: '校对反馈',
-                    value: _statsLoading
+                    subtitle: _statsLoading
                         ? '统计中'
                         : '$_activeCases 条，$_activeProtections 条保护',
                     onTap: () async {

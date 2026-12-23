@@ -9,6 +9,8 @@ import '../pages/legado_book_pages.dart';
 import '../pages/reader_page.dart';
 import 'legado_book_service.dart';
 import 'legado_source_store.dart';
+import 'library_store.dart';
+import 'reader_history.dart';
 import 'shelf_store.dart';
 
 /// Persists Legado book metadata and routes Legado books cleanly into the main
@@ -120,6 +122,7 @@ class LegadoReaderBridge {
     required LegadoBookItem book,
     required List<LegadoChapterItem> chapters,
     int startIndex = 0,
+    bool resume = false,
   }) async {
     await rememberBook(source, book);
 
@@ -132,48 +135,65 @@ class LegadoReaderBridge {
         )
         .toList(growable: false);
 
+    if (resume) {
+      try {
+        final saved = await ReaderHistory(
+          LibraryStore.instance,
+        ).bookResume(book.scopedBookId, readerChapters);
+        if (saved == null) return;
+        startIndex = saved.index;
+      } catch (_) {
+        // History can be unavailable. Leave the loaded directory usable.
+        return;
+      }
+    }
     final shelfItem = toShelfMediaItem(source, book);
     final safeIndex = readerChapters.isEmpty
         ? 0
         : startIndex.clamp(0, readerChapters.length - 1);
 
     if (!context.mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderPage(
-          bookId: book.scopedBookId,
-          title: book.name,
-          cover: book.coverUrl,
-          chapters: readerChapters,
-          startIndex: safeIndex,
-          localOnly: true,
-          canRefreshChapter: true,
-          shelfItem: shelfItem,
-          chapterLoader: (Chapter ch) async {
-            final target = byId[ch.itemId];
-            if (target == null) {
-              throw StateError('未找到章节链接：${ch.title}');
-            }
-            final loaded = await LegadoBookService.instance.content(
-              source,
-              book,
-              target,
-            );
-            if (loaded.rawText.trim().isEmpty) {
-              throw StateError('该章节正文为空（${ch.title}）');
-            }
-            return loaded.rawText;
-          },
-        ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => ReaderPage(
+        bookId: book.scopedBookId,
+        title: book.name,
+        cover: book.coverUrl,
+        chapters: readerChapters,
+        startIndex: safeIndex,
+        localOnly: true,
+        canRefreshChapter: true,
+        shelfItem: shelfItem,
+        chapterLoader: (Chapter ch) async {
+          final target = byId[ch.itemId];
+          if (target == null) {
+            throw StateError('未找到章节链接：${ch.title}');
+          }
+          final loaded = await LegadoBookService.instance.content(
+            source,
+            book,
+            target,
+          );
+          if (loaded.rawText.trim().isEmpty) {
+            throw StateError('该章节正文为空（${ch.title}）');
+          }
+          return loaded.rawText;
+        },
       ),
     );
+    if (resume) {
+      if (ModalRoute.isCurrentOf(context) != true) return;
+      await Navigator.of(context).pushReplacement(route);
+      return;
+    }
+    await Navigator.of(context).push(route);
   }
 
   /// Open a Legado book tapped from Bookshelf or Reading History.
   static Future<bool> openFromShelfOrHistory(
     BuildContext context,
-    MediaItem item,
-  ) async {
+    MediaItem item, {
+    bool resume = false,
+  }) async {
     if (!isLegadoItem(item)) return false;
     await LegadoSourceStore.instance.init();
     final remembered = await loadRememberedBook(item.id);
@@ -197,9 +217,14 @@ class LegadoReaderBridge {
       );
       return true;
     }
+    if (resume && ModalRoute.isCurrentOf(context) != true) return true;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => LegadoBookDetailPage(source: source, book: remembered),
+        builder: (_) => LegadoBookDetailPage(
+          source: source,
+          book: remembered,
+          autoOpenReader: resume,
+        ),
       ),
     );
     return true;

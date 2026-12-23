@@ -147,6 +147,14 @@ class _HomePageState extends ConsumerState<HomePage> {
   int _localRevision = 0;
   Timer? _loadMoreTimer;
   bool _visible = false;
+  bool _routeVisible = true;
+  bool _localDirty = false;
+  late final _sources = Listenable.merge([
+    PluginManager.instance,
+    LegadoSourceStore.instance,
+  ]);
+  List<HomeCategory>? _visibleCategories;
+  bool? _categoriesWithDrama;
 
   /// Cached slivers capture geometry/props as well as data. Include the
   /// interpolated radius so AnimatedTheme cannot leave a halfway value cached.
@@ -200,7 +208,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -234,6 +242,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _onDramaChanged() {
     _tabProgress.value = 0;
     _blocksBody = null;
+    _gridSliver = null;
     _onLocalDataChanged();
     final index = ref.read(homeProvider).tabIndex;
     if (index < homeCategories.length &&
@@ -245,6 +254,10 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _onLocalDataChanged() {
     if (!mounted) return;
     // 阅读史/开关变了：继续阅读那一行要跟着换，「复用旧 body」的判据也失效。
+    if (!_visible) {
+      _localDirty = true;
+      return;
+    }
     _localRevision++;
     setState(() {});
   }
@@ -265,11 +278,17 @@ class _HomePageState extends ConsumerState<HomePage> {
       _tabBodies.clear();
       _tabBodyKeys.clear();
     }
+    _routeVisible = ModalRoute.isCurrentOf(context) ?? true;
     final visible =
-        shellVisibleTab.value == null ||
-        shellVisibleTab.value == widget.shellIndex;
+        _routeVisible &&
+        (shellVisibleTab.value == null ||
+            shellVisibleTab.value == widget.shellIndex);
     if (_visible == visible) return;
     _visible = visible;
+    if (visible && _localDirty) {
+      _localDirty = false;
+      _localRevision++;
+    }
     // Muting tickers does not stop this page's pagination timer.
     // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
     if (!_visible) {
@@ -287,10 +306,15 @@ class _HomePageState extends ConsumerState<HomePage> {
   void _onShellVisibility() {
     if (!mounted) return;
     final visible =
-        shellVisibleTab.value == null ||
-        shellVisibleTab.value == widget.shellIndex;
+        _routeVisible &&
+        (shellVisibleTab.value == null ||
+            shellVisibleTab.value == widget.shellIndex);
     if (_visible == visible) return;
     _visible = visible;
+    if (visible && _localDirty) {
+      _localDirty = false;
+      setState(() => _localRevision++);
+    }
     if (!_visible) {
       _loadMoreTimer?.cancel();
       _loadMoreTimer = null;
@@ -317,7 +341,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     for (final controller in _tabScrolls.values) {
       controller.dispose();
     }
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _tabProgress.dispose();
     super.dispose();
   }
@@ -381,7 +405,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     final kind = _kindOf(state);
     return [
       for (final item in state.items)
-        if (item.kind == kind) item,
+        if (item.kind == kind && _allowsCard(item)) item,
     ];
   }
 
@@ -420,7 +444,16 @@ class _HomePageState extends ConsumerState<HomePage> {
       for (var i = 0; i < allCategories.length; i++)
         if (_isLiteTab(allCategories[i].label)) i,
     ];
-    final categories = [for (final index in visibleTabs) allCategories[index]];
+    if (_categoriesWithDrama != DramaFeaturePreferences.visible) {
+      _categoriesWithDrama = DramaFeaturePreferences.visible;
+      _visibleCategories = [
+        for (final index in visibleTabs) allCategories[index],
+      ];
+    }
+    final categories = _visibleCategories!;
+    final tabProgress = AppStyleTokens.of(context).isClassic
+        ? _tabProgress
+        : const AlwaysStoppedAnimation<double>(0);
     final selected = visibleTabs
         .indexOf(state.tabIndex)
         .clamp(0, visibleTabs.length - 1);
@@ -455,10 +488,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                 children: [
                   if (isWindowsDesktop && DesktopShellScope.hasFrameOf(context))
                     DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: palette.canvas,
-                        border: Border(bottom: BorderSide(color: palette.line)),
-                      ),
+                      decoration: BoxDecoration(color: palette.canvas),
                       child: Padding(
                         padding: const EdgeInsets.only(right: homeGutter),
                         child: Row(
@@ -475,16 +505,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: ListenableBuilder(
-                                listenable: Listenable.merge([
-                                  PluginManager.instance,
-                                  LegadoSourceStore.instance,
-                                ]),
+                                listenable: _sources,
                                 builder: (context, _) {
                                   if (!usingDefaultBookSource) {
                                     return const SizedBox.shrink();
                                   }
                                   return ValueListenableBuilder<double>(
-                                    valueListenable: _tabProgress,
+                                    valueListenable: tabProgress,
                                     builder: (context, progress, _) =>
                                         HomeTabBar(
                                           selectedIndex: selected,
@@ -551,16 +578,13 @@ class _HomePageState extends ConsumerState<HomePage> {
                         onCategory: _openCategory,
                       ),
                     ListenableBuilder(
-                      listenable: Listenable.merge([
-                        PluginManager.instance,
-                        LegadoSourceStore.instance,
-                      ]),
+                      listenable: _sources,
                       builder: (context, _) {
                         if (!usingDefaultBookSource) {
                           return const SizedBox.shrink();
                         }
                         return ValueListenableBuilder<double>(
-                          valueListenable: _tabProgress,
+                          valueListenable: tabProgress,
                           builder: (context, progress, _) => HomeTabBar(
                             selectedIndex: selected,
                             onSelect: selectVisible,
@@ -575,10 +599,7 @@ class _HomePageState extends ConsumerState<HomePage> {
                     // Headers stay outside both the horizontal transform and
                     // the vertical viewport, including loading/error states.
                     child: ListenableBuilder(
-                      listenable: Listenable.merge([
-                        PluginManager.instance,
-                        LegadoSourceStore.instance,
-                      ]),
+                      listenable: _sources,
                       builder: (context, _) {
                         final activeLegado =
                             LegadoSourceStore.instance.activeSource;
@@ -1166,17 +1187,18 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
+  bool _allowsCard(MediaItem item) =>
+      DramaFeaturePreferences.visible ||
+      (!item.fromDramaCell && DramaFeaturePreferences.allowsKind(item.kind));
+
   HomeCell? _visibleCell(HomeCell cell) {
     if (DramaFeaturePreferences.visible) return cell;
     if (!DramaFeaturePreferences.allowsLabel(cell.name)) return null;
-    final items = cell.items
-        .where((item) => DramaFeaturePreferences.allowsKind(item.kind))
-        .toList();
+    final items = cell.items.where(_allowsCard).toList();
     final children = [for (final child in cell.children) ?_visibleCell(child)];
-    if (cell.showType != kHomeCellRank &&
-        !cell.isEmpty &&
-        items.isEmpty &&
-        children.every((child) => child.isEmpty)) {
+    if (items.isEmpty &&
+        children.every((child) => child.isEmpty) &&
+        (cell.showType != kHomeCellRank || !hasVisibleRankChoices(cell))) {
       return null;
     }
     return HomeCell(
@@ -1192,7 +1214,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   void _openItem(MediaItem item) {
-    if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
+    if (!_allowsCard(item)) return;
     openBookDetail(context, item);
   }
 

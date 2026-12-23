@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/cached_dramas_page.dart';
 import 'package:fqapp/pages/player_page.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/drama_downloader.dart';
@@ -287,21 +288,35 @@ void main() {
     );
   });
 
-  testWidgets('离线缓存集行打开对应集号播放', (tester) async {
-    final enabled = DramaFeaturePreferences.instance.enabled;
-    final wasEnabled = enabled.value;
-    enabled.value = false;
-    addTearDown(() => enabled.value = wasEnabled);
+  testWidgets('墨水屏下离线缓存集行原地提示，保留缓存管理', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    einkModeNotifier.value = true;
     await seed();
     await pumpPage(tester);
     await tester.tap(find.text('测试剧'));
     await tester.pumpAndSettle();
-
     await tester.tap(find.byKey(const ValueKey('drama-episode-ep1')));
     await tester.pumpAndSettle();
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+    expect(find.byKey(const ValueKey('drama-episode-ep1')), findsOneWidget);
+  });
 
-    expect(find.byType(PlayerPage), findsOneWidget);
-    final player = tester.widget<PlayerPage>(find.byType(PlayerPage));
+  testWidgets('离线缓存集行打开对应集号播放', (tester) async {
+    await seed();
+    final observer = _CapturePlayer();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: CachedDramasPage(store: store, downloader: downloader),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('测试剧'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('drama-episode-ep1')));
+    await tester.pumpAndSettle();
+    final player = observer.player!;
     expect(player.startIndex, 1);
     expect(player.eps[player.startIndex].itemId, 'ep1');
     expect(player.shortSeries, isTrue);
@@ -585,6 +600,18 @@ void main() {
     return (id: 'series$index', offset: contentTop - rect.top);
   }
   return null;
+}
+
+// 只检查入参，避免在缓存页测试中启动原生播放器。
+class _CapturePlayer extends NavigatorObserver {
+  PlayerPage? player;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute == null || route is! MaterialPageRoute) return;
+    player = route.builder(navigator!.context) as PlayerPage;
+    scheduleMicrotask(() => navigator!.pop());
+  }
 }
 
 class _CountingDownloader extends DramaDownloader {

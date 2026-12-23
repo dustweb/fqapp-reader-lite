@@ -355,6 +355,20 @@ final class IosFilesBridge {
   static func register(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "fqapp/ios_files", binaryMessenger: messenger)
     channel.setMethodCallHandler { call, result in
+      if call.method == "shareMediaFiles" {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        guard let paths = call.arguments as? [String], !paths.isEmpty else {
+          result(FlutterError(code: "BAD_ARGUMENT", message: "没有可导出的文件", details: nil))
+          return
+        }
+        let urls = paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+        guard urls.allSatisfy({ $0.path.hasPrefix(temp.path + "/media-export-") }) else {
+          result(FlutterError(code: "BAD_ARGUMENT", message: "导出路径无效", details: nil))
+          return
+        }
+        presentFiles(urls, result: result)
+        return
+      }
       guard call.method == "saveFile" else {
         result(FlutterMethodNotImplemented)
         return
@@ -385,12 +399,16 @@ final class IosFilesBridge {
       result(FlutterError(code: "WRITE", message: error.localizedDescription, details: nil))
       return
     }
+    presentFiles([url], result: result)
+  }
+
+  private static func presentFiles(_ urls: [URL], result: @escaping FlutterResult) {
     DispatchQueue.main.async {
       guard let host = FanqieLoginBridge.topViewController() else {
         result(FlutterError(code: "NO_WINDOW", message: "窗口尚未就绪", details: nil))
         return
       }
-      let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      let activity = UIActivityViewController(activityItems: urls, applicationActivities: nil)
       if let popover = activity.popoverPresentationController,
         UIDevice.current.userInterfaceIdiom == .pad
       {
@@ -409,7 +427,7 @@ final class IosFilesBridge {
         if let error {
           result(FlutterError(code: "SHARE", message: error.localizedDescription, details: nil))
         } else if completed {
-          result(url.path)
+          result(urls.first?.path)
         } else {
           result(nil)
         }

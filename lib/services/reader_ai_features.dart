@@ -799,7 +799,10 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
         '该提供商尚未保存 API Key，请打开 AI 设置',
       );
     }
-    final foreground = await AiRequestForeground.acquire();
+    final foreground = await AiRequestForeground.acquire(
+      title: feature.label,
+      bookId: bookId,
+    );
     final aborts = <Future<void>>[
       ?foreground.abortTrigger,
       ?cancellation?.abortTrigger,
@@ -852,8 +855,11 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
           ? const AiNetworkException('REQUEST_ABORTED', '请求已停止，未自动重试')
           : settings.device.deviceDisabled
           ? const AiNetworkException('DEVICE_DISABLED', '本机已停用 AI 请求')
-          : !settings.device.cloudConsent
-          ? const AiNetworkException('NO_CONSENT', '尚未同意将正文发送给 AI 提供商')
+          : !settings.device.hasCloudConsent
+          ? AiNetworkException(
+              'NO_CONSENT',
+              settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
+            )
           : null;
       if (gate != null) {
         await store.putRun(
@@ -871,6 +877,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
       Object? failure;
       sent = true;
       try {
+        foreground.update('正在生成…');
         result = await operation(
           profile,
           key,
@@ -942,6 +949,7 @@ class ReaderAiFeaturesStore extends ChangeNotifier {
         ),
       );
       if (failure != null) throw failure;
+      foreground.finish();
       return result as T;
     } finally {
       try {

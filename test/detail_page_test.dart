@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/audio_page.dart';
@@ -37,7 +38,118 @@ void main() {
     });
   });
 
-  for (final action in ['directory', 'resume']) {
+  testWidgets('recent audio restores both the chapter ID and position', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final observer = _RouteObserver();
+    final store = ControlledReaderStore(
+      entry: {
+        'id': 'audio:book',
+        'kind': 'audio',
+        'chapterId': 'second',
+        'episode': 0,
+        'position': 37.5,
+        'duration': 120.0,
+      },
+    );
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: DetailPage(
+          item: _item('audio'),
+          readerStore: store,
+          resumePlayback: true,
+          detailLoader: (id, {String tab = '小说'}) async => {},
+          directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
+          extrasLoader: (_) async => const DetailExtras(),
+        ),
+      ),
+    );
+    await tester.idle();
+    final route = observer.lastRoute! as MaterialPageRoute;
+    final page =
+        route.builder(tester.element(find.byType(MaterialApp))) as AudioPage;
+    expect(page.startIndex, 1);
+    expect(page.resumeSession, isTrue);
+    final player = ControlledNativePlayer();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AudioPage(
+          bookId: page.bookId,
+          title: page.title,
+          chapters: page.chapters,
+          historyStore: page.historyStore,
+          startIndex: page.startIndex,
+          startPosition: page.startPosition,
+          resumeSession: page.resumeSession,
+          sourceLoader: (id, {toneId}) async => AudioSource(
+            itemId: id,
+            url: 'https://example.invalid/$id.mp3',
+            toneId: toneId ?? '0',
+          ),
+          voicesLoader: () async => const [],
+          playerFactory: () => player,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(player.position, const Duration(milliseconds: 37500));
+  });
+
+  testWidgets('recent video cannot replace home during the back animation', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final nav = GlobalKey<NavigatorState>();
+    final directory = Completer<List<List<Chapter>>>();
+    final observer = _RouteObserver();
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        navigatorKey: nav,
+        navigatorObservers: [observer],
+        home: const Scaffold(body: Text('home')),
+      ),
+    );
+    nav.currentState!.push(
+      MaterialPageRoute(
+        builder: (_) => DetailPage(
+          item: _item('video'),
+          readerStore: ControlledReaderStore(),
+          resumePlayback: true,
+          detailLoader: (id, {String tab = '小说'}) async => {},
+          directoryLoader: (id, {String tab = '小说'}) => directory.future,
+          extrasLoader: (_) async => const DetailExtras(),
+          seriesLoader: (_) async => SeriesDetail.empty,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(find.byType(DetailPage), findsOneWidget);
+    final detailRoute = observer.lastRoute;
+    nav.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+    directory.complete([_chapters]);
+    await tester.idle();
+    expect(
+      observer.lastRoute,
+      same(detailRoute),
+      reason: 'No replacement after pop',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+  });
+
+  for (final action in ['directory', 'resume', 'recent']) {
     testWidgets('Windows gapped video $action keeps ordinal 99 and entry ID', (
       tester,
     ) async {
@@ -59,7 +171,7 @@ void main() {
       expect(entries[16]['number'], 18);
       final episodes = parseDirectory(raw).expand((volume) => volume).toList();
       final store = ControlledReaderStore(
-        entry: action == 'resume'
+        entry: action != 'directory'
             ? {
                 'id': '7711747072818416665',
                 'kind': 'manju',
@@ -85,6 +197,7 @@ void main() {
               kind: 'manju',
             ),
             readerStore: store,
+            resumePlayback: action == 'recent',
             detailLoader: (id, {String tab = '小说'}) async => {},
             directoryLoader: (id, {String tab = '小说'}) async => [episodes],
             extrasLoader: (_) async => const DetailExtras(),
@@ -93,7 +206,7 @@ void main() {
         ),
       );
       await pumpReaderAndSettle(tester);
-      final context = tester.element(find.byType(DetailPage));
+      final context = tester.element(find.byType(MaterialApp));
       if (action == 'directory') {
         await tester.tap(find.text('目录'));
         await pumpReaderAndSettle(tester);
@@ -110,6 +223,9 @@ void main() {
             (widget) => widget is Text && widget.data == '第99集',
           ),
         );
+      } else if (action == 'recent') {
+        expect(find.byType(DetailPage), findsNothing);
+        expect(find.byType(PlayerPage), findsOneWidget);
       } else {
         expect(find.text('继续观看 · 第99集'), findsOneWidget);
         await tester.tap(find.byKey(const Key('detail_read_button_desktop')));
@@ -157,7 +273,7 @@ void main() {
         players.single.calls,
         contains('create:https://example.invalid/entry-98.mp4'),
       );
-      if (action == 'resume') {
+      if (action != 'directory') {
         expect(players.single.createdStartMs, contains(37000));
       } else {
         await tester.tap(find.byTooltip('上一集'));

@@ -385,6 +385,70 @@ void main() {
     expect(find.byType(HomeStateView), findsOneWidget);
   });
 
+  testWidgets(
+    'Android Lite filters drama tags and groups across e-ink changes',
+    (tester) async {
+      addTearDown(() => einkModeNotifier.value = false);
+      await pump(
+        tester,
+        const CategoryFront(
+          tabs: [CategoryTab(name: '男生', value: '1')],
+          dims: [
+            CategoryDim(name: '题材', value: '1'),
+            CategoryDim(name: '短剧', value: '2'),
+          ],
+          tiles: [
+            CategoryTile(name: '漫剧', dim: '1'),
+            CategoryTile(name: '都市', dim: '1'),
+            CategoryTile(name: '热播', dim: '2'),
+          ],
+        ),
+      );
+      expect(find.text('漫剧'), findsNothing);
+      einkModeNotifier.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('漫剧'), findsNothing);
+      expect(find.text('短剧'), findsNothing);
+      expect(find.text('热播'), findsNothing);
+      expect(find.text('都市'), findsNWidgets(2));
+      einkModeNotifier.value = false;
+      await tester.pumpAndSettle();
+      expect(find.text('漫剧'), findsNothing);
+      expect(find.text('热播'), findsNothing);
+      expect(find.text('都市'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('Android Lite category tabs stay filtered across e-ink changes', (
+    tester,
+  ) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final requests = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CategoryPage(
+          loader: ({int tab = 1}) async {
+            requests.add(tab);
+            return front();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final value in [false, true, false]) {
+      einkModeNotifier.value = value;
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('category_tab_5')), findsNothing);
+      expect(find.byKey(const ValueKey('category_tab_6')), findsNothing);
+      expect(find.text('短剧'), findsNothing);
+      expect(find.text('漫画'), findsNothing);
+      expect(find.text('出版'), findsOneWidget);
+    }
+    await tester.tap(find.text('女生'));
+    await tester.pumpAndSettle();
+    expect(requests, [1, 2]);
+  });
+
   testWidgets('墨水屏：官方灰橙退化为纯黑白', (tester) async {
     einkModeNotifier.value = true;
     addTearDown(() => einkModeNotifier.value = false);

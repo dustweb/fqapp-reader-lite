@@ -7,6 +7,7 @@ import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
 import '../models/search_discovery.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
 import '../services/plugin_media_router.dart';
@@ -183,6 +184,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   }
 
   void _openDetail(PluginDiscoverItem item) {
+    if (!allowsPluginMedia(item.category, item.tags)) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => PluginNovelDetailPage(
@@ -272,8 +274,14 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: DramaFeaturePreferences.visibility,
+    builder: (context, _, _) => _buildSearch(context),
+  );
+
+  Widget _buildSearch(BuildContext context) {
     final palette = HomePalette.of(context);
+    final results = visiblePluginItems(_results);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(
@@ -361,7 +369,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
                     ),
                   ),
                 ),
-                if (_results.isNotEmpty)
+                if (results.isNotEmpty)
                   IconButton(
                     tooltip: _listView ? '切换网格' : '切换列表',
                     onPressed: () => setState(() => _listView = !_listView),
@@ -409,7 +417,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
                             ),
                           ),
                         ))
-                : _results.isEmpty
+                : results.isEmpty
                 ? Center(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.all(homeGutter),
@@ -428,9 +436,9 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
                       homeGutter,
                       24,
                     ),
-                    itemCount: _results.length,
+                    itemCount: results.length,
                     itemBuilder: (_, i) {
-                      final item = _results[i];
+                      final item = results[i];
                       final media = item.toMediaItem(source: widget.plugin.id);
                       return ClassicSearchResultRow(
                         key: ValueKey(('plugin-search-row', item.bookId)),
@@ -451,9 +459,9 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
                           24,
                         ),
                         gridDelegate: homeShelfDelegate(context, width),
-                        itemCount: _results.length,
+                        itemCount: results.length,
                         itemBuilder: (_, i) {
-                          final item = _results[i];
+                          final item = results[i];
                           final media = item.toMediaItem(
                             source: widget.plugin.id,
                           );
@@ -493,11 +501,13 @@ class PluginNovelDetailPage extends StatefulWidget {
     this.detailLoader,
     this.chaptersLoader,
     this.commentsLoader,
+    this.autoOpenReader = false,
   });
 
   final InstalledPlugin plugin;
   final String bookId;
   final String initialTitle;
+  final bool autoOpenReader;
   final PluginDiscoverItem? initialItem;
   final String channelId;
   final Future<PluginBookDetail> Function(
@@ -647,29 +657,17 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     _load();
   }
 
-  Future<void> _loadResume(List<PluginChapterItem> chapters) async {
-    if (_kind != 'book' || chapters.isEmpty) return;
+  Future<void> _loadResume() async {
+    if (_kind != 'book' || _chapters.isEmpty) return;
     try {
-      final saved = await ReaderHistory(
+      final resume = await ReaderHistory(
         LibraryStore.instance,
-      ).load(_scopedBookId);
-      if (!mounted || saved == null) return;
-      final savedId = saved['chapterId']?.toString();
-      var idx = -1;
-      if (savedId != null && savedId.isNotEmpty) {
-        idx = chapters.indexWhere((c) => c.chapterId == savedId);
-      }
-      final rawIndex = saved['episode'] ?? saved['chapterIndex'];
-      if (idx < 0 && rawIndex is num && rawIndex.isFinite) {
-        final raw = rawIndex.toInt();
-        if (raw >= 0 && raw < chapters.length) idx = raw;
-      }
-      if (idx >= 0) {
-        setState(() {
-          _resumeIndex = idx;
-          _resumeHistory = saved;
-        });
-      }
+      ).bookResume(_scopedBookId, _readerChapters);
+      if (!mounted) return;
+      setState(() {
+        _resumeIndex = resume?.index;
+        _resumeHistory = resume?.history;
+      });
     } catch (_) {
       // Optional history must not block detail page rendering.
     }
@@ -719,10 +717,24 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       setState(() {
         _detail = d;
         _chapters = ch;
-        _loading = false;
       });
-      unawaited(_loadResume(ch));
       unawaited(_loadComments());
+      if (widget.autoOpenReader && _kind == 'book') {
+        // Keep the loading state until history resolves, so an explicit
+        // directory selection never races an automatic replacement.
+        await _loadResume();
+        if (!mounted) return;
+        final index = _resumeIndex;
+        if (index != null &&
+            widget.plugin.supportsContent &&
+            ModalRoute.isCurrentOf(context) == true) {
+          unawaited(_openInMainReader(index, replace: true));
+          return;
+        }
+      } else {
+        unawaited(_loadResume());
+      }
+      setState(() => _loading = false);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -741,36 +753,39 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     ).showSnackBar(SnackBar(content: Text(added ? '已加入书架' : '已移出书架')));
   }
 
-  Future<void> _openInMainReader(int index) async {
+  Future<void> _openInMainReader(int index, {bool replace = false}) async {
     if (!widget.plugin.supportsContent) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('「${widget.plugin.name}」不提供正文，请切换书源后再找这本书')),
       );
       return;
     }
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReaderPage(
-          bookId: _scopedBookId,
-          title: _detail?.title ?? widget.initialTitle,
-          cover: _coverUrl,
-          chapters: _readerChapters,
-          startIndex: index,
-          localOnly: true,
-          canRefreshChapter: true,
-          shelfItem: _buildShelfItem(),
-          chapterLoader: (chapter) async {
-            final res = await PluginManager.instance.content(
-              widget.plugin,
-              widget.bookId,
-              chapter.itemId,
-            );
-            return res.paragraphs.join('\n');
-          },
-        ),
+    final route = MaterialPageRoute<void>(
+      builder: (_) => ReaderPage(
+        bookId: _scopedBookId,
+        title: _detail?.title ?? widget.initialTitle,
+        cover: _coverUrl,
+        chapters: _readerChapters,
+        startIndex: index,
+        localOnly: true,
+        canRefreshChapter: true,
+        shelfItem: _buildShelfItem(),
+        chapterLoader: (chapter) async {
+          final res = await PluginManager.instance.content(
+            widget.plugin,
+            widget.bookId,
+            chapter.itemId,
+          );
+          return res.paragraphs.join('\n');
+        },
       ),
     );
-    if (mounted) unawaited(_loadResume(_chapters));
+    if (replace) {
+      await Navigator.of(context).pushReplacement(route);
+      return;
+    }
+    await Navigator.of(context).push(route);
+    if (mounted) unawaited(_loadResume());
   }
 
   Future<void> _openDirectory() async {

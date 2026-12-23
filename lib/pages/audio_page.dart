@@ -1,5 +1,7 @@
 import '../widgets/tablet_layout.dart';
 import '../services/desktop_platform.dart';
+import '../services/desktop_listening_volume.dart';
+import '../widgets/audio/desktop_listening_volume_button.dart';
 import '../services/linux_platform.dart';
 import '../widgets/desktop_chapter_sidebar.dart';
 
@@ -55,6 +57,7 @@ import '../widgets/audio/audio_offline_section.dart';
 import '../widgets/audio/audio_floating_player.dart';
 import '../widgets/audio/audio_control_rows.dart';
 import '../widgets/audio/audio_quick_rows.dart';
+import '../widgets/audio/audio_sleep_timer.dart';
 import '../widgets/audio/tts_live_control_sheet.dart';
 import '../widgets/audio/audio_real_expanded.dart';
 import '../widgets/audio/audio_real_sections.dart';
@@ -295,8 +298,8 @@ typedef _ReadAlongSnapshot = ({
 typedef _MoreSnapshot = ({
   bool loading,
   bool autoAdvance,
-  int? sleepMinutes,
-  bool sleepAtChapterEnd,
+  Duration? sleepRemaining,
+  SleepTimerChoice sleepChoice,
   AudioSkipPoints skipPoints,
 });
 
@@ -835,6 +838,11 @@ class _AudioPageState extends State<AudioPage> {
               : AudioPageTheme.fallback)
           .withOled(palette.oled && pageDark);
 
+  Widget _listeningVolume(Color color) => DesktopListeningVolumeButton(
+    color: color,
+    apply: c._applyListeningVolume,
+  );
+
   Widget _desktopAudio(
     HomePalette palette,
     Chapter chapter,
@@ -1207,7 +1215,8 @@ class _AudioPageState extends State<AudioPage> {
     // 收缩，避免 RenderFlex 溢出，同时保持播放键居中。
     return LayoutBuilder(
       builder: (context, constraints) {
-        final gap = ((constraints.maxWidth - 252) / 3).clamp(8.0, 40.0);
+        final gap = ((constraints.maxWidth - (isMediaDesktop ? 292 : 252)) / 3)
+            .clamp(8.0, 40.0);
         return Row(
           children: [
             _TransportButton(
@@ -1216,6 +1225,8 @@ class _AudioPageState extends State<AudioPage> {
               label: '目录',
               onTap: _showCatalog,
             ),
+            if (isMediaDesktop && constraints.maxWidth >= 420)
+              const SizedBox(width: 40),
             const Spacer(),
             _TransportButton(
               icon: LucideIcons.skip_back,
@@ -1262,11 +1273,12 @@ class _AudioPageState extends State<AudioPage> {
                   : null,
             ),
             const Spacer(),
+            if (isMediaDesktop) _listeningVolume(palette.ink),
             _TransportButton(
               icon: LucideIcons.alarm_clock,
               tooltip: '定时',
               label: '定时',
-              active: c._sleepRemaining != null,
+              active: !c._sleepChoice.isOff,
               onTap: _showSleepTimer,
             ),
           ],
@@ -1439,65 +1451,35 @@ class _AudioPageState extends State<AudioPage> {
     );
   }
 
-  /// 睡眠定时：三档（关闭 / 听完本章 / N 分钟后），官方 `cip`「听完本章」。
   Future<void> _showSleepTimer() async {
-    // 当前档位：听完本章优先，其次按剩余分钟落到最接近的档，否则关闭。
-    final SleepTimerChoice current;
-    if (c.sleepAtChapterEnd) {
-      current = const SleepTimerChoice.endOfChapter();
-    } else if (c._sleepRemaining case final remaining?) {
-      final minutes = (remaining.inSeconds / 60).ceil();
-      current = SleepTimerChoice.minutes(
-        minutes >= 60 ? 60 : (minutes >= 30 ? 30 : 15),
-      );
-    } else {
-      current = const SleepTimerChoice.off();
-    }
-    const minuteOptions = <int>[15, 30, 60];
+    final session = c;
+    session._publishMoreState();
     final picked = await showHomeSheet<SleepTimerChoice>(
       context: context,
       title: '定时关闭',
       children: [
-        Builder(
-          builder: (sheetContext) {
-            final palette = HomePalette.of(sheetContext);
-            Widget tile(String label, SleepTimerChoice choice, bool selected) {
-              return ListTile(
-                title: Text(label),
-                trailing: selected
-                    ? Icon(LucideIcons.check, color: palette.accentText)
-                    : null,
-                onTap: () => Navigator.pop(sheetContext, choice),
-              );
-            }
-
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                tile(
-                  '听完本章',
-                  const SleepTimerChoice.endOfChapter(),
-                  current.endOfChapter,
-                ),
-                for (final minutes in minuteOptions)
-                  tile(
-                    '$minutes 分钟后',
-                    SleepTimerChoice.minutes(minutes),
-                    !current.endOfChapter && current.minutes == minutes,
-                  ),
-                tile('关闭定时', const SleepTimerChoice.off(), current.isOff),
-              ],
-            );
-          },
+        ValueListenableBuilder<_MoreSnapshot>(
+          valueListenable: session._moreState,
+          builder: (_, snapshot, _) => AudioSleepTimerOptions(
+            current: snapshot.sleepChoice,
+            autoAdvance: snapshot.autoAdvance,
+          ),
         ),
       ],
     );
-    if (!mounted || picked == null) return;
-    _applySleepTimerChoice(c, picked);
+    if (!mounted ||
+        picked == null ||
+        !identical(session, _session) ||
+        session._closed) {
+      return;
+    }
+    _applySleepTimerChoice(session, picked);
     final message = picked.isOff
         ? '已关闭定时'
         : picked.endOfChapter
         ? '本章播完后停止播放'
+        : picked.chapters != null
+        ? '听完 ${picked.chapters} 章后停止播放'
         : '将在 ${picked.minutes} 分钟后停止播放';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
@@ -1529,11 +1511,10 @@ class _AudioPageState extends State<AudioPage> {
                     rateLabel: '${_AudioPageState._rateLabel(c._rate)}x',
                     rateActive: (c._rate - 1.0).abs() > 0.01,
                     timerLabel: sleepTimerLabel(
-                      atChapterEnd: snapshot.sleepAtChapterEnd,
-                      remaining: c._sleepRemaining,
+                      chapters: snapshot.sleepChoice.chapters,
+                      remaining: snapshot.sleepRemaining,
                     ),
-                    timerActive:
-                        snapshot.sleepAtChapterEnd || c._sleepRemaining != null,
+                    timerActive: !snapshot.sleepChoice.isOff,
                     toneLabel: _currentToneLabel,
                     // 先关掉当前面板再开子面板，避免两个 sheet 叠在一起。
                     onRate: () {

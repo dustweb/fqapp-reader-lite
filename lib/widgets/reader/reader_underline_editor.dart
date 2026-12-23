@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../services/reader_underline_store.dart';
+
 @immutable
 class ReaderUnderlineDraft {
   const ReaderUnderlineDraft({required this.color, required this.note});
@@ -9,17 +11,61 @@ class ReaderUnderlineDraft {
   final String note;
 }
 
+Future<void> saveReaderUnderlineEdit(
+  ReaderUnderlineStore store,
+  Object record,
+  ReaderUnderlineDraft result,
+) async {
+  if (record case ReaderUnderline mark) {
+    await store.updateParagraph(
+      ReaderUnderline(
+        bookId: mark.bookId,
+        chapterId: mark.chapterId,
+        paraIndex: mark.paraIndex,
+        blockIndex: mark.blockIndex,
+        text: mark.text,
+        createdAt: mark.createdAt,
+        color: result.color,
+        note: result.note,
+      ),
+    );
+  } else if (record case ReaderRangeUnderline mark) {
+    await store.updateRange(
+      ReaderRangeUnderline(
+        bookId: mark.bookId,
+        chapterId: mark.chapterId,
+        start: mark.start,
+        end: mark.end,
+        text: mark.text,
+        createdAt: mark.createdAt,
+        color: result.color,
+        note: result.note,
+        dashed: mark.dashed,
+        deletion: mark.deletion,
+        payload: mark.payload,
+      ),
+    );
+  }
+}
+
 Future<ReaderUnderlineDraft?> showReaderUnderlineEditor(
   BuildContext context, {
   required int? color,
   required String note,
+  bool focusNote = false,
 }) => showDialog<ReaderUnderlineDraft>(
   context: context,
-  builder: (_) => _ReaderUnderlineEditor(color: color, note: note),
+  builder: (_) =>
+      _ReaderUnderlineEditor(color: color, note: note, focusNote: focusNote),
 );
 
 class _ReaderUnderlineEditor extends StatefulWidget {
-  const _ReaderUnderlineEditor({required this.color, required this.note});
+  const _ReaderUnderlineEditor({
+    required this.color,
+    required this.note,
+    required this.focusNote,
+  });
+  final bool focusNote;
 
   final int? color;
   final String note;
@@ -57,7 +103,7 @@ class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
       if (customColor) ('当前颜色', _color),
     ];
     return AlertDialog(
-      title: const Text('编辑划线'),
+      title: Text(widget.focusNote ? '编辑笔记' : '编辑划线'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -122,6 +168,7 @@ class _ReaderUnderlineEditorState extends State<_ReaderUnderlineEditor> {
             const SizedBox(height: 18),
             TextField(
               key: const ValueKey('reader-underline-note'),
+              autofocus: widget.focusNote,
               controller: _noteController,
               minLines: 3,
               maxLines: 6,

@@ -26,10 +26,11 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.Executors
 
 /**
- * 平台导出通道（`fqapp/downloads`）：把文本文件（.txt/.md/.json）或 EPUB 写入系统「下载」目录
+ * 平台导出通道（`fqapp/downloads`）：把文本、EPUB 和已缓存媒体 写入系统「下载」目录
  * 或用户通过 SAF 选择的自定义导出目录，并提供目录选择与文件打开能力。
  *
  * Android 10（API 29）起默认走 `MediaStore.Downloads`：不需要任何存储权限，
@@ -118,6 +119,57 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                 result.success(null)
             }
             "openFile" -> openFile(ctx, call, result)
+            "saveMediaFile" -> {
+                val path = call.argument<String>("sourcePath").orEmpty()
+                val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "")
+                val folder = call.argument<String>("folder")?.let { sanitize(it, "").trim('.') }
+                val tree = call.argument<String>("directoryUri")?.takeIf { it.isNotBlank() }
+                val expected = call.argument<Number>("size")?.toLong() ?: 0L
+                io.execute {
+                    try {
+                        val source = File(path).canonicalFile
+                        val ext = fileName.substringAfterLast('.', "").lowercase()
+                        val mime = when (ext) {
+                            "mp4" -> "video/mp4"
+                            "m4a" -> "audio/mp4"
+                            "mp3" -> "audio/mpeg"
+                            "wav", "aac", "ogg", "flac" -> "audio/$ext"
+                            "cbz" -> "application/vnd.comicbook+zip"
+                            "zip" -> "application/zip"
+                            "png", "jpg", "gif", "webp", "avif", "heic" -> imageMimeTypeFor(fileName)
+                            else -> throw IOException("不支持的文件类型")
+                        }
+                        val allowed = when {
+                            ext == "cbz" || ext == "zip" ->
+                                source.parentFile?.parentFile == ctx.cacheDir.canonicalFile &&
+                                    source.parentFile?.name?.startsWith("comic-export-") == true
+                            mime.startsWith("image/") ->
+                                source.startsWith(File(ctx.filesDir, "offline-comics").canonicalFile) &&
+                                    source.extension == "img"
+                            else -> {
+                                val dir = if (ext == "mp4") "offline-video" else "offline-audio"
+                                source.parentFile == File(ctx.filesDir, dir).canonicalFile &&
+                                    source.extension in listOf("mp4", "m4a")
+                            }
+                        }
+                        if (!allowed || !source.isFile || expected <= 0 || source.length() != expected ||
+                            folder?.isBlank() == true) throw IOException("缓存无效")
+                        val copy: (OutputStream) -> Unit = { output ->
+                            source.inputStream().use { input ->
+                                if (input.copyTo(output, 128 * 1024) != expected) throw IOException("缓存文件已变更")
+                            }
+                        }
+                        val saved = if (tree == null) {
+                            save(ctx, fileName, mime, folder, copy)
+                        } else {
+                            saveToSafTree(ctx, Uri.parse(tree), fileName, mime, folder, copy)
+                        }
+                        main.post { result.success(saved) }
+                    } catch (error: Exception) {
+                        main.post { result.error("write_failed", "无法保存媒体，请检查缓存、空间和目录权限", null) }
+                    }
+                }
+            }
             "saveText" -> {
                 val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "book.txt")
                 val bytes = call.argument<ByteArray>("bytes")
@@ -128,9 +180,9 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                     var errorMessage = "无法写入系统下载目录"
                     val answer = try {
                         if (directoryUri != null) {
-                            saveToSafTree(ctx, Uri.parse(directoryUri), fileName, bytes, mimeTypeFor(fileName))
+                            saveToSafTree(ctx, Uri.parse(directoryUri), fileName, mimeTypeFor(fileName)) { it.write(bytes) }
                         } else {
-                            save(ctx, fileName, bytes)
+                            save(ctx, fileName, mimeTypeFor(fileName)) { it.write(bytes) }
                         }
                     } catch (error: DirectoryUnavailableException) {
                         errorCode = "directory_unavailable"
@@ -165,9 +217,9 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                     var errorMessage = "无法写入系统下载目录"
                     val answer = try {
                         if (directoryUri != null) {
-                            saveToSafTree(ctx, Uri.parse(directoryUri), fileName, bytes, "application/epub+zip")
+                            saveToSafTree(ctx, Uri.parse(directoryUri), fileName, "application/epub+zip") { it.write(bytes) }
                         } else {
-                            saveBytes(ctx, fileName, bytes)
+                            save(ctx, fileName, "application/epub+zip") { it.write(bytes) }
                         }
                     } catch (error: DirectoryUnavailableException) {
                         errorCode = "directory_unavailable"
@@ -331,13 +383,20 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
         return candidate
     }
 
-    private fun save(ctx: Context, fileName: String, bytes: ByteArray): Map<String, Any> {
+    private fun save(
+        ctx: Context,
+        fileName: String,
+        mimeType: String,
+        folder: String? = null,
+        write: (OutputStream) -> Unit,
+    ): Map<String, Any> {
+        val relative = Environment.DIRECTORY_DOWNLOADS + (folder?.let { "/$it" } ?: "")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = ctx.contentResolver
             val pending = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(fileName))
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pending)
@@ -346,7 +405,7 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                 val out = resolver.openOutputStream(uri, "w")
                     ?: throw IOException("无法打开导出目标")
                 out.use {
-                    it.write(bytes)
+                    write(it)
                     it.flush()
                 }
                 resolver.update(
@@ -362,7 +421,7 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             }
             val stored = displayName(resolver, uri) ?: fileName
             val downloads = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS,
+                relative,
             )
             return mapOf(
                 "path" to "${downloads.absolutePath}/$stored",
@@ -371,62 +430,17 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             )
         }
 
-        val directory = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: ctx.filesDir
+        val directory = if (folder == null) base else File(base, folder)
         directory.mkdirs()
         val file = uniqueFile(directory, fileName)
-        file.writeBytes(bytes)
-        return mapOf("path" to file.absolutePath, "public" to false)
-    }
-
-    /** Store a ZIP without text decoding; a failed MediaStore write is removed. */
-    private fun saveBytes(ctx: Context, fileName: String, bytes: ByteArray): Map<String, Any> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = ctx.contentResolver
-            val pending = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/epub+zip")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, pending)
-                ?: throw IOException("MediaStore 拒绝了导出条目")
-            try {
-                val out = resolver.openOutputStream(uri, "w")
-                    ?: throw IOException("无法打开导出目标")
-                out.use {
-                    it.write(bytes)
-                    it.flush()
-                }
-                resolver.update(
-                    uri,
-                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                    null,
-                    null,
-                )
-            } catch (error: Exception) {
-                try {
-                    resolver.delete(uri, null, null)
-                } catch (_: Exception) {
-                }
-                throw error
-            }
-            val stored = displayName(resolver, uri) ?: fileName
-            val downloads = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS,
-            )
-            return mapOf(
-                "path" to "${downloads.absolutePath}/$stored",
-                "uri" to uri.toString(),
-                "public" to true,
-            )
+        try {
+            file.outputStream().use(write)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
         }
-
-        val directory = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: ctx.filesDir
-        directory.mkdirs()
-        val file = uniqueFile(directory, fileName)
-        file.writeBytes(bytes)
         return mapOf("path" to file.absolutePath, "public" to false)
     }
 
@@ -508,8 +522,9 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
         ctx: Context,
         treeUri: Uri,
         fileName: String,
-        bytes: ByteArray,
         mimeType: String,
+        folder: String? = null,
+        write: (OutputStream) -> Unit,
     ): Map<String, Any> {
         val resolver = ctx.contentResolver
         val hasGrant = runCatching {
@@ -523,7 +538,26 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
         } catch (_: Exception) {
             throw DirectoryUnavailableException("自定义导出目录无效，请重新选择目录")
         }
-        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        val root = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        val parentDocUri = if (folder == null) root else {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+            val columns = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            val directoryMime = DocumentsContract.Document.MIME_TYPE_DIR
+            val found = resolver.query(children, columns, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(1) == folder && cursor.getString(2) == directoryMime) {
+                        return@use DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(0))
+                    }
+                }
+                null
+            }
+            found ?: DocumentsContract.createDocument(resolver, root, directoryMime, folder)
+                ?: throw IOException("无法创建图片文件夹")
+        }
         val createdUri = try {
             DocumentsContract.createDocument(resolver, parentDocUri, mimeType, fileName)
         } catch (_: SecurityException) {
@@ -540,7 +574,7 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             val out = resolver.openOutputStream(createdUri, "w")
                 ?: throw IOException("无法打开导出文件输出流")
             out.use {
-                it.write(bytes)
+                write(it)
                 it.flush()
             }
         } catch (error: Exception) {
@@ -549,7 +583,7 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
         }
 
         val stored = queryOpenableDisplayName(resolver, createdUri) ?: fileName
-        val dirDisplay = formatTreeDisplayPath(ctx, treeUri).trimEnd('/')
+        val dirDisplay = formatTreeDisplayPath(ctx, treeUri).trimEnd('/') + (folder?.let { "/$it" } ?: "")
         return mapOf(
             "path" to "$dirDisplay/$stored",
             "uri" to createdUri.toString(),

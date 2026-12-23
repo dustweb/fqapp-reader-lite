@@ -9,6 +9,7 @@ import 'widgets/desktop_app_frame.dart';
 import 'widgets/desktop_shell_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
+import 'services/desktop_listening_volume.dart';
 import 'services/platform_capabilities.dart';
 import 'services/platform_channel.dart';
 
@@ -37,7 +38,6 @@ import 'pages/library_page.dart';
 import 'pages/mine_page.dart';
 import 'pages/plugin_source_pages.dart';
 import 'pages/theme_page.dart';
-import 'pages/vps_fallback_settings_page.dart';
 import 'services/app_log.dart';
 import 'services/chinese_render_binding.dart';
 import 'services/logging/application_exit_info.dart';
@@ -52,12 +52,15 @@ import 'services/app_style_tokens.dart';
 import 'services/classic_shelf_header_preferences.dart';
 import 'services/api_client.dart';
 import 'services/ai_reading/ai_controller.dart';
+import 'services/ai_reading/ai_request_foreground.dart';
+import 'pages/ai_reading/settings/ai_task_routes.dart';
 import 'services/sync/multi_device_sync_service.dart';
 import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
 import 'services/audio_preferences.dart';
 import 'services/drama_feature_preferences.dart';
+import 'services/drama_orientation.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/pip_service.dart';
@@ -272,8 +275,20 @@ Future<void> _loadLocalData() async {
   // optional() 吞错留日志，结果晚到会经 softwareGpuRenderingNotifier 触发
   // FqApp 重建。
   unawaited(optional(probeRendererCapabilities));
+  unawaited(
+    optional(() async {
+      await probeMemoryClass();
+      if (!lowRamDevice.value) return;
+      // The PDF reader also owns native page images outside this shared cache.
+      final cache = PaintingBinding.instance.imageCache;
+      const lowRamBudget = 64 * 1024 * 1024;
+      if (cache.maximumSizeBytes > lowRamBudget) {
+        cache.maximumSizeBytes = lowRamBudget;
+      }
+    }),
+  );
 
-  // 以下四项与必需项并行发起，但不参与启动闸门等待，避免开箱与解码 I/O
+  // 以下可选项与必需项并行发起，但不参与启动闸门等待，避免开箱与解码 I/O
   // 拖住 RootShell 挂载：
   // - HomeFeedCache / RankCache：未就绪时页面按「无缓存」降级；首页与榜单
   //   首次读取缓存前会 await 在途的 warmUp（见 pendingWarmUp），冷启动仍能
@@ -304,6 +319,9 @@ Future<void> _loadLocalData() async {
       optional(HiveDramaDownloadStore.instance.warmUp),
       // 听书音频离线记录箱：与短剧箱分开，同样只在就绪时才查离线命中。
       optional(HiveAudioDownloadStore.instance.warmUp),
+      // The reader uses local defaults until the controller signals readiness.
+      // Recovery and retention cleanup must not delay the shell's first frame.
+      optional(AiReadingController.instance.init),
     ]),
   );
 
@@ -340,12 +358,12 @@ Future<void> _loadLocalData() async {
     optional(DecoderPreferenceCache.load),
     // 播放器独立音量同理：起播与解除静音直接读内存里的档位。
     optional(PlayerPanelPreferences.loadVolumeLevel),
+    if (isMediaDesktop) optional(DesktopListeningVolume.load),
     // 书源/插件是启动后同步分发路径的输入（自动打开上次阅读、书架条目
     // 分类），必须等 init 完成再挂载 RootShell，避免首帧按空列表误判。
     optional(PluginManager.instance.init),
     optional(LegadoSourceStore.instance.init),
-    // AI 设置/缓存/反馈箱：失败只让 AI 功能退化，不能拖住阅读。
-    optional(AiReadingController.instance.init),
+
     // 主题样式与 SharedPreferences 一并并行：两者都是启动链上的必要项，
     // 不该排在并行段之后串行等。prefs 读失败即启动失败(失败页 + 重试);
     // 样式 store 是可选外观偏好,内部吞错,读失败只回落默认外观(#421)。
@@ -405,6 +423,7 @@ Future<void> _loadLocalData() async {
   await StartupFailure.run(StartupStage.sharedPreferences, () {
     // Apply the saved visibility before any shell pages mount.
     DramaFeaturePreferences.instance.load(sp);
+    DramaOrientation.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden
     // entry fallback resolves cleanly on the very first shell frame.
     StartupPreferences.instance.load(sp);
@@ -419,6 +438,11 @@ Future<void> _loadLocalData() async {
     einkModeNotifier.value = sp.getBool(einkModeKey) ?? false;
     // OLED 纯黑与墨水屏互斥；两个旧值同时为 true 时墨水屏优先。
     oledModeNotifier.value = sp.getBool(oledModeKey) ?? false;
+    final savedEffects = sp.get(effectsModeKey);
+    effectsMode.value = EffectsMode.values.firstWhere(
+      (mode) => mode.name == savedEffects,
+      orElse: () => EffectsMode.auto,
+    );
     themeTransitionEnabledNotifier.value =
         sp.get(themeTransitionEnabledKey) is bool
         ? sp.getBool(themeTransitionEnabledKey)!
@@ -429,7 +453,7 @@ Future<void> _loadLocalData() async {
     // 短剧分区上次停在哪个频道（官方 SP `last_tab_type`）：同样只读一次，
     // 页面在 initState 同步取用，首帧不会先闪「推荐」。
     DramaChannelPreferences.load(sp);
-    // VPS 兜底后端线路配置：同步加载避免首帧请求读到默认值。
+    // 远程线路配置：同步加载避免首帧请求读到默认值。
     VpsFallbackPreferences.instance.loadFrom(sp);
   });
   if (VpsFallbackPreferences.instance.hasCustomSecretHint) {
@@ -497,6 +521,14 @@ class _FqAppState extends State<FqApp> {
   final _localDataReady = Completer<void>();
   bool _lastMaterialEink = einkModeNotifier.value;
 
+  @override
+  void initState() {
+    super.initState();
+    AiRequestForeground.onOpen = _aiTaskRoutes.open;
+  }
+
+  final _aiTaskRoutes = AiTaskRoutes();
+
   Future<void> _initializeData() async {
     await (widget.initializer ?? _initializeLocalData)();
     if (!_localDataReady.isCompleted) _localDataReady.complete();
@@ -512,6 +544,9 @@ class _FqAppState extends State<FqApp> {
 
   @override
   void dispose() {
+    if (AiRequestForeground.onOpen == _aiTaskRoutes.open) {
+      AiRequestForeground.onOpen = null;
+    }
     if (!_localDataReady.isCompleted) _localDataReady.complete();
     BackendService.instance.cancelStartupTimeout();
     _audioRoutes.dispose();
@@ -537,15 +572,17 @@ class _FqAppState extends State<FqApp> {
                     _styleStore,
                     themeTransitionEnabledNotifier,
                     softwareGpuRenderingNotifier,
+                    effectsMode,
+                    lowRamDevice,
                     AppLocaleService.instance.preference,
                     AppLocaleService.instance.dictionaryRevision,
                   ]),
                   builder: (context, _) {
-                    final softwareGpu = usesSoftwareGpuRendering;
+                    final lite = useLightEffects;
                     // E-ink also suppresses the transition when leaving it.
                     final suppressThemeTween =
                         eink ||
-                        softwareGpu ||
+                        lite ||
                         _lastMaterialEink ||
                         themeTransitionEnabledNotifier.value;
                     _lastMaterialEink = eink;
@@ -553,6 +590,7 @@ class _FqAppState extends State<FqApp> {
                       navigatorKey: _navigatorKey,
                       navigatorObservers: [
                         _audioRoutes,
+                        _aiTaskRoutes,
                         if (isWindowsDesktop) _desktopRoutes,
                       ],
                       builder: (context, child) {
@@ -581,8 +619,7 @@ class _FqAppState extends State<FqApp> {
                           child: LiquidThemeReveal(
                             brightness: Theme.of(context).brightness,
                             enabled:
-                                themeTransitionEnabledNotifier.value &&
-                                !softwareGpu,
+                                themeTransitionEnabledNotifier.value && !lite,
                             eink: eink,
                             child: AppUiScope(
                               store: _styleStore,
@@ -616,20 +653,16 @@ class _FqAppState extends State<FqApp> {
                             ),
                           ),
                         );
-                        if (softwareGpu) {
-                          app = MediaQuery(
-                            data: MediaQuery.of(
-                              context,
-                            ).copyWith(disableAnimations: true),
-                            child: PerformanceScope(
-                              preferences: const PerformancePreferences(
-                                enabled: true,
-                              ),
-                              explicitReduceMotion: true,
-                              child: app,
-                            ),
-                          );
-                        }
+                        app = EffectMediaQuery(
+                          disableAnimations:
+                              lite || MediaQuery.disableAnimationsOf(context),
+                          child: PerformanceScope(
+                            preferences: PerformancePreferences(enabled: lite),
+                            explicitReduceMotion:
+                                lite || MediaQuery.disableAnimationsOf(context),
+                            child: app,
+                          ),
+                        );
                         return AppLockGate(child: app);
                       },
                       onGenerateTitle: (context) =>
@@ -991,6 +1024,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 首页 feed 的滚动控制器，由壳层持有以便底部栏触发回顶部。
   final ScrollController _homeScroll = ScrollController();
 
+  bool _libraryEditing = false;
+
+  void _onLibraryEditingChanged(bool editing) {
+    if (!editing) _dockAutoHide.reveal();
+    setState(() => _libraryEditing = editing);
+  }
+
   /// 底栏滚动自动隐藏状态（对齐 PiliPlus）：body 的用户拖动驱动，
   /// bottomNavigationBar 经 [DockAutoHideSlide] 滑入滑出，切 tab 强制露出。
   ///
@@ -1027,7 +1067,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
   /// 首页头部是普通 sliver（不是折叠 AppBar），把 offset 归零即等价，吸顶的
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
-    if (index == 1 && !DramaFeaturePreferences.instance.enabled.value) return;
+    if (index == 1 && !DramaFeaturePreferences.visible) return;
     _lastBackPressedAt = null;
     // 切 tab 是「回到入口」的明确动作：dock 收起时用户够不到它，必须在
     // 这类操作里无条件露出（与 DockAutoHide.reveal 的约定一致）。
@@ -1124,8 +1164,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         // 空书架上的「去书城找书」切回首页 tab；收藏空态的「找短剧」
         // 切到短剧 tab。
         return LibraryPage(
+          onEditingChanged: _onLibraryEditingChanged,
           onBrowse: () => _selectTab(0),
-          onFindDrama: DramaFeaturePreferences.instance.enabled.value
+          onFindDrama: DramaFeaturePreferences.visible
               ? () => _selectTab(1)
               : null,
         );
@@ -1151,9 +1192,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       desktopTab.value = _index;
     }
     shellVisibleTab.value = _index;
-    DramaFeaturePreferences.instance.enabled.addListener(
-      _onDramaFeatureChanged,
-    );
+    DramaFeaturePreferences.visibility.addListener(_onDramaFeatureChanged);
     _scheduleAutoOpenLastRead();
     _startBackend();
   }
@@ -1227,7 +1266,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   void _onDramaFeatureChanged() {
     if (!mounted) return;
-    final enabled = DramaFeaturePreferences.instance.enabled.value;
+    final enabled = DramaFeaturePreferences.visible;
     if (!enabled && desktopTab.value == 1) desktopTab.value = 0;
     setState(() {
       _tabCache.remove(2);
@@ -1236,7 +1275,11 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       _tabCache.remove(1);
       if (_index == 1 || _premount == 1) {
         ++_premountGeneration;
-        if (_index == 1) _index = 0;
+        if (_index == 1) {
+          _index = 0;
+          // 默认启动页可能就是短剧，此时首页还没挂载。
+          _visitedTabs.add(_index);
+        }
         _premount = null;
         _pageFrom = _index.toDouble();
         _pageMotion.value = 1;
@@ -1331,9 +1374,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     PluginManager.instance.removeListener(_onDramaChromeChanged);
     LegadoSourceStore.instance.removeListener(_onDramaChromeChanged);
     einkModeNotifier.removeListener(_onEinkModeChanged);
-    DramaFeaturePreferences.instance.enabled.removeListener(
-      _onDramaFeatureChanged,
-    );
+    DramaFeaturePreferences.visibility.removeListener(_onDramaFeatureChanged);
     _dockReveal.detach();
     _homeScroll.dispose();
     _dockAutoHide.dispose();
@@ -1359,13 +1400,13 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
             index: index,
             children: [
               HomePage(cueLoader: ApiClient.instance.searchCue),
-              if (DramaFeaturePreferences.instance.enabled.value)
+              if (DramaFeaturePreferences.visible)
                 const PluginDramaTabPage()
               else
                 const SizedBox.shrink(),
               LibraryPage(
                 onBrowse: () => desktopTab.value = 0,
-                onFindDrama: DramaFeaturePreferences.instance.enabled.value
+                onFindDrama: DramaFeaturePreferences.visible
                     ? () => desktopTab.value = 1
                     : null,
               ),
@@ -1376,7 +1417,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
       );
     }
     final tablet = TabletLayout.activeOf(context);
-    final showDrama = DramaFeaturePreferences.instance.enabled.value;
+    final showDrama = DramaFeaturePreferences.visible;
     AudioFloatingRouteScope.configure(
       context,
       hidden: _index == 1,
@@ -1505,7 +1546,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
           // DockAutoHideSlide 把底栏包成“下滚收起 / 上滑露出”（PiliPlus 同参：
           // 500ms 强调三段曲线）。收起只平移不改变槽位高度（extendBody 下内容
           // 本来就画在 dock 下方），滚动位置与安全区都不因它变化。
-          bottomNavigationBar: tablet
+          bottomNavigationBar: tablet || (_index == 2 && _libraryEditing)
               ? null
               : DockAutoHideSlide(
                   hide: _dockAutoHide,
@@ -1520,7 +1561,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                     staticMaterial: shellDockStaticMaterial(
                       overVideo: dramaOnVideo,
                     ),
-                    showDrama: DramaFeaturePreferences.instance.enabled.value,
+                    showDrama: showDrama,
                   ),
                 ),
         ),
@@ -1573,10 +1614,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                   child: const Text('重试'),
                 ),
                 TextButton.icon(
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ApiServicePage()),
-                  ),
+                  onPressed: () =>
+                      Navigator.push(context, ApiServicePage.route()),
                   icon: const Icon(LucideIcons.settings),
                   label: const Text('服务面板'),
                 ),
@@ -1584,16 +1623,14 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                   onPressed: () async {
                     await Navigator.push(
                       context,
-                      MaterialPageRoute<void>(
-                        builder: (_) => const VpsFallbackSettingsPage(),
-                      ),
+                      ApiServicePage.route(openVpsConfig: true),
                     );
                     if (mounted && VpsFallbackPreferences.instance.isVpsReady) {
                       unawaited(_startBackend());
                     }
                   },
                   icon: const Icon(LucideIcons.server),
-                  label: const Text('配置 VPS 兜底后端'),
+                  label: const Text('配置远程线路'),
                 ),
                 if (isWindowsDesktop || isLinuxDesktop)
                   TextButton(

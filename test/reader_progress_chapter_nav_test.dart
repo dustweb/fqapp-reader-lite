@@ -145,6 +145,71 @@ void main() {
     );
   });
 
+  for (final dispose in [true, false]) {
+    testWidgets('idle reader retains synced chapter on dispose=$dispose', (
+      tester,
+    ) async {
+      final styleStore = AppThemeStyleStore();
+      addTearDown(styleStore.dispose);
+      await styleStore.select(AppThemeStyle.classic);
+      final store = _CountingReaderStore();
+      await _mountReader(
+        tester,
+        styleStore,
+        readerStore: store,
+        chapters: _chapters(10),
+        startIndex: 4,
+      );
+      expect(store.entry?['chapterId'], 'c5');
+      // Sync updates storage while the visible page stays at chapter 5.
+      store.entry = {
+        ...store.entry!,
+        'chapterId': 'c9',
+        'episode': 8,
+        'time': 900,
+      };
+      final writes = store.progressWrites;
+      if (dispose) {
+        await pumpReaderWidget(tester, const SizedBox.shrink());
+      } else {
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      }
+      await tester.pump();
+      expect(store.entry?['chapterId'], 'c9');
+      expect(store.progressWrites, writes);
+    });
+  }
+
+  testWidgets('an actual page turn still saves over a remote chapter', (
+    tester,
+  ) async {
+    final styleStore = AppThemeStyleStore();
+    addTearDown(styleStore.dispose);
+    await styleStore.select(AppThemeStyle.classic);
+    final store = _CountingReaderStore();
+    await _mountReader(
+      tester,
+      styleStore,
+      readerStore: store,
+      chapters: _chapters(10),
+      startIndex: 4,
+    );
+    store.entry = {
+      ...store.entry!,
+      'chapterId': 'c9',
+      'episode': 8,
+      'time': 900,
+    };
+    final rect = tester.getRect(
+      find.byKey(const ValueKey('reader-page-surface')),
+    );
+    await tester.tapAt(rect.centerRight - const Offset(25, 0));
+    await pumpReaderAndSettle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(store.entry?['chapterId'], 'c5');
+    expect(store.entry?['textOffset'], greaterThan(0));
+  });
+
   group('阅读菜单进度条两侧上一章/下一章按钮', () {
     testWidgets('经典模式默认页码进度条两侧有上一章/下一章，首章末章禁用且走现有阅读位置逻辑', (tester) async {
       final styleStore = AppThemeStyleStore();

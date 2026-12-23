@@ -3,13 +3,17 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../models/media_item.dart';
+import '../api_client.dart';
 import '../chapter_cache_store.dart';
 import '../chapter_text_formatter.dart';
 import '../reader_chapter_order.dart';
+import 'ai_chapter_snapshot.dart';
+import 'ai_comment_hints.dart';
 import 'ai_controller.dart';
 import 'ai_coordinator.dart';
 import 'ai_models.dart';
 import 'ai_request_foreground.dart';
+import 'ai_client.dart';
 
 /// 全本校对里单章的结论。
 enum AiProofreadOutcome {
@@ -97,7 +101,7 @@ String? aiProofreadFriendlyError(String? code) {
     'INSECURE_BASE_URL' || 'INVALID_BASE_URL' => '服务地址不安全或无效',
     'SCHEMA_UNVERIFIED' => '模型端点未通过能力测试',
     'MODEL_OR_ENDPOINT_NOT_FOUND' => '模型或端点不存在',
-    'CONSENT_REQUIRED' => '还没有同意云端正文传输',
+    'CONSENT_REQUIRED' => '需要同意上传章节正文与读者评论',
     'DISABLED' => 'AI 阅读未开启',
     'DEVICE_DISABLED' => '本机已停用 AI 请求',
     'BUDGET_CONFIRM' || 'BUDGET_EXCEEDED' => '已达预算上限',
@@ -150,6 +154,10 @@ Future<AiProofreadPriorHistory> loadAiProofreadPriorHistory(
 
 /// 发一次章节校对请求。返回值语义与 [AiReadingController.requestChapter]
 /// 一致；[confirmedOverBudget] 仅在用户于预算暂停面板明确选择继续时传 true。
+///
+/// 读者留言通过 [commentsLoader] 惰性传入：coordinator 只在正式缓存未命中、
+/// 预算/开关/授权等门禁都通过且准备真正请求模型时才调用它，命中缓存或被
+/// 门禁拦下时不会去碰段评接口。
 typedef AiProofreadRequester =
     Future<AiTaskResult?> Function({
       required String bookId,
@@ -158,6 +166,16 @@ typedef AiProofreadRequester =
       required ChapterContent content,
       required String? chapterVersion,
       required bool confirmedOverBudget,
+      required Future<List<AiReaderComment>> Function() commentsLoader,
+      Future<void>? cancelTrigger,
+    });
+
+/// 为全本校对的某一章读取交给模型的读者留言。
+typedef AiProofreadCommentLoader =
+    Future<List<AiReaderComment>> Function({
+      required String bookId,
+      required Chapter chapter,
+      required ChapterContent content,
     });
 
 /// 取消某一章在途请求。
@@ -205,11 +223,13 @@ class AiBookProofread extends ChangeNotifier {
     required this.loader,
     this.cache,
     AiProofreadRequester? requester,
+    AiProofreadCommentLoader? commentLoader,
     AiProofreadCanceller? canceller,
     AiProofreadGate? gateBlocked,
   }) : _sourceChapters = List.unmodifiable(chapters),
        _chapters = List.unmodifiable(chapters),
        _requester = requester ?? _defaultRequest,
+       _commentLoader = commentLoader ?? _defaultComments,
        _canceller =
            canceller ??
            ((chapterId) {
@@ -237,6 +257,8 @@ class AiBookProofread extends ChangeNotifier {
     required ChapterContent content,
     required String? chapterVersion,
     required bool confirmedOverBudget,
+    required Future<List<AiReaderComment>> Function() commentsLoader,
+    Future<void>? cancelTrigger,
   }) => AiReadingController.instance.requestChapter(
     bookId: bookId,
     chapterId: chapterId,
@@ -245,20 +267,92 @@ class AiBookProofread extends ChangeNotifier {
     chapterVersion: chapterVersion,
     automatic: false,
     confirmedOverBudget: confirmedOverBudget,
+    commentsLoader: commentsLoader,
+    cancelTrigger: cancelTrigger,
   );
+
+  /// 每本书的作者账号：判断留言是不是本书作者发的。
+  ///
+  /// 整本校对会逐章处理，作者账号只取一次；取不到就不标注作者。
+  static final Map<String, Future<String>> _bookAuthorIds = {};
+
+  /// 作者账号最多缓存多少本书。
+  static const int _bookAuthorIdCacheLimit = 32;
+
+  static Future<String> _bookAuthorIdOf(String bookId) {
+    final pending = _bookAuthorIds[bookId];
+    if (pending != null) return pending;
+    final future = _fetchBookAuthorId(bookId);
+    _bookAuthorIds[bookId] = future;
+    while (_bookAuthorIds.length > _bookAuthorIdCacheLimit) {
+      _bookAuthorIds.remove(_bookAuthorIds.keys.first);
+    }
+    return future;
+  }
+
+  static Future<String> _fetchBookAuthorId(String bookId) async {
+    try {
+      final detail = await ApiClient.instance.bookDetail(bookId);
+      return detail.author.id.trim();
+    } catch (_) {
+      // 取不到就让本次不标注作者；把这次失败从缓存里去掉，下次还能再试。
+      _bookAuthorIds.remove(bookId);
+      return '';
+    }
+  }
+
+  /// 与阅读器单章校对一致：拉本章段评并整理成交给模型的读者留言。
+  ///
+  /// 与阅读页共用 [AiChapterCommentsCache.shared]：同一章已经拉过的评论
+  /// 不会在书级校对里再请求一次。评论只是参考线索，任何一步失败都按没有
+  /// 评论继续，不影响正文校对；非番茄书源（插件书、本地导入书等）不请求
+  /// 番茄段评接口，直接按无评论处理。
+  static Future<List<AiReaderComment>> _defaultComments({
+    required String bookId,
+    required Chapter chapter,
+    required ChapterContent content,
+  }) async {
+    if (!aiChapterHasFanqieComments(bookId)) {
+      return const <AiReaderComment>[];
+    }
+    try {
+      final snapshot = AiChapterSnapshotBuilder.fromContent(
+        content,
+        chapter.title,
+      );
+      if (snapshot.paragraphs.isEmpty) return const <AiReaderComment>[];
+      final quotes = await AiChapterCommentsCache.shared.load(
+        api: ApiClient.instance,
+        bookId: bookId,
+        itemId: chapter.itemId,
+        version: chapter.version,
+      );
+      if (quotes.isEmpty) return const <AiReaderComment>[];
+      return buildAiReaderComments(
+        paragraphs: snapshot.paragraphs,
+        quotes: quotes,
+        upstreamParaIndexMap: aiSnapshotParaIndexMap(content, snapshot),
+        bookAuthorId: await _bookAuthorIdOf(bookId),
+      );
+    } catch (_) {
+      return const <AiReaderComment>[];
+    }
+  }
 
   static String? _defaultGate(String bookId) {
     final settings = AiReadingController.instance.settings;
     final effective = settings.resolve(bookId);
     if (!effective.enabled) return '本书未开启 AI 阅读';
-    if (!settings.device.cloudConsent || settings.device.deviceDisabled) {
-      return '未同意云端 AI 或本机已停用';
-    }
+    if (settings.device.deviceDisabled) return '本机已停用 AI 请求';
+    final consentBlocked = settings.device.cloudConsentBlockedReason;
+    if (consentBlocked != null) return consentBlocked;
     return null;
   }
 
   /// 按书保留的共享校对器上限；超出时释放最久未用的空闲实例。
   static const int maxRetainedBooks = 8;
+
+  static AiBookProofread? retained(String bookId) => _byBook[bookId];
 
   static final _byBook = <String, AiBookProofread>{};
   static final _lastAccess = <String, int>{};
@@ -267,6 +361,7 @@ class AiBookProofread extends ChangeNotifier {
   /// 取这本书的唯一校对器；没有就建一个。
   static AiBookProofread shared({
     required String bookId,
+    String? bookTitle,
     required List<Chapter> chapters,
     required Future<String> Function(Chapter chapter) loader,
     ChapterCache? cache,
@@ -274,6 +369,7 @@ class AiBookProofread extends ChangeNotifier {
     final existing = _byBook[bookId];
     final now = ++_accessTick;
     if (existing != null) {
+      if (bookTitle != null) existing._bookTitle = bookTitle;
       existing._sourceChapters = List.unmodifiable(chapters);
       existing.loader = loader;
       existing.cache = cache;
@@ -288,6 +384,7 @@ class AiBookProofread extends ChangeNotifier {
       loader: loader,
       cache: cache,
     );
+    created._bookTitle = bookTitle;
     _byBook[bookId] = created;
     _lastAccess[bookId] = now;
     return created;
@@ -324,6 +421,11 @@ class AiBookProofread extends ChangeNotifier {
   }
 
   final String bookId;
+  // Notification intents carry only the opaque lease ID. Reopen with the
+  // original book metadata and let the page apply the current reader order.
+  String? _bookTitle;
+  String? get bookTitle => _bookTitle;
+  List<Chapter> get sourceChapters => _sourceChapters;
   List<Chapter> _sourceChapters;
   List<Chapter> _chapters;
   List<Chapter> get chapters => _chapters;
@@ -335,6 +437,7 @@ class AiBookProofread extends ChangeNotifier {
   ChapterCache? cache;
 
   final AiProofreadRequester _requester;
+  final AiProofreadCommentLoader _commentLoader;
   final AiProofreadCanceller _canceller;
   final AiProofreadGate _gateBlocked;
 
@@ -343,6 +446,16 @@ class AiBookProofread extends ChangeNotifier {
   final _chapterIndex = <String, int>{};
   List<Chapter> _runTargets = const [];
   int _runCursor = 0;
+  AiRequestLease? _notification;
+  bool _trackLive = false;
+  bool get trackLive => _trackLive;
+  void setTrackLive(bool enabled) {
+    _trackLive = enabled;
+    _publishProgress();
+    _notify();
+  }
+
+  int _batchFailures = 0;
   int _batchTotal = 0;
   int _doneInRun = 0;
   AiProofreadPhase _phase = AiProofreadPhase.idle;
@@ -351,6 +464,7 @@ class AiBookProofread extends ChangeNotifier {
   bool _budgetConfirmed = false;
   String? _currentChapterId;
   String? _currentChapterTitle;
+  bool _loadingComments = false;
   String? _pauseMessage;
   String? _pausedChapterId;
   String? _pausedChapterTitle;
@@ -394,6 +508,9 @@ class AiBookProofread extends ChangeNotifier {
   String? get pausedChapterTitle => _pausedChapterTitle;
   String? get currentChapterId => _currentChapterId;
   String? get currentChapterTitle => _currentChapterTitle;
+
+  /// 当前章正在加载读者留言（页面用来说“正在加载读者留言…”）。
+  bool get loadingComments => _loadingComments;
 
   /// 本批次已被用户明确选择忽略预算限制继续。
   bool get budgetOverridden => _budgetConfirmed;
@@ -530,17 +647,26 @@ class AiBookProofread extends ChangeNotifier {
   }
 
   void _finishRun({required bool halted}) {
+    _endNotification(
+      halted
+          ? '已停止'
+          : _batchFailures == 0
+          ? '处理完成'
+          : '处理完成，$_batchFailures 章失败',
+    );
     _phase = AiProofreadPhase.finished;
     _halted = halted;
     _stopRequested = false;
     _currentChapterId = null;
     _currentChapterTitle = null;
+    _loadingComments = false;
     _stopSignal = null;
     _clearPauseFields();
     _notify();
   }
 
   void _enterPausedBlocked(String message) {
+    _endNotification('校对已暂停');
     _phase = AiProofreadPhase.pausedBlocked;
     _halted = false;
     _currentChapterId = null;
@@ -649,6 +775,7 @@ class AiBookProofread extends ChangeNotifier {
     _budgetConfirmed = confirmedOverBudget;
     _runTargets = List.unmodifiable(targets);
     _runCursor = 0;
+    _batchFailures = 0;
     _batchTotal = targets.length;
     _doneInRun = 0;
     _currentChapterId = null;
@@ -658,7 +785,65 @@ class AiBookProofread extends ChangeNotifier {
     await _runLoop();
   }
 
+  Future<void> _openNotification() async {
+    if (_disposed ||
+        !running ||
+        _gateBlocked() != null ||
+        defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+    try {
+      final lease = await AiRequestForeground.acquire(
+        title: 'AI 全本校对',
+        bookId: bookId,
+        batch: true,
+      );
+      if (_disposed || !running) {
+        lease.finish('已停止');
+        await lease.release();
+        return;
+      }
+      unawaited(AiRequestForeground.ensureNotificationPermission());
+      _notification = lease;
+      _publishProgress();
+    } on AiNetworkException {
+      // Individual network calls still require their own foreground handshake.
+      // Cached chapters can be processed without the batch notification.
+    }
+  }
+
+  void _publishProgress() {
+    _notification?.update(
+      stopping
+          ? '正在停止…'
+          : _doneInRun == _batchTotal
+          ? '正在汇总…'
+          : '正在校对…',
+      completed: _doneInRun,
+      total: _batchTotal,
+      live: _trackLive && running && _doneInRun < _batchTotal,
+    );
+  }
+
+  void _endNotification(String message) {
+    final lease = _notification;
+    _notification = null;
+    if (lease == null) return;
+    lease.finish(message);
+    unawaited(lease.release());
+  }
+
   Future<void> _runLoop() async {
+    try {
+      await _openNotification();
+      await _processTargets();
+    } catch (_) {
+      _endNotification('校对中断');
+      rethrow;
+    }
+  }
+
+  Future<void> _processTargets() async {
     while (true) {
       if (_stopRequested) {
         _finishRun(halted: true);
@@ -689,6 +874,8 @@ class AiBookProofread extends ChangeNotifier {
           _upsertEntry(entry);
           _runCursor += 1;
           _doneInRun += 1;
+          if (entry.outcome == AiProofreadOutcome.failed) _batchFailures++;
+          _publishProgress();
           _currentChapterId = null;
           _currentChapterTitle = null;
           _notify();
@@ -705,6 +892,7 @@ class AiBookProofread extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _endNotification('已停止');
     AiRequestForeground.stopEpoch.removeListener(_onForegroundStop);
     _unsubscribeOrder();
     super.dispose();
@@ -723,6 +911,7 @@ class AiBookProofread extends ChangeNotifier {
     }
     _stopRequested = true;
     _phase = AiProofreadPhase.stopping;
+    _publishProgress();
     final current = _currentChapterId;
     if (current != null) _canceller(current);
     final stop = _stopSignal;
@@ -771,6 +960,8 @@ class AiBookProofread extends ChangeNotifier {
 
   Future<_ProofreadResult> _proofread(Chapter chapter) async {
     var confirmedThisChapter = false;
+    // 本章已加载的读者留言：预算确认后重试同一章时直接复用，不重复请求。
+    List<AiReaderComment>? loadedComments;
     while (true) {
       if (_stopRequested) return _InterruptedProofread();
       final gate = _gateBlocked();
@@ -813,11 +1004,39 @@ class AiBookProofread extends ChangeNotifier {
           ),
         );
       }
+      // 读正文期间可能刚好关闭 AI 或撤回授权，别再为这一章拉评论。
+      final gateBeforeComments = _gateBlocked();
+      if (gateBeforeComments != null) {
+        return _BlockedProofread(gateBeforeComments);
+      }
+      // 评论由 coordinator 在真正要发请求时才调用：正式缓存命中、预算门拦截
+      // 或授权失效时都不会拉段评。预算确认后的继续复用已加载的结果。
+      Future<List<AiReaderComment>> loadComments() async {
+        final cached = loadedComments;
+        if (cached != null) return cached;
+        _loadingComments = true;
+        _notify();
+        try {
+          final comments = await _loadCommentsWithStop(chapter, content);
+          if (comments == null || _stopRequested) {
+            throw const AiRequestCancelled();
+          }
+          loadedComments = comments;
+          return comments;
+        } finally {
+          if (_loadingComments) {
+            _loadingComments = false;
+            _notify();
+          }
+        }
+      }
+
       AiTaskResult? result;
       try {
         result = await _requestWithStop(
           chapter,
           content,
+          commentsLoader: loadComments,
           confirmedOverBudget: _budgetConfirmed || confirmedThisChapter,
         );
       } catch (error) {
@@ -908,6 +1127,7 @@ class AiBookProofread extends ChangeNotifier {
     Chapter chapter,
     String message,
   ) async {
+    _endNotification('等待确认预算');
     _phase = AiProofreadPhase.pausedBudget;
     _pauseMessage = message;
     _pausedChapterId = chapter.itemId;
@@ -922,6 +1142,7 @@ class AiBookProofread extends ChangeNotifier {
     _pausedChapterTitle = null;
     if (decision != _PauseDecision.stop && !_stopRequested) {
       _phase = AiProofreadPhase.running;
+      await _openNotification();
     }
     _notify();
     return decision;
@@ -953,9 +1174,61 @@ class AiBookProofread extends ChangeNotifier {
     }
   }
 
+  Future<List<AiReaderComment>> _loadComments(
+    Chapter chapter,
+    ChapterContent content,
+  ) async {
+    try {
+      return await _commentLoader(
+        bookId: bookId,
+        chapter: chapter,
+        content: content,
+      );
+    } catch (_) {
+      return const <AiReaderComment>[];
+    }
+  }
+
+  Future<List<AiReaderComment>?> _loadCommentsWithStop(
+    Chapter chapter,
+    ChapterContent content,
+  ) async {
+    if (_stopRequested) return null;
+    // 已经在请求的停止信号里（coordinator 回调 commentsLoader）：复用同一个
+    // 信号，避免嵌套覆盖导致外层停止失效。
+    final active = _stopSignal;
+    if (active != null) {
+      return _raceWithStop(active, _loadComments(chapter, content));
+    }
+    final stop = Completer<void>();
+    _stopSignal = stop;
+    try {
+      return await _raceWithStop(stop, _loadComments(chapter, content));
+    } finally {
+      if (identical(_stopSignal, stop)) _stopSignal = null;
+    }
+  }
+
+  /// 等待 [work] 完成并响应 [stop] 信号；被停止时返回 null。
+  Future<T?> _raceWithStop<T>(Completer<void> stop, Future<T> work) {
+    final load = Completer<T>();
+    unawaited(
+      work.then(
+        (value) {
+          if (!load.isCompleted) load.complete(value);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!load.isCompleted) load.completeError(error, stack);
+        },
+      ),
+    );
+    return Future.any<T?>([load.future, stop.future.then((_) => null)]);
+  }
+
   Future<AiTaskResult?> _requestWithStop(
     Chapter chapter,
     ChapterContent content, {
+    required Future<List<AiReaderComment>> Function() commentsLoader,
     required bool confirmedOverBudget,
   }) async {
     if (_stopRequested) return null;
@@ -970,6 +1243,8 @@ class AiBookProofread extends ChangeNotifier {
         content: content,
         chapterVersion: chapter.version,
         confirmedOverBudget: confirmedOverBudget,
+        commentsLoader: commentsLoader,
+        cancelTrigger: stop.future,
       ).then(
         (value) {
           if (!request.isCompleted) request.complete(value);

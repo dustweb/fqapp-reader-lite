@@ -230,36 +230,7 @@ class _ReaderBookNotesState extends State<ReaderBookNotes> {
     );
     if (result == null || !mounted || epoch != _epoch) return;
     try {
-      if (record case ReaderUnderline mark) {
-        await store.updateParagraph(
-          ReaderUnderline(
-            bookId: mark.bookId,
-            chapterId: mark.chapterId,
-            paraIndex: mark.paraIndex,
-            blockIndex: mark.blockIndex,
-            text: mark.text,
-            createdAt: mark.createdAt,
-            color: result.color,
-            note: result.note,
-          ),
-        );
-      } else if (record case ReaderRangeUnderline mark) {
-        await store.updateRange(
-          ReaderRangeUnderline(
-            bookId: mark.bookId,
-            chapterId: mark.chapterId,
-            start: mark.start,
-            end: mark.end,
-            text: mark.text,
-            createdAt: mark.createdAt,
-            color: result.color,
-            note: result.note,
-            dashed: mark.dashed,
-            deletion: mark.deletion,
-            payload: mark.payload,
-          ),
-        );
-      }
+      await saveReaderUnderlineEdit(store, record, result);
       if (mounted && epoch == _epoch) await _load();
     } catch (error) {
       if (mounted && epoch == _epoch) _showMessage('划线保存失败：$error');

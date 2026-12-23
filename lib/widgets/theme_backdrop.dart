@@ -5,6 +5,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_theme.dart';
+import 'wenku/src/performance_preferences.dart';
 import '../services/renderer_capabilities.dart';
 import '../services/theme_package.dart';
 
@@ -67,7 +68,9 @@ class ThemeBackdrop extends StatelessWidget {
             fit: StackFit.expand,
             children: [
               ColoredBox(color: palette.background),
-              background.blur > 0 && !usesSoftwareGpuRendering
+              background.blur > 0 &&
+                      PerformanceScope.of(context).blur &&
+                      !usesSoftwareGpuRendering
                   ? ImageFiltered(
                       imageFilter: ImageFilter.blur(
                         sigmaX: background.blur,
@@ -94,6 +97,8 @@ class ThemeBackdrop extends StatelessWidget {
             mode: effectMode,
             animate:
                 effectMode == 'aurora' &&
+                PerformanceScope.of(context).motion &&
+                !usesSoftwareGpuRendering &&
                 !MediaQuery.disableAnimationsOf(context),
           ),
         ),
@@ -159,6 +164,8 @@ class ThemeContainerSurface extends StatelessWidget {
             .ceil()
             .clamp(1, 1440)
             .toInt();
+    final allowBlur =
+        !usesSoftwareGpuRendering && PerformanceScope.of(context).blur;
     final Widget? bgImage = hasImage
         ? Image.file(
             File(spec.path!),
@@ -180,20 +187,22 @@ class ThemeContainerSurface extends StatelessWidget {
         if (bgImage != null)
           Positioned.fill(
             child: IgnorePointer(
-              child: spec.blur > 0 && !usesSoftwareGpuRendering
-                  ? ImageFiltered(
-                      imageFilter: ImageFilter.blur(
-                        sigmaX: spec.blur,
-                        sigmaY: spec.blur,
-                      ),
-                      child: bgImage,
-                    )
-                  : bgImage,
+              child: RepaintBoundary(
+                child: spec.blur > 0 && allowBlur
+                    ? ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: spec.blur,
+                          sigmaY: spec.blur,
+                        ),
+                        child: bgImage,
+                      )
+                    : bgImage,
+              ),
             ),
           ),
         Positioned.fill(
           child: IgnorePointer(
-            child: spec.glassBlur > 0 && !usesSoftwareGpuRendering
+            child: spec.glassBlur > 0 && allowBlur
                 ? BackdropFilter(
                     key: ValueKey('theme-container-glass-$slot'),
                     filter: ImageFilter.blur(

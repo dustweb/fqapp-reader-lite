@@ -232,6 +232,7 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final ink = eink
         ? Colors.black
         : const Color(0xFFF6F6F6).withValues(alpha: dark ? 0.8 : 1);
+    final controlInk = ink.withValues(alpha: ink.a * controlFade);
     // Official skin_loading_book_cover_light: a flat grey cover, no glyph.
     final placeholder = ColoredBox(
       color: dark ? const Color(0xFF3A3A3A) : const Color(0xFFE8E8E8),
@@ -323,15 +324,11 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
                         );
                       },
                     ),
-                  Opacity(
-                    opacity: controlFade,
-                    child: CustomPaint(
-                      // 官方 `pn2/b0.java:819-823` 把播放图形覆盖为 16dp。
-                      size: const Size.square(16),
-                      painter: widget.playing
-                          ? PauseGlyph(ink)
-                          : PlayGlyph(ink),
-                    ),
+                  CustomPaint(
+                    size: const Size.square(16),
+                    painter: widget.playing
+                        ? PauseGlyph(controlInk)
+                        : PlayGlyph(controlInk),
                   ),
                 ],
               ),
@@ -344,11 +341,12 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
               label: '更多选项',
               width: 36,
               onTap: widget.canMore ? more : null,
-              child: Opacity(
-                opacity: controlFade * (widget.canMore ? 1 : 0.45),
-                child: CustomPaint(
-                  size: const Size.square(16),
-                  painter: MoreGlyph(ink),
+              child: CustomPaint(
+                size: const Size.square(16),
+                painter: MoreGlyph(
+                  widget.canMore
+                      ? controlInk
+                      : controlInk.withValues(alpha: controlInk.a * .45),
                 ),
               ),
             ),

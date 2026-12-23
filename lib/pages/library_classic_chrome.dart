@@ -67,15 +67,15 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
           key: const Key('shelf-select-all'),
           onPressed: _toggleSelectAll,
           style: TextButton.styleFrom(foregroundColor: palette.ink),
-          child: const Text(
-            '全选',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          child: Text(
+            _allSelected ? '取消全选' : '全选',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
           ),
         ),
         Expanded(
           child: Center(
             child: Text(
-              '已选择 ${_selected.length} ${_tab == 2 ? '部' : '本'}',
+              '已选择 ${_selected.length} $_selectionUnit',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
@@ -98,79 +98,4 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
       ],
     ),
   );
-
-  Widget _classicEditBottomBar(HomePalette palette) {
-    final removing = _tab != 1;
-    final enabled = _selected.isNotEmpty && !_assigningCategory;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border(top: BorderSide(color: palette.line, width: .6)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: ShelfTokens.spaceL,
-            vertical: ShelfTokens.spaceXS,
-          ),
-          child: Wrap(
-            alignment: WrapAlignment.spaceEvenly,
-            children: [
-              if (removing)
-                _ClassicBottomAction(
-                  key: const Key('shelf-pin-action'),
-                  icon: _allSelectedPinned
-                      ? LucideIcons.pin_off
-                      : LucideIcons.pin,
-                  label: _allSelectedPinned ? '取消置顶' : '置顶',
-                  color: palette.ink,
-                  onTap: enabled ? () => unawaited(_togglePinSelected()) : null,
-                ),
-              if (removing)
-                _ClassicBottomAction(
-                  key: const Key('shelf-edit-info-action'),
-                  icon: LucideIcons.pencil,
-                  label: '编辑信息',
-                  color: palette.ink,
-                  onTap: enabled && _selected.length == 1
-                      ? () => unawaited(_editSelectedBookInfo())
-                      : null,
-                ),
-              if (removing)
-                _ClassicBottomAction(
-                  key: const Key('shelf-export-action'),
-                  icon: LucideIcons.hard_drive_download,
-                  label: '导出',
-                  color: palette.ink,
-                  onTap: enabled && _canExportSingleSelected
-                      ? () => unawaited(_exportSelectedBook())
-                      : null,
-                ),
-              _ClassicBottomAction(
-                key: const Key('shelf-move-category-action'),
-                icon: LucideIcons.folder,
-                label: '移至分类',
-                color: palette.ink,
-                onTap: enabled ? _moveToCategory : null,
-              ),
-              _ClassicBottomAction(
-                key: Key(
-                  removing ? 'shelf-remove-action' : 'history-delete-action',
-                ),
-                icon: removing ? LucideIcons.bookmark_x : LucideIcons.trash,
-                label: removing ? '移出书架' : '删除',
-                color: removing ? palette.ink : ShelfTokens.deleteRed,
-                onTap: !enabled
-                    ? null
-                    : removing
-                    ? _removeFromShelf
-                    : _deleteHistory,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }

@@ -154,6 +154,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('启动失败时点「配置远程线路」直接打开配置弹窗', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: RootShell(backendStarter: () async => throw StateError('启动失败')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('配置远程线路'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ApiServicePage), findsOneWidget);
+    expect(find.byKey(const Key('vps-url-field')), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('应用线路'), findsOneWidget);
+    expect(find.text('本地接口'), findsOneWidget);
+  });
+
   testWidgets('失败页的「离线阅读」入口能打开离线书库', (tester) async {
     await tester.pumpWidget(
       ProviderScope(

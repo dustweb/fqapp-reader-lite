@@ -192,7 +192,7 @@ Future<bool> showAiConsentDialog(
     barrierDismissible: false,
     builder: (context) => AlertDialog(
       backgroundColor: palette.surface,
-      title: const Text('把章节正文发给第三方？'),
+      title: const Text('把章节正文和读者评论发给第三方？'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -201,6 +201,12 @@ Future<bool> showAiConsentDialog(
             Text(
               '开启后，每次校对会把当前章节的完整正文发送到 $host'
               '${model == null ? '' : '（模型 $model）'}。',
+              style: TextStyle(color: palette.ink, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '如果这一章有读者评论，也会把评论正文一起发送，'
+              '用来帮你定位作者可能写错的地方。',
               style: TextStyle(color: palette.ink, height: 1.5),
             ),
             const SizedBox(height: 12),

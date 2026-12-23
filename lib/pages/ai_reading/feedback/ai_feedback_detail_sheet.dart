@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
@@ -544,6 +545,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
               subtitle: '正文版本 ${_case.canonicalVersion}',
               value: _chapterText,
             ),
+            _FieldRow(title: '来源', value: aiFeedbackSourceLabel(_case)),
             _kindPicker(palette),
             if (_case.kind == AiFeedbackKind.good)
               _FieldRow(
@@ -622,7 +624,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   }
 
   Widget _kindPicker(HomePalette palette) {
-    return PopupMenuButton<AiFeedbackKind>(
+    return AppPopupMenuButton<AiFeedbackKind>(
       enabled: _canEdit && !_busy,
       tooltip: '修改反馈类型',
       color: palette.surface,
@@ -632,32 +634,53 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
         for (final kind in AiFeedbackKind.values)
           PopupMenuItem<AiFeedbackKind>(
             value: kind,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 18,
-                  child: kind == _case.kind
-                      ? Icon(LucideIcons.check, size: 16, color: palette.ink)
-                      : null,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        kind.label,
-                        style: TextStyle(fontSize: 14, color: palette.ink),
+            child: Semantics(
+              selected: kind == _case.kind,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      kind == _case.kind
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      size: 18,
+                      color: kind == _case.kind
+                          ? menuForeground(
+                              palette.accentText,
+                              palette.surface,
+                              palette.ink,
+                              minimum: 3,
+                            )
+                          : palette.muted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            kind.label,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: palette.ink,
+                            ),
+                          ),
+                          Text(
+                            aiFeedbackKindDescription(kind),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.muted,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        aiFeedbackKindDescription(kind),
-                        style: TextStyle(fontSize: 12, color: palette.muted),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
       ],
@@ -845,6 +868,7 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
             '第 ${_case.anchor.paragraphIndex + 1} 段',
       ),
       ('正文哈希', _case.canonicalHash),
+      ('来源', aiFeedbackSourceLabel(_case)),
       if (protection != null) ('保护 ID', protection.protectionId),
       if (protection?.approvedEdit?.sourceEditIndex != null)
         ('保护来源 edit 序号', '${protection!.approvedEdit!.sourceEditIndex}'),

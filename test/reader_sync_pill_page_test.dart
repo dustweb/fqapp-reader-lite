@@ -12,6 +12,7 @@ import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/widgets/reader/cue_index.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
+import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 
 import 'support/fakes.dart';
 
@@ -305,6 +306,13 @@ Future<void> _tapSide(WidgetTester tester, int direction) async {
   // explicitly instead of relying on unrelated player animation frames.
   await tester.pump(const Duration(milliseconds: 350));
   await pumpReaderAndSettle(tester);
+  // The page commits at the end of the turn. The post-frame highlight
+  // sample then starts a grace timer, which alone schedules no frames.
+  expect(
+    tester.state<ReaderPagedViewState>(find.byType(ReaderPagedView)).isTurning,
+    isFalse,
+  );
+  await tester.pump(const Duration(milliseconds: kHighlightOffGraceMs));
 }
 
 /// 直接把会话摆成某个状态（播放器那边写入的等价物）。

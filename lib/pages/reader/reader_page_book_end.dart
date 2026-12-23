@@ -8,20 +8,20 @@ part of '../reader_page.dart';
 extension _ReaderPageBookEnd on _ReaderPageState {
   Future<void> _maybeOfferBookEndRecommendation() async {
     if (widget.localOnly || !_usesCore) {
-      _showMessage('已是最后一章');
+      _showMessage('已是最后一章', pageBoundary: true);
       return;
     }
     final strategy = await ApiClient.instance.readerStrategy(widget.bookId);
     if (!mounted) return;
     if (!strategy.enableRecommend) {
-      _showMessage('已是最后一章');
+      _showMessage('已是最后一章', pageBoundary: true);
       return;
     }
     final recommendation = await ApiClient.instance
         .readProgressRecommendation();
     if (!mounted) return;
     if (recommendation == null || recommendation.isEmpty) {
-      _showMessage('已是最后一章');
+      _showMessage('已是最后一章', pageBoundary: true);
       return;
     }
     final preset = _effectivePreset;

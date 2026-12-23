@@ -9,6 +9,7 @@ import '../../pages/library_backup_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
+import '../settings/settings_widgets.dart';
 
 /// 手机「我的」的主要工具入口。
 ///
@@ -20,85 +21,42 @@ class ClassicMinePrimaryTools extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        homeGutter,
-        homeSectionGap,
-        homeGutter,
-        0,
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border.all(color: palette.line, width: 0.8),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _PrimaryTool(
+      padding: const EdgeInsets.fromLTRB(homeGutter, 18, homeGutter, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 5, bottom: 8),
+            child: Text(
+              '常用工具',
+              style: TextStyle(
+                color: palette.muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          SettingsGroupCard(
+            indent: 16,
+            children: [
+              ClassicMineEntryRow(
                 icon: LucideIcons.hard_drive_download,
                 label: '离线缓存',
                 onTap: () => _showCacheChoices(context),
               ),
-            ),
-            Container(width: 0.8, height: 24, color: palette.line),
-            Expanded(
-              child: _PrimaryTool(
+              ClassicMineEntryRow(
                 icon: LucideIcons.archive_restore,
                 label: '备份与导入',
                 onTap: () => _push(context, const LibraryBackupPage()),
               ),
-            ),
-            Container(width: 0.8, height: 24, color: palette.line),
-            Expanded(
-              child: _PrimaryTool(
+              ClassicMineEntryRow(
                 icon: LucideIcons.rss,
                 label: 'RSS 订阅',
                 onTap: () => _push(context, const RssSubscriptionsPage()),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PrimaryTool extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  const _PrimaryTool({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    return HomePressable(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      semanticLabel: label,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 56),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: palette.ink),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, height: 1.3, color: palette.ink),
-              ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -106,7 +64,7 @@ class _PrimaryTool extends StatelessWidget {
 
 /// 我的 页底部的入口列表。应用设置在标题栏齿轮。
 ///
-/// [showTools] 为 false 时只留「关于」，供手机把两个工具提到摘要下方。
+/// 手机把常用工具提到历史记录下方，这里只留「关于」。
 class ClassicMineEntries extends StatelessWidget {
   final bool showTools;
 
@@ -174,18 +132,19 @@ class ClassicMineEntryRow extends StatelessWidget {
       borderRadius: BorderRadius.zero,
       semanticLabel: label,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 52),
+        constraints: const BoxConstraints(minHeight: 48),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           child: Row(
             children: [
-              Icon(icon, size: 19, color: palette.ink),
+              Icon(icon, size: 18, color: palette.muted),
               const SizedBox(width: 14),
               Expanded(
                 child: Text(
                   label,
                   style: TextStyle(
                     fontSize: 15,
+                    fontWeight: FontWeight.w500,
                     height: 1.3,
                     color: palette.ink,
                   ),

@@ -234,9 +234,12 @@ extension _ComicReaderSession on _ComicReaderPageState {
     final ratio = (width / height).clamp(0.01, 20.0);
     if ((_ratios[index] - ratio).abs() > 0.0001) {
       _ratios[index] = ratio;
-      ++_layoutRevision;
+      // Image listeners report during post-frame callbacks. Invalidate only
+      // the strip and fold all sizes received before its next layout together.
+      final dirty = _builtLayoutRevision != _layoutRevision;
+      if (!dirty) ++_layoutRevision;
       if (!_pagedMode) {
-        _setState(() {});
+        if (!dirty) _stripRevision.value = _layoutRevision;
         return;
       }
     }
@@ -262,11 +265,14 @@ extension _ComicReaderSession on _ComicReaderPageState {
         ? _previousLayout ?? _layout
         : null;
     final pageGap = _readingMode.pageGap;
-    _layout = ComicPageLayout([
-      for (var i = 0; i < _ratios.length; i++)
-        (width / _ratios[i]).clamp(96.0, width * 100) +
+    _layout = ComicPageLayout(
+      Iterable<double>.generate(
+        _ratios.length,
+        (i) =>
+            (width / _ratios[i]).clamp(96.0, width * 100) +
             (i < _ratios.length - 1 ? pageGap : 0),
-    ]);
+      ),
+    );
     _layoutWidth = width;
     _builtLayoutRevision = _layoutRevision;
     _scheduleRestore();

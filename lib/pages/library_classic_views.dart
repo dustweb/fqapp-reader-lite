@@ -138,7 +138,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           ),
         ),
       ),
-      bottomNavigationBar: _editing ? _classicEditBottomBar(palette) : null,
+      bottomNavigationBar: _editing ? _editBottomBar(palette) : null,
     );
   }
 
@@ -298,56 +298,67 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             0);
   }
 
-  Widget _classicGrid(List<_ShelfEntry> entries, int tab) => LayoutBuilder(
-    builder: (context, constraints) {
-      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                .floor()
-                .clamp(ShelfTokens.gridColumns, 8)
-          : ShelfTokens.gridColumns;
-      return GridView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        key: PageStorageKey('classic-shelf-grid-$tab'),
-        padding: EdgeInsets.fromLTRB(
-          ShelfTokens.screenPadding,
-          ShelfTokens.spaceXS,
-          ShelfTokens.screenPadding,
-          isWindowsDesktop || TabletLayout.activeOf(context)
-              ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset +
-                    (Theme.of(
-                          context,
-                        ).extension<ThemePresentation>()?.dock.bottomInset ??
-                        0),
-        ),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: ShelfTokens.gridSpacing,
-          mainAxisSpacing: ShelfTokens.gridRunSpacing,
-          childAspectRatio: shelfGridChildAspectRatio(
-            context,
-            availableWidth: constraints.maxWidth,
-            columns: columns,
+  Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
+    // Capture one delegate per parent build. The collapsing header changes
+    // only the viewport height, which the GridView handles during layout.
+    Record? previous;
+    Widget? grid;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = isWindowsDesktop || TabletLayout.activeOf(context)
+            ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
+                  .floor()
+                  .clamp(ShelfTokens.gridColumns, 8)
+            : ShelfTokens.gridColumns;
+        final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
+            ? MediaQuery.paddingOf(context).bottom + 24
+            : ShelfTokens.contentBottomInset +
+                  (Theme.of(
+                        context,
+                      ).extension<ThemePresentation>()?.dock.bottomInset ??
+                      0);
+        final aspect = shelfGridChildAspectRatio(
+          context,
+          availableWidth: constraints.maxWidth,
+          columns: columns,
+        );
+        final key = (constraints.maxWidth, columns, bottom, aspect);
+        if (previous == key) return grid!;
+        previous = key;
+        return grid = GridView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          key: PageStorageKey('classic-shelf-grid-$tab'),
+          padding: EdgeInsets.fromLTRB(
+            ShelfTokens.screenPadding,
+            ShelfTokens.spaceXS,
+            ShelfTokens.screenPadding,
+            bottom,
           ),
-        ),
-        itemCount: entries.length,
-        itemBuilder: (context, index) {
-          final entry = entries[index];
-          return BookshelfGridCard(
-            key: ValueKey('shelf-grid-${entry.selectionKey}'),
-            item: entry.item,
-            badgeText: entry.badgeText,
-            infoText: entry.infoText,
-            editing: _editing,
-            selected: _selected.contains(entry.selectionKey),
-            pinned: entry.pinned,
-            onTap: () => _tap(entry),
-            onLongPress: () => _longPress(entry),
-          );
-        },
-      );
-    },
-  );
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: ShelfTokens.gridSpacing,
+            mainAxisSpacing: ShelfTokens.gridRunSpacing,
+            childAspectRatio: aspect,
+          ),
+          itemCount: entries.length,
+          itemBuilder: (context, index) {
+            final entry = entries[index];
+            return BookshelfGridCard(
+              key: ValueKey('shelf-grid-${entry.selectionKey}'),
+              item: entry.item,
+              badgeText: entry.badgeText,
+              infoText: entry.infoText,
+              editing: _editing,
+              selected: _selected.contains(entry.selectionKey),
+              pinned: entry.pinned,
+              onTap: () => _tap(entry),
+              onLongPress: () => _longPress(entry),
+            );
+          },
+        );
+      },
+    );
+  }
 
   Widget _classicDoubleGrid(List<_ShelfEntry> entries, int tab) =>
       LayoutBuilder(

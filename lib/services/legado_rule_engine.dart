@@ -35,6 +35,20 @@ class LegadoRuleEngine {
 
   final LegadoJsEngine _js;
 
+  // Several independent selectors usually read the same immutable response.
+  // Limit retention to one small document. Selector chains never mutate it.
+  String? _lastSource;
+  dom.Document? _lastDocument;
+  dom.Document _documentFor(String source) {
+    if (source == _lastSource) return _lastDocument!;
+    final document = html_parser.parse(source);
+    if (source.length <= 256 * 1024) {
+      _lastSource = source;
+      _lastDocument = document;
+    }
+    return document;
+  }
+
   /// Evaluate a Legado rule returning a list of raw element/JSON item strings
   /// (used for `bookList`, `chapterList`, etc.).
   Future<List<String>> evalElements(
@@ -438,7 +452,7 @@ class LegadoRuleEngine {
     // 4. CSS (`@css:`) or Legado default shorthand
     final cssRule = r.startsWith('@css:') ? r.substring(5).trim() : r;
     final (selPart, regexOp) = _splitRegexSuffix(cssRule);
-    final doc = html_parser.parse(rawStr);
+    final doc = _documentFor(rawStr);
     final nodes = _selectNodesByLegadoChain(doc, selPart);
     var out = nodes.map((n) => n.outerHtml).toList(growable: false);
     if (regexOp != null) {
@@ -669,7 +683,7 @@ class LegadoRuleEngine {
   };
 
   List<String> _evalCssOrShorthandValue(String rawHtml, String rule) {
-    final doc = html_parser.parse(rawHtml);
+    final doc = _documentFor(rawHtml);
     final parts = rule
         .split('@')
         .map((e) => e.trim())

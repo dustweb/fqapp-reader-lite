@@ -112,6 +112,8 @@ void main() {
 
     // Endpoint reference still expands, and rows still copy through the same
     // callbacks.
+    await tester.ensureVisible(find.text('查看可用接口'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('查看可用接口'));
     await tester.pumpAndSettle();
     expect(find.text('隐藏接口'), findsOneWidget);
@@ -455,10 +457,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(SettingsCategoryRow, '网络与服务'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(SettingsRow, '接口服务'), findsOneWidget);
+      expect(find.widgetWithText(SettingsRow, '线路与接口'), findsOneWidget);
       expect(find.byTooltip('返回'), findsNothing);
-      await tester.tap(find.widgetWithText(SettingsRow, '接口服务'));
+      await tester.tap(find.widgetWithText(SettingsRow, '线路与接口'));
       await tester.pumpAndSettle();
+      expect(find.text('线路与接口'), findsOneWidget);
+      expect(find.text('应用线路'), findsOneWidget);
       expect(find.text('本地接口'), findsOneWidget);
       expect(find.byType(SettingsScaffold), findsOneWidget);
       expect(find.byTooltip('返回'), findsOneWidget);

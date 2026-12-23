@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/app_style_tokens.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
 import '../services/plugin_media_router.dart';
@@ -85,6 +86,9 @@ class PluginMediaChannel {
   final String id;
   final String label;
   final IconData icon;
+
+  bool get visible =>
+      DramaFeaturePreferences.allowsKind(pluginChannelToKind(id));
 
   bool isSupportedBy(InstalledPlugin plugin) {
     return switch (id) {
@@ -223,20 +227,40 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _channelIndex = _defaultChannelIndex(widget.plugin);
     if (_channel.isSupportedBy(widget.plugin) && widget.plugin.supportsHome) {
       _loadFromCacheOrFetch();
     }
   }
 
+  @override
+  void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
+    super.dispose();
+  }
+
+  void _onDramaChanged() {
+    // 底部短剧页由壳层直接卸载，只有首页需要换到可用频道。
+    if (!widget.showChannelStrip) return;
+    if (!_channel.visible) {
+      _selectChannel(_defaultChannelIndex(widget.plugin));
+    } else {
+      setState(() {});
+    }
+  }
+
   int _defaultChannelIndex(InstalledPlugin plugin) {
     final preferred = widget.initialChannelId;
     if (preferred != null && preferred.isNotEmpty) {
-      final idx = kPluginMediaChannels.indexWhere((c) => c.id == preferred);
+      final idx = kPluginMediaChannels.indexWhere(
+        (c) => c.id == preferred && c.visible,
+      );
       if (idx >= 0) return idx;
     }
     for (var i = 0; i < kPluginMediaChannels.length; i++) {
-      if (kPluginMediaChannels[i].isSupportedBy(plugin)) return i;
+      final channel = kPluginMediaChannels[i];
+      if (channel.visible && channel.isSupportedBy(plugin)) return i;
     }
     return 0;
   }
@@ -338,7 +362,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
   }
 
   void _selectChannel(int index) {
-    if (_channelIndex == index) return;
+    if (_channelIndex == index || !kPluginMediaChannels[index].visible) return;
     _loadSeq++;
     setState(() {
       _channelIndex = index;
@@ -394,23 +418,32 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
   }
 
   Widget _buildChannelStrip() {
+    // 渲染下标随开关变化，缓存和请求始终指向原频道。
+    final indexes = [
+      for (final (index, channel) in kPluginMediaChannels.indexed)
+        if (channel.visible) index,
+    ];
     return HomeTabBar(
-      selectedIndex: _channelIndex,
-      onSelect: _selectChannel,
+      selectedIndex: indexes.indexOf(_channelIndex),
+      onSelect: (index) => _selectChannel(indexes[index]),
       categories: [
-        for (final ch in kPluginMediaChannels) HomeCategory(ch.label),
+        for (final i in indexes) HomeCategory(kPluginMediaChannels[i].label),
       ],
       tabKeys: [
-        for (final ch in kPluginMediaChannels)
-          ValueKey('plugin_media_channel_${ch.id}'),
+        for (final i in indexes)
+          ValueKey('plugin_media_channel_${kPluginMediaChannels[i].id}'),
       ],
     );
   }
 
-  Widget _buildRankRail() {
+  Widget? _buildRankRail() {
+    if (!_hasRankRail) return null;
     final plugin = widget.plugin;
     final selected = _pendingBoard ?? _rankBoardIndex;
-    final entries = _rankBoards[selected] ?? const <PluginRankItem>[];
+    final entries = visiblePluginRanks(
+      _rankBoards[selected] ?? const <PluginRankItem>[],
+    );
+    if (entries.isEmpty && _pendingBoard == null) return null;
     return ClassicHomeRankRail(
       title: '排行榜',
       names: [for (final board in _kPluginHomeRankBoards) board.label],
@@ -486,11 +519,11 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
       );
     } else {
       final kind = pluginChannelToKind(_channel.id);
+      final items = visiblePluginItems(_items);
       final tokens = AppStyleTokens.of(context);
       final classic = tokens.isClassic;
       final radius = classic ? 12.0 : tokens.coverRadius;
-      final showRankRail =
-          _hasRankRail && (_pendingBoard != null || _rankBoards.isNotEmpty);
+      final rankRail = _buildRankRail();
       content = LayoutBuilder(
         builder: (context, constraints) {
           final gridWidth = (constraints.maxWidth - homeGutter * 2).clamp(
@@ -503,8 +536,8 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
             child: CustomScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
               slivers: [
-                if (showRankRail)
-                  SliverToBoxAdapter(child: _buildRankRail())
+                if (rankRail != null)
+                  SliverToBoxAdapter(child: rankRail)
                 else if (!widget.hasHomeToolbar)
                   SliverPadding(
                     padding: widget.hasHomeToolbar
@@ -531,7 +564,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
                   const SliverToBoxAdapter(
                     child: HomeSectionHeader(title: '为你推荐'),
                   ),
-                if (_items.isEmpty)
+                if (items.isEmpty)
                   const SliverFillRemaining(
                     hasScrollBody: false,
                     child: Center(child: Text('当前频道暂无内容')),
@@ -547,7 +580,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
                     sliver: SliverGrid(
                       gridDelegate: homeShelfDelegate(context, gridWidth),
                       delegate: SliverChildBuilderDelegate((context, index) {
-                        final raw = _items[index];
+                        final raw = items[index];
                         final media = raw.toMediaItem(
                           kind: kind,
                           source: widget.plugin.id,
@@ -567,7 +600,7 @@ class _PluginSourceHomeBodyState extends State<PluginSourceHomeBody> {
                                 : _channel.id,
                           ),
                         );
-                      }, childCount: _items.length),
+                      }, childCount: items.length),
                     ),
                   ),
                 SliverToBoxAdapter(
@@ -761,6 +794,7 @@ class PluginSourceCategoryPage extends StatefulWidget {
 class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
   static final Map<String, List<PluginCategoryItem>> _categoryCache = {};
 
+  List<PluginCategoryItem> _rawCategories = const [];
   List<_PluginCategorySection> _sections = const [];
   bool _loading = false;
   Object? _error;
@@ -778,11 +812,12 @@ class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
   @override
   void initState() {
     super.initState();
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _scroll.addListener(_onScroll);
     if (widget.plugin.supportsCategories) {
       final cached = _categoryCache[_cacheKey(_tabValue)];
       if (cached != null && cached.isNotEmpty) {
-        _sections = _sectionsFor(cached);
+        _setCategories(cached);
       } else {
         unawaited(_load());
       }
@@ -791,13 +826,32 @@ class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
 
   @override
   void dispose() {
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _scroll.dispose();
     super.dispose();
   }
 
+  void _onDramaChanged() {
+    if (!DramaFeaturePreferences.visible && _tabValue == 6) {
+      _selectTab(_pluginCategoryTabs.first.value);
+    } else {
+      setState(() => _setCategories(_rawCategories));
+    }
+  }
+
+  void _setCategories(List<PluginCategoryItem> items) {
+    _rawCategories = items;
+    _sections = _sectionsFor(items);
+    _selected = 0;
+    _expanded.clear();
+  }
+
   static List<_PluginCategorySection> _sectionsFor(
-    List<PluginCategoryItem> items,
+    List<PluginCategoryItem> raw,
   ) {
+    final items = raw
+        .where((item) => DramaFeaturePreferences.allowsLabel(item.name))
+        .toList(growable: false);
     if (items.isEmpty) return const [];
     final sections = <_PluginCategorySection>[
       _PluginCategorySection('热门标签', items),
@@ -841,9 +895,7 @@ class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
         _categoryCache[_cacheKey(target)] = list;
       }
       setState(() {
-        _sections = _sectionsFor(list);
-        _selected = 0;
-        _expanded.clear();
+        _setCategories(list);
         _loading = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -859,15 +911,16 @@ class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
   }
 
   void _selectTab(int tab) {
-    if (_tabValue == tab) return;
+    if (_tabValue == tab || (tab == 6 && !DramaFeaturePreferences.visible)) {
+      return;
+    }
     _tabValue = tab;
     _loadGeneration++;
     final cached = _categoryCache[_cacheKey(tab)];
     if (cached != null && cached.isNotEmpty) {
       setState(() {
-        _sections = _sectionsFor(cached);
-        _selected = 0;
-        _expanded.clear();
+        _setCategories(cached);
+        _loading = false;
         _error = null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -987,6 +1040,8 @@ class _PluginSourceCategoryPageState extends State<PluginSourceCategoryPage> {
                   onRetry: _load,
                 ),
               )
+            else if (_sections.isEmpty)
+              const Expanded(child: Center(child: Text('暂无可显示的分类')))
             else
               Expanded(
                 child: LayoutBuilder(
@@ -1041,6 +1096,10 @@ class _PluginCategoryTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final tabs = [
+      for (final tab in _pluginCategoryTabs)
+        if (DramaFeaturePreferences.allowsLabel(tab.label)) tab,
+    ];
     return SizedBox(
       height: 48,
       child: Row(
@@ -1054,10 +1113,10 @@ class _PluginCategoryTopBar extends StatelessWidget {
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.only(right: 8),
-              itemCount: _pluginCategoryTabs.length,
+              itemCount: tabs.length,
               separatorBuilder: (_, _) => const SizedBox(width: 24),
               itemBuilder: (context, index) {
-                final tab = _pluginCategoryTabs[index];
+                final tab = tabs[index];
                 final isSelected = tab.value == selected;
                 return GestureDetector(
                   key: ValueKey('plugin_category_tab_${tab.value}'),
@@ -1372,8 +1431,14 @@ class _PluginSourceRankPageState extends State<PluginSourceRankPage> {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: DramaFeaturePreferences.visibility,
+    builder: (context, _, _) => _buildRankPage(context),
+  );
+
+  Widget _buildRankPage(BuildContext context) {
     final palette = HomePalette.of(context);
+    final items = visiblePluginRanks(_items);
     return Scaffold(
       backgroundColor: palette.canvas,
       appBar: AppBar(title: Text('${widget.plugin.name} · 榜单')),
@@ -1387,12 +1452,14 @@ class _PluginSourceRankPageState extends State<PluginSourceRankPage> {
           ? const Center(child: CircularProgressIndicator())
           : _error != null
           ? BookSourceError(title: '未能打开榜单', error: _error!, onRetry: _load)
+          : items.isEmpty
+          ? const Center(child: Text('暂无可显示的榜单内容'))
           : ListView.separated(
               padding: const EdgeInsets.all(homeGutter),
-              itemCount: _items.length,
+              itemCount: items.length,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (_, index) {
-                final item = _items[index];
+                final item = items[index];
                 final discover = item.toDiscoverItem();
                 final media = discover.toMediaItem(source: widget.plugin.id);
                 final badgeColor = _rankBadgeColor(item.rank, palette);
@@ -1402,7 +1469,10 @@ class _PluginSourceRankPageState extends State<PluginSourceRankPage> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
                     onTap: () {
-                      if (!widget.plugin.supportsDetail) return;
+                      if (!widget.plugin.supportsDetail ||
+                          !allowsPluginMedia(item.category, item.tags)) {
+                        return;
+                      }
                       Navigator.push(
                         context,
                         MaterialPageRoute<void>(

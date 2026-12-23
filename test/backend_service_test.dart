@@ -463,6 +463,13 @@ void main() {
           expect(backend.isLocalCoreRunning, isFalse);
           expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
           expect(local.stopCalls, 1);
+
+          // A manual retry prepares the core without rerouting requests
+          // while the caller is still checking the local API.
+          local.healthy = true;
+          await backend.ensureLocalCoreRunning();
+          expect(backend.isLocalCoreRunning, isTrue);
+          expect(failover.state.value.activeRoute, ActiveBackendRoute.vps);
           await backend.stop();
         },
         onTimer: (duration) {

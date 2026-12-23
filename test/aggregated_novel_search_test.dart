@@ -9,6 +9,7 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/services/aggregated_novel_search.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
@@ -340,6 +341,40 @@ void main() {
     await tester.pump();
     expect(find.text('书名精确匹配'), findsNothing);
     expect(find.text('Fresh Result'), findsNothing);
+  });
+
+  testWidgets('墨水屏切换时聚合搜索移除和恢复插件短剧结果', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final service = AggregatedNovelSearchService(
+      pluginCatalogLoader: () async => [
+        _plugin(id: 'org.example.reader', name: '社区书源'),
+      ],
+      legadoCatalogLoader: () async => const [],
+      pluginSearchLoader: (_, _) async => [
+        _pluginBook('book', '普通图书'),
+        PluginDiscoverItem.fromJson({
+          'bookId': 'video',
+          'title': '热播剧集',
+          'category': '都市',
+          'tags': ['都市', '短剧'],
+        }),
+      ],
+      shuqiSearchLoader: (_) async => {'data': []},
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LegadoSearchPage(initialQuery: '作品', searchService: service),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('热播剧集'), findsOneWidget);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('普通图书'), findsOneWidget);
+    expect(find.text('热播剧集'), findsNothing);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('热播剧集'), findsOneWidget);
   });
 
   testWidgets('exact author results show an author-specific badge', (

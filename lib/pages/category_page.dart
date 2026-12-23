@@ -97,14 +97,14 @@ class _CategoryPageState extends State<CategoryPage> {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     _scroll.addListener(_onScroll);
     _load();
   }
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     _scroll.dispose();
     super.dispose();
   }
@@ -119,22 +119,22 @@ class _CategoryPageState extends State<CategoryPage> {
     if (fallback != null && fallback != _tabValue) {
       _load(tab: fallback);
     } else {
-      setState(() {});
+      setState(() => _updateSections(fallback));
     }
   }
 
-  bool _showsChannel(CategoryTab tab) =>
-      tab.value != '5' &&
-      tab.value != '6' &&
+  bool _allowsTab(CategoryTab tab) =>
+      (tab.value != '5' || DramaFeaturePreferences.allowsKind('manga')) &&
+      (tab.value != '6' || DramaFeaturePreferences.visible) &&
       DramaFeaturePreferences.allowsLabel(tab.name);
 
   int? _visibleChannel(List<CategoryTab> tabs, int target) {
     final selected = tabs.where((tab) => int.tryParse(tab.value) == target);
-    if (selected.isEmpty || _showsChannel(selected.first)) {
+    if (selected.isEmpty || _allowsTab(selected.first)) {
       return target;
     }
     return tabs
-        .where(_showsChannel)
+        .where(_allowsTab)
         .map((tab) => int.tryParse(tab.value))
         .nonNulls
         .firstOrNull;
@@ -159,11 +159,7 @@ class _CategoryPageState extends State<CategoryPage> {
         _tabValue = target;
         _front = front;
         _error = front.isEmpty ? '分类暂时没有内容，稍后再试' : null;
-        _sections = front.isEmpty || visibleChannel == null
-            ? const <_Section>[]
-            : _sectionsFor(front);
-        _selected = 0;
-        _expanded.clear();
+        _updateSections(visibleChannel);
       });
       // 频道重取后回到顶部（控制器复用，extent 已变，须等布局落地）。
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -180,14 +176,35 @@ class _CategoryPageState extends State<CategoryPage> {
     }
   }
 
-  /// 分组重建：首组「热门标签」= 全量瓦片（老 schema 的 dim=0 不下瓦片，
+  void _updateSections(int? visibleChannel) {
+    final front = _front;
+    _sections = front == null || front.isEmpty || visibleChannel == null
+        ? const <_Section>[]
+        : _sectionsFor(front);
+    _selected = 0;
+    _expanded.clear();
+  }
+
+  /// 分组重建：首组「热门标签」= 全量可见瓦片（老 schema 的 dim=0 不下瓦片，
   /// 官方该组是跨 dim 精选，数据不可得，用全量保内容），其余 dim 各一组，
   /// 空组跳过。游离 dim 的瓦片只出现在首组。
   static List<_Section> _sectionsFor(CategoryFront front) {
-    final out = <_Section>[_Section('热门标签', front.tiles)];
+    final hiddenDims = {
+      for (final dim in front.dims)
+        if (!DramaFeaturePreferences.allowsLabel(dim.name)) dim.value,
+    };
+    final visible = front.tiles
+        .where(
+          (tile) =>
+              !hiddenDims.contains(tile.dim) &&
+              DramaFeaturePreferences.allowsLabel(tile.name),
+        )
+        .toList(growable: false);
+    if (visible.isEmpty) return const [];
+    final out = <_Section>[_Section('热门标签', visible)];
     for (final dim in front.dims) {
       if (dim.value == '0') continue;
-      final tiles = front.tiles.where((t) => t.dim == dim.value).toList();
+      final tiles = visible.where((t) => t.dim == dim.value).toList();
       if (tiles.isNotEmpty) out.add(_Section(dim.name, tiles));
     }
     return out;
@@ -218,8 +235,11 @@ class _CategoryPageState extends State<CategoryPage> {
   void _onScroll() {
     if (_programmaticScroll) return;
     var selected = 0;
-    for (var i = 0; i < _sections.length; i++) {
-      if (_sectionOffset(i) <= _scroll.offset + 1) selected = i;
+    var offset = 0.0;
+    final target = _scroll.offset + 1;
+    for (var i = 0; i < _sections.length && offset <= target; i++) {
+      selected = i;
+      offset += _sectionHeight(i);
     }
     if (selected != _selected) setState(() => _selected = selected);
   }
@@ -288,7 +308,7 @@ class _CategoryPageState extends State<CategoryPage> {
             _TopBar(
               tabs: [
                 for (final tab in front?.tabs ?? const <CategoryTab>[])
-                  if (_showsChannel(tab)) tab,
+                  if (_allowsTab(tab)) tab,
               ],
               selected: _tabValue,
               onSelect: (v) => _load(tab: int.tryParse(v) ?? 1),
@@ -314,6 +334,8 @@ class _CategoryPageState extends State<CategoryPage> {
                   ),
                 ),
               )
+            else if (front != null && _sections.isEmpty)
+              const Expanded(child: Center(child: Text('暂无可显示的分类')))
             else if (front != null)
               Expanded(
                 // 列数按实际内容区宽度算：手机仍是官方三列，桌面按 170dp

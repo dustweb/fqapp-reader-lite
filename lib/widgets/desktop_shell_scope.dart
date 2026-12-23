@@ -1,5 +1,69 @@
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
+
+enum DesktopReaderAction {
+  search,
+  theme,
+  shelf,
+  download,
+  bubbles,
+  details,
+  refresh,
+  find,
+  replace,
+  proofread,
+  bookmark,
+  comments,
+  share,
+  immersive,
+}
+
+/// A route-owned command set shared by the integrated Windows caption and the
+/// in-page desktop bar. Commands resolve the reader's current state on use.
+@immutable
+class DesktopReaderActions {
+  const DesktopReaderActions({
+    required this.onAction,
+    required this.inShelf,
+    required this.bubblesVisible,
+    required this.available,
+    this.pinned = const {
+      DesktopReaderAction.search,
+      DesktopReaderAction.download,
+      DesktopReaderAction.bubbles,
+    },
+    this.pinMini = false,
+  });
+
+  final ValueChanged<DesktopReaderAction> onAction;
+  final bool inShelf;
+  final bool bubblesVisible;
+  final Set<DesktopReaderAction> available;
+  final Set<DesktopReaderAction> pinned;
+  final bool pinMini;
+
+  // DesktopReaderChrome already compares owners. Comparing freshly bound
+  // callbacks as well would republish the shell on every page rebuild.
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesktopReaderActions &&
+          inShelf == other.inShelf &&
+          bubblesVisible == other.bubblesVisible &&
+          pinMini == other.pinMini &&
+          setEquals(available, other.available) &&
+          setEquals(pinned, other.pinned);
+
+  @override
+  int get hashCode => Object.hash(
+    inShelf,
+    bubblesVisible,
+    pinMini,
+    Object.hashAllUnordered(available),
+    Object.hashAllUnordered(pinned),
+  );
+}
 
 /// Theme and control descriptor published by an active desktop reader route so
 /// [DesktopAppFrame] and [DesktopWindowBar] can match the reader's surface.
@@ -23,6 +87,7 @@ class DesktopReaderChrome {
     this.canToggleMiniWindow = false,
     this.onToggleSidebar,
     this.onToggleMiniWindow,
+    this.actions,
   });
 
   final Object owner;
@@ -42,6 +107,7 @@ class DesktopReaderChrome {
   final bool canToggleMiniWindow;
   final VoidCallback? onToggleSidebar;
   final VoidCallback? onToggleMiniWindow;
+  final DesktopReaderActions? actions;
 
   @override
   bool operator ==(Object other) =>
@@ -62,6 +128,7 @@ class DesktopReaderChrome {
           sidebarOpen == other.sidebarOpen &&
           canToggleFullscreen == other.canToggleFullscreen &&
           canToggleMiniWindow == other.canToggleMiniWindow &&
+          actions == other.actions &&
           (onToggleSidebar != null) == (other.onToggleSidebar != null) &&
           (onToggleMiniWindow != null) == (other.onToggleMiniWindow != null);
 
@@ -82,6 +149,7 @@ class DesktopReaderChrome {
     sidebarOpen,
     canToggleFullscreen,
     canToggleMiniWindow,
+    actions,
     onToggleSidebar != null,
     onToggleMiniWindow != null,
   );

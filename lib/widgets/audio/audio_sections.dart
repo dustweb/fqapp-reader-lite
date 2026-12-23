@@ -26,6 +26,7 @@ class AudioTopBar extends StatelessWidget {
   final VoidCallback onCollapse;
   final VoidCallback onMore;
   final Widget? center;
+  final Widget? trailing;
   final AudioPageTheme? theme;
 
   /// 手机顶栏高度（样稿）。
@@ -39,6 +40,7 @@ class AudioTopBar extends StatelessWidget {
     required this.onCollapse,
     required this.onMore,
     this.center,
+    this.trailing,
     this.theme,
   });
 
@@ -60,7 +62,9 @@ class AudioTopBar extends StatelessWidget {
               // 整行会比 44dp 的顶栏更宽/更高。保留字号给读屏，但整体按需
               // 等比缩小；两侧各留 56dp 给收起/更多按钮，避免叠在图标上。
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 56),
+                padding: EdgeInsets.symmetric(
+                  horizontal: trailing == null ? 56 : 96,
+                ),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child:
@@ -89,6 +93,13 @@ class AudioTopBar extends StatelessWidget {
               edgeInset: 20,
             ),
           ),
+          if (trailing != null)
+            Positioned(
+              right: 54,
+              top: 0,
+              bottom: 0,
+              child: Center(child: trailing),
+            ),
           Align(
             alignment: Alignment.centerRight,
             child: _HeaderIconButton(

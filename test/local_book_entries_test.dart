@@ -115,12 +115,20 @@ void main() {
     await pumpReaderAndSettle(tester);
     for (final key in ['open-discover', 'open-shelf']) {
       await tester.tap(find.byKey(ValueKey(key)));
+      // Local book and history reads can still be pending after frames settle.
+      final readerPage = find.byType(ReaderPage);
+      await waitFor(tester, readerPage);
       await pumpReaderAndSettle(tester);
-      final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+      expect(
+        readerPage,
+        findsOneWidget,
+        reason: 'Reader did not open via $key',
+      );
+      final reader = tester.widget<ReaderPage>(readerPage);
       expect(reader.bookId, book.id);
       expect(reader.localOnly, isTrue);
       expect(find.byType(DetailPage, skipOffstage: false), findsNothing);
-      Navigator.of(tester.element(find.byType(ReaderPage))).pop();
+      Navigator.of(tester.element(readerPage)).pop();
       await pumpReaderAndSettle(tester);
     }
     await pumpReaderWidget(tester, const SizedBox.shrink());

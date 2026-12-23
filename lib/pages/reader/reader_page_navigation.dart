@@ -4,7 +4,10 @@ part of '../reader_page.dart';
 /// Preview never loads another chapter or saves each intermediate slider stop.
 extension _ReaderPageNavigation on _ReaderPageState {
   ReaderTextSelection? get _paintedSelection =>
-      _selection ?? _searchHighlight ?? _locationHighlight;
+      _selection ??
+      _searchHighlight ??
+      _locationHighlight ??
+      _desktopCommentHighlight;
 
   double? get _chapterLocalFraction {
     if (_loading || !_progressReady || _chapterLayout == null) return null;
@@ -353,6 +356,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
     bool focusQuery = false,
     String? initialQuery,
     ReaderSearchOptions? initialOptions,
+    int? targetParagraph,
+    int? targetOffset,
   }) async {
     final layout = _chapterLayout;
     if (!_canFindInChapter || layout == null) return;
@@ -360,6 +365,40 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final chapterId = _chapter.itemId;
     final replacement = _replacement;
     final sceneRevision = _layoutSceneRevision;
+    // 重复/标点/读者反馈入口会携带段落下标与段内偏移：结果列表优先把该段中
+    // 最接近该偏移的命中排在前面；用户直接关掉查找面板时回退定位到该段。
+    final textBlocks = [
+      for (final block in layout.blocks)
+        if (!block.isTitle && !block.isImage) block,
+    ];
+    // AI 快照的段落下标只对应正文块；查找面板仍可搜索代码块与表格，
+    // 因此把快照下标映射到 textBlocks 后再交给面板。
+    final snapshotBlocks = readerSnapshotBlocks(layout);
+    final targetBlock =
+        targetParagraph != null &&
+            targetParagraph >= 0 &&
+            targetParagraph < snapshotBlocks.length
+        ? snapshotBlocks[targetParagraph]
+        : null;
+    final preferredParagraph = targetBlock == null
+        ? null
+        : textBlocks.indexOf(targetBlock);
+    int? targetDisplayOffset;
+    if (targetBlock != null) {
+      final snapshot = _currentAiView?.snapshot;
+      if (snapshot != null) {
+        targetDisplayOffset = layout.displayOffsetForSnapshotParagraph(
+          targetParagraph!,
+          targetOffset ?? 0,
+          snapshot.paragraphBlockIndices,
+        );
+      }
+    }
+    final preferredOffset = targetBlock == null
+        ? null
+        : targetDisplayOffset ??
+              targetBlock.start +
+                  (targetOffset ?? 0).clamp(0, targetBlock.text.length);
     final previousFocus = isMediaDesktop
         ? FocusManager.instance.primaryFocus
         : null;
@@ -377,9 +416,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
         surfaceWrapper: (child) => _readerOverlay(preset, child),
         builder: (_) => ReaderFindPanel(
           paragraphs: [
-            for (final block in layout.blocks)
-              if (!block.isTitle && !block.isImage)
-                ReaderFindParagraph(start: block.start, text: block.text),
+            for (final block in textBlocks)
+              ReaderFindParagraph(start: block.start, text: block.text),
           ],
           preset: preset,
           autofocus: focusQuery,
@@ -389,6 +427,8 @@ extension _ReaderPageNavigation on _ReaderPageState {
               initialOptions ??
               _chapterFindSession?.options ??
               _readerSearchOptions,
+          preferredParagraph: preferredParagraph,
+          preferredOffset: preferredOffset,
         ),
       );
     } finally {
@@ -402,7 +442,23 @@ extension _ReaderPageNavigation on _ReaderPageState {
         previousFocus!.requestFocus();
       }
     }
-    if (!mounted || session == null || _chapter.itemId != chapterId) return;
+    if (!mounted || _chapter.itemId != chapterId) return;
+    if (session == null) {
+      if (targetParagraph != null) {
+        final current = _chapterLayout;
+        if (current != null &&
+            identical(replacement, _replacement) &&
+            sceneRevision == _layoutSceneRevision) {
+          final blocks = readerSnapshotBlocks(current);
+          if (targetParagraph >= 0 && targetParagraph < blocks.length) {
+            final block = blocks[targetParagraph];
+            await _landAtOffset(block.start, end: block.end);
+            if (mounted) _showMessage('已定位到所在段落');
+          }
+        }
+      }
+      return;
+    }
     // Geometry changes do not change display-text offsets. Mapping a match
     // through source offsets would expand a hit inside a replacement to the
     // entire replacement, so retain its exact range while the text is stable.
@@ -420,6 +476,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       _showMessage('正文已更新，请重新查找');
       return;
     }
+    final origin = _desktopAnchor();
     final selected = session.matches[session.selectedIndex];
     _chapterFindSession = session;
     _bookFindSession = null;
@@ -433,6 +490,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       isCurrent: () => _isCurrentSearchNavigation(searchGeneration),
     );
     if (!_isCurrentSearchNavigation(searchGeneration)) return;
+    _recordDesktopJump(origin);
     _setState(
       () => _searchHighlight = ReaderTextSelection(
         start: selected.start,
@@ -696,7 +754,9 @@ extension _ReaderPageNavigation on _ReaderPageState {
         // A failed earlier navigation must not poison the latest request.
       }
       if (!mounted || generation != _readerNavigationGeneration) return;
+      final origin = _desktopAnchor();
       await _navigateBookmark(selectedMark, generation);
+      if (generation == _readerNavigationGeneration) _recordDesktopJump(origin);
     }();
     _bookmarkNavigationTask = task;
     try {
@@ -749,6 +809,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
 
   Future<void> _landAtOffset(
     int offset, {
+    double? joinedScroll,
     int? end,
     bool persistentHighlight = false,
     bool Function()? isCurrent,
@@ -764,7 +825,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     } else if (_paged) {
       _pagedKey.currentState?.followPage(layout.pageForOffset(start));
     } else {
-      _jumpScroll(layout.scrollForTextOffset(start));
+      _jumpScroll(joinedScroll ?? layout.scrollForTextOffset(start));
     }
     // Reuse the non-layout-affecting selection paint, not its handles/menu.
     _locationHighlightTimer?.cancel();

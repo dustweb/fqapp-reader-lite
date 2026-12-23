@@ -209,7 +209,11 @@ class FrostedHeader extends StatelessWidget {
     final performance = PerformanceScope.of(context);
     // The black edge falloff is upstream chrome, not part of the blur pass.
     final showShade =
-        blurBackground && !highContrast && !eink && appearance.blur > 0;
+        blurBackground &&
+        PerformanceScope.of(context).edgeBlur &&
+        !highContrast &&
+        !eink &&
+        appearance.blur > 0;
     final showBlur = showShade && performance.edgeBlur;
     return SizedBox(
       key: const ValueKey('frosted-navigation-plane'),
@@ -423,10 +427,10 @@ class _LiquidGlassState extends State<LiquidGlass> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final media = MediaQuery.of(context);
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
     final appearance = GlassAppearance.of(context);
     final settings = PerformanceScope.of(context);
-    final highContrast = media.highContrast;
+    final highContrast = MediaQuery.highContrastOf(context);
     final eink = WenkuTheme.isEinkOf(context);
     final opaque =
         !widget.transparent && (highContrast || eink || !settings.glass);
@@ -507,8 +511,8 @@ class _LiquidGlassState extends State<LiquidGlass> {
       );
     }
     return AnimatedScale(
-      scale: _pressed && !media.disableAnimations ? .97 : 1,
-      duration: media.disableAnimations || _cancelledPress
+      scale: _pressed && !disableAnimations ? .97 : 1,
+      duration: disableAnimations || _cancelledPress
           ? Duration.zero
           : _pressed
           ? WenkuMotion.contact
@@ -691,11 +695,11 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
   required String primary,
   required String secondary,
 }) {
-  final media = MediaQuery.of(context);
+  final scaler = MediaQuery.textScalerOf(context);
   final width = math.min(
     DockLayout.actionMaxWidth,
-    media.size.width -
-        media.viewPadding.horizontal -
+    MediaQuery.sizeOf(context).width -
+        MediaQuery.viewPaddingOf(context).horizontal -
         DockLayout.actionSideInset * 2,
   );
   final textStyle =
@@ -713,7 +717,7 @@ class _PaintedIconActionState extends State<_PaintedIconAction> {
         ),
       ),
       textDirection: Directionality.of(context),
-      textScaler: media.textScaler,
+      textScaler: scaler,
     )..layout();
     final result = (
       width: painter.width + DockLayout.iconSize + 37,

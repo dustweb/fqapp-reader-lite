@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_popup_menu.dart';
 import '../services/app_theme.dart';
 import '../services/app_theme_style.dart';
 import '../services/app_style_tokens.dart';
@@ -774,7 +776,7 @@ class _PackageChoice extends StatelessWidget {
                       Icons.check_circle,
                       color: enabled ? colors.accent : outer.onSurface,
                     ),
-                  PopupMenuButton<String>(
+                  AppPopupMenuButton<String>(
                     tooltip: '管理${package.name}',
                     iconColor: enabled ? colors.text : outer.onSurface,
                     onSelected: (value) {
@@ -786,13 +788,23 @@ class _PackageChoice extends StatelessWidget {
                       PopupMenuItem(
                         value: 'edit',
                         enabled: enabled,
-                        child: const Text('编辑'),
+                        child: const AppMenuLabel(LucideIcons.pencil, '编辑'),
                       ),
-                      const PopupMenuItem(value: 'delete', child: Text('删除')),
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: AppMenuLabel(
+                          LucideIcons.trash,
+                          '删除',
+                          destructive: true,
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'export',
                         enabled: enabled && onExport != null,
-                        child: const Text('导出主题包'),
+                        child: const AppMenuLabel(
+                          LucideIcons.file_down,
+                          '导出主题包',
+                        ),
                       ),
                     ],
                   ),

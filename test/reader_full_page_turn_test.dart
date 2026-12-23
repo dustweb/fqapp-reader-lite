@@ -134,7 +134,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('覆盖翻页时整页（含页眉与页脚）跟随新页覆盖旧页', (tester) async {
+  testWidgets('覆盖翻页时旧页含页眉页脚一起移开，露出静止的新页', (tester) async {
     await pumpFullPageReader(tester, style: ReaderPageTurnStyle.cover);
 
     final bodyRect = tester.getRect(surfaceFinder);
@@ -158,19 +158,16 @@ void main() {
     final incomingRect = tester.getRect(bars.at(1));
     expect(tester.widget<ReaderStatusBar>(bars.at(0)).pageIndex, 0);
     expect(tester.widget<ReaderStatusBar>(bars.at(1)).pageIndex, 1);
-    expect(outgoingRect.left, closeTo(0, 1.0));
-    expect(incomingRect.left, closeTo(screenSize.width - 160, 4.0));
+    expect(outgoingRect.left, closeTo(-160, 1.0));
+    expect(incomingRect.left, closeTo(0, 1.0));
 
     final headers = find.descendant(
       of: overlayFinder,
       matching: find.text('整页翻页测试'),
     );
     expect(headers, findsNWidgets(2));
-    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(20, 1.0));
-    expect(
-      tester.getTopLeft(headers.at(1)).dx,
-      closeTo(screenSize.width - 160 + 20, 4.0),
-    );
+    expect(tester.getTopLeft(headers.at(0)).dx, closeTo(20 - 160, 1.0));
+    expect(tester.getTopLeft(headers.at(1)).dx, closeTo(20, 1.0));
 
     await gesture.moveBy(const Offset(-160, 0));
     await gesture.up();

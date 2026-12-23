@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:lottie/lottie.dart';
 
@@ -334,6 +335,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
             child: CachedNetworkImage(
+              cacheManager: PosterCache.instance,
+              memCacheWidth: 192,
+              fadeInDuration: Duration.zero,
+              fadeOutDuration: Duration.zero,
               imageUrl: widget.seriesCover,
               width: 64,
               height: 86,
@@ -706,6 +711,10 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
   Widget _relateCover(String cover) {
     if (cover.isEmpty) return const _HeaderCoverFallback();
     return CachedNetworkImage(
+      cacheManager: PosterCache.instance,
+      memCacheWidth: 108,
+      fadeInDuration: Duration.zero,
+      fadeOutDuration: Duration.zero,
       imageUrl: cover,
       width: 36,
       height: 44,

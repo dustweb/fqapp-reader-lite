@@ -15,6 +15,7 @@ import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/pages/library_cached_view.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/cached_library.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
@@ -423,9 +424,7 @@ void main() {
   );
 
   for (final kind in ['video', 'manju']) {
-    testWidgets('$kind opens the original player at the cached episode', (
-      tester,
-    ) async {
+    testWidgets('墨水屏下点击 $kind 缓存不重扫，恢复后打开原播放器和对应集号', (tester) async {
       final observer = _CaptureEntry();
       library.replace(
         CachedLibrarySnapshot([
@@ -451,6 +450,17 @@ void main() {
       await pumpReaderWidget(tester, app(classic: false, observer: observer));
       await settle(tester);
       await tester.tap(find.text('已缓存'));
+      await settle(tester);
+      addTearDown(() => einkModeNotifier.value = false);
+      einkModeNotifier.value = true;
+      await settle(tester);
+      final scans = library.loads;
+      await tester.tap(find.byKey(ValueKey('cached-$kind:series:')));
+      await settle(tester);
+      expect(observer.entry, isNull);
+      expect(library.loads, scans);
+      expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+      einkModeNotifier.value = false;
       await settle(tester);
       await tester.tap(find.byKey(ValueKey('cached-$kind:series:')));
       await settle(tester);
@@ -521,7 +531,7 @@ void main() {
         () => page.sourceLoader!('cached-audio', toneId: 'other-tone'),
       );
       expect(source!.toneId, 'tone-a');
-      expect(source.url, 'file://${file.path}');
+      expect(Uri.parse(source.url), file.uri);
       await tester.runAsync(() async {
         await file.writeAsBytes([1]);
         await expectLater(page.sourceLoader!('cached-audio'), throwsStateError);

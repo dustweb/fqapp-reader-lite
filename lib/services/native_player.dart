@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'app_log.dart';
 import 'desktop_platform.dart'
-    show isIOSPlatform, isMediaDesktop, isWindowsDesktop;
+    show isAndroidPlatform, isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
@@ -234,6 +234,9 @@ class NativePlayer {
   static String? _remoteChapterId;
   static int _foregroundGeneration = 0;
   static bool ownsRemoteOwner(String owner) => _remoteOwner == owner;
+
+  static bool ownsRemoteChapter(String owner, String chapterId) =>
+      ownsRemoteOwner(owner) && _remoteChapterId == chapterId;
   static final _remoteHandlers =
       <
         String,
@@ -285,6 +288,7 @@ class NativePlayer {
   static void claimRemoteOwner(String owner) {
     final handler = _remoteHandlers[owner];
     if (handler == null) return;
+    if (isAndroidPlatform && owner != _remoteOwner) _remoteChapterId = null;
     if (isMediaDesktop) _desktopPlaybackTarget = null;
     _remoteOwner = owner;
     _onRemoteAction = handler.action;
@@ -397,8 +401,12 @@ class NativePlayer {
             : raw is String
             ? raw
             : null;
-        if (isLinuxDesktop) {
-          if (raw is! Map || raw['owner'] != _remoteOwner) return null;
+        if (isLinuxDesktop || (isAndroidPlatform && action == 'seekTo')) {
+          if (raw is! Map ||
+              _remoteOwner == null ||
+              raw['owner'] != _remoteOwner) {
+            return null;
+          }
           final chapterId = raw['chapterId'];
           if (action == 'seekTo' &&
               (chapterId is! String || chapterId != _remoteChapterId)) {
@@ -866,19 +874,24 @@ class NativePlayer {
     required String chapterId,
     String coverUrl = '',
     bool playing = true,
+    bool? playWhenReady,
     bool hasPrev = true,
     bool hasNext = true,
     int positionMs = 0,
     int durationMs = 0,
     double speed = 1,
+    int? textProgressPercent,
     String? owner,
     bool seeked = false,
+    bool seekEnabled = true,
     int? linuxPlayerId,
+    // Keep MPRIS at the session level between players (e.g. HTTP sentences).
+    double linuxVolumeFallback = 1,
     bool linuxTts = false,
     double minimumRate = 0.5,
     double maximumRate = 3,
   }) async {
-    if ((isLinuxDesktop || isIOSPlatform) &&
+    if ((isLinuxDesktop || isIOSPlatform || isAndroidPlatform) &&
         (owner == null || owner != _remoteOwner)) {
       return;
     }
@@ -902,14 +915,19 @@ class NativePlayer {
       // pending 10s timer that breaks widget tests under FakeAsync when
       // the fire-and-forget call is still in flight at test end.
       await _channel.invokeMethod<void>('startListenForeground', {
-        if (isIOSPlatform) 'owner': owner,
-        if (isLinuxDesktop) ...{
+        if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
+        if (isLinuxDesktop || isAndroidPlatform) ...{
           'chapterId': chapterId,
+          'seekSupported': seekEnabled && _onRemoteSeek != null,
+        },
+        if (isAndroidPlatform && textProgressPercent != null)
+          'textProgressPercent': textProgressPercent,
+        if (isAndroidPlatform) 'playWhenReady': playWhenReady ?? playing,
+        if (isLinuxDesktop) ...{
           'transportV2': true,
-          'seekSupported': _onRemoteSeek != null,
           'seeked': seeked,
-          'volume': settings?['volume'] ?? 1.0,
+          'volume': settings?['volume'] ?? linuxVolumeFallback,
           'minimumRate': minimumRate,
           'maximumRate': maximumRate,
         },
@@ -931,6 +949,12 @@ class NativePlayer {
   }
 
   static Future<void> stopListenForeground({String? owner}) async {
+    if (isAndroidPlatform) {
+      if (owner != null && _remoteOwner != null && owner != _remoteOwner) {
+        return;
+      }
+      _remoteChapterId = null;
+    }
     try {
       // Same as startListenForeground: no .timeout(), see above.
       await _channel.invokeMethod<void>(

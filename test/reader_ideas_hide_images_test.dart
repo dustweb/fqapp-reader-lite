@@ -157,6 +157,8 @@ const _sampleComments = [
     text: '这段好笑[微笑]',
     imageUrls: ['https://example.invalid/pic-1.jpg'],
     replyCount: 2,
+    dateSuffixText: '13小时前',
+    diggCount: 502,
   ),
   BookComment(
     id: 'c_img_only',
@@ -280,8 +282,8 @@ void main() {
       expect(tester.widget<Image>(find.byType(Image)).image, isA<AssetImage>());
 
       // Placeholders show for visible image comments; folded comment does not leak.
-      expect(find.text('[1 张图片已隐藏，点击查看]'), findsOneWidget);
-      expect(find.text('[2 张图片已隐藏，点击查看]'), findsOneWidget);
+      expect(find.text('查看图片'), findsOneWidget);
+      expect(find.text('查看 2 张图片'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('reader_ideas_hidden_images_c_folded')),
         findsNothing,
@@ -354,6 +356,10 @@ void main() {
       expect(find.text('回复者A'), findsOneWidget);
       expect(find.text('回复者B'), findsOneWidget);
       expect(
+        tester.getTopLeft(find.text('回复者A')).dx,
+        greaterThan(tester.getTopLeft(find.text('图文读者')).dx),
+      );
+      expect(
         find.byKey(const ValueKey('reader_reply_hidden_images_r_text_img')),
         findsOneWidget,
       );
@@ -389,8 +395,145 @@ void main() {
         find.byKey(const ValueKey('reader_reply_hidden_images_r_text_img')),
         findsOneWidget,
       );
+      // Closing a single preview leaves the other one visible.
+      final closeReply = find.byKey(
+        const Key('reader_reply_revealed_images_r_img_only'),
+      );
+      await tester.ensureVisible(closeReply);
+      await tester.pump();
+      await tester.tap(closeReply);
+      await tester.pump();
+      expect(find.byType(CommentImages), findsOneWidget);
+      expect(
+        find.byKey(const Key('reader_reply_hidden_images_r_img_only')),
+        findsOneWidget,
+      );
+
+      final closeComment = find.byKey(
+        const Key('reader_ideas_revealed_images_c_img_only'),
+      );
+      await tester.ensureVisible(closeComment);
+      await tester.pump();
+      await tester.tap(closeComment);
+      await tester.pump();
+      _expectNoNetworkImages(tester);
+      expect(find.text('查看 2 张图片'), findsOneWidget);
     },
   );
+
+  testWidgets('无图段评把时间和点赞放到昵称行，图片与回复入口共用一行', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(405, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReaderIdeasSheet(
+            ideas: _ideas(),
+            preset: ReaderThemePreset.light,
+            hideImages: true,
+            loadComments: (_, _) async =>
+                const BookCommentPage(comments: _sampleComments),
+            pagedReplyLoader: (_, _) async => CommentReplyPage(
+              replies: [_sampleReplies.replies.first],
+              totalCount: 2,
+              cursor: 'next',
+              hasMore: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final headerY = tester.getCenter(find.text('图文读者')).dy;
+    expect(tester.getCenter(find.text('13小时前')).dy, closeTo(headerY, 1));
+    expect(tester.getCenter(find.text('502')).dy, closeTo(headerY, 1));
+    final image = find.text('查看图片');
+    final replies = find.text('展开 2 条回复');
+    expect(
+      tester.getCenter(image).dy,
+      closeTo(tester.getCenter(replies).dy, 1),
+    );
+    expect(
+      tester.getTopLeft(image).dx,
+      lessThan(tester.getTopLeft(replies).dx),
+    );
+    await tester.tap(replies);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text('继续展开')).dy,
+      closeTo(tester.getCenter(find.text('收起')).dy, 1),
+    );
+    await tester.tap(find.byKey(const Key('reader-ideas-toggle-media')));
+    await tester.pump();
+    expect(image, findsNothing);
+    expect(
+      tester.getCenter(find.text('13小时前')).dy,
+      greaterThan(
+        tester
+            .getBottomLeft(
+              find.byKey(const Key('reader-ideas-body-c_text_img')),
+            )
+            .dy,
+      ),
+    );
+  });
+
+  testWidgets('窄屏大字号的无图段评能换行，纯图回复按钮只缩放一次', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Scaffold(
+            body: ReaderIdeasSheet(
+              ideas: _ideas(),
+              preset: ReaderThemePreset.eink,
+              hideImages: true,
+              authorId: '123',
+              loadComments: (_, _) async => const BookCommentPage(
+                comments: [
+                  BookComment(
+                    id: 'wide',
+                    userId: '123',
+                    userName: '这是一位昵称很长的读者',
+                    authorLiked: true,
+                    dateSuffixText: '2025-06-16',
+                    text: '冬至快乐',
+                    imageUrls: ['https://example.invalid/a.jpg'],
+                    replyCount: 2,
+                  ),
+                ],
+              ),
+              replyLoader: (_) async => _sampleReplies,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final image = find.byKey(const Key('reader_ideas_hidden_images_wide'));
+    final toggle = find.byKey(const Key('reader_reply_toggle_wide'));
+    expect(
+      tester.getTopLeft(toggle).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(image).dy),
+    );
+    expect(find.text('作者赞过'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final reply = find.byKey(
+      const Key('reader_reply_hidden_images_r_img_only'),
+    );
+    await tester.ensureVisible(reply);
+    await tester.pump();
+    expect(
+      tester.getRect(reply).height,
+      closeTo(tester.getRect(image).height, 1),
+    );
+    expect(tester.takeException(), isNull);
+    _expectNoNetworkImages(tester);
+    expect(sharedHttp.attempts, 0);
+  });
 
   testWidgets(
     'header media toggle updates in place without losing scroll offset or expanded replies',

@@ -68,7 +68,7 @@ void main() {
     expect(find.text('暂无日志'), findsOneWidget);
   });
 
-  testWidgets('设置页「网络与服务」的接口服务下有日志入口，点击进入日志页', (tester) async {
+  testWidgets('设置页「网络与服务」的线路与接口下有日志入口，点击进入日志页', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
@@ -83,7 +83,7 @@ void main() {
     );
     await tester.tap(networkEntry);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('接口服务'));
+    await tester.tap(find.text('线路与接口'));
     await tester.pumpAndSettle();
 
     // The service category opens the local API console; the log entry lives at

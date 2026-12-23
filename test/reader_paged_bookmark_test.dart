@@ -45,10 +45,9 @@ void main() {
             tester.getTopLeft(ribbon).dx,
             closeTo(pageLeft + viewport.width - 14, 0.1),
           );
-          // Forward cover keeps the old sheet pinned while the new sheet
-          // covers it. Slide and backward cover move this sheet itself.
+          // Backward cover brings back the previous sheet over the pinned page.
           final expectedShift =
-              style == ReaderPageTurnStyle.cover && direction > 0
+              style == ReaderPageTurnStyle.cover && direction < 0
               ? 0.0
               : -direction * 120.0;
           expect(
@@ -180,11 +179,10 @@ void main() {
             } else {
               expect(oldMark, findsOneWidget);
               final x = tester.getTopLeft(oldMark).dx;
-              if (style == ReaderPageTurnStyle.slide) {
-                expect(x, lessThan(viewport.right - 6));
-              } else {
-                expect(x, closeTo(viewport.right - 6, 0.1));
-              }
+              expect(
+                x,
+                closeTo(viewport.right - 6 - viewport.width * 70 / 300, .1),
+              );
             }
           } else {
             expect(oldMark, findsNothing);
@@ -292,39 +290,45 @@ void main() {
     }
   }
 
-  testWidgets('backward chapter cover reveals the pinned previous page', (
-    tester,
-  ) async {
-    final layout = _shortLastPageLayout();
-    await _pumpTurnPager(
-      tester,
-      layout: layout,
-      style: ReaderPageTurnStyle.cover,
-      direction: -1,
-      imageBackground: true,
-      crossingChapter: true,
-      bookmarks: true,
-    );
-    final oldMark = find.byWidgetPredicate(
-      (widget) => widget is ReaderBookmarkRibbon && widget.color == _oldColor,
-    );
-    final newMarks = find.byWidgetPredicate(
-      (widget) => widget is ReaderBookmarkRibbon && widget.color == _newColor,
-    );
-    expect(oldMark, findsOneWidget);
-    // The destination remains mounted underneath its animated copy.
-    expect(newMarks, findsNWidgets(2));
-    final oldOrigin = tester.getTopLeft(oldMark).dx;
-    await tester.pump(const Duration(milliseconds: 100));
-    final distance = _turnViewport.width * Curves.easeOutCubic.transform(1 / 3);
-    expect(tester.getTopLeft(oldMark).dx, closeTo(oldOrigin + distance, .1));
-    for (final mark in newMarks.evaluate()) {
-      final box = mark.findRenderObject()! as RenderBox;
-      expect(box.localToGlobal(Offset.zero).dx, closeTo(oldOrigin, .1));
-    }
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'backward chapter cover slides the previous page over the pinned current page',
+    (tester) async {
+      final layout = _shortLastPageLayout();
+      await _pumpTurnPager(
+        tester,
+        layout: layout,
+        style: ReaderPageTurnStyle.cover,
+        direction: -1,
+        imageBackground: true,
+        crossingChapter: true,
+        bookmarks: true,
+      );
+      final oldMark = find.byWidgetPredicate(
+        (widget) => widget is ReaderBookmarkRibbon && widget.color == _oldColor,
+      );
+      final newMarks = find.byWidgetPredicate(
+        (widget) => widget is ReaderBookmarkRibbon && widget.color == _newColor,
+      );
+      expect(oldMark, findsOneWidget);
+      // The destination remains mounted underneath its animated copy.
+      expect(newMarks, findsNWidgets(2));
+      final oldOrigin = tester.getTopLeft(oldMark).dx;
+      await tester.pump(const Duration(milliseconds: 100));
+      final distance = _turnViewport.width * (1 / 3);
+      expect(tester.getTopLeft(oldMark).dx, closeTo(oldOrigin, .1));
+      final positions = newMarks.evaluate().map((mark) {
+        final box = mark.findRenderObject()! as RenderBox;
+        return box.localToGlobal(Offset.zero).dx;
+      }).toList()..sort();
+      expect(
+        positions.first,
+        closeTo(oldOrigin - _turnViewport.width + distance, .1),
+      );
+      expect(positions.last, closeTo(oldOrigin, .1));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('pager without bookmarked pages adds no decorations', (
     tester,
@@ -531,7 +535,7 @@ Future<Uint8List> _captureTurnFrame(
     );
   } else if (!crossingChapter) {
     final from = direction > 0 ? 0 : 1;
-    final expected = from + direction * Curves.easeOutCubic.transform(1 / 3);
+    final expected = from + direction * (1 / 3);
     expect(
       tester.widget<PageView>(find.byType(PageView)).controller!.page,
       closeTo(expected, .001),

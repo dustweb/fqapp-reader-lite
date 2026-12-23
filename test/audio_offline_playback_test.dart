@@ -141,6 +141,21 @@ void main() {
         ),
       );
 
+  Future<void> waitForPlayback(
+    WidgetTester tester,
+    FakeNativePlayer player,
+  ) async {
+    // File.stat runs on the I/O service. Let the real event loop deliver it.
+    for (var i = 0; i < 80; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      if (player.calls.any((call) => call.startsWith('create:'))) return;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    fail('Audio player did not receive a source');
+  }
+
   testWidgets('a downloaded chapter plays the local file, not the network', (
     tester,
   ) async {
@@ -149,9 +164,7 @@ void main() {
     final loads = <String>[];
 
     await tester.pumpWidget(app(player: player, loads: loads));
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    await waitForPlayback(tester, player);
 
     expect(loads, isEmpty, reason: '本地命中时不应再请求取流接口');
     expect(
@@ -169,9 +182,7 @@ void main() {
     final loads = <String>[];
 
     await tester.pumpWidget(app(player: player, loads: loads));
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    await waitForPlayback(tester, player);
 
     expect(loads, ['1:toneA']);
     expect(player.calls, contains('create:https://cdn.invalid/1.m4a'));
@@ -186,9 +197,7 @@ void main() {
     final loads = <String>[];
 
     await tester.pumpWidget(app(player: player, loads: loads));
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    await waitForPlayback(tester, player);
 
     expect(loads, ['1:toneA']);
     expect(player.calls, contains('create:https://cdn.invalid/1.m4a'));
@@ -202,9 +211,7 @@ void main() {
     final loads = <String>[];
 
     await tester.pumpWidget(app(player: player, loads: loads));
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
+    await waitForPlayback(tester, player);
 
     expect(loads, ['1:toneA']);
     expect(player.calls, contains('create:https://cdn.invalid/1.m4a'));

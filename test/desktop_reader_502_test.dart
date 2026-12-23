@@ -265,8 +265,15 @@ void main() {
       );
       await pumpReaderAndSettle(tester);
 
-      // Before: normal desktop reader chrome + sidebar + mini-window toggle button.
+      // Before: the desktop sidebar and More menu are visible. Mini-window
+      // stays in More unless the user pins it in the reader settings.
       expect(find.byKey(const Key('desktop-window-bar')), findsOneWidget);
+      expect(
+        find.byKey(const Key('desktop-reader-mini-window-toggle')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const Key('desktop-reader-more')));
+      await pumpReaderAndSettle(tester);
       expect(
         find.byKey(const Key('desktop-reader-mini-window-toggle')),
         findsOneWidget,

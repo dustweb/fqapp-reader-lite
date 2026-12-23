@@ -1,3 +1,4 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -214,6 +215,10 @@ class SeriesDetailHero extends StatelessWidget {
             child: Icon(LucideIcons.clapperboard, color: palette.muted),
           )
         : CachedNetworkImage(
+            cacheManager: PosterCache.instance,
+            memCacheWidth: (width * 3).ceil(),
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
             imageUrl: coverUrl,
             fit: BoxFit.cover,
             errorWidget: (_, _, _) => ColoredBox(

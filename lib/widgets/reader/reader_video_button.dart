@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -272,6 +273,10 @@ class _ReaderVideoButtonState extends State<ReaderVideoButton>
         opacity: expanded ? 1 : 0,
         child: ClipOval(
           child: CachedNetworkImage(
+            cacheManager: PosterCache.instance,
+            memCacheWidth: 96,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
             imageUrl: widget.cover,
             fit: BoxFit.cover,
             imageBuilder: (context, provider) {

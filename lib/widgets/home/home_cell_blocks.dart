@@ -5,6 +5,7 @@ import '../../models/media_item.dart';
 import '../../models/rank.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/drama_feature_preferences.dart';
+import '../wenku/src/performance_preferences.dart';
 import 'classic_home_rank_rail.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -56,6 +57,13 @@ List<Map<String, dynamic>> _rankAlgos(HomeCell cell) {
 List<String> homeRankNames(HomeCell cell) => [
   for (final entry in _rankAlgos(cell)) entry['rank_name'].toString(),
 ];
+
+bool _allowsBoard(String name) =>
+    DramaFeaturePreferences.visible || !RankTab.isDramaName(name);
+
+/// 没有预览卡时，仅可切换多个可见榜单的区块保留入口。
+bool hasVisibleRankChoices(HomeCell cell) =>
+    homeRankNames(cell).where(_allowsBoard).length > 1;
 
 /// `rank_algo` of every board, passed back as `algo_type` when the strip
 /// switches boards (`m0.W0` → `RankListAlgoInfo.rankAlgo`).
@@ -162,8 +170,7 @@ class _HomeRankCellState extends State<HomeRankCell> {
     final allNames = homeRankNames(cell);
     final visibleBoards = [
       for (final (index, name) in allNames.indexed)
-        if (DramaFeaturePreferences.visible || !RankTab.isDramaName(name))
-          index,
+        if (_allowsBoard(name)) index,
     ];
     final names = [for (final index in visibleBoards) allNames[index]];
     final selected = visibleBoards.indexOf(_index);
@@ -230,7 +237,12 @@ class _HomeRankCellState extends State<HomeRankCell> {
             ),
           )
         else if (books.isNotEmpty)
-          HomeRankShelf(books: books, onOpen: widget.onOpen, stepped: stepped),
+          HomeRankShelf(
+            flat: !PerformanceScope.of(context).shelf3d,
+            books: books,
+            onOpen: widget.onOpen,
+            stepped: stepped,
+          ),
       ],
     );
   }

@@ -38,7 +38,8 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
         !_splitActive) {
       return;
     }
-    if (!_visible ||
+    if (_desktopVolumeOpen ||
+        !_visible ||
         !_ready ||
         _clearScreen ||
         _locked ||

@@ -375,10 +375,8 @@ class BackendService {
           _localCoreRunning = false;
           _running = true;
           failover.resetFailoverState();
-          _rustTransport?.settleCore(
-            failure: StateError('local core skipped in vpsOnly mode'),
-          );
-          _log('backend ready in vpsOnly mode (local core skipped)');
+          _rustTransport?.settleCore(failure: StateError('仅远程模式下已跳过本地核心启动'));
+          _log('仅远程模式已就绪，已跳过本地核心启动');
           return;
         }
       }
@@ -463,7 +461,9 @@ class BackendService {
       if (_rustTransport != null && coreLibrary.startupUsesImportedCore) {
         await coreLibrary.markStartupHealthy();
       }
-      failoverTransport?.resetFailoverState();
+      // An explicit local start only prepares the core. Its caller owns
+      // the route decision after verifying the local API.
+      if (allowVpsBypass) failoverTransport?.resetFailoverState();
       _log('backend healthy');
     } catch (e, stack) {
       final ownsGeneration = _generation == generation;
@@ -525,7 +525,7 @@ class BackendService {
           _localCoreRunning = false;
           _running = true;
           _rustTransport?.settleCore(failure: failure);
-          _log('local core failed; fell back to VPS (${probe.summary})');
+          _log('本地核心启动失败，已切换到远程线路（${probe.summary}）');
           return;
         }
       }

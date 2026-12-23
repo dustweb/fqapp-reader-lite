@@ -175,7 +175,7 @@ class ReaderJoinedScroll extends StatefulWidget {
 class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   static const _dividerHeight = 56.0;
   final _chapters = <int, JoinedReaderChapter>{};
-  final _pending = <int>{};
+  final _pending = <int, Completer<void>>{};
   final _errors = <int>{};
   final _heights = Expando<double>();
   int _generation = 0;
@@ -270,6 +270,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   @override
   void dispose() {
     ++_generation;
+    _cancelPending();
     widget.controller.removeListener(_schedulePosition);
     super.dispose();
   }
@@ -310,7 +311,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       // replacement on the current chapter does NOT: keep the measured
       // neighbors and only swap the current chapter's layout.
       ++_generation;
-      _pending.clear();
+      _cancelPending();
       _errors.clear();
       _pendingCorrection = 0;
       _chapters.clear();
@@ -338,7 +339,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       // `_restyleNeighboursForPaintOnlyRules` above.
       if (rulesRestyleable) {
         ++_generation;
-        _pending.clear();
+        _cancelPending();
         _errors.clear();
       }
       // Paint-only changes (theme, text/title colours) keep the measured
@@ -425,7 +426,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     if (!mounted || _chapters.isEmpty) return;
     if (invalidatePending) {
       ++_generation;
-      _pending.clear();
+      _cancelPending();
       _errors.clear();
       _schedulePosition();
     }
@@ -545,6 +546,35 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     _schedulePosition();
   }
 
+  void _cancelPending() {
+    for (final pending in _pending.values) {
+      pending.complete();
+    }
+    _pending.clear();
+  }
+
+  // A history target straddling a chapter boundary needs actual following
+  // content. Reuse the pending load rather than jumping against a short list.
+  Future<void> ensureScrollExtent(int index, double offset) async {
+    final generation = _generation;
+    while (mounted &&
+        generation == _generation &&
+        widget.controller.hasClients &&
+        _chapters.containsKey(index) &&
+        chapterStart(index) + offset >
+            widget.controller.position.maxScrollExtent) {
+      final next = _indices.last + 1;
+      if (next >= widget.chapterCount) return;
+      await (_pending[next]?.future ?? _load(next));
+      if (!mounted ||
+          generation != _generation ||
+          !_chapters.containsKey(next)) {
+        return;
+      }
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
   void jumpToChapterOffset(int index, double offset) {
     if (!widget.controller.hasClients) return;
     if (_adjusting || _pendingCorrection != 0) {
@@ -624,13 +654,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         index >= widget.chapterCount ||
         (index < active - 2 || index > active + 2 && !needsMoreText) ||
         _chapters.containsKey(index) ||
-        _pending.contains(index) ||
+        _pending.containsKey(index) ||
         _errors.contains(index)) {
       return;
     }
     final generation = _generation;
     final spec = widget.chapter.layout.spec;
-    setState(() => _pending.add(index));
+    final pending = Completer<void>();
+    setState(() => _pending[index] = pending);
     try {
       var chapter = await _loadChapter(
         index,
@@ -677,6 +708,8 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         _pending.remove(index);
         _errors.add(index);
       });
+    } finally {
+      if (!pending.isCompleted) pending.complete();
     }
   }
 
@@ -684,7 +717,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     if (index < 0 || index >= widget.chapterCount) {
       return Center(child: Text(index < 0 ? '全书开始' : '全书完'));
     }
-    if (_pending.contains(index)) {
+    if (_pending.containsKey(index)) {
       return const Center(
         child: SizedBox.square(
           dimension: 20,
@@ -753,6 +786,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
             slivers: [
               ReaderScrollAnchor(
                 takeCorrection: _takeCorrection,
+                hasPendingCorrection: _pendingCorrection != 0,
                 sliver: SliverPadding(
                   padding: EdgeInsets.symmetric(
                     horizontal: spec.horizontalPadding,
@@ -784,7 +818,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
             ],
           ),
           if (_errors.contains(indices.first - 1) ||
-              _pending.contains(indices.first - 1))
+              _pending.containsKey(indices.first - 1))
             Positioned(
               top: 0,
               left: 0,

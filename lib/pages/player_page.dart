@@ -65,7 +65,7 @@ part 'player_page_progress.dart';
 part 'player_page_recovery.dart';
 part 'player_page_windowing.dart';
 
-class PlayerPage extends StatefulWidget {
+class PlayerPage extends StatelessWidget {
   final String bookId;
   final String kind;
   final String title;
@@ -139,25 +139,32 @@ class PlayerPage extends StatefulWidget {
   });
 
   @override
-  // Disabled routes never construct a playback state or start loading media.
-  State<PlayerPage> createState() =>
-      // ignore: no_logic_in_create_state
-      DramaFeaturePreferences.instance.enabled.value
-      ? _PlayerPageState()
-      : _DramaDisabledPlayerState();
-}
-
-class _DramaDisabledPlayerState extends State<PlayerPage> {
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('短剧')),
-    body: const Center(child: Text('短剧功能已关闭，可在外观设置中开启。')),
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: DramaFeaturePreferences.visibility,
+    // 移除整个播放会话，沿用退出页面时的请求作废、进度保存与播放器释放。
+    builder: (context, visible, _) => visible
+        ? _PlayerSession(this)
+        : Scaffold(
+            appBar: AppBar(title: const Text('短剧')),
+            body: Center(child: Text(DramaFeaturePreferences.hiddenReason)),
+          ),
   );
 }
 
-class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
+class _PlayerSession extends StatefulWidget {
+  const _PlayerSession(this.page);
+  final PlayerPage page;
+
+  @override
+  State<_PlayerSession> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<_PlayerSession>
+    with WidgetsBindingObserver {
+  PlayerPage get _page => widget.page;
+
   late int _index;
-  late String _historyKind = widget.kind;
+  late String _historyKind = _page.kind;
   int? _activeIndex;
   bool _hasDisplayed = false;
   bool _decoderRecoveryUsed = false;
@@ -170,6 +177,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   // 小米公平运行内存 KILL 广播的刷盘注销函数，见 reader_page.dart。
   VoidCallback? _unregisterFairMemoryFlush;
   bool _initVideo = false;
+  bool _autoAdvancing = false;
   bool _paging = false;
   final GlobalKey _pipVideoRectKey = GlobalKey();
   bool _pipEntryPending = false;
@@ -189,10 +197,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final EpisodeSourceCache _sources;
 
   DramaDownloadStore get _downloadStore =>
-      widget.store ?? HiveDramaDownloadStore.instance;
+      _page.store ?? HiveDramaDownloadStore.instance;
 
   DramaDownloader get _downloader =>
-      widget.downloader ?? DramaDownloader.instance;
+      _page.downloader ?? DramaDownloader.instance;
   late final PlayerLoadDiagnostics _diagnostics;
   PlayerLoadTrace? _loadTrace;
   Timer? _prefetchTimer;
@@ -237,7 +245,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 曾经这里用「续播点之前的集都算已看」推断，跳集时会标错，已废弃。
   Set<String> _watchedIds = <String>{};
   WatchedEpisodes get _watched =>
-      WatchedEpisodes(widget.historyStore ?? LibraryStore.instance);
+      WatchedEpisodes(_page.historyStore ?? LibraryStore.instance);
 
   /// 底部 band 装饰（官方截图第二十二轮）：完结状态与原著书卡，
   /// best-effort 拉取，失败保持缺省。
@@ -267,7 +275,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _setState(VoidCallback fn) => setState(fn);
 
   PlayerHistory get _history =>
-      PlayerHistory(widget.historyStore ?? LibraryStore.instance);
+      PlayerHistory(_page.historyStore ?? LibraryStore.instance);
   Duration _duration = Duration.zero;
   bool _playing = false;
 
@@ -302,9 +310,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
     }
     if (isAndroidPlatform) unawaited(_loadPictureInPictureSupport());
-    _index = widget.eps.isEmpty
+    _index = _page.eps.isEmpty
         ? 0
-        : widget.startIndex.clamp(0, widget.eps.length - 1);
+        : _page.startIndex.clamp(0, _page.eps.length - 1);
     // 已看集来自持久化记录，**不**从续播下标推断（F07 的核心修正）。
     unawaited(_loadWatched());
     // 「左右滑动可调整进度」每台设备一次（`of3/a`）。只在 store 已初始化时
@@ -314,13 +322,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _seekHintVisible = true;
       _seekHintTimer = Timer(const Duration(seconds: 5), _consumeSeekHint);
     }
-    _diagnostics = widget.loadDiagnostics ?? PlayerLoadDiagnostics();
+    _diagnostics = _page.loadDiagnostics ?? PlayerLoadDiagnostics();
     _sources = EpisodeSourceCache(
       codecFallbackLoader: (episode) async => EpisodeSource.fromResponse(
-        await (widget.contentLoader?.call(episode) ??
+        await (_page.contentLoader?.call(episode) ??
             ApiClient.instance.content(
               episode.itemId,
-              tab: widget.kind == 'manju' ? '漫剧' : '短剧',
+              tab: _page.kind == 'manju' ? '漫剧' : '短剧',
               mode: 'stream',
               codecFallback: true,
               purpose: PlaybackPurpose.foreground,
@@ -328,10 +336,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ),
       loader: (episode, {required bool prefetch}) async =>
           EpisodeSource.fromResponse(
-            await (widget.contentLoader?.call(episode) ??
+            await (_page.contentLoader?.call(episode) ??
                 ApiClient.instance.content(
                   episode.itemId,
-                  tab: widget.kind == 'manju' ? '漫剧' : '短剧',
+                  tab: _page.kind == 'manju' ? '漫剧' : '短剧',
                   mode: 'stream',
                   // 装了内置转码器就声明自己吃 bytevc2:核心才会把这一档的
                   // 地址给出来(#466),否则仍是原来的拒绝结论。
@@ -342,7 +350,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                 )),
           ),
     );
-    if (widget.eps.isEmpty) {
+    if (_page.eps.isEmpty) {
       _error = PlaybackIssue.empty;
     } else {
       unawaited(_loadVideo());
@@ -379,22 +387,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// 分段预加载 + seek 补数的调度器；一次只飞一个请求，旧响应按
   /// 代际作废。取数实现可注入（[PlayerPage.danmakuFetcher]）。
   late final DanmakuLoader _danmakuLoader = DanmakuLoader(
-    fetch: widget.danmakuFetcher ?? _fetchDanmaku,
+    fetch: _page.danmakuFetcher ?? _fetchDanmaku,
     onLoad: (page) {
       if (!mounted) return;
       final focus = _player?.position.inMilliseconds ?? 0;
-      setState(() {
-        final retention = _danmaku.load(page, focusMs: focus);
-        if (retention.dropped) {
-          _danmakuLoader.noteRetainedRange(
-            minOffsetMs: retention.minOffsetMs,
-            maxOffsetMs: retention.maxOffsetMs,
-            droppedBehind: retention.droppedBehind,
-            droppedAhead: retention.droppedAhead,
-            emptied: retention.emptied,
-          );
-        }
-      });
+      final retention = _danmaku.load(page, focusMs: focus);
+      if (retention.dropped) {
+        _danmakuLoader.noteRetainedRange(
+          minOffsetMs: retention.minOffsetMs,
+          maxOffsetMs: retention.maxOffsetMs,
+          droppedBehind: retention.droppedBehind,
+          droppedAhead: retention.droppedAhead,
+          emptied: retention.emptied,
+        );
+      }
     },
   );
 
@@ -452,6 +458,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _danmakuProgressTimer?.cancel();
     _danmakuFlight?.cancel();
     _danmakuLoader.dispose();
+    _danmaku.dispose();
     _seekHintTimer?.cancel();
     _sources.dispose();
     _loadTrace?.finish('disposed');
@@ -578,7 +585,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       player.firstFrameRendered &&
       player.playing &&
       !player.buffering &&
-      _index + 1 < widget.eps.length;
+      _index + 1 < _page.eps.length;
 
   void _updatePrefetch() {
     final generation = _loadGeneration;
@@ -593,7 +600,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _prefetchAttemptedGeneration == generation) {
       return;
     }
-    final next = widget.eps[_index + 1];
+    final next = _page.eps[_index + 1];
     _prefetchTimer = Timer(const Duration(milliseconds: 750), () {
       _prefetchTimer = null;
       if (!_canPrefetch(generation, player)) return;
@@ -689,12 +696,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _loadVideo({
     bool refresh = false,
     bool autoplay = true,
+    bool autoAdvance = false,
     bool silent = false,
     DecoderRetry? decoderRetry,
     String? avoidVariant,
     _DecoderRecovery? recovery,
   }) async {
-    if (!mounted || _switchingSeries || widget.eps.isEmpty) return;
+    if (!mounted || _switchingSeries || _page.eps.isEmpty) return;
     _serviceRetryTimer?.cancel();
     _serviceRetryTimer = null;
     _loadTrace?.finish('superseded');
@@ -708,7 +716,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _decoderRetry = decoderRetry;
     _restoredPlaybackRate = recovery?.rate;
     if (recovery != null) recovery.generation = generation;
-    final episode = widget.eps[index];
+    final episode = _page.eps[index];
     if (_decoderRecoveryEpisodeId != episode.itemId) {
       _decoderRecoveryEpisodeId = episode.itemId;
       _decoderRecoveryUsed = false;
@@ -736,7 +744,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _prefetchTimer = null;
     _sources.retainOnly({
       episode.itemId,
-      if (index + 1 < widget.eps.length) widget.eps[index + 1].itemId,
+      if (index + 1 < _page.eps.length) _page.eps[index + 1].itemId,
     });
     _progressTimer?.cancel();
     _watchTime.stop();
@@ -750,6 +758,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _watchTime.reset();
     setState(() {
       _initVideo = true;
+      if (!silent && recovery == null) _autoAdvancing = autoAdvance;
       _error = null;
       _failureReport = null;
       _duration = Duration.zero;
@@ -827,7 +836,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       Map<String, dynamic>? saved;
       if (recovery == null) {
         try {
-          saved = await _history.load(widget.bookId);
+          saved = await _history.load(_page.bookId);
         } catch (_) {
           // Local storage is optional for starting a video.
         }
@@ -851,8 +860,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       final savedDuration = rawDuration is num && rawDuration.isFinite
           ? rawDuration.toDouble()
           : 0.0;
-      final initialPosition = !_hasDisplayed && index == widget.startIndex
-          ? widget.startPosition
+      final initialPosition = !_hasDisplayed && index == _page.startIndex
+          ? _page.startPosition
           : null;
       final requestedMs = listenResumeMs >= 0
           ? listenResumeMs.toDouble()
@@ -862,7 +871,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           recovery?.positionMs ??
           ((listenResumeMs >= 0 ||
                       initialPosition != null ||
-                      resumeEpisodeIndex(saved, widget.eps) == index) &&
+                      resumeEpisodeIndex(saved, _page.eps) == index) &&
                   requestedMs.isFinite &&
                   requestedMs > 0 &&
                   requestedMs < 0x7fffffffffffffff &&
@@ -920,7 +929,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     VoidCallback? onCreated,
   }) async {
     trace?.stage('create');
-    final player = adopted ?? widget.playerFactory?.call() ?? NativePlayer();
+    final player = adopted ?? _page.playerFactory?.call() ?? NativePlayer();
     onCandidate?.call(player);
     if (recovery != null) player.decoderOverride = 'software';
     _player = player;
@@ -966,7 +975,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       await player.setVolume(
         recovery?.volume ??
-            (_defaultMute ? 0 : PlayerPanelPreferences.volumeLevel),
+            (_defaultMute ? 0 : PlayerPanelPreferences.sessionVolumeLevel),
       );
     } catch (_) {
       if (recovery != null) rethrow;
@@ -987,8 +996,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       // chrome 的 onSeeked 只覆盖手势；恢复进度不通知的话，首批 hasMore=false 后
       // 调度器仍停在 0ms，目标位置补不到。越界（已 seek 到 0）时不设锚点。
       _rememberDanmakuResume(index, effectiveStartMs);
-      if (widget.shortSeries &&
-          _danmakuLoader.videoId == widget.eps[index].itemId) {
+      if (_page.shortSeries &&
+          _danmakuLoader.videoId == _page.eps[index].itemId) {
         _danmakuResumeIndex = _danmakuResumeMs = null;
         _onDanmakuSeek(Duration(milliseconds: effectiveStartMs));
       }
@@ -1044,7 +1053,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _ => PlaybackIssue.fromError(error).name,
       },
     );
-    _sources.invalidate(widget.eps[_index].itemId);
+    _sources.invalidate(_page.eps[_index].itemId);
     final issue = PlaybackIssue.fromError(error);
     // 编码不受支持是确定结论：静默重试只会再拿到同一种编码，直接给出原因。
     if (recovery == null &&
@@ -1060,9 +1069,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final sample = _diagnostics.latestSample;
     final failureReport = PlayerFailureReport(
       version: AboutPage.versionText,
-      title: widget.title,
-      bookId: widget.bookId,
-      episodeId: widget.eps[_index].itemId,
+      title: _page.title,
+      bookId: _page.bookId,
+      episodeId: _page.eps[_index].itemId,
       episode: _index + 1,
       attempt: generation,
       issue: issue,
@@ -1084,6 +1093,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_teardownPlayer());
     setState(() {
       _error = issue;
+      _autoAdvancing = false;
       _failureReport = failureReport;
       _initVideo = false;
       _playing = false;
@@ -1123,9 +1133,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final resume = player.position;
     final resumeMs = resume.inMilliseconds;
     final wasPlaying = _playing;
-    final episode = widget.eps[_index];
+    final episode = _page.eps[_index];
     _decoderRetry = null;
-    QualityMemory.remember(widget.bookId, variant.name);
+    QualityMemory.remember(_page.bookId, variant.name);
     // 预热的下一集还是旧档位：作废，快播完时按新档位重新预热。
     _dropWarm();
     final switchedSource = source.withVariant(variant);
@@ -1194,6 +1204,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }
         if (_duration != duration) setState(() => _duration = duration);
       }),
+      if (_page.shortSeries)
+        player.playWhenReadyStream.listen((requested) {
+          // A pause during buffering need not produce another playing=false.
+          if (!requested && _current(generation, player)) {
+            setState(() => _autoAdvancing = false);
+          }
+        }),
       player.playingStream.listen((playing) {
         if (!_current(generation, player)) return;
         if (isWindowsDesktop) {
@@ -1204,7 +1221,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         }
         // 官方在暂停时写 video_progress：心跳改成 5s 后不能只靠它兜底。
         if (_playing && !playing) unawaited(_persistProgress());
-        if (_playing != playing) setState(() => _playing = playing);
+        if (_playing != playing) {
+          setState(() {
+            _playing = playing;
+            if (playing) _autoAdvancing = false;
+          });
+        }
         _syncWatchClock();
         _updatePrefetch();
       }),
@@ -1220,6 +1242,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress(completed: true));
+        if (_page.shortSeries && _index + 1 >= _page.eps.length) {
+          // Some backends stop before reporting completion, others after.
+          setState(() {
+            _autoAdvancing = false;
+            _playing = false;
+          });
+          _syncWatchClock();
+          return;
+        }
         if (_paging) {
           _pendingCompletion = generation;
           return;
@@ -1274,7 +1305,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (!mounted ||
         _switchingSeries ||
         index < 0 ||
-        index >= widget.eps.length ||
+        index >= _page.eps.length ||
         index == _index ||
         (expectedGeneration != null && !_current(expectedGeneration))) {
       return Future<void>.value();
@@ -1290,7 +1321,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_loadHotComments());
     // _loadVideo invalidates prior work synchronously; no network or history
     // operation may delay recording the user's newest target.
-    return _loadVideo();
+    return _loadVideo(autoAdvance: expectedGeneration != null);
   }
 
   @override
@@ -1315,30 +1346,39 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           layoutMode == PlayerLayoutMode.immersive &&
               !PlayerLayoutPreferences.hasSavedMode.value &&
               TabletLayout.activeOf(context, minWidth: 840) &&
-              widget.shortSeries &&
-              !widget.openFullScreen
+              _page.shortSeries &&
+              !_page.openFullScreen
           ? PlayerLayoutMode.auto
           : layoutMode,
       splitPanel: _buildSplitPanel(),
       player: _player,
       restoredPlaybackRate: _restoredPlaybackRate,
-      title: widget.title,
-      episodes: widget.eps,
+      title: _page.title,
+      episodes: _page.eps,
       currentIndex: _index,
       playingIndex: _activeIndex,
       duration: _duration,
       playing: _playing,
-      shortSeries: widget.shortSeries,
-      currentEpisodeVertical: widget.eps.isEmpty
+      // Snapshot the intent here: the old and new widgets can share the same
+      // mutable player. A decoder stall is not a request to show controls.
+      transientPlaybackGap:
+          _page.shortSeries &&
+          !_playing &&
+          (_autoAdvancing ||
+              (_player?.playWhenReady == true &&
+                  (_player?.completed != true ||
+                      _index + 1 < _page.eps.length))),
+      shortSeries: _page.shortSeries,
+      currentEpisodeVertical: _page.eps.isEmpty
           ? null
-          : widget.eps[_index].vertical ??
-                _episodeVerticals[widget.eps[_index].itemId],
-      openFullScreen: widget.openFullScreen,
-      watchedEpisodes: watchedIndexes(_watchedIds, widget.eps),
+          : _page.eps[_index].vertical ??
+                _episodeVerticals[_page.eps[_index].itemId],
+      openFullScreen: _page.openFullScreen,
+      watchedEpisodes: watchedIndexes(_watchedIds, _page.eps),
       interactionBlocked: _externalPanelOpen || _switchingSeries,
       showSeekHint: _seekHintVisible,
       onSeekHintConsumed: _consumeSeekHint,
-      coverUrl: ApiClient.instance.absoluteUrl(widget.cover),
+      coverUrl: ApiClient.instance.absoluteUrl(_page.cover),
       enabled:
           _player != null &&
           _activeIndex != null &&
@@ -1347,9 +1387,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       onPagingChanged: _onPagingChanged,
       onSelectEpisode: _selectEpisode,
       onError: (error) => _fail(error, _loadGeneration),
-      onSeeked: widget.shortSeries ? _onDanmakuSeek : null,
+      onSeeked: _page.shortSeries ? _onDanmakuSeek : null,
       series: PlayerSeriesChromeMeta(
-        seriesId: isWindowsDesktop && widget.shortSeries ? widget.bookId : '',
+        seriesId: isWindowsDesktop && _page.shortSeries ? _page.bookId : '',
         seriesTitle: _seriesTitle,
         seriesCover: _seriesCover,
         episodeLabel: _episodeLabel,
@@ -1364,48 +1404,49 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         onOpenRelateBook: _episodeRelateBook == null ? null : _openOriginalBook,
         // 官方播放页标题行「剧名 >」（ql3/v0 `a1()`）与选集面板头部箭头
         // 都进剧集详情页（`series_detail`）。
-        onOpenSeriesDetail: widget.shortSeries ? _openSeriesDetail : null,
+        onOpenSeriesDetail: _page.shortSeries ? _openSeriesDetail : null,
         onOpenRelatedSeries:
-            widget.shortSeries && (_seriesDetail?.hasRelatedSeries ?? false)
+            _page.shortSeries && (_seriesDetail?.hasRelatedSeries ?? false)
             ? () => unawaited(_openRelatedSeries())
             : null,
-        aiGenerated: widget.aiGenerated,
+        aiGenerated: _page.aiGenerated,
       ),
       community: PlayerCommunityChromeBinding(
         commentCount: _commentCount,
-        onOpenComments: widget.shortSeries ? _openComments : null,
+        onOpenComments: _page.shortSeries ? _openComments : null,
         hotComments: _hotComments,
-        onHotCommentTap: widget.shortSeries ? _openHotComment : null,
+        onHotCommentTap: _page.shortSeries ? _openHotComment : null,
       ),
       danmaku: PlayerDanmakuChromeBinding(
         entries: _danmaku.entries,
+        changes: _danmaku,
         enabled: _danmakuEnabled,
-        onToggle: widget.shortSeries ? _toggleDanmaku : null,
+        onToggle: _page.shortSeries ? _toggleDanmaku : null,
         settings: _danmakuSettings,
-        onSettingsChanged: widget.shortSeries
+        onSettingsChanged: _page.shortSeries
             ? (settings) => setState(() => _danmakuSettings = settings)
             : null,
       ),
       panel: PlayerPanelChromeBinding(
         fillScreen: _fillScreen,
-        onFillScreenChanged: widget.shortSeries ? _setFillScreen : null,
+        onFillScreenChanged: _page.shortSeries ? _setFillScreen : null,
         defaultMute: _defaultMute,
-        onDefaultMuteChanged: widget.shortSeries ? _setDefaultMute : null,
+        onDefaultMuteChanged: _page.shortSeries ? _setDefaultMute : null,
         onPlaybackVolumeChanged: _setPlaybackVolume,
         // 听视频（官方 `jm3.d0.y()`）：暂停视频页播放，打开听书页；关闭时
         // 回传进度写回视频页续看。
-        onOpenListenMode: widget.shortSeries && widget.eps.isNotEmpty
+        onOpenListenMode: _page.shortSeries && _page.eps.isNotEmpty
             ? () => unawaited(_openListenMode())
             : null,
         // 离线缓存（官方 `jm3.u`）：面板行 → 选集下载弹窗（弹窗头部可进
         // 管理页）。feed 面板未接（保持占位）。
-        onOpenOfflineCache: widget.shortSeries && widget.eps.isNotEmpty
+        onOpenOfflineCache: _page.shortSeries && _page.eps.isNotEmpty
             ? () => unawaited(_openDownloadSheet())
             : null,
         // 官方 `oi3/k.P()` 门：上游只有单流时不显示清晰度行。
         qualityVariants: _currentSource?.variants ?? const [],
         currentQualityUrl: _currentSource?.url,
-        onQualitySelected: widget.shortSeries
+        onQualitySelected: _page.shortSeries
             ? (variant) {
                 // 官方 `bgw`：切换的 Toast 立即出，不等换流完成。
                 PlayerToast.show(context, '清晰度已成功切换至${variant.name}');
@@ -1415,7 +1456,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         loadSample: () {
           final sample = _diagnostics.latestSample;
           if (sample == null ||
-              widget.eps.isEmpty ||
+              _page.eps.isEmpty ||
               sample.attempt != _loadGeneration ||
               sample.episode != _index + 1) {
             return null;
@@ -1454,7 +1495,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       final cached = await store.episode(episode.itemId);
       if (cached == null) return null;
-      final stat = File(cached.filePath).statSync();
+      final stat = await File(cached.filePath).stat();
       if (stat.type != FileSystemEntityType.file || stat.size != cached.bytes) {
         return null;
       }
@@ -1566,7 +1607,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             key: const ValueKey('player-error'),
             issue: _error!,
             report: _failureReport,
-            onRetry: widget.eps.isEmpty || !_error!.retryable ? null : retry,
+            onRetry: _page.eps.isEmpty || !_error!.retryable ? null : retry,
           ),
         if (!inPictureInPicture &&
             _error == null &&
@@ -1574,7 +1615,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           PlayerLoadingFeedback(
             key: ValueKey('player-loading-$generation'),
             label: waiting
-                ? widget.eps[_index].hasKnownIndex
+                ? _page.eps[_index].hasKnownIndex
                       ? '正在加载第 ${_index + 1} 集'
                       : '正在加载当前视频'
                 : null,

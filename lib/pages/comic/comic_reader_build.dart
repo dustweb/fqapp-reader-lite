@@ -161,28 +161,32 @@ extension _ComicReaderBuild on _ComicReaderPageState {
       return _errorView(canRetry: !empty);
     }
     final generation = _loadGeneration;
-    return ComicReaderViewport(
-      images: _images,
-      generation: generation,
-      mode: _readingMode,
-      ensurePageController: _ensurePageController,
-      scrollController: _scroll,
-      layoutFor: _layoutFor,
-      takeLayoutCorrection: _takeLayoutCorrection,
-      onPageChanged: _onPageChanged,
-      onImageReady: (index, width, height) =>
-          _updateImageSize(generation, index, width, height),
-      onImageFailed: (index) => _imageFailed(generation, index),
-      onOpenImage: _showImage,
-      pageNumberAt: _pageNumberAt,
-      chapterTail:
-          _hasFollowingChapter &&
-              (_pagedMode ||
-                  _nextImageRequest != null ||
-                  _nextChapterError != null)
-          ? _buildChapterTail(palette)
-          : null,
-      providerFactory: widget.imageProviderFactory,
+    return ValueListenableBuilder<int>(
+      valueListenable: _stripRevision,
+      builder: (context, revision, _) => ComicReaderViewport(
+        images: _images,
+        generation: generation,
+        mode: _readingMode,
+        ensurePageController: _ensurePageController,
+        scrollController: _scroll,
+        layoutFor: _layoutFor,
+        takeLayoutCorrection: _takeLayoutCorrection,
+        hasLayoutCorrection: () => _previousLayout != null,
+        onPageChanged: _onPageChanged,
+        onImageReady: (index, width, height) =>
+            _updateImageSize(generation, index, width, height),
+        onImageFailed: (index) => _imageFailed(generation, index),
+        onOpenImage: _showImage,
+        pageNumberAt: _pageNumberAt,
+        chapterTail:
+            _hasFollowingChapter &&
+                (_pagedMode ||
+                    _nextImageRequest != null ||
+                    _nextChapterError != null)
+            ? _buildChapterTail(palette)
+            : null,
+        providerFactory: widget.imageProviderFactory,
+      ),
     );
   }
 

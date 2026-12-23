@@ -197,7 +197,12 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   }
 
   Future<void> _beforePlay(NativePlayer player) async {
-    await _tts?.pause();
+    final tts = _tts;
+    // HTTP narration starts a native player for each sentence. Pausing its
+    // own session here would dispose that player before it can start.
+    if (tts != null && !identical(player, tts.httpPlayer)) {
+      await tts.pause();
+    }
     final session = _session;
     if (session == null || session._closed) return;
     if (identical(player, session._player) ||

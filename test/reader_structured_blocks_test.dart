@@ -2,13 +2,16 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/imported_book_store.dart';
+import 'package:fqapp/services/reader_config_values.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_joined_scroll.dart';
 import 'package:fqapp/widgets/reader/reader_text_selection.dart';
+import 'package:fqapp/widgets/reader/reader_rule_rendering.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 
 void main() {
@@ -134,6 +137,130 @@ void main() {
     expect(vertical.position.pixels, greaterThan(0));
     expect(turns, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  test('AI 快照段落映射跳过标题、代码块和表格', () {
+    final content = parseChapterContent(
+      '<p>第一段</p><pre>  code</pre><p>第二段</p>'
+      '<table><tr><td>x</td></tr></table>',
+    );
+    final layout = ReaderChapterLayout(
+      title: '标题',
+      content: content,
+      spec: _spec(ReaderPageMode.scroll),
+    );
+    final blocks = readerSnapshotBlocks(layout);
+    expect(blocks.map((block) => block.text).toList(), ['第一段', '第二段']);
+    expect(
+      blocks,
+      everyElement(predicate<ReaderContentBlock>((b) => b.isProse)),
+    );
+    // 快照第 2 段（下标 1）在查找面板的 textBlocks 里应落在下标 2，
+    // 中间隔着被搜索列表保留的代码块。
+    final textBlocks = [
+      for (final block in layout.blocks)
+        if (!block.isTitle && !block.isImage) block,
+    ];
+    expect(textBlocks.indexOf(blocks[1]), 2);
+    expect(blocks[1].text, '第二段');
+  });
+
+  test('关闭移除重复标题时快照段落仍跳过标题正文段', () {
+    final content = ChapterContent(
+      blocks: [
+        ChapterParagraph('第一章 标题'),
+        ChapterParagraph('第一段'),
+        ChapterParagraph('第二段'),
+      ],
+    );
+    final style = const ReaderConfigValues({
+      '_unitsV1': true,
+      '_removeSameTitle': false,
+    });
+    final spec = ReaderLayoutSpec(
+      viewport: const Size(300, 360),
+      textScaler: TextScaler.noScaling,
+      preferences: ReaderPreferences(
+        style: style,
+        pageMode: ReaderPageMode.scroll,
+      ),
+      fontFamily: null,
+    );
+    final layout = ReaderChapterLayout(
+      title: '第一章 标题',
+      content: content,
+      spec: spec,
+    );
+    // 布局里保留了标题正文段，但 AI 快照口径仍将其剔除。
+    expect(
+      layout.blocks.map((block) => block.text).toList(),
+      containsAllInOrder(['第一章 标题', '第一段', '第二段']),
+    );
+    expect(readerSnapshotBlocks(layout).map((block) => block.text).toList(), [
+      '第一段',
+      '第二段',
+    ]);
+    final next = ReaderLayoutSpec(
+      viewport: spec.viewport,
+      textScaler: spec.textScaler,
+      preferences: spec.preferences.copyWith(
+        themePreset: ReaderThemePreset.parchment,
+      ),
+      fontFamily: null,
+    );
+    final restyled = layout.withVisualSpec(next);
+    expect(restyled, isNot(same(layout)));
+    final rules = restyled.withRuleRestyle(
+      ReaderRuleResolver(preferences: next.preferences),
+    )!;
+    final repaged = rules.withPageStartAt(
+      readerSnapshotBlocks(rules).last.start,
+    );
+    for (final updated in [restyled, rules, repaged]) {
+      expect(updated.snapshotTitleBlockIndex, layout.snapshotTitleBlockIndex);
+      expect(readerSnapshotBlocks(updated).map((block) => block.text), [
+        '第一段',
+        '第二段',
+      ]);
+    }
+  });
+
+  test('AI 快照段落偏移按替换后的显示文本换算', () {
+    final source = ChapterContent(
+      blocks: [const ChapterParagraph('他推开门，屋里静得可怕。')],
+    );
+    final content = ChapterContent(
+      blocks: [const ChapterParagraph('他推开门，屋里安静得可怕。')],
+    );
+    final snapshot = AiChapterSnapshotBuilder.fromContent(source, '第一章');
+    final map = TextOffsetMap.fromSegments(
+      source.blocks.single.readerText.length,
+      content.blocks.single.readerText.length,
+      const [(start: 7, end: 7, outputStart: 7, outputEnd: 8)],
+    );
+    final replacement = TextReplacementResult(
+      source: source,
+      content: content,
+      snapshotRevision: 0,
+      paragraphMaps: {0: map},
+    );
+    final layout = ReaderChapterLayout(
+      title: '第一章',
+      content: source,
+      spec: _spec(ReaderPageMode.scroll),
+      replacement: replacement,
+    );
+    final block = readerSnapshotBlocks(layout).single;
+    // 原文偏移 8 落在「得」上；前面插入了「安」，显示偏移应为 9。
+    expect(snapshot.paragraphBlockIndices, [0]);
+    expect(
+      layout.displayOffsetForSnapshotParagraph(
+        0,
+        8,
+        snapshot.paragraphBlockIndices,
+      ),
+      block.start + 9,
+    );
   });
 
   testWidgets('joined chapters retain separate code and table blocks', (

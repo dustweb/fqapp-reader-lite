@@ -1,7 +1,7 @@
 import 'platform_channel.dart';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 
 import '../models/fanqie_library_capture.dart';
 import '../models/fanqie_library_import.dart';
@@ -112,7 +112,10 @@ class FanqieLibraryImportService {
         if (totalBytes > 128 * 1024 * 1024) {
           throw const FormatException('采集分卷总量超过 128 MB，未导入');
         }
-        final part = jsonDecode(utf8.decode(bytes));
+        final part = bytes.length < 128 * 1024
+            ? _decodePart(bytes)
+            : await compute(_decodePart, bytes);
+        checkCancelled();
         if (part is! Map ||
             part['format'] != 'fqapp.fanqie-library-part' ||
             part['version'] != 1 ||
@@ -247,3 +250,5 @@ class FanqieLibraryImportService {
     return (shelf: shelf, history: history);
   }
 }
+
+Object? _decodePart(Uint8List data) => jsonDecode(utf8.decode(data));

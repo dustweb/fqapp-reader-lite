@@ -176,13 +176,15 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
       });
       return false;
     }
-    if (_settings.device.cloudConsent) return true;
+    if (_settings.device.hasCloudConsent) return true;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('允许发送正文给 AI？'),
+        title: const Text('允许发送章节正文和读者评论给 AI？'),
         content: Text(
-          '本次${feature.label}会把所选正文及已开启的匹配人物头像发送至 ${provider.host}，使用模型 ${selected.modelId}。内容会离开本机；服务商可能收费。每次生成均由你手动触发，可在 AI 设置中撤回授权及设置预算。',
+          '本次${feature.label}会把所选章节正文及已开启的匹配人物头像发送至 ${provider.host}，使用模型 ${selected.modelId}。'
+          '同一份授权也覆盖 AI 校对：校对会把当前章节正文与读者评论发给该服务商。'
+          '内容会离开本机；服务商可能收费。每次生成均由你手动触发，可在 AI 设置中撤回授权及设置预算。',
         ),
         actions: [
           TextButton(
@@ -748,6 +750,8 @@ class _ReaderAiFeaturesSheetState extends State<_ReaderAiFeaturesSheet> {
                 onTap: _busy ? null : () => _preview(image),
                 child: Image.file(
                   File(image.path),
+                  cacheHeight: (180 * MediaQuery.devicePixelRatioOf(context))
+                      .ceil(),
                   height: 180,
                   fit: BoxFit.contain,
                   errorBuilder: (_, error, stack) => const SizedBox(

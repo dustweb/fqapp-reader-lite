@@ -7,9 +7,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
 
   /// 默认引擎是不是「系统朗读」。
   ///
-  /// 阅读页的**每个**起播入口都先过这一条，再看要不要开作品音频：圆钮听书、
-  /// 同步胶囊的「从本页听」、设置面板里的「听书方式」。本地书没有服务端
-  /// 音频，未选 HTTP 朗读时固定系统朗读。
+  /// 快捷播放沿用默认引擎。本地书没有作品音频，未选 HTTP 时使用系统朗读。
   bool get _defaultListenEngineIsSystem =>
       !_defaultListenEngineIsHttp &&
       supportsSystemTts &&
@@ -39,13 +37,13 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// [fromPage] 从当前页第一段起播、不弹引擎面板：圆钮听书与同步胶囊
   /// 「从本页听」共用。
   ///
-  /// 它只决定**起点**和「留在阅读页还是推进听书页」，不决定引擎 —— 引擎由
-  /// [_defaultListenEngineIsSystem] 说了算，两条路径都在它之下分叉。
+  /// [chooseSource] 用于设置里的「听书方式」，即使已有默认引擎也允许重选。
   Future<void> _openListening({
     int? fromMs,
     int? textId,
     bool fromPage = false,
     bool keepControls = false,
+    bool chooseSource = false,
   }) async {
     if (_openingListening || _loading || _error != null) return;
     if (widget.localOnly && !supportsSystemTts && !_defaultListenEngineIsHttp) {
@@ -59,9 +57,10 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       textId ??= anchor.textId;
     }
     final chapterId = _chapter.itemId;
+    var pickedSource = false;
     var useHttp = _defaultListenEngineIsHttp;
     var system = _defaultListenEngineIsSystem;
-    if (!system && !useHttp) {
+    if (chooseSource || (!system && !useHttp)) {
       if (fromPage) {
         await _openUpstreamListening(
           fromMs: fromMs,
@@ -94,35 +93,38 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       }
       system = choice == 2;
       useHttp = choice == 3;
-      // 记住这次的选择：设置面板里换过引擎，之后入口就直接按它起播，
-      // 不再每次弹面板。
-      unawaited(
-        AudioPreferences.instance.setListenEngine(
-          useHttp
-              ? ListenEngine.http
-              : system
-              ? ListenEngine.system
-              : ListenEngine.smart,
-        ),
-      );
+      pickedSource = true;
     }
     if (!system && !useHttp) {
+      // The tone lookup can finish while the picker is open. Let the launch
+      // helper explain an unavailable recording without replacing a usable default.
+      if (pickedSource && !_readerAudioUnavailable) {
+        unawaited(
+          AudioPreferences.instance.setListenEngine(ListenEngine.smart),
+        );
+      }
       await _openUpstreamListening(fromMs: fromMs, textId: textId);
       return;
     }
-    LegadoHttpTtsRule? httpRule;
-    if (useHttp) {
-      await LegadoHttpTtsStore.instance.load();
-      httpRule = LegadoHttpTtsStore.instance.selectedRule;
-      if (httpRule == null) {
-        if (mounted) {
-          _showMessage('请先在 设置 → 听书设置 → Legado HTTP 朗读 中导入并启用一条规则');
-        }
-        return;
-      }
-    }
     _setState(() => _openingListening = true);
     try {
+      LegadoHttpTtsRule? httpRule;
+      if (useHttp) {
+        await LegadoHttpTtsStore.instance.load();
+        if (!mounted || chapterId != _chapter.itemId) return;
+        httpRule = LegadoHttpTtsStore.instance.selectedRule;
+        if (httpRule == null) {
+          _showMessage('请先在 设置 → 听书设置 → Legado HTTP 朗读 中导入并启用一条规则');
+          return;
+        }
+      }
+      if (pickedSource) {
+        unawaited(
+          AudioPreferences.instance.setListenEngine(
+            useHttp ? ListenEngine.http : ListenEngine.system,
+          ),
+        );
+      }
       _stopAutoTurn();
       final storedSnapshot = _replacementStore.snapshot;
       final effectiveSnapshot =
@@ -194,7 +196,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
     }
   }
 
-  /// 选择播放引擎：0 = 智能朗读（作品音频），1 = 从本页播放，2 = 系统朗读（手机 TTS）。
+  /// 选择本书可用的听书方式。
   ///
   /// 面板骨架走 ReaderSettingsSheetFrame；路由透明，底色 / 圆角由 frame
   /// 按阅读 preset 画出。
@@ -212,8 +214,12 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
         ),
-        builder: (_) =>
-            RawSystemInsets(child: _ListeningSourceSheet(preset: preset)),
+        builder: (_) => RawSystemInsets(
+          child: _ListeningSourceSheet(
+            preset: preset,
+            hasUpstream: !widget.localOnly && !_readerAudioUnavailable,
+          ),
+        ),
       );
     } finally {
       _releaseReaderPanelIfCurrent();
@@ -510,9 +516,13 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
 
 /// 听书方式选择面板：ReaderSettingsSheetFrame + Lucide，配色跟随阅读 preset。
 class _ListeningSourceSheet extends StatelessWidget {
-  const _ListeningSourceSheet({required this.preset});
+  const _ListeningSourceSheet({
+    required this.preset,
+    required this.hasUpstream,
+  });
 
   final ReaderThemePreset preset;
+  final bool hasUpstream;
 
   @override
   Widget build(BuildContext context) => ReaderSettingsSheetFrame(
@@ -521,20 +531,22 @@ class _ListeningSourceSheet extends StatelessWidget {
     closeTooltip: '关闭',
     scrollKey: const ValueKey('reader-listening-source-scroll'),
     children: [
-      _row(
-        context,
-        icon: LucideIcons.headphones,
-        title: '智能朗读',
-        subtitle: '作品自带朗读音频，音色可换，需要联网',
-        value: 0,
-      ),
-      _row(
-        context,
-        icon: LucideIcons.locate_fixed,
-        title: '从本页播放',
-        subtitle: '从当前页第一段开始听',
-        value: 1,
-      ),
+      if (hasUpstream)
+        _row(
+          context,
+          icon: LucideIcons.headphones,
+          title: '智能朗读',
+          subtitle: '作品自带朗读音频，音色可换，需要联网',
+          value: 0,
+        ),
+      if (hasUpstream)
+        _row(
+          context,
+          icon: LucideIcons.locate_fixed,
+          title: '从本页播放',
+          subtitle: '从当前页第一段开始听',
+          value: 1,
+        ),
       if (supportsSystemTts)
         _row(
           context,

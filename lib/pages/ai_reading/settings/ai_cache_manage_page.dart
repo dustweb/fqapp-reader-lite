@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_models.dart';
 import '../../../services/chapter_cache_store.dart';
@@ -236,12 +237,19 @@ class _AiCacheManagePageState extends State<AiCacheManagePage> {
             child: Text(_selecting ? '取消' : '批量'),
           ),
         if (canSelect && !_selecting)
-          PopupMenuButton<String>(
+          AppPopupMenuButton<String>(
             tooltip: '更多',
             icon: Icon(LucideIcons.ellipsis_vertical, color: palette.ink),
             onSelected: (_) => unawaited(_clearAll()),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'all', child: Text('清空全部 AI 缓存')),
+              PopupMenuItem(
+                value: 'all',
+                child: AppMenuLabel(
+                  LucideIcons.trash,
+                  '清空全部 AI 缓存',
+                  destructive: true,
+                ),
+              ),
             ],
           ),
       ],
@@ -599,13 +607,20 @@ class _AiCacheBookPageState extends State<AiCacheBookPage> {
             child: Text(_selecting ? '取消' : '批量'),
           ),
         if (!_selecting && !_loading)
-          PopupMenuButton<String>(
+          AppPopupMenuButton<String>(
             tooltip: '更多',
             icon: Icon(LucideIcons.ellipsis_vertical, color: palette.ink),
             enabled: !_busy,
             onSelected: (_) => unawaited(_clearBook()),
             itemBuilder: (_) => const [
-              PopupMenuItem(value: 'book', child: Text('清空本书缓存')),
+              PopupMenuItem(
+                value: 'book',
+                child: AppMenuLabel(
+                  LucideIcons.trash,
+                  '清空本书缓存',
+                  destructive: true,
+                ),
+              ),
             ],
           ),
       ],

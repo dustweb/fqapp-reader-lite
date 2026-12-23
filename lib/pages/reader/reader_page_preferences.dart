@@ -161,7 +161,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _clearLocationHighlight();
     _takeOverListening();
     _pauseAutoTurn();
-    unawaited(_turnPage(direction));
+    unawaited(_turnPage(direction, fromKey: true));
   }
 
   /// 根据当前状态同步原生是否拦截音量键：当阅读页是当前路由、未显示控制栏、
@@ -397,7 +397,12 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
-  void _showMessage(String message) {
+  void _dismissPageBoundaryNotice() {
+    if (_pageBoundaryNotice) _dismissReaderNotice();
+  }
+
+  void _showMessage(String message, {bool pageBoundary = false}) {
+    _pageBoundaryNotice = pageBoundary;
     // Only the solid panel spans the viewport. The enclosing controls Column
     // also contains the right-hand listen/video buttons and their empty space.
     final classic = AppUiScope.isClassic(context);
@@ -415,6 +420,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         _setState(() {
           _readerToastMessage = null;
           _readerNoticeClassic = null;
+          _pageBoundaryNotice = false;
         });
       });
       return;
@@ -451,6 +457,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         if (identical(_readerNotice, notice)) {
           _readerNotice = null;
           _readerNoticeClassic = null;
+          _pageBoundaryNotice = false;
         }
       }),
     );
@@ -467,6 +474,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _readerToastImmediateDismiss = true;
     _readerToastMessage = null;
     _readerNoticeClassic = null;
+    _pageBoundaryNotice = false;
     if (hadToast && mounted) {
       // didChangeDependencies is also a caller. Its own rebuild already
       // schedules this element; setState here only marks the changed overlay.
@@ -495,6 +503,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
   }
 
   void _toggleControls() {
+    if (_desktopImmersive) {
+      _showDesktopExitHint();
+      return;
+    }
     if (_autoRead.isActive && !_controlsVisible) {
       unawaited(_showAutoReadSheet());
       return;
@@ -584,16 +596,35 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
-  void _previewPreferences(ReaderPreferences preferences) {
+  void _previewPreferences(
+    ReaderPreferences preferences, {
+    bool desktopFontChange = false,
+  }) {
     if (!preferences.showVideoButton ||
         preferences.videoChapterSync != _preferences.videoChapterSync) {
       _cancelVideoOpen();
     }
-    if (!_settingsPreviewActive) {
-      _captureScrollProgress(updateTextOffset: true);
-    } else if (_settingsPreviewSourceOffset case final source?) {
-      _textOffset =
-          _chapterLayout?.displayOffsetForSource(source) ?? _textOffset;
+    // Each reflow rounds to a line boundary. Reusing the original source
+    // offset avoids walking up the text on successive zoom in/out cycles.
+    final layout = _chapterLayout;
+    final anchor = _desktopFontAnchor;
+    if (desktopFontChange && !_paged && !_nativeEpub && layout != null) {
+      if (anchor != null && anchor.generation == _loadGeneration) {
+        _textOffset = layout.displayOffsetForSource(anchor.source);
+      } else {
+        _captureScrollProgress(updateTextOffset: true);
+        _desktopFontAnchor = (
+          generation: _loadGeneration,
+          source: layout.sourceOffsetForDisplay(_textOffset),
+        );
+      }
+    } else {
+      _desktopFontAnchor = null;
+      if (!_settingsPreviewActive) {
+        _captureScrollProgress(updateTextOffset: true);
+      } else if (_settingsPreviewSourceOffset case final source?) {
+        _textOffset = layout?.displayOffsetForSource(source) ?? _textOffset;
+      }
     }
     _preferencesDirty = true;
     final titleFontChanged =
@@ -700,7 +731,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         oledOverride: oledActive(),
         onTextReplacement: _showTextReplacement,
         onListeningSource: _supportsReaderListening
-            ? () => unawaited(_openListening())
+            ? () => unawaited(_openListening(chooseSource: true))
             : null,
         initialSection: section,
         onPresets: () => unawaited(
@@ -759,7 +790,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
         return;
       }
       _settingsPreviewSourceOffset = null;
-      _captureScrollProgress(updateTextOffset: true);
+      // A cached layout may already be installed while the scroll controller
+      // still holds pixels from the previous font size. Keep the text anchor
+      // from the preview and let the pending restore save it after the jump.
+      if (!_progressReady || _layoutInTransition) return;
       unawaited(_persistProgress());
     });
     WidgetsBinding.instance.ensureVisualUpdate();

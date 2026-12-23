@@ -203,11 +203,9 @@ class _QuickTile extends StatelessWidget {
 ///
 /// 官方 `doc` = 「剩余本章」、`dod` = 「剩余播放」：前者是不计时长的「听完本章」，
 /// 后者是分钟档的剩余时间。
-String sleepTimerLabel({
-  required bool atChapterEnd,
-  required Duration? remaining,
-}) {
-  if (atChapterEnd) return '剩余本章';
+String sleepTimerLabel({required int? chapters, required Duration? remaining}) {
+  if (chapters == 1) return '剩余本章';
+  if (chapters != null) return '剩余 $chapters 章';
   if (remaining == null) return '未开启';
   final total = remaining.inSeconds;
   final minutes = total ~/ 60;

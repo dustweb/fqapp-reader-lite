@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -234,6 +235,10 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
                   child: item.cover.isEmpty
                       ? placeholder
                       : CachedNetworkImage(
+                          cacheManager: PosterCache.instance,
+                          memCacheWidth: 384,
+                          fadeInDuration: Duration.zero,
+                          fadeOutDuration: Duration.zero,
                           imageUrl: ApiClient.instance.absoluteUrl(item.cover),
                           fit: BoxFit.cover,
                           errorWidget: (_, _, _) => placeholder,

@@ -223,6 +223,20 @@ void main() {
     },
   );
 
+  test('cache inventory uses the chapter IDs from the verified scan', () async {
+    await novel();
+    final checked = _CountingNovels();
+    final snapshot = await CachedLibrary(
+      novels: checked,
+      videos: videos,
+      audio: audio,
+      comics: comics,
+      videoKinds: () => {},
+    ).load();
+    expect(snapshot.entries.single.cachedIds, {'n'});
+    expect(checked.lookups, 0);
+  });
+
   test(
     'a catalogue with a deleted body box cannot advertise readable chapters',
     () async {
@@ -465,6 +479,16 @@ void main() {
     ).load();
     expect(snapshot.entries.single.typeUnknown, isTrue);
   });
+}
+
+class _CountingNovels extends ChapterCacheStore {
+  int lookups = 0;
+
+  @override
+  Future<Set<String>> cachedChapterIds(String bookId) {
+    lookups++;
+    return super.cachedChapterIds(bookId);
+  }
 }
 
 class _UnavailableNovels extends ChapterCacheStore {

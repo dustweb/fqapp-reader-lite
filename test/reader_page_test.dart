@@ -227,10 +227,7 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           await tester.pump();
         }
-        await precacheImage(
-          FileImage(File(path)),
-          tester.element(find.byType(ReaderPage)),
-        );
+        await _precacheReaderImage(tester, path);
       });
       await tester.pump(const Duration(milliseconds: 100));
       final dynamic readerState = tester.state(find.byType(ReaderPage));
@@ -1258,10 +1255,7 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           await tester.pump();
         }
-        await precacheImage(
-          FileImage(File(imagePath)),
-          tester.element(find.byType(ReaderPage)),
-        );
+        await _precacheReaderImage(tester, imagePath);
       });
       await tester.pump(const Duration(milliseconds: 100));
 
@@ -1572,6 +1566,13 @@ RenderParagraph _paragraphRender(WidgetTester tester, Finder paragraph) =>
     tester.renderObject<RenderParagraph>(
       find.descendant(of: paragraph, matching: find.byType(RichText)),
     );
+
+Future<void> _precacheReaderImage(WidgetTester tester, String path) async {
+  // Image.file uses cacheWidth. A bare FileImage has a different cache key
+  // and can finish decoding before the resized background reaches the page.
+  final image = find.byKey(ValueKey('reader-custom-background-$path')).first;
+  await precacheImage(tester.widget<Image>(image).image, tester.element(image));
+}
 
 Future<void> _pumpReaderWithBackground(
   WidgetTester tester, {

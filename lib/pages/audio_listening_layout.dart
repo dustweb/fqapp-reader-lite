@@ -20,6 +20,7 @@ extension _AudioListeningLayout on _AudioPageState {
             AudioTopBar(
               onCollapse: () => Navigator.maybePop(context),
               onMore: _showMore,
+              trailing: isMediaDesktop ? _listeningVolume(theme.ink) : null,
               theme: theme,
             ),
             Expanded(
@@ -268,9 +269,11 @@ extension _AudioListeningLayout on _AudioPageState {
       playing: c._wantPlay && !c._completed,
       loading: c._loading || (c._player?.buffering ?? false),
       ready: c._ready,
-      sleepLabel: c.sleepAtChapterEnd
-          ? '剩余本章'
-          : (c._sleepRemaining == null ? null : '剩余播放'),
+      sleepLabel: switch (c._sleepChoice.chapters) {
+        1 => '剩余本章',
+        final count? => '剩$count章',
+        null => c._sleepRemaining == null ? null : '剩余播放',
+      },
       real: true,
       bare: bare,
     ),

@@ -1,3 +1,4 @@
+import '../widgets/app_popup_menu.dart';
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/theme_backdrop.dart';
@@ -24,6 +25,7 @@ import '../services/app_style_tokens.dart';
 import '../services/app_theme.dart';
 import '../services/theme_package.dart';
 import '../services/book_open_preferences.dart';
+import '../services/book_export_service.dart';
 import '../services/book_updates.dart';
 import '../services/cover_url_expiry.dart';
 import '../services/chapter_cache_store.dart';
@@ -65,6 +67,7 @@ import '../widgets/shelf/shelf_group_strip.dart';
 import '../widgets/shelf/shelf_groups_sheet.dart';
 import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/shelf/shelf_performance_scope.dart';
+import '../widgets/wenku/src/performance_preferences.dart';
 import '../widgets/shelf/shelf_search_bar.dart';
 import '../widgets/tab_swipe_area.dart';
 import '../widgets/sliding_tab_indicator.dart';
@@ -79,7 +82,6 @@ import '../widgets/wenku/src/dock_layout.dart';
 import '../widgets/wenku/wenku_archive.dart';
 import '../widgets/wenku/wenku_feature.dart';
 import '../widgets/wenku/wenku_glass.dart';
-import '../widgets/wenku/wenku_icons.dart';
 import '../widgets/wenku/wenku_loading.dart';
 import '../widgets/wenku/wenku_overlay.dart';
 import '../widgets/wenku/wenku_reveal.dart';
@@ -140,6 +142,7 @@ class LibraryPage extends StatefulWidget {
   /// 空书架上的「去书城找书」要切到首页 tab；由 RootShell 注入，测试里可以为
   /// 空，此时按钮不响应。
   final VoidCallback? onBrowse;
+  final ValueChanged<bool>? onEditingChanged;
 
   /// 收藏 tab 空态上的「找短剧」要切到短剧 tab；由 RootShell 注入，测试里
   /// 可以为空，此时按钮不响应。
@@ -177,6 +180,7 @@ class LibraryPage extends StatefulWidget {
   const LibraryPage({
     super.key,
     this.onBrowse,
+    this.onEditingChanged,
     this.onFindDrama,
     this.cacheStore,
     this.cachedLibrary,
@@ -368,6 +372,13 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// its scroll positions and the edit selection.
   final ValueNotifier<double> _tabProgress = ValueNotifier<double>(0);
   bool _editing = false;
+
+  void _setEditing(bool editing) {
+    if (_editing == editing) return;
+    _editing = editing;
+    widget.onEditingChanged?.call(editing);
+  }
+
   bool _importingBook = false;
   bool _assigningCategory = false;
   final Set<String> _selected = {};
@@ -392,6 +403,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   final TextEditingController _shelfSearchController = TextEditingController();
   final FocusNode _shelfSearchFocusNode = FocusNode();
   bool _visible = false;
+  bool _routeVisible = true;
   final Map<String, int> _latestChapterCounts = {};
   final _updateChecks = UpdateCheckGate();
 
@@ -458,7 +470,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    DramaFeaturePreferences.instance.enabled.addListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     WidgetsBinding.instance.addObserver(this);
     shellVisibleTab.addListener(_onShellVisibility);
     _syncClassicTabKeys();
@@ -493,8 +505,11 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     }
     // 可见性由壳层的 [shellVisibleTab] 通知，不再读 `TickerMode`：后者会让
     // 整页在每次底部切页时 `didChangeDependencies` → 重建。
+    _routeVisible = ModalRoute.isCurrentOf(context) ?? true;
     final shown = shellVisibleTab.value;
-    _applyVisibility(shown == null || shown == widget.shellIndex);
+    _applyVisibility(
+      _routeVisible && (shown == null || shown == widget.shellIndex),
+    );
     // 字号（textScaler）与方向变了要重新量标签：按钮按实时字号排版，
     // 下划线读的是这份测量缓存，不重量就会一直错位。
     _scheduleClassicMeasure();
@@ -504,7 +519,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   void _onShellVisibility() {
     if (!mounted) return;
     final shown = shellVisibleTab.value;
-    _applyVisibility(shown == null || shown == widget.shellIndex);
+    _applyVisibility(
+      _routeVisible && (shown == null || shown == widget.shellIndex),
+    );
   }
 
   void _applyVisibility(bool visible) {
@@ -537,7 +554,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         _shelfKindFilter = null;
       }
       _collectionFilter = null;
-      _editing = false;
+      _setEditing(false);
       _selected.clear();
       _tabProgress.value = 0;
     }
@@ -1142,7 +1159,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   @override
   void dispose() {
-    DramaFeaturePreferences.instance.enabled.removeListener(_onDramaChanged);
+    DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     WidgetsBinding.instance.removeObserver(this);
     shellVisibleTab.removeListener(_onShellVisibility);
     _historyChanges.removeListener(_historyChanged);
@@ -1180,7 +1197,9 @@ class _LibraryPageState extends State<LibraryPage>
         isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     final topInset = featurePadding(context).top;
     final archiveContent = ShelfPerformanceScope(
-      shelf3d: ShelfViewStore.instance.state.shelf3d,
+      shelf3d:
+          ShelfViewStore.instance.state.shelf3d &&
+          PerformanceScope.of(context).shelf3d,
       child: Column(
         children: [
           if (inDesktopFrame)
@@ -1234,12 +1253,16 @@ class _LibraryPageState extends State<LibraryPage>
           : inDesktopFrame
           ? Scaffold(
               backgroundColor: HomePalette.of(context).canvas,
-              bottomNavigationBar: _editing ? _editBottomBar(context) : null,
+              bottomNavigationBar: _editing
+                  ? _editBottomBar(HomePalette.of(context))
+                  : null,
               body: ThemeBackdrop(child: archiveContent),
             )
           : WenkuPage(
               header: _header(context),
-              bottomNavigationBar: _editing ? _editBottomBar(context) : null,
+              bottomNavigationBar: _editing
+                  ? _editBottomBar(HomePalette.of(context))
+                  : null,
               child: archiveContent,
             ),
     );

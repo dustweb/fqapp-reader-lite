@@ -28,6 +28,20 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
   String get _displayChapterTitle =>
       _replacement?.displayTitle ?? _chapter.title;
 
+  /// 阅读器当前生效的自定义替换快照：受本书「使用替换规则」开关控制。
+  TextReplacementSnapshot get _effectiveReplacementSnapshot {
+    final storedSnapshot = _replacementStore.snapshot;
+    return ReaderStyleStore.instance
+            .book(widget.bookId)
+            .flag('useReplaceRule', true)
+        ? storedSnapshot
+        : TextReplacementSnapshot(
+            enabled: false,
+            rules: storedSnapshot.rules,
+            revision: storedSnapshot.revision,
+          );
+  }
+
   Future<TextReplacementResult> _replaceContent(
     ChapterContent content,
     String title,
@@ -40,17 +54,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     await _replacementStore.load();
     final controller = AiReadingController.instance;
     while (true) {
-      final storedSnapshot = _replacementStore.snapshot;
-      final snapshot =
-          ReaderStyleStore.instance
-              .book(widget.bookId)
-              .flag('useReplaceRule', true)
-          ? storedSnapshot
-          : TextReplacementSnapshot(
-              enabled: false,
-              rules: storedSnapshot.rules,
-              revision: storedSnapshot.revision,
-            );
+      final snapshot = _effectiveReplacementSnapshot;
       final view = await controller.viewFor(
         bookId: widget.bookId,
         chapterId: chapterId,
@@ -106,13 +110,25 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     bool notifyErrors = true,
   }) async {
     final controller = AiReadingController.instance;
+    final itemId = _chapter.itemId;
+    final version = _chapter.version;
+    // 读者留言会作为参考数据一起发给模型，用来定位作者可能写错的地方。
+    // 惰性加载：请求被开关/授权/缓存门槛挡下时不会发评论请求。
+    Future<List<AiReaderComment>> loadComments() => _chapterReaderComments(
+      itemId: itemId,
+      version: version,
+      content: content,
+      title: title,
+      ideas: _ideas,
+    );
     final result = await controller.requestChapter(
       bookId: widget.bookId,
-      chapterId: _chapter.itemId,
+      chapterId: itemId,
       chapterTitle: title,
       content: content,
-      chapterVersion: _chapter.version,
+      chapterVersion: version,
       forceRefresh: forceRefresh,
+      commentsLoader: loadComments,
     );
     if (!mounted) return null;
     if (result?.needsBudgetConfirmation == true) {
@@ -127,12 +143,13 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       if (!mounted || !confirmed) return null;
       return controller.requestChapter(
         bookId: widget.bookId,
-        chapterId: _chapter.itemId,
+        chapterId: itemId,
         chapterTitle: title,
         content: content,
-        chapterVersion: _chapter.version,
+        chapterVersion: version,
         forceRefresh: forceRefresh,
         confirmedOverBudget: true,
+        commentsLoader: loadComments,
       );
     }
     if (notifyErrors && result != null && !result.ok && result.error != null) {
@@ -221,7 +238,185 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         await _onAiChanged();
       },
       onOpenEdit: _openAiEditDetails,
+      onOpenQualityIssue: (issue) {
+        // 面板自己会先关闭，等这一帧过去再弹查找面板，避免两个弹层打架。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(
+            _showFind(
+              initialQuery: issue.searchText,
+              targetParagraph: issue.paragraphIndex,
+              targetOffset: issue.start,
+            ),
+          );
+        });
+      },
+      onOpenPunctuationIssue: (issue) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(
+            _showFind(
+              initialQuery: issue.searchText,
+              targetParagraph: issue.paragraphIndex,
+              targetOffset: issue.start,
+            ),
+          );
+        });
+      },
+      commentHintsLoader: view.aiEnabled && view.consent
+          ? () => _loadAiCommentHints()
+          : null,
+      previousParagraphsLoader: _previousChapterParagraphs,
+      onOpenCommentHint: (hint) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(
+            _showFind(
+              initialQuery: hint.searchText,
+              targetParagraph: hint.paragraphIndex,
+              targetOffset: hint.start,
+            ),
+          );
+        });
+      },
+      onSaveCommentHint: (hint) =>
+          _saveCommentHintAsFeedback(view.snapshot, hint),
+      customSnapshot: _effectiveReplacementSnapshot,
+      replacementEngine: widget.replacementEngine,
+      replacementContext: _replacementContext,
     );
+  }
+
+  /// 把面板里一条读者反馈记成反馈用例；评论来源不会再随提示词优化外发。
+  Future<void> _saveCommentHintAsFeedback(
+    AiChapterSnapshot snapshot,
+    AiCommentHint hint,
+  ) async {
+    await AiFeedbackService.instance.addFromReaderComment(
+      bookId: widget.bookId,
+      chapterId: _chapter.itemId,
+      snapshot: snapshot,
+      paragraphIndex: hint.paragraphIndex,
+      start: hint.start,
+      end: hint.end,
+      comment: hint.comment,
+      isAuthor: hint.isAuthor,
+    );
+  }
+
+  /// 本章的读者反馈候选：面板用。
+  ///
+  /// 面板只列「引文在正文里唯一命中」的那些，读者才能一键定位到原文。
+  Future<List<AiCommentHint>> _loadAiCommentHints() async {
+    final paragraphs = _currentAiView?.snapshot.paragraphs ?? const <String>[];
+    if (paragraphs.isEmpty) return const <AiCommentHint>[];
+    final quotes = await _loadChapterQuotes(
+      itemId: _chapter.itemId,
+      version: _chapter.version,
+      ideas: _ideas,
+      maxParagraphs: kAiCommentHintMaxParagraphs,
+    );
+    if (quotes.isEmpty) return const <AiCommentHint>[];
+    return extractAiCommentHints(
+      paragraphs: paragraphs,
+      comments: quotes,
+      bookAuthorId: await _bookAuthorId(),
+    );
+  }
+
+  /// 交给模型的读者留言：全部留言都带，命中了引文的再加上引文。
+  ///
+  /// 读者报错时未必会规规矩矩引一句原文，那种留言同样有用，只是没有可定位
+  /// 的引文——这时只带段号，让模型自己去读那一段。上游段评编号会先换算成
+  /// 快照段落下标，映射不到时不带段号，避免让模型定位到错误段落。
+  Future<List<AiReaderComment>> _chapterReaderComments({
+    required String itemId,
+    required String version,
+    required ChapterContent content,
+    required String title,
+    ChapterIdeas? ideas,
+  }) async {
+    final AiChapterSnapshot snapshot;
+    try {
+      snapshot = AiChapterSnapshotBuilder.fromContent(content, title);
+    } on AiSnapshotException {
+      return const <AiReaderComment>[];
+    }
+    if (snapshot.paragraphs.isEmpty) return const <AiReaderComment>[];
+    final quotes = await _loadChapterQuotes(
+      itemId: itemId,
+      version: version,
+      ideas: ideas,
+    );
+    if (quotes.isEmpty) return const <AiReaderComment>[];
+    return buildAiReaderComments(
+      paragraphs: snapshot.paragraphs,
+      quotes: quotes,
+      upstreamParaIndexMap: aiSnapshotParaIndexMap(content, snapshot),
+      bookAuthorId: await _bookAuthorId(),
+    );
+  }
+
+  /// 本书作者账号：用来判断读者留言是不是作者本人发的。
+  ///
+  /// 上游的 `is_author` 标志只说明评论者在某本书里挂过作者标签，别的书的
+  /// 作者同样是 true，不能拿来判断「本书作者」。真正的判断要拿本书作者的
+  /// 账号来比，因此这里只认调用方带来的书籍详情；拿不到就不标注，也不为此
+  /// 额外发网络请求。
+  Future<String> _bookAuthorId() async {
+    final supplied = widget.bookDetail?.author.id.trim() ?? '';
+    if (supplied.isNotEmpty) return supplied;
+    if (widget.bookDetailLoader == null) return '';
+    try {
+      return (await _loadReaderBookDetail()).author.id.trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// 本章的读者评论正文：面板与校对请求共用同一份，不重复请求。
+  ///
+  /// 复用阅读器已经拉到的段评清单，只补评论正文；调用方自带数据、本地书
+  /// 或非番茄书源都不去碰网络。缓存规则（版本 / 段落上限 / 空结果不缓存）见
+  /// [AiChapterCommentsCache]。
+  Future<List<AiCommentQuote>> _loadChapterQuotes({
+    required String itemId,
+    required String version,
+    ChapterIdeas? ideas,
+    int maxParagraphs = kAiCommentFetchMaxParagraphs,
+  }) async {
+    if (widget.localOnly) return const <AiCommentQuote>[];
+    if (!aiChapterHasFanqieComments(widget.bookId)) {
+      return const <AiCommentQuote>[];
+    }
+    if (widget.ideasLoader != null || widget.chapterCache != null) {
+      return const <AiCommentQuote>[];
+    }
+    return _aiCommentsCache.load(
+      api: ApiClient.instance,
+      bookId: widget.bookId,
+      itemId: itemId,
+      version: version,
+      ideas: ideas,
+      maxParagraphs: maxParagraphs,
+    );
+  }
+
+  /// 上一章的正文：跨章重复只做报告，不交给模型改写。
+  Future<List<String>> _previousChapterParagraphs() async {
+    final index = _index;
+    if (index <= 0) return const <String>[];
+    final previous = _chapters[index - 1];
+    var text = _chapterCache[previous.itemId];
+    if (text == null) {
+      final cache = widget.chapterCache ?? ChapterCacheStore.instance;
+      text = await cache.read(
+        bookId: widget.bookId,
+        chapterId: previous.itemId,
+      );
+    }
+    if (text == null || text.isEmpty) return const <String>[];
+    return aiParagraphsFromChapterText(text, chapterTitle: previous.title);
   }
 
   Future<void> _onAiChanged() async {
@@ -487,6 +682,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
         // opened again. This keeps the first layout identical to the final one;
         // refetching below may still update them if the data changed.
         _ideas = ideas;
+        if (ideas.isNotEmpty) _resolveDesktopDiscussion(ideas);
         _underlines = underlines?.ids ?? const {};
         _paragraphUnderlineColors = underlines?.paragraphColors ?? const {};
         _rangeUnderlines = underlines?.ranges ?? const [];
@@ -1288,17 +1484,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     await _replacementStore.load();
     final controller = AiReadingController.instance;
     while (true) {
-      final storedSnapshot = _replacementStore.snapshot;
-      final snapshot =
-          ReaderStyleStore.instance
-              .book(widget.bookId)
-              .flag('useReplaceRule', true)
-          ? storedSnapshot
-          : TextReplacementSnapshot(
-              enabled: false,
-              rules: storedSnapshot.rules,
-              revision: storedSnapshot.revision,
-            );
+      final snapshot = _effectiveReplacementSnapshot;
       final view = await controller.viewFor(
         bookId: widget.bookId,
         chapterId: chapter.itemId,

@@ -723,35 +723,12 @@ class DownloadManager {
         await comics.cancelPendingBook(item);
         comics.dismissFinished(item: item);
       case DownloadTaskSource.audio:
-        final toneId = task.toneId ?? '';
-        final pending = audioDownloader.value
-            .where(
-              (entry) =>
-                  entry.bookId == task.targetId &&
-                  entry.toneId == toneId &&
-                  entry.status != AudioDownloadStatus.completed,
-            )
-            .toList(growable: false);
-        for (final entry in pending) {
-          await audioDownloader.cancelPending(
-            entry.itemId,
-            toneId: entry.toneId,
-          );
-        }
-        audioDownloader.dismissFinished(bookId: task.targetId, toneId: toneId);
+        await audioDownloader.cancelPendingBook(
+          task.targetId,
+          toneId: task.toneId ?? '',
+        );
       case DownloadTaskSource.drama:
-        final pending = dramaDownloader.value
-            .where(
-              (entry) =>
-                  !entry.auto &&
-                  entry.seriesId == task.targetId &&
-                  entry.status != DramaDownloadStatus.completed,
-            )
-            .toList(growable: false);
-        for (final entry in pending) {
-          await dramaDownloader.cancelPending(entry.itemId);
-        }
-        dramaDownloader.dismissFinished(seriesId: task.targetId);
+        await dramaDownloader.cancelPendingSeries(task.targetId);
     }
   }
 

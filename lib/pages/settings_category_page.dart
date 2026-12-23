@@ -261,7 +261,7 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: DramaFeaturePreferences.instance.enabled,
+    valueListenable: DramaFeaturePreferences.visibility,
     builder: (context, enabled, _) => _buildPage(context, enabled),
   );
 

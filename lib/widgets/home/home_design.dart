@@ -319,12 +319,9 @@ class HomeEntrance extends StatelessWidget {
       duration: Duration(milliseconds: 380 + index.clamp(0, 5) * 45),
       curve: Curves.easeOutCubic,
       child: child,
-      builder: (context, value, child) => Opacity(
-        opacity: 0.5 + value * 0.5,
-        child: Transform.translate(
-          offset: Offset(0, 18 * (1 - value)),
-          child: child,
-        ),
+      builder: (context, value, child) => Transform.translate(
+        offset: Offset(0, 18 * (1 - value)),
+        child: child,
       ),
     );
   }

@@ -20,38 +20,41 @@ float noise(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
              mix(hash(i + vec2(0, 1)), hash(i + vec2(1)), f.x), f.y);
 }
-vec2 bounded(vec2 uv) { return clamp(uv, vec2(0.001), vec2(0.999)); }
-
+// A coarse stain, a second pool of pigment and the dry paper fibres all
+// move with the drag. Nothing depends on wall time, so pulling back retraces it.
 void main() {
   vec2 uv = FlutterFragCoord().xy / uSize;
   float x = mix(1.0 - uv.x, uv.x, uForward);
-  float envelope = sin(uProgress * 3.14159265);
-  float t = uProgress * 1.6;
-  // Reference 1: small torn wisps along a mostly vertical ink boundary.
-  float ragged = noise(vec2(uv.y * 13.0, t))
-               - noise(vec2(uOriginY * 13.0, t));
-  float d = x - (1.12 - 1.24 * uProgress) + ragged * 0.052 * envelope;
-  vec4 oldInk = texture(uOutgoing, uv);
-  vec4 newInk = texture(uIncoming, uv);
-  float reveal = smoothstep(-0.017, 0.017, d);
-  float wet = exp(-d * d / 0.0015) * envelope;
-  if (wet > 0.01) {
-    float smoke = noise(vec2(x * 45.0 - t, uv.y * 75.0 + t)) * 0.65
-                + noise(vec2(x * 93.0 + t, uv.y * 151.0)) * 0.35;
-    reveal = smoothstep(-0.018, 0.018, d + (smoke - 0.5) * 0.036 * wet);
-    vec2 flow = vec2((smoke - 0.5) * 0.014, sin(uv.y * 47.0 + t) * 0.003)
-              * wet;
-    flow.x *= mix(-1.0, 1.0, uForward);
-    vec2 spread = vec2(0.004 * wet, 0.0015 * wet);
-    oldInk = texture(uOutgoing, bounded(uv + flow)) * 0.5
-           + texture(uOutgoing, bounded(uv + flow + spread)) * 0.25
-           + texture(uOutgoing, bounded(uv + flow - spread)) * 0.25;
-    // Local wisps fade the old ink; the settled page stays untouched.
-    // Incoming text stays registered; only departing ink carries a short tail.
+  float travel = x + uProgress - 1.0;
+  float lift = smoothstep(0.0, 0.24, min(uProgress, 1.0 - uProgress));
+  float width = min(1.0, 5.0 * min(uProgress, 1.0 - uProgress));
+  if (abs(travel) >= 0.32 * width) {
+    fragColor = travel <= 0.0 ? texture(uOutgoing, uv) : texture(uIncoming, uv);
+  } else {
+    float d = travel / max(width, 0.001);
+    float y = (uv.y - uOriginY) * clamp(uSize.y / uSize.x, 0.6, 2.5);
+    vec2 p = vec2(x + 0.16 * uProgress, y) * 7.0;
+    float pool = noise(p + 3.7);
+    float bloom = noise(p * 2.17 + pool * 2.2);
+    float grain = noise(p * 5.8 + bloom * 2.9);
+    float fibre = noise(p * 19.0 + pool);
+    float wash = pool * 0.48 + bloom * 0.31 + grain * 0.15 + fibre * 0.06;
+    float front = d + (wash - 0.5) * 0.32;
+    float reveal = smoothstep(-0.02, 0.025, front);
+    vec4 page = mix(texture(uOutgoing, uv), texture(uIncoming, uv), reveal);
+
+    // Irregular feathered edges and thin, concentrated pigment at the wet line.
+    float fringe = abs(front) + 0.038 * (grain - 0.5);
+    float halo = 1.0 - smoothstep(0.046, 0.145, fringe);
+    float body = 1.0 - smoothstep(0.040, 0.063, fringe);
+    float rim = 1.0 - smoothstep(0.0, 0.009, abs(fringe - 0.052));
+    float core = 1.0 - smoothstep(0.0, 0.036, abs(front));
+    float density = halo * (0.13 + 0.26 * bloom)
+                  + body * (0.27 + 0.26 * grain) + rim * 0.23 + core * 0.17;
+    float day = smoothstep(0.12, 0.7, dot(uPaperColor, vec3(0.299, 0.587, 0.114)));
+    vec3 pigment = mix(vec3(0.37, 0.46, 0.51), vec3(0.08, 0.14, 0.17), day);
+    page.rgb = mix(page.rgb, uPaperColor, lift * (0.54 * halo + 0.32 * body));
+    page.rgb = mix(page.rgb, pigment, lift * min(0.94, density));
+    fragColor = page;
   }
-  fragColor = mix(oldInk, newInk, reveal);
-  fragColor.rgb *= 1.0 - wet * (1.0 - reveal) * 0.022;
-  fragColor.rgb = mix(fragColor.rgb, uPaperColor, wet * 0.055);
-  if (uProgress <= 0.0) fragColor = texture(uOutgoing, uv);
-  else if (uProgress >= 1.0) fragColor = texture(uIncoming, uv);
 }

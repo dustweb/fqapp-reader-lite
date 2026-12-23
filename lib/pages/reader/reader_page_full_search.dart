@@ -93,6 +93,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
         generation != _readerNavigationGeneration) {
       return;
     }
+    final origin = _desktopAnchor();
     final selected = selectedSession.hits[selectedSession.selectedIndex];
     _bookFindSession = selectedSession;
     _chapterFindSession = null;
@@ -136,6 +137,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
         searchGeneration == _searchNavigationGeneration &&
         identical(_bookFindSession, selectedSession) &&
         selection != null) {
+      _recordDesktopJump(origin);
       _setState(() => _searchHighlight = selection);
     }
   }

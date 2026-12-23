@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -15,7 +16,55 @@ class _Player extends NativePlayer {
   int get videoHeight => 1280;
 }
 
+class _ReadyPlayer extends _Player {
+  @override
+  bool get isCreated => true;
+}
+
 void main() {
+  testWidgets(
+    'Windows audio diagnostics shortcut gives feedback in the player',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      final player = _ReadyPlayer();
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        debugDefaultTargetPlatformOverride = null;
+        await tester.binding.setSurfaceSize(null);
+        await player.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VideoPlayerChrome(
+            player: player,
+            title: '第 1 集',
+            seriesTitle: '短剧标题',
+            seriesId: 'series-1',
+            shortSeries: true,
+            episodes: [Chapter(itemId: '1', title: '第 1 集', volumeName: '')],
+            currentIndex: 0,
+            duration: const Duration(minutes: 2),
+            playing: true,
+            enabled: true,
+            onSelectEpisode: (_) async {},
+            onError: (_) {},
+            child: const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Ctrl+Shift+D 采集音频诊断'), findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(find.textContaining('windows-audio'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'Windows portrait drama uses the right drawer and existing episode selection callback',
     (tester) async {

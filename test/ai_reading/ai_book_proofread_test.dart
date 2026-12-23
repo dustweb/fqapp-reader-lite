@@ -8,6 +8,8 @@ import 'package:fqapp/services/ai_reading/ai_book_proofread.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_coordinator.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
+import 'package:fqapp/services/ai_reading/ai_prompt.dart';
+import 'package:fqapp/services/ai_reading/ai_reader_comments.dart';
 import 'package:fqapp/services/ai_reading/ai_request_foreground.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 
@@ -49,6 +51,8 @@ class _Call {
     required this.content,
     required this.chapterVersion,
     required this.confirmedOverBudget,
+    required this.commentsLoader,
+    this.cancelTrigger,
   });
 
   final String bookId;
@@ -57,6 +61,10 @@ class _Call {
   final ChapterContent content;
   final String? chapterVersion;
   final bool confirmedOverBudget;
+  final Future<List<AiReaderComment>> Function() commentsLoader;
+  final Future<void>? cancelTrigger;
+
+  Future<List<AiReaderComment>> loadComments() => commentsLoader();
 }
 
 class _FakeRequester {
@@ -72,6 +80,8 @@ class _FakeRequester {
     required ChapterContent content,
     required String? chapterVersion,
     required bool confirmedOverBudget,
+    required Future<List<AiReaderComment>> Function() commentsLoader,
+    Future<void>? cancelTrigger,
   }) {
     final entry = _Call(
       bookId: bookId,
@@ -80,6 +90,8 @@ class _FakeRequester {
       content: content,
       chapterVersion: chapterVersion,
       confirmedOverBudget: confirmedOverBudget,
+      commentsLoader: commentsLoader,
+      cancelTrigger: cancelTrigger,
     );
     calls.add(entry);
     return handler(entry);
@@ -105,6 +117,7 @@ void main() {
     _FakeRequester requester, {
     List<Chapter>? chapters,
     Future<String> Function(Chapter chapter)? loader,
+    AiProofreadCommentLoader? commentLoader,
     void Function(String chapterId)? canceller,
     String? Function()? gateBlocked,
   }) {
@@ -113,6 +126,11 @@ void main() {
       chapters: chapters ?? [_chapter('c1'), _chapter('c2'), _chapter('c3')],
       loader: loader ?? (chapter) async => '正文 ${chapter.itemId}',
       requester: requester.call,
+      // 默认不碰网络；要验证留言加载的用例自己注入 commentLoader。
+      commentLoader:
+          commentLoader ??
+          ({required bookId, required chapter, required content}) async =>
+              const [],
       canceller: canceller,
       gateBlocked: gateBlocked ?? () => null,
     );
@@ -144,6 +162,202 @@ void main() {
     expect(requester.calls.every((c) => !c.confirmedOverBudget), isTrue);
     expect(requester.calls.first.bookId, 'book-1');
     expect(requester.calls.first.chapterVersion, 'v-c1');
+    runner.dispose();
+  });
+
+  test('全本逐章校对加载并传入读者留言', () async {
+    const comment = AiReaderComment(
+      paragraphIndex: 0,
+      comment: '这里是不是写错了？',
+      quoted: '屋里静得可怕',
+      start: 4,
+      end: 10,
+    );
+    final requester = _FakeRequester((call) async {
+      final comments = await call.loadComments();
+      expect(comments, hasLength(1));
+      expect(comments.single.comment, '这里是不是写错了？');
+      final prompt = aiBuildReaderCommentPrompt(comments);
+      expect(prompt, contains('屋里静得可怕'));
+      expect(prompt, contains('这里是不是写错了？'));
+      return _result();
+    });
+    var loads = 0;
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      loader: (chapter) async => '他推开门，屋里静得可怕。',
+      commentLoader:
+          ({required bookId, required chapter, required content}) async {
+            loads++;
+            expect(bookId, 'book-1');
+            expect(chapter.itemId, 'c1');
+            expect(content.blocks, isNotEmpty);
+            return const [comment];
+          },
+    );
+
+    await runner.start();
+
+    expect(loads, 1);
+    final comments = await requester.calls.single.loadComments();
+    expect(comments, hasLength(1));
+    expect(comments.single.comment, '这里是不是写错了？');
+    final prompt = aiBuildReaderCommentPrompt(comments);
+    expect(prompt, contains('屋里静得可怕'));
+    expect(prompt, contains('这里是不是写错了？'));
+    // 评论结果跨轮复用，再次读取不会重复触发段评加载。
+    expect(loads, 1);
+    runner.dispose();
+  });
+
+  test('正式缓存命中时不加载读者留言', () async {
+    final requester = _FakeRequester((call) async => _result(fromCache: true));
+    var loads = 0;
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      commentLoader:
+          ({required bookId, required chapter, required content}) async {
+            loads++;
+            return const [];
+          },
+    );
+
+    await runner.start();
+
+    expect(runner.entries.single.fromCache, isTrue);
+    expect(loads, 0);
+    expect(requester.calls, hasLength(1));
+    runner.dispose();
+  });
+
+  test('预算确认后继续当前章复用已加载的读者留言', () async {
+    var loads = 0;
+    final requester = _FakeRequester((call) async {
+      if (!call.confirmedOverBudget) {
+        return _result(
+          ok: false,
+          needsBudgetConfirmation: true,
+          budgetMessage: '本书今日请求次数已达上限，本次请求将超出预算',
+        );
+      }
+      final comments = await call.loadComments();
+      expect(comments.single.comment, '这里是不是写错了？');
+      return _result();
+    });
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      commentLoader:
+          ({required bookId, required chapter, required content}) async {
+            loads++;
+            return const [
+              AiReaderComment(paragraphIndex: 0, comment: '这里是不是写错了？'),
+            ];
+          },
+    );
+
+    final run = runner.start();
+    await _waitFor(() => runner.phase == AiProofreadPhase.pausedBudget);
+    expect(requester.calls, hasLength(1));
+    expect(requester.calls.single.confirmedOverBudget, isFalse);
+    expect(loads, 0);
+
+    runner.continueCurrentChapter();
+    await run;
+    expect(runner.phase, AiProofreadPhase.finished);
+    expect(runner.passed, 1);
+    expect(requester.calls, hasLength(2));
+    expect(requester.calls[1].confirmedOverBudget, isTrue);
+    expect(loads, 1);
+    runner.dispose();
+  });
+
+  test('读者留言加载失败按没有留言继续校对', () async {
+    final requester = _FakeRequester((call) async {
+      final comments = await call.loadComments();
+      expect(comments, isEmpty);
+      return _result();
+    });
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      commentLoader: ({required bookId, required chapter, required content}) =>
+          Future<List<AiReaderComment>>.error(StateError('段评接口超时')),
+    );
+
+    await runner.start();
+
+    expect(runner.phase, AiProofreadPhase.finished);
+    expect(runner.entries.single.outcome, AiProofreadOutcome.passed);
+    expect(await requester.calls.single.loadComments(), isEmpty);
+    runner.dispose();
+  });
+
+  test('插件书的默认评论加载器跳过番茄段评请求', () async {
+    var loaded = false;
+    final requester = _FakeRequester((call) async {
+      final comments = await call.loadComments();
+      loaded = true;
+      expect(comments, isEmpty);
+      return _result();
+    });
+    const pluginBookId = 'com.example.plugin:book:book-1';
+    final runner = AiBookProofread(
+      bookId: pluginBookId,
+      chapters: [
+        Chapter(itemId: '1', title: '第一章', volumeName: '正文', version: ''),
+      ],
+      loader: (chapter) async => '正文',
+      requester: requester.call,
+      gateBlocked: () => null,
+    );
+
+    await runner.start();
+
+    expect(loaded, isTrue);
+    expect(runner.phase, AiProofreadPhase.finished);
+    expect(runner.entries.single.outcome, AiProofreadOutcome.passed);
+    expect(requester.calls.single.bookId, pluginBookId);
+    runner.dispose();
+  });
+
+  test('评论加载中停止不会触发该章模型请求', () async {
+    final loadingStarted = Completer<void>();
+    final comments = Completer<List<AiReaderComment>>();
+    var modelCalled = 0;
+    final requester = _FakeRequester((call) async {
+      await call.loadComments();
+      modelCalled++;
+      return _result();
+    });
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      commentLoader: ({required bookId, required chapter, required content}) {
+        if (!loadingStarted.isCompleted) loadingStarted.complete();
+        return comments.future;
+      },
+    );
+
+    final run = runner.start();
+    await loadingStarted.future;
+    await _waitFor(() => runner.loadingComments);
+    expect(runner.phase, AiProofreadPhase.running);
+    expect(runner.loadingComments, isTrue);
+    expect(modelCalled, 0);
+
+    runner.stop();
+    await run;
+    expect(runner.phase, AiProofreadPhase.finished);
+    expect(runner.halted, isTrue);
+    expect(runner.loadingComments, isFalse);
+    expect(runner.entries, isEmpty);
+
+    comments.complete(const <AiReaderComment>[]);
+    await Future<void>.delayed(Duration.zero);
+    expect(modelCalled, 0);
     runner.dispose();
   });
 

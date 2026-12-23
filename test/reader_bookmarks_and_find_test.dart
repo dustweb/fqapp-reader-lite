@@ -311,6 +311,30 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('initial query searches right away', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          const ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 29, text: '重复的句子')],
+            preset: ReaderThemePreset.light,
+            initialQuery: '重复',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-find-field')),
+      );
+      expect(field.controller!.text, '重复');
+      expect(find.text('1 处匹配'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('reader-find-result-0')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'chapter replacement cancels pending search and returns new global anchor',
       (tester) async {

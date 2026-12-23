@@ -1,27 +1,46 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_theme.dart' show einkModeNotifier;
+
 class DramaFeaturePreferences {
-  DramaFeaturePreferences._();
+  DramaFeaturePreferences._() {
+    enabled.addListener(_updateVisibility);
+    einkModeNotifier.addListener(_updateVisibility);
+  }
 
   static final instance = DramaFeaturePreferences._();
   static const _key = 'drama_feature_enabled';
 
-  // Keep Android Reader Lite filtered even when a saved setting enables drama.
   static bool get _isAndroidLite =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static bool get visible => instance.enabled.value;
+  /// 入口和播放页只看生效状态。切换外观不会改写用户保存的偏好。
+  static ValueListenable<bool> get visibility => instance._visibility;
+  static bool get visible => visibility.value;
+
+  static String get hiddenReason =>
+      einkModeNotifier.value ? '墨水屏模式下自动隐藏短剧和漫剧' : '短剧功能已关闭';
 
   static bool allowsKind(String? kind) =>
       (!_isAndroidLite || kind != 'manga') &&
       (visible || (kind != 'video' && kind != 'manju'));
 
+  static bool isDramaLabel(String label) =>
+      const {'短剧', '漫剧', '视频', '看剧', '有声漫画'}.contains(label.trim());
+
   static bool allowsLabel(String label) =>
       (!_isAndroidLite || label.trim() != '漫画') &&
-      (visible || !const {'短剧', '漫剧', '视频', '有声漫画'}.contains(label.trim()));
+      (visible || !isDramaLabel(label));
 
+  /// 用户偏好，仅用于设置和持久化。
   final ValueNotifier<bool> enabled = ValueNotifier(!_isAndroidLite);
+  final _visibility = ValueNotifier(!_isAndroidLite && !einkModeNotifier.value);
+
+  void _updateVisibility() {
+    _visibility.value =
+        !_isAndroidLite && enabled.value && !einkModeNotifier.value;
+  }
 
   void load(SharedPreferences preferences) {
     enabled.value = !_isAndroidLite && preferences.get(_key) != false;

@@ -81,6 +81,7 @@ extension _ReaderToc on _ReaderPageState {
       AiReadingController.instance.cancelPrefetch();
       _closeSelectionBar(clearSelection: true);
       _setState(() {
+        if (matched < 0) _desktopComments = null;
         _chapters = chapters;
         _index = next;
         // Joined scroll caches use numeric indices; recreate them after remapping.
@@ -180,6 +181,7 @@ extension _ReaderToc on _ReaderPageState {
     aiController: AiReadingController.instance,
     preset: _effectivePreset,
     embedded: embedded,
+    dockPin: embedded ? _desktopPin(directory: true) : null,
     reverseToc: ReaderChapterOrder.instance.isReversed(widget.bookId),
     onReverseToc: (value) =>
         ReaderChapterOrder.instance.setReversed(widget.bookId, value),
@@ -252,6 +254,8 @@ extension _ReaderToc on _ReaderPageState {
       _setState(() {
         _sourceChapters = res.book.chapters;
         _chapters = ordered;
+        _desktopComments = null;
+        _resetDesktopNavigation();
         _index = nextIndex;
         _setControlsVisible(false);
       });
@@ -290,7 +294,9 @@ extension _ReaderToc on _ReaderPageState {
         FocusManager.instance.primaryFocus?.unfocus();
         _desktopFocusNode.requestFocus();
       }
+      final origin = _desktopAnchor();
       await _jumpToChapter(index);
+      if (mounted && _chapter.itemId == id) _recordDesktopJump(origin);
     }
   }
 

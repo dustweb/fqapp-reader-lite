@@ -886,6 +886,27 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('首页边界提示在下次有效翻页开始时立即消失', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    await _mountReader(tester, store);
+    final pager = tester.state<ReaderPagedViewState>(
+      find.byType(ReaderPagedView),
+    );
+    await pager.turnPage(-1);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(find.text('已是第一页'), findsOneWidget);
+    final turn = pager.turnPage(1);
+    await tester.pump();
+    expect(find.text('已是第一页'), findsNothing);
+    await pumpReaderAndSettle(tester);
+    await turn;
+    expect(pager.currentPage, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('重复短提示重置自动消失时间且不排队', (tester) async {
     final previous = SharePlusLite.handler;
     addTearDown(() => SharePlusLite.handler = previous);
@@ -1611,19 +1632,18 @@ void main() {
     await _openControls(tester);
     expect(find.byType(ReaderVideoButton), findsNothing);
 
-    final settings = find.byKey(const ValueKey('reader-settings'));
+    final settings = find.byKey(const ValueKey('desktop-reader-style'));
     await tester.tap(settings);
     await pumpReaderAndSettle(tester);
-    await tester.tap(find.byKey(const ValueKey('reader-font-size-increase')));
+    await tester.tap(find.byTooltip('增大字号'));
     await pumpReaderAndSettle(tester);
     // 官方档位表下一档：默认 24 → 25（不是 ±1 之外的跳变）。
     expect(find.text('25'), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭排版设置'));
+    await tester.tapAt(const Offset(12, 70));
     await pumpReaderAndSettle(tester);
     expect(find.byType(ReaderVideoButton), findsNothing);
 
-    // Tapping the keyed Padding would miss the 42dp circle it centres.
-    final listen = find.byKey(const ValueKey('reader-classic-listen-entry'));
+    final listen = find.byKey(const ValueKey('desktop-reader-listen'));
     expect(listen, findsOneWidget);
     await tester.tap(listen);
     for (var i = 0; i < 12; i++) {
@@ -1657,7 +1677,7 @@ void main() {
     await pumpReaderAndSettle(tester);
     expect(ListeningSession.instance.bookId, isNull);
     expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
-    expect(find.byKey(const ValueKey('reader-listen-entry')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop-reader-listen')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

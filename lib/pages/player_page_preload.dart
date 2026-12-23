@@ -13,7 +13,7 @@ extension _PlayerPagePreload on _PlayerPageState {
   /// 限 Wi-Fi、限 5 集，并且只保留最近的一段（见 [_trimAutoCache]）。
   /// 用户手动下载的一律不碰：那批记录的 `auto` 是 false。
   void _scheduleAutoCache(NativePlayer player) {
-    if (!widget.shortSeries || widget.bookId.isEmpty) return;
+    if (!_page.shortSeries || _page.bookId.isEmpty) return;
     if (_autoCacheFor == _index) return;
     // 同一集的首帧会来好几次（起播、换流、重试），别每次都把 2 秒推后。
     if (_autoCacheTimer != null && _autoCacheTimerIndex == _index) return;
@@ -54,13 +54,13 @@ extension _PlayerPagePreload on _PlayerPageState {
   }
 
   Future<void> _autoCacheNext() async {
-    if (!hasCompleteEpisodeCatalogue(widget.eps)) return;
+    if (!hasCompleteEpisodeCatalogue(_page.eps)) return;
     final index = _index;
     final prefs = DramaCachePreferences.instance;
     final ahead = prefs.ahead.value;
     if (ahead <= 0) return;
     final upcoming = autoCacheEpisodes(
-      episodes: widget.eps,
+      episodes: _page.eps,
       currentIndex: index,
       ahead: ahead,
     );
@@ -76,11 +76,11 @@ extension _PlayerPagePreload on _PlayerPageState {
     try {
       await _downloader.enqueue(
         drama: CachedDrama(
-          id: widget.bookId,
-          kind: widget.kind,
+          id: _page.bookId,
+          kind: _page.kind,
           title: _seriesTitle,
-          cover: widget.cover,
-          episodes: widget.eps,
+          cover: _page.cover,
+          episodes: _page.eps,
         ),
         episodes: upcoming,
         auto: true,
@@ -111,7 +111,7 @@ extension _PlayerPagePreload on _PlayerPageState {
     try {
       final summaries = await store.dramas();
       for (final summary in summaries) {
-        if (summary.drama.id != widget.bookId) continue;
+        if (summary.drama.id != _page.bookId) continue;
         if (!hasCompleteEpisodeCatalogue(summary.drama.episodes)) continue;
         // 集记录里的 index 是「入队时的相对序号」，不能当全集位置用；
         // 目录 `drama.episodes` 的顺序才是权威的。
@@ -141,14 +141,14 @@ extension _PlayerPagePreload on _PlayerPageState {
   void _updateWarmNext() {
     final player = _player;
     if (player == null || !_canPrefetch(_loadGeneration, player)) return;
-    final next = widget.eps[_index + 1];
+    final next = _page.eps[_index + 1];
     if (_warm?.itemId == next.itemId) return;
     final total = player.duration;
     if (total <= Duration.zero || total - player.position > _warmLead) return;
     _dropWarm();
     final warm = _warm = _WarmEpisode(
       next.itemId,
-      widget.playerFactory?.call() ?? NativePlayer(),
+      _page.playerFactory?.call() ?? NativePlayer(),
     );
     // 不在播放器自己的事件回调里销毁它。
     warm.errors = warm.player.errorStream.listen(
@@ -299,7 +299,7 @@ extension _PlayerPagePreload on _PlayerPageState {
     // Decoder recovery uses the selected default, even on the final refresh.
     // The next normal episode still uses the user's unchanged preference.
     final chosenName = decoderRetry == null
-        ? QualityMemory.nameFor(widget.bookId)
+        ? QualityMemory.nameFor(_page.bookId)
         : null;
     if (chosenName != null) {
       for (final variant in online.variants) {

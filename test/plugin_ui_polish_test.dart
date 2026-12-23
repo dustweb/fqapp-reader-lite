@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/pages/plugin_novel_pages.dart';
 import 'package:fqapp/pages/plugin_source_pages.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
@@ -44,6 +45,172 @@ void main() {
   final example = PluginDiscoverItem.fromJson({
     'bookId': 'first',
     'title': '清晨的书店',
+  });
+
+  testWidgets('墨水屏切换插件频道时过滤混合推荐，忽略旧短剧请求', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final delayed = Completer<List<PluginDiscoverItem>>();
+    final channels = <String>[];
+    final series = PluginDiscoverItem.fromJson({
+      'bookId': 'series',
+      'title': '视频作品',
+      'category': '都市',
+      'tags': ['都市', '短剧', '热播'],
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PluginSourceHomeBody(
+            plugin: officialPlugin,
+            initialChannelId: 'drama',
+            loader: (_, channel) async {
+              channels.add(channel);
+              if (channel == 'drama') return delayed.future;
+              return [example, series];
+            },
+            rankingsLoader: (_, _) async => [],
+          ),
+        ),
+      ),
+    );
+    expect(channels, ['drama']);
+    einkModeNotifier.value = true;
+    await tester.pump();
+    delayed.complete([series]);
+    await tester.pumpAndSettle();
+    expect(channels, ['drama', 'recommend']);
+    expect(find.text('短剧'), findsNothing);
+    expect(find.text('漫剧'), findsNothing);
+    expect(find.text('清晨的书店'), findsOneWidget);
+    expect(find.text('视频作品'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('plugin_media_channel_comic')));
+    await tester.pumpAndSettle();
+    expect(channels.last, 'comic');
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧'), findsOneWidget);
+    expect(find.text('漫剧'), findsOneWidget);
+    expect(channels.last, 'comic');
+    expect(find.text('视频作品'), findsOneWidget);
+  });
+
+  testWidgets('墨水屏下插件分类从正在加载的短剧频道返回缓存频道', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final delayed = Completer<List<PluginCategoryItem>>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginSourceCategoryPage(
+          plugin: officialPlugin,
+          loader: (_, tab) async {
+            if (tab == 6) return delayed.future;
+            return const [
+              PluginCategoryItem(id: '1', name: '书籍分类'),
+              PluginCategoryItem(id: 'd', name: '漫剧'),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plugin_category_tab_6')));
+    await tester.pump();
+    einkModeNotifier.value = true;
+    delayed.complete(const [PluginCategoryItem(id: '6', name: '视频分类')]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('plugin_category_tab_6')), findsNothing);
+    expect(find.byKey(const ValueKey('plugin_category_tab_5')), findsOneWidget);
+    expect(find.text('书籍分类'), findsOneWidget);
+    expect(find.text('视频分类'), findsNothing);
+    expect(find.text('漫剧'), findsNothing);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('漫剧'), findsOneWidget);
+  });
+
+  const dramaRank = PluginRankItem(
+    rank: 1,
+    bookId: 'd',
+    title: '热播剧集',
+    author: '作者',
+    category: '都市',
+    tags: ['都市', '短剧'],
+  );
+
+  testWidgets('墨水屏下旧插件卡片的点击回调无法再打开剧集', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final navigator = Navigator.of(context);
+    final staleItem = dramaRank.toDiscoverItem();
+    einkModeNotifier.value = true;
+    unawaited(
+      openPluginMediaCard(
+        context,
+        plugin: officialPlugin,
+        item: staleItem,
+        channelId: 'novel',
+      ),
+    );
+    await tester.pump();
+    expect(navigator.canPop(), isFalse);
+    expect(find.byType(PluginNovelDetailPage), findsNothing);
+  });
+
+  testWidgets('墨水屏移除过滤后为空的插件首页榜单', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PluginSourceHomeBody(
+            plugin: officialPlugin,
+            loader: (_, _) async => [example],
+            rankingsLoader: (_, _) async => const [dramaRank],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ClassicHomeRankRail), findsOneWidget);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.byType(ClassicHomeRankRail), findsNothing);
+    expect(find.text('清晨的书店'), findsOneWidget);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.byType(ClassicHomeRankRail), findsOneWidget);
+  });
+
+  testWidgets('墨水屏切换时插件完整榜单按分类和所有标签过滤', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginSourceRankPage(
+          plugin: officialPlugin,
+          loader: (_) async => const [
+            dramaRank,
+            PluginRankItem(
+              rank: 2,
+              bookId: 'm',
+              title: '动画系列',
+              author: '',
+              category: '漫剧',
+            ),
+            PluginRankItem(rank: 3, bookId: 'b', title: '普通图书', author: ''),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('热播剧集'), findsOneWidget);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('普通图书'), findsOneWidget);
+    expect(find.text('动画系列'), findsNothing);
+    expect(find.text('热播剧集'), findsNothing);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('动画系列'), findsOneWidget);
+    expect(find.text('热播剧集'), findsOneWidget);
   });
 
   testWidgets(
@@ -325,6 +492,40 @@ void main() {
       lessThan(640 - 72),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('墨水屏过滤插件搜索里以标签标明的漫剧且保留原始结果', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    var requests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginNovelSearchPage(
+          plugin: officialPlugin,
+          initialQuery: '作品',
+          searchLoader: (_, _) async {
+            requests++;
+            return [
+              example,
+              PluginDiscoverItem.fromJson({
+                'bookId': 'video',
+                'title': '动画作品',
+                'tags': ['都市', '漫剧'],
+              }),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('动画作品'), findsOneWidget);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('清晨的书店'), findsOneWidget);
+    expect(find.text('动画作品'), findsNothing);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('动画作品'), findsOneWidget);
+    expect(requests, 1);
   });
 
   testWidgets(

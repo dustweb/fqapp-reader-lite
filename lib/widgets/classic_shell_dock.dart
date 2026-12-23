@@ -1,5 +1,6 @@
 // Restored from fqapp-backup@f329399 (issue #288), RootShell bottom navigation.
 // Only presentation is copied; selection and the retained tabs stay in RootShell.
+import 'wenku/src/performance_preferences.dart';
 import 'dart:math' show cos, exp, sin, sqrt;
 import 'dart:ui' show ImageFilter;
 
@@ -461,6 +462,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                       eink ||
                           (widget.showDrama && widget.selectedIndex == 1) ||
                           oled ||
+                          !PerformanceScope.of(context).blur ||
                           usesSoftwareGpuRendering
                       ? bar
                       : BackdropFilter(

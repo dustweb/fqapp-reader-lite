@@ -33,6 +33,7 @@
 //   content keeps one element (and State) across the switch. Captured reading
 //   paper is preserved; only `AppStyleTokens` is refreshed.
 
+import 'package:liquid_glass_easy/liquid_glass_easy.dart' show LiquidGlassBatch;
 import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -336,19 +337,22 @@ class _GlassOverlaySurfaceState extends State<GlassOverlaySurface> {
   @override
   Widget build(BuildContext context) {
     final content = KeyedSubtree(key: _contentKey, child: widget.child);
-    return LiquidGlass(
-      transparent: widget.transparent,
-      radius: GlassOverlayRadii.menu,
-      thickness: 20,
-      elevated: false,
-      preserveOptics: widget.preserveOptics,
-      morph: widget.morph,
-      // Panels contain several labels: soften the underlying text/controls so
-      // they do not read as a second, stationary set of foreground glyphs.
-      // The shared tint/opacity stays untouched; navigation keeps its clear
-      // core.
-      blur: math.min(12, GlassAppearance.of(context).blur),
-      child: content,
+    return LiquidGlassBatch(
+      enabled: !widget.transparent && PerformanceScope.of(context).glass,
+      child: LiquidGlass(
+        transparent: widget.transparent,
+        radius: GlassOverlayRadii.menu,
+        thickness: 20,
+        elevated: false,
+        preserveOptics: widget.preserveOptics,
+        morph: widget.morph,
+        // Panels contain several labels: soften the underlying text/controls so
+        // they do not read as a second, stationary set of foreground glyphs.
+        // The shared tint/opacity stays untouched; navigation keeps its clear
+        // core.
+        blur: math.min(12, GlassAppearance.of(context).blur),
+        child: content,
+      ),
     );
   }
 }
@@ -891,11 +895,9 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
     // `WenkuScope` MediaQuery/PerformanceScope; without this, controls inside
     // the sheet (jelly press, animated segments) keep animating.
     return themes.wrap(
-      MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          disableAnimations:
-              MediaQuery.disableAnimationsOf(context) || reduceMotion,
-        ),
+      EffectMediaQuery(
+        disableAnimations:
+            MediaQuery.disableAnimationsOf(context) || reduceMotion,
         child: PerformanceScope(
           preferences: performance,
           explicitReduceMotion: reduceMotion,
@@ -908,7 +910,11 @@ class _GlassOverlayRoute<T> extends PopupRoute<T>
                 builder: (context, constraints) {
                   final media = useRawSystemInsets
                       ? StableSystemInsetsScope.rawMediaQueryOf(context)
-                      : MediaQuery.of(context);
+                      : MediaQueryData(
+                          size: MediaQuery.sizeOf(context),
+                          padding: MediaQuery.paddingOf(context),
+                          viewInsets: MediaQuery.viewInsetsOf(context),
+                        );
                   final safe = _popupSafeRect(
                     overlay,
                     constraints.biggest,

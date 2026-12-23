@@ -4,14 +4,25 @@
     <string name="listen_channel_name">音频后台播放</string>
     <string name="listen_notification_title">正在听书</string>
     <string name="listen_notification_text">音频播放中，锁屏或退出应用仍会继续</string>
+    <string name="listen_percent">%1$d%%</string>
+    <string name="listen_remaining">剩%1$s</string>
+    <string name="listen_estimated_remaining">约剩%1$s</string>
+    <string name="listen_ending">即将结束</string>
+    <string name="listen_estimated_ending">即将结束（估时）</string>
+    <string name="listen_under_minute">不足1分钟</string>
+    <string name="listen_estimated_under_minute">预计不足1分钟</string>
+    <string name="listen_minutes">%1$d分钟</string>
+    <string name="listen_hours">%1$d小时</string>
+    <string name="listen_hours_minutes">%1$d小时%2$d分</string>
     <string name="listen_prev">上一章</string>
     <string name="listen_play">播放</string>
     <string name="listen_pause">暂停</string>
     <string name="listen_next">下一章</string>
     <string name="listen_stop">关闭</string>
     <!-- AI 校对请求前台服务（不包含书名/章节名，避免锁屏泄露）。 -->
-    <string name="ai_request_channel_name">AI 校对请求</string>
-    <string name="ai_request_notification_title">AI 校对中</string>
+    <string name="ai_request_channel_name">AI 任务进度</string>
+    <string name="ai_request_notification_title">AI 任务</string>
     <string name="ai_request_notification_text">正在连接模型…</string>
-    <string name="ai_request_stop">停止</string>
+    <string name="ai_request_stop">停止全部</string>
+    <string name="ai_request_progress">已处理 %1$d/%2$d 章 · %3$s</string>
 </resources>

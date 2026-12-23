@@ -22,5 +22,7 @@ jobs:
       - run: flutter test --no-pub test/legacy_encrypted_hive_migration_test.dart
       - name: Test Reader Lite extension settings
         run: flutter test --no-pub test/settings_extensions_disabled_test.dart
+      - name: Test Reader Lite category filters
+        run: flutter test --no-pub test/category_page_test.dart
       - name: Test Reader Lite navigation
         run: flutter test --no-pub test/app_ui_navigation_test.dart --name 'Android Lite ignores|tablet navigation follows|real shell, tabs and reader keep state across style switches'

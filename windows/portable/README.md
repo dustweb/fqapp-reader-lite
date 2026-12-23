@@ -32,12 +32,23 @@
 ## 发布流程
 
 1. `windows.yml` 仅在推送到 `master` 或打 `v*` tag（`push` 事件）时，额外构建便携变体（`FQAPP_WINDOWS_PORTABLE=true` 及频道/仓库/提交 defines），把未签名应用目录和来源元数据（频道、Windows 提交、版本号、普通 ZIP 摘要）作为 artifact `novel-sound-windows-portable-app` 暂存 30 天，同时把该次构建的普通包 `novel-sound-windows-x64-preview` 保留期同步设为 30 天。PR 和手动 `workflow_dispatch` 不跑这一步，普通任务不接触私钥；PR CI 会校验 `windows/portable/public-key.xml` 格式并冒烟编译启动器/签名工具。
-2. 等待 `release.yml` 完成目标 Release 的发布后，维护者手动触发 `windows-portable-sign.yml` 的 `pack` 模式，填目标 Release（`preview` 或 `v<版本>`）、三段版本号和上一步的 `windows.yml` push run id。该 workflow 只能从 `master` 或 `v*` tag 触发，单 job 运行在受保护 Environment `windows-signing` 里：始终检出已审查的触发提交（`github.sha`）并用 `public-key.xml` 构建启动器和签名工具；校验 `windows_run_id` 的分支/tag 提交、暂存元数据以及目标 Release 上 `fqapp-windows-v<版本>.zip` 的实际 SHA-256 全部一致后，私钥经标准输入喂给 `Signer.exe pack`；若目标 Release 已有旧的 `.zip.signed` 会先删除，再上传 `fqapp-windows-portable-v<版本>.zip`，并将该便携 ZIP 另存为 30 天 artifact `windows-portable-packed`（供后续预览版升级批准引用）。此时只有手动安装，没有自动更新。
+2. 发布新的 Windows 预览构建后，维护者在 `windows-signing` 审批对应 Windows run 的 `pack` 申请。正式版和手动补签仍需在发布完成后手动触发 `windows-portable-sign.yml`，选择 `pack`，填写目标 Release（`preview` 或 `v<版本>`）、三段版本号和 `windows.yml` push run id，留空 `preview_normal_sha256`。手动重新打包会移除旧许可并覆盖便携 ZIP。
+   签包任务从受审查的 `master` 或 `v*` tag 提交构建启动器和工具，复核 Windows 构建来源、暂存元数据及发布页上普通 ZIP 的摘要后，经标准输入向 `Signer.exe pack` 提供私钥。上传的便携 ZIP 同时存为 30 天 artifact `windows-portable-packed`，供后续比对和升级批准引用。此时仅支持手动安装。
 3. 源版本到目标版本的数据兼容验证通过后，手动触发 `approve` 模式，填目标 ZIP 摘要、目标清单摘要（pack 输出的 Inventory）和 `sources`（多项用分号 `;` 或换行分隔，每项格式为 `<v<版本>|run:<pack_run_id>> <源清单摘要>`：不可变正式版直接填 `v<版本>`，滚动预览版填旧次 `pack` 摘要里输出的 `run:<pack_run_id>`，不能直接填可变的 `preview`）。它会复核目标 Release 上普通 ZIP 与便携 ZIP 摘要，从对应源 Release 或 `windows-portable-packed` artifact 取 `versions/A` 作为已测试旧目录，调用 `Signer.exe approve` 生成清单并在二次核对清单内普通包摘要与 tag 提交后上传 `.zip.signed`，自动更新才对这些源版本开放。
 
 首次运行前必须由维护者在 GitHub 仓库设置里建好 Environment `windows-signing`：开启 required reviewers、部署分支只允许 `master` 和 `v*` tag，并把 RSA-3072 私钥 XML **仅**存为该 Environment 的 secret `WINDOWS_PORTABLE_SIGNING_KEY`。该 secret 名刻意区别于仓库级旧 secret `WINDOWS_UPDATE_SIGNING_KEY` 以免误读旧密钥；因为 GitHub Actions 在 Environment 缺少同名 secret 时会回退到仓库/组织级同名 secret，所以严禁在仓库级或组织级创建 `WINDOWS_PORTABLE_SIGNING_KEY`。私钥迁入 Environment 后应删除仓库级旧 secret `WINDOWS_UPDATE_SIGNING_KEY`。注意：Environment 不存在时首次运行会被 GitHub 自动创建且无保护规则，所以必须先建好再触发。
 
-滚动预览每次刷新会重建 `preview` Release，先前手动签好上传的便携 ZIP 会随之消失，需要等 `release.yml` 刷新完毕后按新 windows run 重新 `pack`；自动把签名并入预览组装要等 Environment 建好后再做。
+### 预览版刷新
+
+官方仓库从 `master` 刷新预览时，只有确认普通 Windows ZIP 的 SHA-256 发生变化，才会在普通发布成功后单独申请一次 `pack`。申请任务只读仓库内容，使用 Actions 写权限调度任务。它先检查审批规则、Windows 构建和两份暂存产物。申请绑定普通 ZIP 摘要和 Windows run。自动申请按普通 ZIP 摘要分组，重跑旧任务不会取消新构建的申请，同一摘要的重复请求也不会打断进行中的签包。
+
+自动申请在进入审批前先由只读任务复查当前普通 ZIP、Windows 构建和两份产物。普通包已变化或已有便携资产时跳过审批。等待审批期间普通预览可照常刷新，已进入审批的旧申请可能仍在列表中。审批通过后，签包任务核对当前预览，记录发布页 ID 和签出的 ZIP 摘要。独立上传任务只取本次签包的存档，和预览页重建排队执行。若页面被重建、普通包变化、已有便携资产、审批规则撤掉或存档摘要不符，上传停止。自动申请不能覆盖文件、撤销许可或执行 `approve`。
+
+首次发布、旧普通包无法确认、申请失败或暂存产物过期时，普通发布不受影响。若普通 ZIP 已发布，但新推送取消了尚未发出的申请，请先查看签包工作流有无对应的 Windows run，再按需手动补签。后续刷新若沿用同一个普通包，不会因缺少便携包或升级许可自动补签。
+
+滚动预览仍会重建 `preview` Release。普通 Windows ZIP 摘要不变时，`release.yml` 只从刷新前的当前预览页取便携包，核对公钥签名、预览频道、实际 Windows 提交、版本和普通包摘要。已有 `.zip.signed` 必须同时匹配清单、整个 ZIP 的摘要和大小，才会原样保留。撤销许可时删除预览页上的 `.zip.signed` 即可。刷新不会从历史任务找回许可，也不会新增升级来源。
+
+只剩手动安装包时，内层清单不覆盖根启动器，因此还要用最近一次成功的 master 签包任务的 `windows-portable-packed` 核对整个 ZIP。历史产物只作比对，过期、缺失或不匹配就跳过。普通包按原清单发布并通过核验后才上传可选资产，先 ZIP 后许可。核验失败、发布中断或上传失败可能需要重新手动 `pack`，如需升级仍须单独 `approve`。正式发布不走复用流程。
 
 ## 验收
 
@@ -46,7 +57,7 @@
 - `package_test.ps1` 验证签名、频道、提交、确认后换包、文件路径、大小和架构。
 - 从仓库根目录运行 `windows/portable/profile_import_test.ps1`，用合成书架测试导入中断、已有目录保护、凭据过滤、离线阅读和两边进度独立。
 - `launcher_test.ps1` 用独立小程序和快捷方式验证连续更新、中断、互斥、健康检查和回滚。超时后等待试启进程真正退出。试启未成功时上一个版本仍是已确认版本。
-- `release_test.ps1` 在内存中生成临时密钥并签发三个测试构建，通过回环 HTTP 验证下载、断点续传、错误区间、取消、验签、两次切换、损坏恢复和重试。测试网络入口只编进独立测试工具，发行启动器固定使用官方 GitHub Release。
+- `release_test.ps1` 在内存中生成临时密钥并签发三个测试构建，通过回环 HTTP 验证下载、断点续传、错误区间、取消、验签、两次切换、损坏恢复和重试。另用模拟发布页和构建产物检查复用、撤销、自动申请、旧任务重跑、不同摘要的并发分组、审批规则变化和签包存档被替换等情形。测试网络入口只编进独立测试工具，发行启动器固定使用官方 GitHub Release。
 - 将同一份 `compatibility_test.dart` 放入待测的两个隔离源码副本的 `windows/portable/`。各自运行 `flutter pub get --enforce-lockfile`，共用同一临时根目录和新的 32 位小写十六进制运行标识。依次在旧版、新版、旧版执行以下命令，阶段分别用 `seed`、`write`、`verify`。每次都用新进程。测试会保留临时目录中的 `fq-profile-<运行标识>` 供复查。
 
 ```powershell

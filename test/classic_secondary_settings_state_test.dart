@@ -356,6 +356,7 @@ void main() {
         const ApiServicePage(),
         size: const Size(400, 500),
       );
+      await scrollTo(tester, find.text('查看可用接口'));
       await tester.tap(find.text('查看可用接口'));
       await tester.pumpAndSettle();
       await scrollTo(tester, find.byKey(const ValueKey('api-network-card')));
@@ -431,6 +432,7 @@ void main() {
           const ApiServicePage(),
           size: const Size(400, 500),
         );
+        await scrollTo(tester, find.text('查看可用接口'));
         await tester.tap(find.text('查看可用接口'));
         await tester.pumpAndSettle();
         final section = find.byKey(const ValueKey('api-network-card'));

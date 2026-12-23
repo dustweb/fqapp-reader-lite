@@ -29,17 +29,6 @@ class ReaderPageRipple extends StatefulWidget {
   final bool forward;
   final Color backgroundColor;
 
-  static Duration tapDuration(ReaderPageTurnStyle style) => Duration(
-    milliseconds: switch (style) {
-      ReaderPageTurnStyle.ink => 320,
-      ReaderPageTurnStyle.cloud => 280,
-      _ => 300,
-    },
-  );
-
-  static Curve tapCurve(ReaderPageTurnStyle style) =>
-      style.usesPageShader ? Curves.easeOutSine : Curves.linear;
-
   /// Touch height in page coordinates. Edge touches bow the advancing rim.
   final double originY;
   final VoidCallback onReady;
@@ -52,28 +41,6 @@ class ReaderPageRipple extends StatefulWidget {
         style,
         () => ui.FragmentProgram.fromAsset(style.shaderAsset),
       );
-
-  /// Inverts the shader's radial reach at the touch height, so a held finger
-  /// parks the wet front at its x coordinate, including a corner-origin arc.
-  static double progressAtFinger({
-    required double x,
-    required Size size,
-    required bool forward,
-    required double originY,
-    required ReaderPageTurnStyle style,
-  }) {
-    final fieldX = forward ? x / size.width : 1 - x / size.width;
-    if (style != ReaderPageTurnStyle.cloud) {
-      return ((1.12 - fieldX) / 1.24).clamp(0.0, 1.0);
-    }
-    final height = 0.82 + (originY.clamp(0.0, 1.0) - 0.82) * 0.35;
-    final curvature = size.height / size.width * 0.55;
-    final vertical = math.max(height, 1 - height) * curvature;
-    final reach = math.sqrt(1.12 * 1.12 + vertical * vertical) + 0.08;
-    final fingerY = (originY - height) * curvature;
-    final distance = math.sqrt(math.pow(1.12 - fieldX, 2) + fingerY * fingerY);
-    return ((distance - 0.04) / (reach - 0.04)).clamp(0.0, 1.0);
-  }
 
   @override
   State<ReaderPageRipple> createState() => _ReaderPageRippleState();

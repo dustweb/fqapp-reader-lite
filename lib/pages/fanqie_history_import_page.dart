@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_popup_menu.dart';
 import '../models/fanqie_library_capture.dart';
 import '../services/backend_transport.dart';
 import '../services/fanqie_history_import_service.dart';
@@ -776,12 +777,15 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     );
   }
 
-  Widget _loginActions(bool enabled) => PopupMenuButton<String>(
+  Widget _loginActions(bool enabled) => AppPopupMenuButton<String>(
     enabled: enabled,
     tooltip: '登录管理',
     onSelected: (_) => _logout(),
     itemBuilder: (_) => [
-      const PopupMenuItem(value: 'logout', child: Text('退出网页登录')),
+      const PopupMenuItem(
+        value: 'logout',
+        child: AppMenuLabel(LucideIcons.log_out, '退出网页登录', destructive: true),
+      ),
     ],
   );
 

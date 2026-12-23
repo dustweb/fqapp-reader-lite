@@ -5,8 +5,11 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/audio_playback_choice.dart';
 import '../../services/system_tts.dart';
+import '../../services/desktop_platform.dart';
+import 'desktop_listening_volume_button.dart';
 import '../home/home_design.dart';
 import 'audio_quick_rows.dart';
+import 'audio_sleep_timer.dart';
 
 /// Shared voice selector sheet used by both [SystemTtsSettingsPage] and
 /// [showTtsLiveControlSheet]. Prioritizes Chinese local voices and displays a
@@ -232,7 +235,7 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
             final rate = _draggingRate ?? tts.rate;
             final pitch = _draggingPitch ?? tts.pitch;
             final timerText = sleepTimerLabel(
-              atChapterEnd: tts.sleepAtChapterEnd,
+              chapters: tts.sleepChoice.chapters,
               remaining: tts.sleepRemaining,
             );
             return SingleChildScrollView(
@@ -253,6 +256,10 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
                           ),
                         ),
                       ),
+                      if (isMediaDesktop)
+                        DesktopListeningVolumeButton(
+                          apply: tts.applyListeningVolume,
+                        ),
                       IconButton(
                         onPressed: () => Navigator.pop(context),
                         icon: const Icon(LucideIcons.x, size: 18),
@@ -369,6 +376,31 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
                           label: Text(item.label),
                           selected: tts.sleepChoice == item.choice,
                           onSelected: (_) => tts.setSleepTimer(item.choice),
+                        ),
+                      for (final chapters in [true, false])
+                        ChoiceChip(
+                          key: ValueKey(
+                            chapters
+                                ? 'tts-timer-chapters'
+                                : 'tts-timer-minutes',
+                          ),
+                          label: Text(chapters ? '自定义章数' : '自定义时长'),
+                          selected: chapters
+                              ? (tts.sleepChoice.chapters ?? 0) > 1
+                              : tts.sleepChoice.minutes != null &&
+                                    !_timerPresets.any(
+                                      (item) => item.choice == tts.sleepChoice,
+                                    ),
+                          onSelected: (_) async {
+                            final choice = await showCustomSleepTimer(
+                              context,
+                              chapters: chapters,
+                              current: tts.sleepChoice,
+                            );
+                            if (mounted && choice != null) {
+                              tts.setSleepTimer(choice);
+                            }
+                          },
                         ),
                     ],
                   ),

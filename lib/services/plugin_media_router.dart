@@ -3,10 +3,31 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../pages/audio_page.dart';
 import '../pages/comic_reader_page.dart';
-import 'comic_downloads.dart';
 import '../pages/player_page.dart';
 import '../pages/plugin_novel_pages.dart';
+import 'comic_downloads.dart';
+import 'drama_feature_preferences.dart';
 import 'plugin_manager.dart';
+
+/// 插件的混合结果没有 kind。分类常是题材，媒介类型可能在任意一个标签中。
+bool allowsPluginMedia(String category, List<String> tags) =>
+    DramaFeaturePreferences.visible ||
+    (!DramaFeaturePreferences.isDramaLabel(category) &&
+        !tags.any(DramaFeaturePreferences.isDramaLabel));
+
+List<PluginDiscoverItem> visiblePluginItems(List<PluginDiscoverItem> items) {
+  if (DramaFeaturePreferences.visible) return items;
+  return items
+      .where((item) => allowsPluginMedia(item.category, item.tags))
+      .toList(growable: false);
+}
+
+List<PluginRankItem> visiblePluginRanks(List<PluginRankItem> items) {
+  if (DramaFeaturePreferences.visible) return items;
+  return items
+      .where((item) => allowsPluginMedia(item.category, item.tags))
+      .toList(growable: false);
+}
 
 /// Maps plugin media channel IDs to the app's native [MediaItem.kind] values.
 String pluginChannelToKind(String channelId) => switch (channelId) {
@@ -38,6 +59,10 @@ Future<void> openPluginMediaCard(
   required String channelId,
 }) async {
   final kind = pluginChannelToKind(channelId);
+  bool canOpen() =>
+      DramaFeaturePreferences.allowsKind(kind) &&
+      allowsPluginMedia(item.category, item.tags);
+  if (!canOpen()) return;
   final media = item.toMediaItem(kind: kind, source: plugin.id);
 
   // Novel channel opens the polished plugin detail page (which leads into ReaderPage).
@@ -99,7 +124,7 @@ Future<void> openPluginMediaCard(
     }
   }
 
-  if (!context.mounted) return;
+  if (!context.mounted || !canOpen()) return;
 
   // If no episodes/chapters could be loaded, gracefully degrade to detail page
   // (or show a clear message) instead of crashing or opening an empty player.

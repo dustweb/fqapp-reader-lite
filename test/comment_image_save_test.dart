@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -361,6 +362,90 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+
+    testWidgets('桌面切图后工具栏和右键都保存当前图，不影响其他评论区', (t) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final requests = <String>[];
+      final saver = CommentImageSaver(
+        bytesLoader: (url) async {
+          requests.add(url);
+          return _minimalPng();
+        },
+        sink: _FakeGallerySink(),
+      );
+      const urls = [
+        'https://example.invalid/a.png',
+        'https://example.invalid/b.png',
+      ];
+      Future<void> open({required bool enabled}) async {
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CommentImages(
+                imageUrls: urls,
+                imageSaver: saver,
+                desktopGallery: enabled,
+              ),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.tap(find.byType(ReaderIllustration).first);
+        await t.pumpAndSettle();
+      }
+
+      final next = find.byKey(const Key('comment-gallery-next'));
+      await open(enabled: false);
+      expect(next, findsNothing);
+      await t.tap(find.byTooltip('关闭插图'));
+      await t.pumpAndSettle();
+      await open(enabled: true);
+      await t.tap(next);
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('illustration-fullscreen-save')));
+      await t.pumpAndSettle();
+      expect(requests, [urls[1]]);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await t.pumpAndSettle();
+      await t.tap(
+        find.byKey(const Key('reader-illustration-viewer')),
+        buttons: kSecondaryMouseButton,
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('comment-image-save-action')));
+      await t.pumpAndSettle();
+      expect(requests, [urls[1], urls[0]]);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      testWidgets('$platform 段评沿用单图查看器', (t) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await t.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: CommentImages(
+                imageUrls: [
+                  'https://example.invalid/a',
+                  'https://example.invalid/b',
+                ],
+                desktopGallery: true,
+              ),
+            ),
+          ),
+        );
+        await t.tap(find.byType(ReaderIllustration).last);
+        await t.pumpAndSettle();
+        expect(find.byKey(const Key('comment-gallery-next')), findsNothing);
+        expect(
+          find.byKey(const Key('illustration-fullscreen-save')),
+          findsOneWidget,
+        );
+        await t.pumpWidget(const SizedBox.shrink());
+      });
+    }
 
     testWidgets('save failure shows error message and cancel stays silent', (
       tester,

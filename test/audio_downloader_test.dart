@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/download_manager.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/audio_download_transfer.dart';
 import 'package:fqapp/services/audio_downloader.dart';
@@ -516,6 +517,91 @@ void main() {
     for (final client in clients) {
       expect(client.connectionTimeout, const Duration(seconds: 3));
     }
+  });
+
+  test('取消听书只中止所选音色，断开挂起的响应并清理半成品', () async {
+    final gate = cdn.stallFirstResponse = Completer<void>();
+    final engine = downloader(concurrency: 1);
+    final manager = DownloadManager(
+      audioDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    await engine.enqueue(book: book(), chapters: book().chapters);
+    await engine.enqueue(
+      book: book(toneId: 'toneB'),
+      chapters: [chapterOne()],
+    );
+    try {
+      await Future.doWhile(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        return engine.value.first.total == null;
+      }).timeout(const Duration(seconds: 5));
+      final cancellation = manager.cancel(
+        manager.tasks.singleWhere((t) => t.toneId == 'toneA'),
+      );
+      final afterTap = manager.tasks;
+      try {
+        await cancellation.timeout(const Duration(seconds: 2));
+      } finally {
+        gate.complete();
+        await cancellation;
+        await settle(engine);
+      }
+      expect(afterTap.single.toneId, 'toneB');
+      expect(store.chapters.keys, ['ch1|toneB']);
+      expect(cdn.requestCount, 2);
+      expect(
+        temp.listSync().whereType<File>().any((f) => f.path.endsWith('.part')),
+        isFalse,
+      );
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+    }
+  });
+
+  test('取消后立即重新下载同章，旧的断点写入不影响新任务', () async {
+    final journal = _GatedJournal();
+    final engine = downloader(resumeStore: journal);
+    final manager = DownloadManager(
+      audioDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    await engine.enqueue(book: book(), chapters: [chapterOne()]);
+    await journal.firstWriteStarted;
+    final cancelled = manager.cancel(manager.tasks.single);
+    try {
+      await engine.enqueue(book: book(), chapters: [chapterOne()]);
+      expect(cdn.requestCount, 1);
+      expect(manager.tasks.single.status, DownloadTaskStatus.waiting);
+    } finally {
+      journal.release();
+      await cancelled;
+      await settle(engine);
+    }
+    expect(cdn.requestCount, 2);
+    expect(manager.tasks.single.status, DownloadTaskStatus.completed);
+    expect(
+      File(store.chapters['ch1|toneA']!.filePath).readAsBytesSync(),
+      content,
+    );
+  });
+
+  test('取消排队中的听书章节不删除已有本地文件', () async {
+    final first = downloader();
+    await first.enqueue(book: book(), chapters: [chapterOne()]);
+    await settle(first);
+    final saved = store.chapters['ch1|toneA']!;
+    final engine = downloader(concurrency: 0);
+    final manager = DownloadManager(
+      audioDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    await engine.enqueue(book: book(), chapters: book().chapters);
+    await manager.cancel(manager.tasks.single);
+    expect(engine.value, isEmpty);
+    expect(store.chapters['ch1|toneA'], same(saved));
+    expect(File(saved.filePath).readAsBytesSync(), content);
+    expect(cdn.requestCount, 1);
   });
 
   test('discard 后立刻重下不会和旧协程并发写同一个 .part', () async {

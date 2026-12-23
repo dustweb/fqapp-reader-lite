@@ -166,10 +166,11 @@ class AiBudgetService {
           usageRatio: 1,
         );
       }
-      if (requireConsent && !_settings.device.cloudConsent) {
-        return const AiBudgetDecision(
+      if (requireConsent && !_settings.device.hasCloudConsent) {
+        return AiBudgetDecision(
           allowed: false,
-          reason: '还没有同意把章节正文发送给第三方',
+          reason:
+              _settings.device.cloudConsentBlockedReason ?? '需要同意上传章节正文与读者评论',
           code: 'CONSENT_REQUIRED',
           usageRatio: 1,
         );

@@ -159,6 +159,7 @@ class _CoverArtwork extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       glyph.paint(canvas, Offset(left, y));
+      glyph.dispose();
       y += titleSize * 1.2;
     }
 

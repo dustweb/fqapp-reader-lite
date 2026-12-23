@@ -78,7 +78,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
   }
 
   Widget _classicMoreAction(HomePalette palette) =>
-      PopupMenuButton<_ClassicMenuAction>(
+      AppPopupMenuButton<_ClassicMenuAction>(
         key: const Key('library-more-button'),
         tooltip: '更多',
         color: palette.surface,
@@ -86,7 +86,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
           borderRadius: BorderRadius.circular(16),
           side: BorderSide(color: palette.line, width: .6),
         ),
-        elevation: 4,
+        eink: palette.eink,
         onSelected: _handleClassicMenu,
         itemBuilder: (context) => [
           for (final action in _ClassicMenuAction.values)
@@ -103,15 +103,15 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                     : action == _ClassicMenuAction.edit
                     ? _visibleEntries.isNotEmpty
                     : true,
-                child: Row(
-                  children: [
-                    Icon(action.icon, size: 16, color: palette.ink),
-                    const SizedBox(width: 10),
-                    Text(
-                      action.label,
-                      style: TextStyle(fontSize: 14, color: palette.ink),
-                    ),
-                  ],
+                child: AppMenuLabel(
+                  action.icon,
+                  action.label,
+                  selected: action.layout == null
+                      ? null
+                      : action.layout == _classicLayout.value,
+                  destructive:
+                      action == _ClassicMenuAction.clearHistory &&
+                      _browseHistory.isNotEmpty,
                 ),
               ),
         ],

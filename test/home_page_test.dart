@@ -9,6 +9,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/widgets/home/home_archive.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
@@ -127,6 +128,152 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.position.pixels, 0);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final rank in [false, true]) {
+    testWidgets('墨水屏兜底网格保留正常书籍且不回填短剧（空榜单 $rank）', (tester) async {
+      addTearDown(() => einkModeNotifier.value = false);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      MediaItem card(String title, [String kind = 'book']) => MediaItem(
+        id: title,
+        title: title,
+        kind: kind,
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+      );
+      final book = card('独立图书');
+      final series = card('被错标的剧集');
+      final page = HomepagePage(
+        items: [book, series],
+        cells: [
+          HomeCell(
+            showType: 384,
+            name: '短剧',
+            id: 'drama',
+            style: const {},
+            items: [series],
+            children: const [],
+          ),
+          if (rank)
+            HomeCell(
+              showType: 511,
+              name: '排行榜',
+              id: 'rank',
+              style: const {},
+              items: [card('短剧榜首', 'video')],
+              children: const [],
+            ),
+        ],
+        nextOffset: null,
+        sessionId: null,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(
+              () => HomeNotifier(
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async => page,
+                searchLoader: (query, {int page = 1}) async => [],
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsOneWidget);
+      einkModeNotifier.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsNothing);
+      expect(find.text('短剧榜首'), findsNothing);
+      expect(find.text('独立图书'), findsOneWidget);
+      einkModeNotifier.value = false;
+      await tester.pumpAndSettle();
+      expect(find.text('被错标的剧集'), findsOneWidget);
+    });
+  }
+
+  testWidgets('墨水屏过滤推荐中的短剧子区块和混合榜单里的视频', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    await tester.binding.setSurfaceSize(const Size(420, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    MediaItem item(String title, [String kind = 'book']) => MediaItem(
+      id: title,
+      title: title,
+      kind: kind,
+      cover: '',
+      author: '',
+      badge: '',
+      ep: '',
+    );
+    HomeCell block(
+      String name,
+      List<MediaItem> items, {
+      int type = 384,
+      List<HomeCell> children = const [],
+    }) => HomeCell(
+      id: name,
+      name: name,
+      showType: type,
+      style: const {},
+      items: items,
+      children: children,
+    );
+    final book = item('保留的小说');
+    final cells = [
+      block('排行榜', [item('视频榜首', 'video'), item('动画榜首', 'manju')], type: 511),
+      block(
+        '推荐',
+        [book],
+        children: [
+          // 即使上游没有正确标记卡片种类，也应移除整个短剧区块。
+          block('短剧', [item('短剧区块内的卡片')]),
+        ],
+      ),
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              homepageLoader:
+                  ({
+                    int tabType = 2,
+                    int offset = 0,
+                    String? sessionId,
+                  }) async => HomepagePage(
+                    items: [book],
+                    cells: cells,
+                    nextOffset: null,
+                    sessionId: null,
+                  ),
+              searchLoader: (query, {int page = 1}) async => [],
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsOneWidget);
+    expect(find.text('视频榜首'), findsWidgets);
+    einkModeNotifier.value = true;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsNothing);
+    expect(find.text('视频榜首'), findsNothing);
+    expect(find.text('动画榜首'), findsNothing);
+    expect(find.text('保留的小说'), findsOneWidget);
+    einkModeNotifier.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('短剧区块内的卡片'), findsOneWidget);
   });
 
   testWidgets('首页按上游区块渲染：排行榜条 + 猜你喜欢网格', (tester) async {

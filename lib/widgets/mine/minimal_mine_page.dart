@@ -23,6 +23,7 @@ void _ignoreRankSort(ReadingRankSort _) {}
 class MinimalMinePage extends StatelessWidget {
   const MinimalMinePage({
     super.key,
+    this.recent,
     required this.stats,
     required this.today,
     required this.rank,
@@ -30,6 +31,7 @@ class MinimalMinePage extends StatelessWidget {
     required this.inDesktopFrame,
   });
 
+  final Widget? recent;
   final ReadingStats stats;
   final DateTime today;
   final List<ReadingRankItem> rank;
@@ -176,6 +178,7 @@ class MinimalMinePage extends StatelessWidget {
                                       CrossAxisAlignment.stretch,
                                   children: [
                                     overviewCard,
+                                    ?recent,
                                     const SizedBox(height: 12),
                                     heatmapCard,
                                     if (topBooksCard != null) ...[
@@ -225,6 +228,7 @@ class MinimalMinePage extends StatelessWidget {
                       children: [
                         desktopHeader,
                         overviewCard,
+                        ?recent,
                         const SizedBox(height: 12),
                         heatmapCard,
                         if (topBooksCard != null) ...[

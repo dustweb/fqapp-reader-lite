@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_popup_menu.dart';
 import '../../models/media_item.dart';
 import '../../models/text_replacement_rule.dart';
 import '../../services/ai_reading/ai_controller.dart';
@@ -45,6 +46,7 @@ class ReaderDirectorySheet extends StatefulWidget {
     required this.aiController,
     this.preset = ReaderThemePreset.light,
     this.embedded = false,
+    this.dockPin,
     this.currentProgress = 0,
     this.menuSettings,
     this.title = '',
@@ -74,6 +76,7 @@ class ReaderDirectorySheet extends StatefulWidget {
   final AiReadingController aiController;
   final ReaderThemePreset preset;
   final bool embedded;
+  final Widget? dockPin;
   final double currentProgress;
   final ReaderMenuSettings? menuSettings;
   final String title;
@@ -1051,6 +1054,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                     ),
                   ),
           ),
+          ?widget.dockPin,
           IconButton(
             tooltip: _searchOpen ? '关闭搜索' : '搜索',
             onPressed: _toggleSearch,
@@ -1071,62 +1075,141 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     ),
   );
 
-  Widget _menu(_TocPalette palette) => PopupMenuButton<_TocMenu>(
-    tooltip: '目录菜单',
-    color: palette.surface,
-    surfaceTintColor: Colors.transparent,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(palette.isArchive ? 6 : 14),
-      side: BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6),
-    ),
-    icon: Icon(LucideIcons.ellipsis_vertical, size: 19, color: palette.ink),
-    onSelected: _onMenu,
-    itemBuilder: (context) => _tabs.index == 1
-        ? [
-            PopupMenuItem(
-              value: _TocMenu.json,
-              enabled: !_exporting,
-              child: const Text('导出书签 JSON'),
-            ),
-            PopupMenuItem(
-              value: _TocMenu.markdown,
-              enabled: !_exporting,
-              child: const Text('导出书签 Markdown'),
-            ),
-          ]
-        : [
-            CheckedPopupMenuItem(
-              value: _TocMenu.reverse,
-              checked: _reverseToc,
-              enabled: !_reversing && widget.onReverseToc != null,
-              child: Text(_reversing ? '正在调整目录…' : '目录反序'),
-            ),
-            CheckedPopupMenuItem(
-              value: _TocMenu.replace,
-              checked: _preferences.useReplace,
-              enabled: _preferencesReady,
-              child: const Text('使用替换规则'),
-            ),
-            CheckedPopupMenuItem(
-              value: _TocMenu.wordCount,
-              checked: _preferences.loadWordCount,
-              enabled: _preferencesReady,
-              child: const Text('显示字数'),
-            ),
-            if (widget.onResplitToc != null)
-              const PopupMenuItem(
-                key: ValueKey('toc-menu-resplit-txt'),
-                value: _TocMenu.resplitTxt,
-                child: Text('TXT 目录规则与重切'),
+  Widget _menu(_TocPalette palette) {
+    final activeIcon = menuForeground(
+      palette.accent,
+      palette.surface,
+      palette.ink,
+      minimum: 3,
+    );
+
+    PopupMenuItem<_TocMenu> item(
+      _TocMenu action,
+      IconData icon,
+      String label, {
+      Key? key,
+      bool enabled = true,
+      bool? toggled,
+    }) {
+      final active = toggled == true;
+      final highlighted = active && enabled;
+      final foreground = enabled ? palette.ink : palette.muted;
+      return PopupMenuItem<_TocMenu>(
+        key: key,
+        value: action,
+        enabled: enabled,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        child: Semantics(
+          toggled: toggled,
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 18,
+                color: highlighted ? activeIcon : foreground,
               ),
-            if (widget.canExportOriginalTxt)
-              const PopupMenuItem(
-                key: ValueKey('toc-menu-export-original-txt'),
-                value: _TocMenu.originalTxt,
-                child: Text('导出导入时原文'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: foreground,
+                  ),
+                ),
               ),
-          ],
-  );
+              if (toggled != null) ...[
+                const SizedBox(width: 8),
+                Icon(
+                  active ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
+                  size: 34,
+                  color: highlighted ? activeIcon : palette.muted,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return AppPopupMenuButton<_TocMenu>(
+      tooltip: '目录菜单',
+      padding: EdgeInsets.zero,
+      width: (112 + 6 * MediaQuery.textScalerOf(context).scale(14)).clamp(
+        196.0,
+        280.0,
+      ),
+      eink: palette.eink,
+      color: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(palette.isArchive ? 6 : 16),
+        side: BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6),
+      ),
+      icon: Icon(LucideIcons.ellipsis_vertical, size: 19, color: palette.ink),
+      onSelected: _onMenu,
+      itemBuilder: (context) => _tabs.index == 1
+          ? [
+              item(
+                _TocMenu.json,
+                LucideIcons.braces,
+                '导出书签 JSON',
+                enabled: !_exporting,
+              ),
+              item(
+                _TocMenu.markdown,
+                LucideIcons.file_text,
+                '导出书签 Markdown',
+                enabled: !_exporting,
+              ),
+            ]
+          : [
+              item(
+                _TocMenu.reverse,
+                LucideIcons.arrow_up_down,
+                _reversing ? '正在调整目录…' : '目录反序',
+                toggled: _reverseToc,
+                enabled: !_reversing && widget.onReverseToc != null,
+              ),
+              item(
+                _TocMenu.replace,
+                LucideIcons.replace,
+                '使用替换规则',
+                toggled: _preferences.useReplace,
+                enabled: _preferencesReady,
+              ),
+              item(
+                _TocMenu.wordCount,
+                LucideIcons.hash,
+                '显示字数',
+                toggled: _preferences.loadWordCount,
+                enabled: _preferencesReady,
+              ),
+              if (widget.onResplitToc != null || widget.canExportOriginalTxt)
+                PopupMenuDivider(
+                  height: 8,
+                  indent: 14,
+                  endIndent: 14,
+                  color: palette.line,
+                ),
+              if (widget.onResplitToc != null)
+                item(
+                  _TocMenu.resplitTxt,
+                  LucideIcons.scissors,
+                  'TXT 目录规则与重切',
+                  key: const ValueKey('toc-menu-resplit-txt'),
+                ),
+              if (widget.canExportOriginalTxt)
+                item(
+                  _TocMenu.originalTxt,
+                  LucideIcons.file_down,
+                  '导出导入时原文',
+                  key: const ValueKey('toc-menu-export-original-txt'),
+                  enabled: !_exporting,
+                ),
+            ],
+    );
+  }
 
   Widget _bookIdentity(_TocPalette palette, bool compact) {
     final title = widget.title.isEmpty ? '当前书籍' : widget.title;
@@ -1679,7 +1762,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                 alignment: Alignment.centerLeft,
                 margin: EdgeInsets.only(left: left, right: 20),
                 padding: const EdgeInsets.only(right: 8),
-                decoration: current
+                decoration: current || widget.embedded
                     ? null
                     : BoxDecoration(
                         border: Border(
@@ -1691,7 +1774,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                       ),
                 child: Row(
                   children: [
-                    if (current) ...[
+                    if (current && !widget.embedded) ...[
                       Container(
                         width: 6,
                         height: 6,

@@ -9,6 +9,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
   Widget _buildReaderMenuPlayers(
     ReaderThemePreset preset, {
     bool classic = false,
+    bool desktop = false,
   }) => ReaderAudioBridge.buildMenuForBook(
     context,
     bookId: widget.bookId,
@@ -17,7 +18,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
       // iOS 首版没有原生播放器（见 platform_capabilities.dart），观影入口点了
       // 只会推出一个起不来的播放页，所以与短剧 tab 一致整体不展示。
       final video =
-          DramaFeaturePreferences.instance.enabled.value &&
+          DramaFeaturePreferences.visible &&
           supportsVideoPlayback &&
           _preferences.showVideoButton &&
           match != null &&
@@ -48,7 +49,7 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
             // 73 = 听书钮的下边距 20 + 直径 42 + 两颗钮之间 11 的间隙；外层扩到
             // 48×48 点击热区（各向扩 3dp），视觉位置与间距完全不变。
             Padding(
-              padding: const EdgeInsets.only(right: 13, bottom: 70),
+              padding: EdgeInsets.only(right: 13, bottom: desktop ? 8 : 70),
               child: Align(
                 alignment: Alignment.centerRight,
                 child: GestureDetector(
@@ -73,53 +74,57 @@ extension _ReaderPageMenuPlayers on _ReaderPageState {
                 ),
               ),
             ),
-          IgnorePointer(
-            ignoring: currentBook,
-            child: ExcludeSemantics(
-              excluding: currentBook,
-              child: AnimatedSwitcher(
-                duration: reducedMotion
-                    ? Duration.zero
-                    : const Duration(milliseconds: 250),
-                child: currentBook || !_supportsReaderListening
-                    ? const SizedBox.shrink()
-                    : Padding(
-                        key: const ValueKey('reader-listen-entry'),
-                        padding: const EdgeInsets.only(right: 13, bottom: 17),
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap:
-                                _loading || _error != null || _openingListening
-                                ? null
-                                : () =>
-                                      unawaited(_openListening(fromPage: true)),
-                            child: SizedBox.square(
-                              dimension: 48,
-                              child: Center(
-                                child: ReaderListenButton(
-                                  preset: preset,
-                                  loading: _openingListening,
-                                  unavailable: _readerAudioUnavailable,
-                                  // 默认引擎直接起播：不再弹「听书方式」面板挡在
-                                  // 起播前面。引擎由设置里存的偏好决定，想换引擎
-                                  // 去听书胶囊上那个三点（未播放时它就是「选择
-                                  // 播放引擎」）。起点仍是当前页第一段。
-                                  onTap: _loading || _error != null
-                                      ? null
-                                      : () => unawaited(
-                                          _openListening(fromPage: true),
-                                        ),
+          if (!desktop)
+            IgnorePointer(
+              ignoring: currentBook,
+              child: ExcludeSemantics(
+                excluding: currentBook,
+                child: AnimatedSwitcher(
+                  duration: reducedMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 250),
+                  child: currentBook || !_supportsReaderListening
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          key: const ValueKey('reader-listen-entry'),
+                          padding: const EdgeInsets.only(right: 13, bottom: 17),
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap:
+                                  _loading ||
+                                      _error != null ||
+                                      _openingListening
+                                  ? null
+                                  : () => unawaited(
+                                      _openListening(fromPage: true),
+                                    ),
+                              child: SizedBox.square(
+                                dimension: 48,
+                                child: Center(
+                                  child: ReaderListenButton(
+                                    preset: preset,
+                                    loading: _openingListening,
+                                    unavailable: _readerAudioUnavailable,
+                                    // 默认引擎直接起播：不再弹「听书方式」面板挡在
+                                    // 起播前面。引擎由设置里存的偏好决定，想换引擎
+                                    // 去听书胶囊上那个三点（未播放时它就是「选择
+                                    // 播放引擎」）。起点仍是当前页第一段。
+                                    onTap: _loading || _error != null
+                                        ? null
+                                        : () => unawaited(
+                                            _openListening(fromPage: true),
+                                          ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
+                ),
               ),
             ),
-          ),
         ],
       );
     },

@@ -293,7 +293,7 @@ Future<void> _expectDirectoryAndAi(
 
 void _expectAiSheet(bool enabled) {
   expect(find.widgetWithText(SwitchListTile, '本次看原文'), findsOneWidget);
-  expect(find.text(enabled ? '需要同意云端正文传输' : 'AI 阅读优化已关闭'), findsOneWidget);
+  expect(find.text(enabled ? '需要同意上传章节正文与读者评论' : 'AI 阅读优化已关闭'), findsOneWidget);
 }
 
 Future<void> _closeAiSheet(WidgetTester tester) async {

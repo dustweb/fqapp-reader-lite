@@ -104,6 +104,8 @@ int _lastReadMillis(ReadingRankItem item) {
   return int.tryParse(value?.toString().trim() ?? '') ?? 0;
 }
 
+enum ReadingActivity { reading, listening, watching }
+
 /// Aggregates the local reading history and the measured read-time map into
 /// what 我的 shows. Pure: callers pass store snapshots and a clock.
 class ReadingStats {
@@ -113,18 +115,36 @@ class ReadingStats {
   /// Books sorted by total minutes, longest first.
   final List<ReadingRankItem> rank;
 
-  const ReadingStats._(this.dayMinutes, this.rank);
+  final Map<String, Map<ReadingActivity, double>> _byActivity;
 
-  static const empty = ReadingStats._({}, []);
+  const ReadingStats._(this.dayMinutes, this.rank, this._byActivity);
+
+  static const empty = ReadingStats._({}, [], {});
 
   factory ReadingStats.from({
     required List<Map<String, dynamic>> history,
     required Map<String, Map<String, double>> readTime,
     Map<String, String> readTimeKinds = const {},
-  }) => ReadingStats._(
-    _dayMinutesOf(history, readTime),
-    _rankOf(history, readTime, readTimeKinds),
-  );
+  }) {
+    final days = <String, double>{};
+    final byActivity = <String, Map<ReadingActivity, double>>{};
+    void record(String day, double minutes, Object? kind) {
+      days[day] = (days[day] ?? 0) + minutes;
+      final activity = switch (kind) {
+        'audio' => ReadingActivity.listening,
+        'video' || 'manju' => ReadingActivity.watching,
+        _ => ReadingActivity.reading,
+      };
+      final totals = byActivity.putIfAbsent(day, () => {});
+      totals[activity] = (totals[activity] ?? 0) + minutes;
+    }
+
+    final rank = _aggregate(history, readTime, readTimeKinds, record);
+    return ReadingStats._(days, rank, byActivity);
+  }
+
+  double activityMinutesOn(DateTime day, ReadingActivity activity) =>
+      _byActivity[readingDayKey(day)]?[activity] ?? 0;
 
   bool get isEmpty => dayMinutes.isEmpty;
 
@@ -192,34 +212,13 @@ String formatReadingDuration(double minutes) {
   ].join();
 }
 
-Map<String, double> _dayMinutesOf(
-  List<Map<String, dynamic>> history,
-  Map<String, Map<String, double>> readTime,
-) {
-  final map = <String, double>{};
-  void add(String day, double minutes) => map[day] = (map[day] ?? 0) + minutes;
-  // Real recorded reading time (seconds → minutes).
-  for (final days in readTime.values) {
-    days.forEach((day, secs) => add(day, secs / 60));
-  }
-  // Fallback estimates for books without real data yet, so older history
-  // still shows up during the transition. Drops out once real data exists.
-  for (final entry in history) {
-    if (historySource(entry) == shuqiSourceId) continue;
-    if (readTime.containsKey(historyStatisticsId(entry))) continue;
-    final time = (entry['time'] as num?)?.toInt() ?? 0;
-    add(
-      readingDayKey(DateTime.fromMillisecondsSinceEpoch(time)),
-      flatBookMinutes,
-    );
-  }
-  return map;
-}
-
-List<ReadingRankItem> _rankOf(
+// Attribute each interval once so the weekly chart, the heatmap and the
+// ranking share the same media identities and legacy time estimates.
+List<ReadingRankItem> _aggregate(
   List<Map<String, dynamic>> history,
   Map<String, Map<String, double>> readTime,
   Map<String, String> readTimeKinds,
+  void Function(String day, double minutes, Object? kind) record,
 ) {
   final byBook = <String, ReadingRankItem>{};
   // One index instead of scanning the whole history for every read-time row.
@@ -230,16 +229,28 @@ List<ReadingRankItem> _rankOf(
   }
   readTime.forEach((bookId, days) {
     final minutes = days.values.fold<double>(0, (a, b) => a + b) / 60;
-    if (minutes <= 0) return;
     final entry =
         historyById[bookId] ??
         _historyForStatisticsId(bookId, readTimeKinds[bookId]);
+    days.forEach(
+      (day, seconds) =>
+          record(day, seconds / 60, entry['kind'] ?? readTimeKinds[bookId]),
+    );
+    if (minutes <= 0) return;
     byBook[bookId] = ReadingRankItem(entry: entry, minutes: minutes);
   });
   for (final entry in history) {
     if (historySource(entry) == shuqiSourceId) continue;
     final id = historyStatisticsId(entry);
-    if (readTime.containsKey(id)) continue;
+    // Feed swipes have a known short duration. Don't apply the legacy
+    // ten-minute estimate. Measured time was already counted above.
+    if (readTime.containsKey(id) || entry['quickPreview'] == true) continue;
+    final time = (entry['time'] as num?)?.toInt() ?? 0;
+    record(
+      readingDayKey(DateTime.fromMillisecondsSinceEpoch(time)),
+      flatBookMinutes,
+      entry['kind'],
+    );
     final existing = byBook[id];
     byBook[id] = ReadingRankItem(
       entry: existing?.entry ?? entry,

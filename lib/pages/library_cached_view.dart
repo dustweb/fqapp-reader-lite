@@ -4,14 +4,18 @@ import 'dart:io';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/media_item.dart';
+import '../services/book_export_service.dart';
 import '../services/cached_library.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/download_manager.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/reader_chapter_order.dart';
+import '../widgets/book_export_dialog.dart';
 import '../widgets/cache/download_task_card.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/root_back_coordinator.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shelf/shelf_cover_image.dart';
 import '../widgets/shelf/shelf_empty.dart';
@@ -54,6 +58,26 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   bool _pending = false;
   bool _opening = false;
   bool _clearing = false;
+  bool _selecting = false;
+  RootBackCoordinatorController? _backCoordinator;
+  bool _selectionHandlesBack() => _selecting && _visible;
+  final _selected = <String>{};
+
+  bool _exportable(CachedContent entry) =>
+      !_deleting.contains(entry.key) && entry.firstCachedIndex >= 0;
+
+  void _endSelection() {
+    _selecting = false;
+    _selected.clear();
+  }
+
+  void _toggleSelection(CachedContent entry) {
+    setState(() {
+      _selecting = true;
+      if (!_selected.add(entry.key)) _selected.remove(entry.key);
+    });
+  }
+
   final Set<String> _deleting = {};
   final Set<String> _busyTasks = {};
 
@@ -74,12 +98,21 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final coordinator = RootBackCoordinator.maybeOf(context);
+    if (!identical(coordinator, _backCoordinator)) {
+      _backCoordinator?.removeBlocker(_selectionHandlesBack);
+      _backCoordinator = coordinator;
+      _backCoordinator?.addBlocker(_selectionHandlesBack);
+    }
     if (_pending && _visible) unawaited(_reload());
   }
 
   @override
   void didUpdateWidget(covariant LibraryCachedView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.active || !identical(widget.library, oldWidget.library)) {
+      _endSelection();
+    }
     if (!identical(widget.library, oldWidget.library)) {
       oldWidget.library.changes.removeListener(_changed);
       widget.library.changes.addListener(_changed);
@@ -109,6 +142,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
 
   @override
   void dispose() {
+    _backCoordinator?.removeBlocker(_selectionHandlesBack);
     widget.library.changes.removeListener(_changed);
     _downloads.changes.removeListener(_downloadsChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -137,6 +171,14 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         if (mounted) {
           setState(() {
             _snapshot = snapshot;
+            if (_selecting) {
+              final available = snapshot.entries
+                  .where(_exportable)
+                  .map((e) => e.key)
+                  .toSet();
+              _selected.retainAll(available);
+              if (available.isEmpty) _endSelection();
+            }
             _failed = false;
           });
         }
@@ -306,6 +348,10 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
 
   Future<void> _open(CachedContent previous) async {
     if (_opening || _deleting.contains(previous.key)) return;
+    if (!DramaFeaturePreferences.allowsKind(previous.item.kind)) {
+      _message(DramaFeaturePreferences.hiddenReason);
+      return;
+    }
     _opening = true;
     try {
       // Recheck on tap: another page or the OS may have removed the files.
@@ -319,6 +365,10 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
       }
       final entry = matches.first;
       final item = entry.item;
+      if (!DramaFeaturePreferences.allowsKind(item.kind)) {
+        _message(DramaFeaturePreferences.hiddenReason);
+        return;
+      }
       if (item.kind == 'manga') {
         if (entry.cachedIds.isEmpty) {
           _message('尚无完整缓存章节，请联网后重新下载');
@@ -394,9 +444,10 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                         id,
                         toneId: entry.toneId!,
                       );
-                      if (chapter == null ||
-                          File(chapter.filePath).statSync().size !=
-                              chapter.bytes) {
+                      if (chapter == null) throw StateError('该章节未缓存');
+                      final stat = await File(chapter.filePath).stat();
+                      if (stat.type != FileSystemEntityType.file ||
+                          stat.size != chapter.bytes) {
                         throw StateError('该章节未缓存');
                       }
                       return chapter.toSource();
@@ -456,7 +507,7 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
             })(),
     ].where((group) => group.items.isNotEmpty).toList(growable: false);
 
-    return RefreshIndicator(
+    final content = RefreshIndicator(
       onRefresh: _reload,
       child: CustomScrollView(
         key: const PageStorageKey('library-cached-scroll'),
@@ -573,7 +624,10 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 child: ShelfKindFilter(
                   selected: _kind,
                   scrollable: true,
-                  onChanged: (kind) => setState(() => _kind = kind),
+                  onChanged: (kind) => setState(() {
+                    if (_kind != kind) _endSelection();
+                    _kind = kind;
+                  }),
                 ),
               ),
             ),
@@ -667,6 +721,96 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
         ],
       ),
     );
+    return PopScope(
+      canPop: !_selectionHandlesBack(),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectionHandlesBack()) setState(_endSelection);
+      },
+      child: Column(
+        children: [
+          if (_selecting)
+            _selectionBar(entries.where(_exportable).toList(), palette),
+          Expanded(child: content),
+        ],
+      ),
+    );
+  }
+
+  Widget _selectionBar(List<CachedContent> books, HomePalette palette) {
+    final selected = books.where((e) => _selected.contains(e.key)).toList();
+    final all = books.isNotEmpty && selected.length == books.length;
+    return Material(
+      color: palette.surface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          children: [
+            TextButton(
+              onPressed: () => setState(_endSelection),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              key: const Key('cache-select-all'),
+              onPressed: () => setState(() {
+                if (all) {
+                  _selected.clear();
+                } else {
+                  _selected.addAll(books.map((e) => e.key));
+                }
+              }),
+              child: Text(all ? '取消全选' : '全选'),
+            ),
+            const Spacer(),
+            Flexible(
+              flex: 4,
+              child: FilledButton(
+                key: const Key('cache-batch-export'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: HomePalette.accentOf(context),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => _exportSelected(selected),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('批量导出（${selected.length}）', maxLines: 1),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportSelected(List<CachedContent> entries) async {
+    final store = widget.library.novels;
+    final started = await showBatchBookExportFlow(
+      context,
+      preferCached: true,
+      library: widget.library,
+      media: [
+        for (final entry in entries)
+          if (entry.item.kind != 'book') (item: entry.item, cached: entry),
+      ],
+      books: [
+        for (final entry in entries)
+          if (entry.item.kind == 'book')
+            (
+              title: entry.item.title,
+              hasCache: () async => entry.firstCachedIndex >= 0,
+              loadCatalog: (range) => BookExportSourceResolver.loadCatalog(
+                refreshDirectory: range.mode == BookExportRangeMode.all,
+                item: _exportItem(entry),
+                initialChapters: entry.chapters,
+                initialCachedChapterIds: entry.cachedIds,
+                cacheStore: store,
+              ),
+            ),
+      ],
+    );
+    if (mounted && started) setState(_endSelection);
   }
 
   Widget _buildRetryBanner(HomePalette palette, String text) => Padding(
@@ -774,13 +918,15 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                     _buildCompactClearChip(
                       palette: palette,
                       label: '清空${ShelfKindFilter.labels[_kind]}',
-                      onTap: _clearing ? null : _clearSelectedKind,
+                      onTap: _clearing || _selecting
+                          ? null
+                          : _clearSelectedKind,
                     ),
                   _buildCompactClearChip(
                     palette: palette,
                     label: '清空全部缓存',
                     destructive: true,
-                    onTap: _clearing ? null : _clearAll,
+                    onTap: _clearing || _selecting ? null : _clearAll,
                   ),
                 ],
               ),
@@ -872,12 +1018,44 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     ),
   );
 
+  MediaItem _exportItem(CachedContent entry) {
+    // 缓存条目使用阅读器存储键，补齐未缓存章节时需要还原书源和原始 ID。
+    final identity = bookIdentityFromReaderId(entry.item.id);
+    // Legado 的存储键已包含书源哈希。
+    return identity.source == 'legado'
+        ? entry.item
+        : entry.item.copyWith(id: identity.id, source: identity.source);
+  }
+
+  Future<void> _exportEntry(CachedContent entry) async {
+    if (entry.item.kind != 'book') {
+      await _exportSelected([entry]);
+      return;
+    }
+    await showBookExportFlow(
+      context,
+      item: _exportItem(entry),
+      initialChapters: entry.chapters,
+      initialCachedChapterIds: entry.cachedIds,
+      cacheStore: widget.library.novels,
+      preferCached: true,
+    );
+  }
+
   Widget _row(HomePalette palette, CachedContent entry) {
     final subtitle =
         '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
+    final canSelect = !_clearing && _exportable(entry);
     return InkWell(
+      onLongPress: canSelect && !_selecting
+          ? () => _toggleSelection(entry)
+          : null,
       key: ValueKey('cached-${entry.key}'),
-      onTap: _clearing ? null : () => _open(entry),
+      onTap: _selecting
+          ? (canSelect ? () => _toggleSelection(entry) : null)
+          : _clearing
+          ? null
+          : () => _open(entry),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 11, 8, 11),
         child: Row(
@@ -911,14 +1089,36 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 ],
               ),
             ),
-            IconButton(
-              key: ValueKey('delete-cached-${entry.key}'),
-              tooltip: '删除缓存',
-              icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
-              onPressed: _clearing || _deleting.contains(entry.key)
-                  ? null
-                  : () => _delete(entry),
-            ),
+            if (_selecting) ...[
+              if (canSelect)
+                Checkbox(
+                  value: _selected.contains(entry.key),
+                  activeColor: HomePalette.accentOf(context),
+                  onChanged: (_) => _toggleSelection(entry),
+                ),
+            ] else ...[
+              if (entry.firstCachedIndex >= 0)
+                TextButton(
+                  key: ValueKey('export-cached-${entry.key}'),
+                  onPressed: _clearing || _deleting.contains(entry.key)
+                      ? null
+                      : () => _exportEntry(entry),
+                  style: TextButton.styleFrom(
+                    foregroundColor: HomePalette.accentOf(context),
+                    minimumSize: const Size(48, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('导出'),
+                ),
+              IconButton(
+                key: ValueKey('delete-cached-${entry.key}'),
+                tooltip: '删除缓存',
+                icon: Icon(LucideIcons.trash, size: 18, color: palette.muted),
+                onPressed: _clearing || _deleting.contains(entry.key)
+                    ? null
+                    : () => _delete(entry),
+              ),
+            ],
           ],
         ),
       ),

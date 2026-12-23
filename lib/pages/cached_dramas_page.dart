@@ -21,6 +21,7 @@ import '../models/media_item.dart';
 import '../services/chapter_cache_store.dart' show formatCacheBytes;
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
+import '../services/drama_feature_preferences.dart';
 import '../services/platform_capabilities.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
@@ -181,6 +182,10 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
     CachedDramaSummary summary,
     CachedEpisode episode,
   ) async {
+    if (!DramaFeaturePreferences.visible) {
+      _message(DramaFeaturePreferences.hiddenReason);
+      return;
+    }
     final chapters = List<Chapter>.of(summary.drama.episodes);
     var index = chapters.indexWhere(
       (chapter) => chapter.itemId == episode.itemId,

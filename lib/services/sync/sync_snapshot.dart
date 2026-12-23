@@ -234,14 +234,20 @@ class SyncSnapshot {
     }
   }
 
-  factory SyncSnapshot.fromDocument(SyncDocument document) {
+  factory SyncSnapshot.fromDocument(
+    SyncDocument document, {
+    bool legacyWall = false,
+  }) {
     for (final e in document.records.entries) {
       for (final v in e.value) {
         validateKey(e.key, v.value);
       }
     }
+    final visible = legacyWall
+        ? document.legacyWallProjection
+        : document.visible;
     final result = SyncSnapshot({
-      for (final entry in document.visible.entries)
+      for (final entry in visible.entries)
         if (!entry.key.startsWith('s|') && !entry.key.startsWith('h|') ||
             _legacySource(entry.value))
           entry.key: entry.value,

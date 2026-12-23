@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
@@ -98,6 +100,13 @@ class _MemoryUnderlines extends ReaderUnderlineStore {
   }
 
   @override
+  Future<void> updateRange(ReaderRangeUnderline underline) =>
+      addRange(underline);
+
+  @override
+  Future<void> updateParagraph(ReaderUnderline underline) => add(underline);
+
+  @override
   Future<void> remove(String key) async {
     entries.remove(key);
   }
@@ -182,6 +191,235 @@ void main() {
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
+  });
+
+  group('desktop mouse', () {
+    const first = '清晨微风吹过花园，树叶沙沙作响。';
+    const second = '朋友 hello world 一起出发。';
+    final copied = <String>[];
+    Future<_MemoryUnderlines> open(
+      WidgetTester tester, {
+      bool paged = false,
+      bool joined = false,
+    }) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      copied.clear();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied.add((call.arguments as Map)['text'] as String);
+          }
+          return null;
+        },
+      );
+      addTearDown(() async {
+        debugDefaultTargetPlatformOverride = null;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+        await tester.binding.setSurfaceSize(null);
+      });
+      await tester.binding.setSurfaceSize(const Size(1360, 820));
+      setSingleChapterPrefs({
+        'reader_page_mode': paged ? 'paged' : 'scroll',
+        if (joined) 'reader_scroll_chapter_mode': 'joined',
+        'reader_column_mode': 'single',
+      });
+      final store = _MemoryUnderlines();
+      await pumpReaderWidget(
+        tester,
+        _app(
+          store,
+          html:
+              '<header><div class="tt-title">第一章</div></header><article>'
+              '<p idx="0">$first</p><p idx="1">$second</p></article>',
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      return store;
+    }
+
+    ReaderBlockMarkLayer layer(
+      WidgetTester tester,
+      int para, {
+      int chapter = 0,
+    }) => tester
+        .widgetList<ReaderBlockMarkLayer>(find.byType(ReaderBlockMarkLayer))
+        .where((w) => w.block.paraIndex == para)
+        .elementAt(chapter);
+    Offset at(WidgetTester tester, int para, int index, {int chapter = 0}) {
+      final w = layer(tester, para, chapter: chapter);
+      final entry = w.scope.geometry.entryFor(w.block.index)!;
+      final rect = entry.painter
+          .getBoxesForSelection(
+            TextSelection(baseOffset: index + 1, extentOffset: index + 2),
+          )
+          .first
+          .toRect();
+      return entry.box.localToGlobal(
+        Offset(rect.left + rect.width * .2, rect.center.dy),
+      );
+    }
+
+    Future<void> select(WidgetTester tester, Offset from, Offset to) async {
+      final gesture = await tester.startGesture(
+        from,
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.moveBy((to - from) / (to - from).distance * 3);
+      await tester.pump();
+      await gesture.moveTo(Offset.lerp(from, to, .55)!);
+      await tester.pump();
+      await gesture.moveTo(to);
+      await tester.pump();
+      await gesture.up();
+      await pumpReaderAndSettle(tester);
+      expect(find.byType(ReaderSelectionHandle), findsNothing);
+      expect(find.byKey(const ValueKey('reader-action-listen')), findsNothing);
+    }
+
+    Future<void> menu(WidgetTester tester, Offset point, String action) async {
+      await tester.tapAt(
+        point,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await pumpReaderAndSettle(tester);
+      final choice = find.byKey(ValueKey('reader-mouse-$action'));
+      expect(choice, findsOneWidget);
+      await tester.tap(choice);
+      await pumpReaderAndSettle(tester);
+    }
+
+    testWidgets('joined scrolling saves a drag in the visible next chapter', (
+      tester,
+    ) async {
+      final store = await open(tester, joined: true);
+      final from = at(tester, 0, 2, chapter: 1);
+      final target = at(tester, 0, 6, chapter: 1);
+      await select(tester, from, target);
+      await menu(tester, at(tester, 0, 4, chapter: 1), 'underline');
+      expect(store.entries.values.single['text'], '微风吹过');
+      expect(
+        ReaderRangeUnderline.fromMap(store.entries.values.single)!.chapterId,
+        'c2',
+      );
+    });
+
+    testWidgets(
+      'touch long press still displays the selection handles on desktop',
+      (tester) async {
+        await open(tester);
+        await tester.longPressAt(at(tester, 0, 3));
+        await pumpReaderAndSettle(tester);
+        expect(find.byType(ReaderSelectionHandle), findsNWidgets(2));
+        expect(find.byKey(const ValueKey('reader-mouse-copy')), findsNothing);
+      },
+    );
+
+    for (final paged in [true, false]) {
+      testWidgets(
+        'slow reverse drag, copy, escape and cross-paragraph drag (paged=$paged)',
+        (tester) async {
+          await open(tester, paged: paged);
+          final inside = at(tester, 0, 4);
+          await select(tester, at(tester, 0, 8), at(tester, 0, 2));
+          final w = layer(tester, 0);
+          expect(w.selection?.start, w.block.start + 2);
+          expect(w.selection?.end, w.block.start + 8);
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await pumpReaderAndSettle(tester);
+          expect(copied, ['微风吹过花园']);
+          await menu(tester, inside, 'copy');
+          expect(copied, ['微风吹过花园', '微风吹过花园']);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await pumpReaderAndSettle(tester);
+          expect(layer(tester, 0).selection, isNull);
+          await select(tester, inside, at(tester, 1, 2));
+          await menu(tester, inside, 'copy');
+          expect(copied.last, startsWith(first.substring(4)));
+          expect(copied.last, endsWith('朋友'));
+          await tester.tapAt(inside, kind: PointerDeviceKind.mouse);
+          await pumpReaderAndSettle(tester);
+          expect(layer(tester, 0).selection, isNull);
+        },
+      );
+    }
+    testWidgets('quick underline, edit note in place and remove', (
+      tester,
+    ) async {
+      final store = await open(tester);
+      final here = at(tester, 0, 3);
+      await select(tester, at(tester, 0, 2), at(tester, 0, 6));
+      await menu(tester, here, 'underline');
+      final before = store.entries.values.single;
+      expect(before['text'], '微风吹过');
+      await menu(tester, here, 'note');
+      final note = find.byKey(const ValueKey('reader-underline-note'));
+      await tester.enterText(note, '读到这里');
+      await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+      await pumpReaderAndSettle(tester);
+      expect(store.entries.values.single['note'], '读到这里');
+      expect(store.entries.values.single['createdAt'], before['createdAt']);
+      await menu(tester, here, 'remove');
+      expect(store.entries, isEmpty);
+    });
+    testWidgets(
+      'right clicking an existing paragraph underline keeps its original record',
+      (tester) async {
+        final store = await open(tester);
+        final point = at(tester, 0, 3);
+        await tester.longPressAt(point);
+        await pumpReaderAndSettle(tester);
+        await _tapUnderlineAction(tester);
+        final key = store.entries.keys.single;
+        await menu(tester, point, 'note');
+        await tester.enterText(
+          find.byKey(const ValueKey('reader-underline-note')),
+          '段落笔记',
+        );
+        await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+        await pumpReaderAndSettle(tester);
+        expect(store.entries.keys.single, key);
+        final record = ReaderUnderline.fromMap(store.entries[key]!)!;
+        expect(record.note, '段落笔记');
+        expect(record.text, first);
+      },
+    );
+
+    testWidgets('right click selects a word and prefills full search', (
+      tester,
+    ) async {
+      await open(tester);
+      await menu(tester, at(tester, 1, 5), 'search');
+      final field = tester.widget<TextField>(
+        find.byKey(const ValueKey('reader-full-search-field')),
+      );
+      expect(field.controller!.text, 'hello');
+    });
+    testWidgets('add note without existing mark, cancel leaves store intact', (
+      tester,
+    ) async {
+      final store = await open(tester);
+      final here = at(tester, 1, 5);
+      await menu(tester, here, 'note');
+      await tester.tap(find.text('取消'));
+      await pumpReaderAndSettle(tester);
+      expect(store.entries, isEmpty);
+      await menu(tester, here, 'note');
+      await tester.enterText(
+        find.byKey(const ValueKey('reader-underline-note')),
+        '备注',
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+      await pumpReaderAndSettle(tester);
+      expect(store.entries.values.single['note'], '备注');
+      expect(store.entries.values.single['text'], 'hello');
+    });
   });
 
   testWidgets('long press finds a saved range after earlier text shrinks', (

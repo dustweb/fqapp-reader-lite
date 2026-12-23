@@ -177,11 +177,6 @@ class _ClassicLayoutPicker extends StatelessWidget {
   };
 
   Future<void> _showLayouts(BuildContext context) async {
-    final anchor = context.findRenderObject()! as RenderBox;
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
-    final rect =
-        anchor.localToGlobal(Offset.zero, ancestor: overlay) & anchor.size;
     final measureStyle = TextStyle(
       fontSize: 14,
       fontWeight: FontWeight.w600,
@@ -202,17 +197,20 @@ class _ClassicLayoutPicker extends StatelessWidget {
     final selectedBg = palette.eink
         ? Colors.transparent
         : palette.accentFill.withValues(alpha: palette.dark ? .16 : .10);
-    final selected = await showMenu<BookshelfLayout>(
+    final selectedInk = menuForeground(
+      palette.accentText,
+      Color.alphaBlend(selectedBg, palette.surface),
+      palette.ink,
+    );
+    final selected = await showAppMenu<BookshelfLayout>(
       context: context,
-      position: RelativeRect.fromSize(rect, overlay.size),
+      eink: palette.eink,
       color: palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(color: palette.line, width: .6),
       ),
-      elevation: 4,
-      constraints: BoxConstraints.tightFor(width: menuWidth),
-      menuPadding: const EdgeInsets.symmetric(vertical: 4),
+      width: menuWidth,
       items: [
         for (final layout in BookshelfLayout.values)
           PopupMenuItem(
@@ -242,9 +240,7 @@ class _ClassicLayoutPicker extends StatelessWidget {
                       child: Icon(
                         layout.menuIcon,
                         size: 16,
-                        color: layout == current
-                            ? palette.accentText
-                            : palette.ink,
+                        color: layout == current ? selectedInk : palette.ink,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -258,9 +254,7 @@ class _ClassicLayoutPicker extends StatelessWidget {
                           fontWeight: layout == current
                               ? FontWeight.w600
                               : FontWeight.w400,
-                          color: layout == current
-                              ? palette.accentText
-                              : palette.ink,
+                          color: layout == current ? selectedInk : palette.ink,
                         ),
                       ),
                     ),
@@ -268,11 +262,7 @@ class _ClassicLayoutPicker extends StatelessWidget {
                     SizedBox(
                       width: 16,
                       child: layout == current
-                          ? Icon(
-                              Icons.check,
-                              size: 16,
-                              color: palette.accentText,
-                            )
+                          ? Icon(Icons.check, size: 16, color: selectedInk)
                           : null,
                     ),
                   ],
@@ -549,49 +539,6 @@ class _ClassicEmptyNotice extends StatelessWidget {
                 label: const Text('查看已缓存'),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ClassicBottomAction extends StatelessWidget {
-  const _ClassicBottomAction({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.color,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = onTap == null ? color.withValues(alpha: .35) : color;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(ShelfTokens.radiusButton),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 24, color: foreground),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-                height: 1.2,
-                color: foreground,
-              ),
-            ),
           ],
         ),
       ),

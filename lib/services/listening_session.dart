@@ -196,6 +196,7 @@ class ListeningSession extends ChangeNotifier {
     required Duration position,
     required Duration duration,
     required bool playing,
+    bool seeked = false,
     double? textProgress,
     int? textReplacementRevision,
     ({int start, int end})? sentenceRange,
@@ -221,6 +222,7 @@ class ListeningSession extends ChangeNotifier {
     final wasCompleted = completed;
     final switchedBook = this.bookId != bookId;
     final structural =
+        (seeked && wasCompleted) ||
         this.bookId != bookId ||
         this.chapterId != chapterId ||
         this.playing != playing ||
@@ -250,7 +252,7 @@ class ListeningSession extends ChangeNotifier {
     if (playing && ((!wasPlaying && !wasCompleted) || switchedBook)) {
       followArmed = true;
     }
-    if (playing) completed = false;
+    if (playing || seeked) completed = false;
     this.textProgress = textProgress;
     this.textReplacementRevision = textReplacementRevision;
     this.sentenceRange = sentenceRange;

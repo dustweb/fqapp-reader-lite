@@ -60,6 +60,51 @@ void main() {
     await settle(tester);
   }
 
+  testWidgets('legacy body-only consent shows renewal row and upgrades after '
+      'the new dialog', (tester) async {
+    addTearDown(() async {
+      await settings.saveDevice(const AiDeviceSettings(cloudConsent: true));
+    });
+    await tester.runAsync(() async {
+      await settings.saveDevice(
+        const AiDeviceSettings(cloudConsent: true, cloudConsentVersion: 1),
+      );
+    });
+    await pumpPage(tester);
+
+    await scrollTo(tester, find.text('云端内容上传授权已更新'));
+    expect(find.text('云端内容上传授权已更新'), findsOneWidget);
+    expect(find.textContaining('旧授权只覆盖章节正文'), findsOneWidget);
+    expect(find.text('重新同意'), findsOneWidget);
+    expect(settings.device.needsConsentRenewal, isTrue);
+    expect(settings.device.hasCloudConsent, isFalse);
+
+    final renew =
+        tester
+                .widget<TextButton>(
+                  find.byKey(const ValueKey('ai_consent_renew')),
+                )
+                .onPressed!
+            as Future<void> Function();
+    late Future<void> renewal;
+    await tester.runAsync(() async {
+      renewal = renew();
+    });
+    await settle(tester);
+    expect(find.text('把章节正文和读者评论发给第三方？'), findsOneWidget);
+    expect(find.textContaining('读者评论'), findsWidgets);
+    await tester.tap(find.text('同意并开启'));
+    await tester.runAsync(() => renewal.timeout(const Duration(seconds: 5)));
+    await settle(tester);
+
+    expect(settings.device.cloudConsent, isTrue);
+    expect(settings.device.cloudConsentVersion, kAiCloudConsentScopeVersion);
+    expect(settings.device.hasCloudConsent, isTrue);
+    expect(settings.device.needsConsentRenewal, isFalse);
+    expect(find.text('云端内容上传授权已更新'), findsNothing);
+    expect(find.text('重新同意'), findsNothing);
+  });
+
   testWidgets('authorization row is withdraw-only and granting stays in the '
       'master switch dialog', (tester) async {
     await pumpPage(tester);
@@ -68,10 +113,10 @@ void main() {
     await scrollTo(tester, find.text('去屏蔽词'));
     expect(find.text('根据上下文补全屏蔽词和谐音替换词'), findsOneWidget);
 
-    await scrollTo(tester, find.text('正文上传授权'));
+    await scrollTo(tester, find.text('云端内容上传授权'));
 
     // Granted: exactly one row with only a withdraw action.
-    expect(find.text('正文上传授权'), findsOneWidget);
+    expect(find.text('云端内容上传授权'), findsOneWidget);
     expect(find.text('撤销'), findsOneWidget);
     expect(find.text('云端正文传输'), findsNothing);
     expect(find.text('已同意'), findsNothing);
@@ -107,12 +152,12 @@ void main() {
       withdrawal = withdraw();
     });
     await settle(tester);
-    expect(find.text('撤回云端正文传输同意？'), findsOneWidget);
+    expect(find.text('撤回云端传输同意？'), findsOneWidget);
     await tester.tap(find.text('撤回同意'));
     await tester.runAsync(() => withdrawal.timeout(const Duration(seconds: 5)));
     await settle(tester);
     expect(settings.device.cloudConsent, isFalse);
-    expect(find.text('正文上传授权'), findsNothing);
+    expect(find.text('云端内容上传授权'), findsNothing);
     expect(find.text('撤销'), findsNothing);
     expect(find.text('去同意'), findsNothing);
 
@@ -122,7 +167,7 @@ void main() {
     // The master switch lives in the summary card, which is first on the page.
     await tester.tap(find.byType(Switch).first);
     await settle(tester);
-    expect(find.text('把章节正文发给第三方？'), findsOneWidget);
+    expect(find.text('把章节正文和读者评论发给第三方？'), findsOneWidget);
     await tester.tap(find.text('暂不开启'));
     await settle(tester);
     expect(settings.device.cloudConsent, isFalse);
@@ -191,4 +236,27 @@ void main() {
       expect(settings.resolve('reopened-book').enabled, isTrue);
     },
   );
+
+  test('旧版正文授权需要重新同意才能发送章节正文与读者评论', () {
+    final legacy = AiDeviceSettings.fromJson({
+      'cloudConsent': true,
+      'deviceDisabled': false,
+    });
+    expect(legacy.cloudConsent, isTrue);
+    expect(legacy.cloudConsentVersion, 1);
+    expect(legacy.hasCloudConsent, isFalse);
+    expect(legacy.needsConsentRenewal, isTrue);
+    expect(legacy.cloudConsentBlockedReason, contains('重新同意'));
+    expect(legacy.cloudConsentBlockedReason, contains('章节正文与读者评论'));
+
+    final renewed = legacy.copyWith(cloudConsent: true);
+    expect(renewed.cloudConsentVersion, kAiCloudConsentScopeVersion);
+    expect(renewed.hasCloudConsent, isTrue);
+    expect(renewed.needsConsentRenewal, isFalse);
+    expect(renewed.cloudConsentBlockedReason, isNull);
+    expect(
+      renewed.toJson()['cloudConsentVersion'],
+      kAiCloudConsentScopeVersion,
+    );
+  });
 }

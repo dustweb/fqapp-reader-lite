@@ -1,7 +1,9 @@
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_popup_menu.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/reader_style_store.dart';
 import '../system_insets_scope.dart';
@@ -216,7 +218,7 @@ class _ReaderPresetsState extends State<_ReaderPresets> {
                           ),
                         ),
                       ),
-                      PopupMenuButton<String>(
+                      AppPopupMenuButton<String>(
                         onSelected: (action) => run(() async {
                           switch (action) {
                             case 'rename':
@@ -244,14 +246,33 @@ class _ReaderPresetsState extends State<_ReaderPresets> {
                           }
                         }),
                         itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'rename', child: Text('重命名')),
-                          PopupMenuItem(value: 'copy', child: Text('复制')),
-                          PopupMenuItem(value: 'export', child: Text('导出')),
+                          PopupMenuItem(
+                            value: 'rename',
+                            child: AppMenuLabel(LucideIcons.square_pen, '重命名'),
+                          ),
+                          PopupMenuItem(
+                            value: 'copy',
+                            child: AppMenuLabel(LucideIcons.copy, '复制'),
+                          ),
+                          PopupMenuItem(
+                            value: 'export',
+                            child: AppMenuLabel(LucideIcons.file_down, '导出'),
+                          ),
                           PopupMenuItem(
                             value: 'restore',
-                            child: Text('恢复此预设默认'),
+                            child: AppMenuLabel(
+                              LucideIcons.rotate_ccw,
+                              '恢复此预设默认',
+                            ),
                           ),
-                          PopupMenuItem(value: 'delete', child: Text('删除')),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: AppMenuLabel(
+                              LucideIcons.trash,
+                              '删除',
+                              destructive: true,
+                            ),
+                          ),
                         ],
                       ),
                     ],

@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/app_log.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -38,6 +40,43 @@ void main() {
           const MethodChannel('fqapp/native_player'),
           null,
         );
+  });
+
+  testWidgets('墨水屏切换释放独立播放器，退出后重新创建播放会话', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final session = _Session(startIndex: 4);
+    await _mount(tester, session);
+    final player = session.players.single;
+    expect(player.disposed, isFalse);
+    einkModeNotifier.value = true;
+    await _flush(tester);
+    expect(player.disposed, isTrue);
+    expect(find.byType(VideoPlayerChrome), findsNothing);
+    expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+    einkModeNotifier.value = false;
+    await _flush(tester);
+    expect(session.players, hasLength(2));
+    expect(session.players.last.disposed, isFalse);
+    expect(find.byType(VideoPlayerChrome), findsOneWidget);
+  });
+
+  testWidgets('墨水屏下打开独立播放器不发请求，切回后再隐藏会作废迟到的片源', (tester) async {
+    addTearDown(() => einkModeNotifier.value = false);
+    final pending = Completer<Map<String, dynamic>>();
+    final session = _Session(startIndex: 4, loader: (_) => pending.future);
+    einkModeNotifier.value = true;
+    await _mount(tester, session);
+    expect(session.requests, isEmpty);
+    einkModeNotifier.value = false;
+    await _flush(tester);
+    expect(session.requests, ['5']);
+    einkModeNotifier.value = true;
+    await _flush(tester);
+    pending.complete(_source('5'));
+    await _flush(tester);
+    expect(session.players, isEmpty);
+    expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   for (final playing in [true, false]) {

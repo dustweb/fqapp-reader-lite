@@ -17,7 +17,34 @@ import android.os.SystemClock
 import android.net.wifi.WifiManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+
+internal data class AiTaskProgress(
+    val leaseId: String,
+    val title: String,
+    val text: String,
+    val completed: Int,
+    val total: Int,
+    val finished: Boolean,
+    val live: Boolean,
+) {
+    val percent: Int get() = if (total > 0) (completed * 100L / total).toInt() else 0
+
+    companion object {
+        fun parse(arguments: Any?): AiTaskProgress? {
+            val data = arguments as? Map<*, *> ?: return null
+            val id = (data["leaseId"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+            val title = (data["title"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+            val text = (data["text"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+            val total = (data["total"] as? Int)?.coerceAtLeast(0) ?: 0
+            val done = (data["completed"] as? Int)?.coerceIn(0, total) ?: 0
+            val finished = data["finished"] == true
+            return AiTaskProgress(id, title, text, done, total, finished,
+                data["live"] == true && !finished && total > done)
+        }
+    }
+}
 
 /**
  * Keeps the process and network alive while an AI HTTP request is in flight.
@@ -35,7 +62,9 @@ class AiRequestService : Service() {
     private var wakeRenewal: Runnable? = null
     private var wakeSessionStartedAt = 0L
     private val wifiLocks = mutableListOf<WifiManager.WifiLock>()
-    private var statusText: String? = null
+    private var status: AiTaskProgress? = null
+    private var lastPosted = 0L
+    private val postLatest = Runnable { postStatus() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,11 +128,40 @@ class AiRequestService : Service() {
     }
 
     /** Updates the visible status without changing the foreground lease. */
-    fun updateNotification(text: String) {
-        statusText = text
+    internal fun updateNotification(update: AiTaskProgress) {
+        if (!foregroundStarted || status == update) return
+        status = update
+        // Cached chapters can complete faster than SystemUI accepts updates.
+        handler.removeCallbacks(postLatest)
+        val delay = lastPosted + 350L - SystemClock.elapsedRealtime()
+        if (delay > 0 && !update.finished) {
+            handler.postDelayed(postLatest, delay)
+        } else {
+            postStatus()
+        }
+    }
+
+    internal val activeLeaseId: String? get() = status?.leaseId
+
+    /** Re-evaluate notification permissions even when chapter progress has not changed. */
+    internal fun refreshNotification() {
+        if (status?.finished != false) return
+        handler.removeCallbacks(postLatest)
+        postStatus()
+    }
+
+    private fun postStatus() {
         if (!foregroundStarted) return
+        lastPosted = SystemClock.elapsedRealtime()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        try {
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        } catch (error: RuntimeException) {
+            // A vendor may reject a promoted notification even after the
+            // permission check. Keep the original foreground service alive.
+            Log.w(TAG, "Progress notification unavailable", error)
+            runCatching { manager.notify(NOTIFICATION_ID, buildNotification(standardOnly = true)) }
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -121,6 +179,7 @@ class AiRequestService : Service() {
         AiRequestServiceRegistry.onDestroyed(this)
         if (!expected) Log.w(TAG, "service destroyed unexpectedly")
         foregroundStarted = false
+        handler.removeCallbacks(postLatest)
         releaseWakeLock()
         releaseWifiLock()
         super.onDestroy()
@@ -229,8 +288,13 @@ class AiRequestService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(standardOnly: Boolean = false): Notification {
+        val task = status
         val open = Intent(this, MainActivity::class.java).apply {
+            if (task != null) {
+                action = ACTION_OPEN
+                putExtra("leaseId", task.leaseId)
+            }
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentIntent = PendingIntent.getActivity(
@@ -245,24 +309,44 @@ class AiRequestService : Service() {
             Intent(this, AiRequestService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.ai_request_notification_title))
-            .setContentText(
-                statusText ?: getString(R.string.ai_request_notification_text)
-            )
+        val text = when {
+            task == null -> getString(R.string.ai_request_notification_text)
+            task.total > 0 -> getString(R.string.ai_request_progress, task.completed, task.total, task.text)
+            else -> task.text
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_ai_progress)
+            .setContentTitle(task?.title ?: getString(R.string.ai_request_notification_title))
+            .setContentText(text)
             .setContentIntent(contentIntent)
-            .addAction(0, getString(R.string.ai_request_stop), stopIntent)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
-            .setOngoing(true)
+            .setShowWhen(false)
+            .setOngoing(task?.finished != true)
             .setSilent(true)
-            .build()
+        if (task?.finished == true) return builder.build()
+        builder.addAction(0, getString(R.string.ai_request_stop), stopIntent)
+        if (!standardOnly && Build.VERSION.SDK_INT >= 36 && task != null && task.total > 0) {
+            val style = NotificationCompat.ProgressStyle()
+                .addProgressSegment(NotificationCompat.ProgressStyle.Segment(task.total))
+                .setProgress(task.completed)
+            builder.setStyle(style)
+            if (task.live && NotificationManagerCompat.from(this).canPostPromotedNotifications()) {
+                builder.setRequestPromotedOngoing(true)
+                    .setShortCriticalText("${task.percent}%")
+            }
+        } else {
+            builder.setProgress(task?.total ?: 0, task?.completed ?: 0, task == null || task.total == 0)
+        }
+        return builder.build()
     }
 
     companion object {
         private const val TAG = "AiRequestService"
         private const val CHANNEL_ID = "ai_request"
         private const val NOTIFICATION_ID = 0x41A1
+        const val ACTION_OPEN = "com.fqapp.fqapp.ai.OPEN"
         private const val ACTION_ACQUIRE = "com.fqapp.fqapp.ai.ACQUIRE"
         private const val ACTION_STOP = "com.fqapp.fqapp.ai.STOP"
         private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L

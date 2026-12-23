@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_popup_menu.dart';
 import '../models/rss_subscription.dart';
 import '../services/rss_feed_parser.dart';
 import '../services/rss_feed_service.dart';
@@ -258,7 +259,7 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
                         ],
                       ),
                     ),
-                    trailing: PopupMenuButton<String>(
+                    trailing: AppPopupMenuButton<String>(
                       tooltip: '管理订阅',
                       onSelected: (action) {
                         switch (action) {
@@ -274,9 +275,22 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
                         }
                       },
                       itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'refresh', child: Text('刷新')),
-                        PopupMenuItem(value: 'edit', child: Text('编辑')),
-                        PopupMenuItem(value: 'delete', child: Text('删除')),
+                        PopupMenuItem(
+                          value: 'refresh',
+                          child: AppMenuLabel(LucideIcons.refresh_cw, '刷新'),
+                        ),
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: AppMenuLabel(LucideIcons.pencil, '编辑'),
+                        ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: AppMenuLabel(
+                            LucideIcons.trash,
+                            '删除',
+                            destructive: true,
+                          ),
+                        ),
                       ],
                     ),
                     onTap: () => _openSubscription(sub),

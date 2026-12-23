@@ -261,7 +261,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
   Future<void> _showTtsMore(BuildContext context, SystemTtsPlayback tts) async {
     if (tts.wantPlay && !tts.closed) {
       final timerText = sleepTimerLabel(
-        atChapterEnd: tts.sleepAtChapterEnd,
+        chapters: tts.sleepChoice.chapters,
         remaining: tts.sleepRemaining,
       );
       final action = await showHomeSheet<String>(

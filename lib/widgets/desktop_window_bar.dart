@@ -8,6 +8,7 @@ import '../services/desktop_platform.dart';
 import 'desktop_app_frame.dart' show desktopTab;
 import 'desktop_shell_scope.dart';
 import 'home/home_design.dart';
+import 'reader/desktop_reader_top_bar.dart';
 
 /// Custom Fluent / Windows 11 integrated title bar replacing the native OS caption
 /// bar when `TitleBarStyle.hidden` is active.
@@ -54,18 +55,34 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final reader = widget.readerChrome;
-    final cleanPlayer = reader == null ? widget.playerCleanScreen : null;
-    final barBg =
-        reader?.barBackground ??
-        (cleanPlayer != null ? const Color(0xFF0A0B0E) : palette.canvas);
-    final hoverColor =
-        reader?.hoverBackground ??
-        (cleanPlayer != null ? const Color(0x1FFFFFFF) : palette.soft);
-    final inkColor =
-        reader?.ink ?? (cleanPlayer != null ? Colors.white : palette.ink);
-    final mutedColor =
-        reader?.muted ?? (cleanPlayer != null ? Colors.white70 : palette.muted);
-    final eink = reader?.isEink ?? (cleanPlayer != null ? false : palette.eink);
+    if (reader != null) {
+      return Container(
+        key: const Key('desktop-window-bar'),
+        color: reader.barBackground,
+        child: DesktopReaderTopBar(
+          chrome: reader,
+          onBack: () =>
+              (DesktopPlatform.navigatorKey.currentState ??
+                      Navigator.maybeOf(context))
+                  ?.maybePop(),
+          captionButtons: _WindowCaptionButtons(
+            ink: reader.ink,
+            hoverColor: reader.hoverBackground,
+            eink: reader.isEink,
+          ),
+        ),
+      );
+    }
+    final cleanPlayer = widget.playerCleanScreen;
+    final barBg = cleanPlayer != null
+        ? const Color(0xFF0A0B0E)
+        : palette.canvas;
+    final hoverColor = cleanPlayer != null
+        ? const Color(0x1FFFFFFF)
+        : palette.soft;
+    final inkColor = cleanPlayer != null ? Colors.white : palette.ink;
+    final mutedColor = cleanPlayer != null ? Colors.white70 : palette.muted;
+    final eink = cleanPlayer != null ? false : palette.eink;
     final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
@@ -89,83 +106,7 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                     DesktopPlatform.navigatorKey.currentState?.maybePop(),
               ),
             ),
-            if (reader != null) ...[
-              if (reader.canToggleSidebar &&
-                  reader.onToggleSidebar != null) ...[
-                const SizedBox(width: 2),
-                _TitleBarIconButton(
-                  key: const Key('desktop-reader-toc-toggle'),
-                  tooltip: reader.sidebarOpen
-                      ? '收起目录 (Ctrl+B)'
-                      : '展开目录 (Ctrl+B)',
-                  icon: reader.sidebarOpen
-                      ? LucideIcons.panel_left_close
-                      : LucideIcons.panel_left_open,
-                  color: inkColor,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: reader.onToggleSidebar!,
-                ),
-              ],
-              const SizedBox(width: 10),
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onPanStart: (_) =>
-                      unawaited(DesktopPlatform.instance.startWindowDragging()),
-                  onDoubleTap: () => unawaited(
-                    DesktopPlatform.instance.toggleMaximizeWindow(),
-                  ),
-                  child: SizedBox(
-                    height: DesktopWindowBar.height,
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: Text(
-                          reader.title.trim().isNotEmpty ? reader.title : '什锦铺',
-                          key: const Key('desktop-reader-title'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13.5,
-                            color: inkColor,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (reader.canToggleMiniWindow &&
-                  reader.onToggleMiniWindow != null) ...[
-                const SizedBox(width: 4),
-                _TitleBarIconButton(
-                  key: const Key('desktop-reader-mini-window-toggle'),
-                  tooltip: '迷你窗阅读 (Ctrl+M)',
-                  icon: LucideIcons.picture_in_picture_2,
-                  color: mutedColor,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: reader.onToggleMiniWindow!,
-                ),
-              ],
-              if (reader.canToggleFullscreen) ...[
-                const SizedBox(width: 4),
-                _TitleBarIconButton(
-                  key: const Key('desktop-reader-fullscreen-toggle'),
-                  tooltip: '全屏阅读 (F11)',
-                  icon: LucideIcons.maximize_2,
-                  color: mutedColor,
-                  hoverColor: hoverColor,
-                  eink: eink,
-                  onTap: () =>
-                      unawaited(DesktopPlatform.instance.setFullscreen(true)),
-                ),
-              ],
-              const SizedBox(width: 8),
-            ] else if (cleanPlayer != null) ...[
+            if (cleanPlayer != null) ...[
               const SizedBox(width: 10),
               Expanded(
                 child: GestureDetector(
@@ -523,7 +464,7 @@ class _CaptionButtonState extends State<_CaptionButton> {
             onTap: widget.onTap,
             child: Container(
               width: 46,
-              height: DesktopWindowBar.height,
+              height: double.infinity,
               color: _hovered ? hoverBg : Colors.transparent,
               alignment: Alignment.center,
               child: CustomPaint(

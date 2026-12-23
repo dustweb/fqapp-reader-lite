@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/linux_platform.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/windows_audio_diagnostics.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/widgets/desktop_chapter_sidebar.dart';
 
@@ -32,6 +33,74 @@ class _DesktopTestBinding extends AutomatedTestWidgetsFlutterBinding {
 
 void main() {
   final binding = _DesktopTestBinding();
+  // The shared file writer's initial Future must outlive widget fake clocks.
+  final appLog = AppLog.instance;
+  testWidgets('Windows audio merges slider changes and exports actual levels', (
+    tester,
+  ) async {
+    var samples = 0;
+    final diagnostics = WindowsAudioDiagnostics(
+      id: 314,
+      readProperty: (key) async => switch (key) {
+        'volume' => '50',
+        'aid' => '2',
+        'mute' => 'no',
+        'audio-out-params/channels' => 'stereo',
+        _ => '',
+      },
+      sample: () async {
+        samples++;
+        return 'activeSessions=1 sessionGain=0.25 peak=0.125';
+      },
+      log: (line) => AppLog.i('windows-audio', line),
+    );
+    diagnostics.schedule('play');
+    await tester.pump(const Duration(seconds: 1));
+    diagnostics.requestedVolume = 80;
+    diagnostics.schedule('volume');
+    await tester.pump(const Duration(seconds: 1));
+    expect(samples, 0);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(samples, 1);
+    final text = formatLogLines([appLog.entries.last]);
+    expect(text, contains('windows-audio'));
+    expect(text, contains('id=314 reason=volume requested=80.0'));
+    expect(text, contains('volume=50 mute=no aid=2'));
+    expect(text, contains('sessionGain=0.25 peak=0.125'));
+    diagnostics.schedule('seek');
+    diagnostics.cancel();
+    await tester.pump(const Duration(seconds: 2));
+    expect(samples, 1);
+  });
+
+  testWidgets('Windows audio drops obsolete snapshots and limits error data', (
+    tester,
+  ) async {
+    final pending = Completer<String>();
+    final logs = <String>[];
+    final diagnostics = WindowsAudioDiagnostics(
+      id: 7,
+      readProperty: (_) async => throw StateError('private media path'),
+      sample: () async {
+        if (pending.isCompleted) throw StateError('private device path');
+        return pending.future;
+      },
+      log: logs.add,
+    );
+    diagnostics.schedule('play');
+    await tester.pump(const Duration(seconds: 2));
+    diagnostics.cancel();
+    pending.complete('obsolete');
+    await tester.pump();
+    expect(logs, isEmpty);
+    diagnostics.schedule('manual', slider: 1);
+    await tester.pump(Duration.zero);
+    expect(logs.single, contains('reason=manual slider=100.0'));
+    expect(logs.single, contains('volume=?'));
+    expect(logs.single, contains('coreAudio=unavailable'));
+    expect(logs.single, isNot(contains('private')));
+  });
+
   tearDown(() {
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;

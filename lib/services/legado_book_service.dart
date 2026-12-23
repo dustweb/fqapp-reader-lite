@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 import '../models/legado_book_source.dart';
@@ -683,7 +684,9 @@ class LegadoBookService {
         content: resp.body,
         ctx: ctx,
       );
-      chunk = _htmlToPlainText(chunk);
+      chunk = chunk.length < 64 * 1024
+          ? _htmlToPlainText(chunk)
+          : await compute(_htmlToPlainText, chunk);
       if (chunk.isNotEmpty) parts.add(chunk);
 
       if (rule.nextContentUrl.trim().isNotEmpty) {

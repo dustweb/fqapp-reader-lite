@@ -1,3 +1,4 @@
+import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -118,6 +119,10 @@ class SeriesDetailBookSection extends StatelessWidget {
             child: ColoredBox(color: palette.soft),
           )
         : CachedNetworkImage(
+            cacheManager: PosterCache.instance,
+            memCacheWidth: 120,
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
             imageUrl: ApiClient.instance.absoluteUrl(book.cover),
             width: 40,
             height: 54,

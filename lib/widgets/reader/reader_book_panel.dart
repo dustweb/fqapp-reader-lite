@@ -134,6 +134,12 @@ class _ReaderBookPanelState extends State<ReaderBookPanel> {
                                               )
                                             : Image.network(
                                                 widget.book.cover,
+                                                cacheWidth:
+                                                    (48 *
+                                                            MediaQuery.devicePixelRatioOf(
+                                                              context,
+                                                            ))
+                                                        .ceil(),
                                                 fit: BoxFit.cover,
                                                 errorBuilder: (_, _, _) => Icon(
                                                   LucideIcons.book_open,

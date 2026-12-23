@@ -56,6 +56,11 @@ mixin _ReaderPageFields on State<ReaderPage> {
   /// per book, and a failed call must keep the entry points visible.
   String? _commentConfigBookId;
   bool _commentConfigShow = true;
+
+  /// 已拉到的读者评论正文：校对请求与面板共用同一份，不重复请求。
+  /// 版本 / 段落上限 / 空结果不入缓存的约定见 [AiChapterCommentsCache]。
+  /// 使用进程内共享实例，书级校对与阅读页也不重复请求段评接口。
+  final _aiCommentsCache = AiChapterCommentsCache.shared;
   final _underlineCache =
       <
         String,
@@ -104,6 +109,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _keepChapterEndAnchor = false;
   bool _loading = true;
   bool _progressReady = false;
+  bool _initialListenHandled = false;
   double _lastPosition = 0;
   double _lastMaxScroll = 0;
   String? _error;
@@ -117,6 +123,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderEpubPosition? _epubPosition;
   String? _epubPositionChapterId;
   ReaderChapterLayout? _epubProjectionLayout;
+  final _epubRuleRanges =
+      Expando<({Record key, List<Map<String, dynamic>> ranges})>();
   String _epubWindowShape = '';
   Future<_ReaderEpubPreparedWindow>? _epubWindowFuture;
   _ReaderEpubPreparedWindow? _epubPreparedWindow;
@@ -149,6 +157,25 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderTextSelection? _searchHighlight;
   int _searchNavigationGeneration = 0;
   final Object _desktopShellOwner = Object();
+  final _desktopHover = ValueNotifier<bool>(false);
+  bool _desktopListeningMenuOpen = false;
+  ({bool fullscreen, bool controls})? _desktopImmersion;
+  Timer? _desktopExitHint;
+  Timer? _desktopFontHint;
+  ({int generation, int source})? _desktopFontAnchor;
+  Offset? _desktopPointer;
+  bool get _desktopImmersive => _desktopImmersion != null;
+  _DesktopComments? _desktopComments;
+  final _desktopCommentMemory =
+      <(String, String, int?, int), ReaderIdeasMemory>{};
+  final _desktopBack = <_DesktopAnchor>[];
+  final _desktopForward = <_DesktopAnchor>[];
+  Timer? _desktopReturnTimer;
+  bool _desktopRestoring = false;
+  bool _canDockDesktopComments = false;
+  bool _desktopDirectoryDocked = false;
+  bool _canDockDesktopDirectory = false;
+  int? _desktopSeek;
   final FocusNode _desktopFocusNode = FocusNode(debugLabel: 'reader-desktop');
   bool _desktopCanToggleSidebar = false;
   bool _desktopCanToggleFullscreen = false;
@@ -304,6 +331,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   bool _readerToastImmediateDismiss = false;
   Timer? _readerToastTimer;
   bool? _readerNoticeClassic;
+  bool _pageBoundaryNotice = false;
   final _pagedKey = GlobalKey<ReaderPagedViewState>();
   final _playerPillHostKey = GlobalKey<ReaderPlayerPillHostState>();
   final _fullPageTurnController = ReaderFullPageTurnController();
@@ -339,6 +367,8 @@ mixin _ReaderPageFields on State<ReaderPage> {
   // Note: 选区模型（坐标空间、几何注册表、非模态操作条）—
   // 见 .agents/notes/implemented/feature/2026-09-19-reader-selection-model.md
   ReaderTextSelection? _selection;
+  bool _mouseSelection = false;
+  double? _mouseSelectionScroll;
 
   /// Palette plus hit-test registry, rebuilt per layout so stale blocks can
   /// never answer a drag from the previous chapter.

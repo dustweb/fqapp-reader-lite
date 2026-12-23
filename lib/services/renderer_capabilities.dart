@@ -16,6 +16,37 @@ final ValueNotifier<bool> softwareGpuRenderingNotifier = ValueNotifier(false);
 
 bool get usesSoftwareGpuRendering => softwareGpuRenderingNotifier.value;
 
+enum EffectsMode {
+  auto('自动'),
+  full('完整效果'),
+  light('轻量模式');
+
+  const EffectsMode(this.label);
+  final String label;
+}
+
+const effectsModeKey = 'device_effects_mode';
+final effectsMode = ValueNotifier(EffectsMode.auto);
+final lowRamDevice = ValueNotifier(false);
+
+bool get useLightEffects =>
+    usesSoftwareGpuRendering ||
+    effectsMode.value == EffectsMode.light ||
+    (effectsMode.value == EffectsMode.auto && lowRamDevice.value);
+
+Future<void> probeMemoryClass() async {
+  if (kIsWeb || !Platform.isAndroid) return;
+  try {
+    lowRamDevice.value =
+        await _rendererChannel
+            .invokeMethod<bool>('isLowRamDevice')
+            .timeout(rendererProbeTimeout) ??
+        false;
+  } catch (_) {
+    // Unsupported hosts keep the normal preset.
+  }
+}
+
 /// Upper bound for the optional startup capability probe so a silent platform
 /// channel cannot keep startup waiting indefinitely.
 const Duration rendererProbeTimeout = Duration(seconds: 2);

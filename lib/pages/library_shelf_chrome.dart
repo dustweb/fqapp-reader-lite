@@ -295,12 +295,12 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
           key: const Key('shelf-select-all'),
           compact: true,
           onPressed: _toggleSelectAll,
-          child: const AppText('全选'),
+          child: AppText(_allSelected ? '取消全选' : '全选'),
         ),
         Expanded(
           child: Center(
             child: AppText(
-              '已选择 ${_selected.length} ${_tab == 2 ? '部' : '本'}',
+              '已选择 ${_selected.length} $_selectionUnit',
               style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
           ),
@@ -316,119 +316,72 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
   );
 
   /// 三个 tab 共用分类归属；移出书架可撤销，删除历史仍需确认。
-  Widget _editBottomBar(BuildContext context) {
+  Widget _editBottomBar(HomePalette palette) {
     final removing = _tab != 1;
-    final scheme = Theme.of(context).colorScheme;
-    final style = AppStyleTokens.of(context);
-    return SafeArea(
-      top: false,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: scheme.surface,
-          border: Border(
-            top: BorderSide(color: scheme.outlineVariant, width: .6),
-          ),
-        ),
+    final enabled = _selected.isNotEmpty && !_assigningCategory;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.line, width: .6)),
+      ),
+      child: SafeArea(
+        top: false,
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: style.pageGutter,
-            vertical: 8,
+          padding: const EdgeInsets.symmetric(
+            horizontal: 4,
+            vertical: ShelfTokens.spaceXS,
           ),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 8,
+          child: Row(
             children: [
               if (removing)
-                GlassTextButton(
+                _ShelfBottomAction(
                   key: const Key('shelf-pin-action'),
-                  compact: true,
-                  onPressed: _selected.isEmpty || _assigningCategory
-                      ? null
-                      : () => unawaited(_togglePinSelected()),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ArchiveIcon(
-                        _allSelectedPinned
-                            ? CupertinoIcons.pin_slash
-                            : CupertinoIcons.pin,
-                        size: 18,
-                      ),
-                      const SizedBox(width: 6),
-                      AppText(_allSelectedPinned ? '取消置顶' : '置顶'),
-                    ],
-                  ),
+                  icon: _allSelectedPinned
+                      ? LucideIcons.pin_off
+                      : LucideIcons.pin,
+                  label: _allSelectedPinned ? '取消置顶' : '置顶',
+                  color: palette.ink,
+                  onTap: enabled ? () => unawaited(_togglePinSelected()) : null,
                 ),
               if (removing)
-                GlassTextButton(
+                _ShelfBottomAction(
                   key: const Key('shelf-edit-info-action'),
-                  compact: true,
-                  onPressed: _selected.length != 1 || _assigningCategory
-                      ? null
-                      : () => unawaited(_editSelectedBookInfo()),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ArchiveIcon(CupertinoIcons.pencil, size: 18),
-                      SizedBox(width: 6),
-                      AppText('编辑信息'),
-                    ],
-                  ),
+                  icon: LucideIcons.pencil,
+                  label: '编辑信息',
+                  color: palette.ink,
+                  onTap: enabled && _selected.length == 1
+                      ? () => unawaited(_editSelectedBookInfo())
+                      : null,
                 ),
               if (removing)
-                GlassTextButton(
+                _ShelfBottomAction(
                   key: const Key('shelf-export-action'),
-                  compact: true,
-                  onPressed: !_canExportSingleSelected || _assigningCategory
-                      ? null
-                      : () => unawaited(_exportSelectedBook()),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ArchiveIcon(CupertinoIcons.cloud_download, size: 18),
-                      SizedBox(width: 6),
-                      AppText('导出'),
-                    ],
-                  ),
+                  icon: LucideIcons.share,
+                  label: _selected.length > 1 ? '批量导出' : '导出',
+                  color: palette.ink,
+                  onTap: enabled && _canExportSelected
+                      ? () => unawaited(_exportSelectedBooks())
+                      : null,
                 ),
-              GlassTextButton(
+              _ShelfBottomAction(
                 key: const Key('shelf-move-category-action'),
-                compact: true,
-                onPressed: _selected.isEmpty || _assigningCategory
-                    ? null
-                    : _moveToCategory,
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ArchiveIcon(CupertinoIcons.folder, size: 18),
-                    SizedBox(width: 6),
-                    AppText('移至分类'),
-                  ],
-                ),
+                icon: LucideIcons.folder,
+                label: '移至分类',
+                color: palette.ink,
+                onTap: enabled ? _moveToCategory : null,
               ),
-              GlassTextButton(
+              _ShelfBottomAction(
                 key: Key(
                   removing ? 'shelf-remove-action' : 'history-delete-action',
                 ),
-                compact: true,
-                onPressed: _selected.isEmpty || _assigningCategory
+                icon: removing ? LucideIcons.bookmark_x : LucideIcons.trash,
+                label: removing ? '移出书架' : '删除',
+                color: ShelfTokens.deleteRed,
+                onTap: !enabled
                     ? null
-                    : () {
-                        unawaited(
-                          removing ? _removeFromShelf() : _deleteHistory(),
-                        );
-                      },
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ArchiveIcon(
-                      removing ? CupertinoIcons.bookmark : CupertinoIcons.trash,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 6),
-                    AppText(removing ? '移出书架' : '删除'),
-                  ],
-                ),
+                    : removing
+                    ? _removeFromShelf
+                    : _deleteHistory,
               ),
             ],
           ),

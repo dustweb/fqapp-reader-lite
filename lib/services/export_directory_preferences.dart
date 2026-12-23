@@ -138,10 +138,12 @@ class ExportDirectoryPreferences {
   }
 
   /// Opens the platform directory picker (SAF on Android, folder picker on
-  /// desktop) and persists the chosen folder when confirmed.
+  /// desktop). Use remember=false for a session-only sandbox grant.
   ///
   /// Returns the saved selection, or `null` if the user cancelled.
-  Future<ExportDirectorySelection?> pickAndSaveCustomDirectory() async {
+  Future<ExportDirectorySelection?> pickAndSaveCustomDirectory({
+    bool remember = true,
+  }) async {
     final Map<String, Object?>? result;
     try {
       result = await _channel.invokeMapMethod<String, Object?>(
@@ -154,6 +156,9 @@ class ExportDirectoryPreferences {
     final uri = (result['uri'] as String?)?.trim();
     if (uri == null || uri.isEmpty) return null;
     final displayPath = (result['displayPath'] as String?)?.trim() ?? uri;
+    if (!remember) {
+      return ExportDirectorySelection(uri: uri, displayPath: displayPath);
+    }
     await setCustomDirectory(uri: uri, displayPath: displayPath);
     return value;
   }

@@ -7,6 +7,8 @@ class _ReaderPageSlider extends StatefulWidget {
     required this.divisions,
     required this.enabled,
     required this.generation,
+    required this.desktop,
+    this.chapterTitle,
     required this.onChangeStart,
     required this.onChanged,
     required this.onChangeEnd,
@@ -18,6 +20,8 @@ class _ReaderPageSlider extends StatefulWidget {
   final int divisions;
   final bool enabled;
   final int generation;
+  final bool desktop;
+  final String Function(int)? chapterTitle;
   final ValueChanged<double> onChangeStart;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onChangeEnd;
@@ -51,9 +55,36 @@ class _ReaderPageSliderState extends State<_ReaderPageSlider> {
     super.dispose();
   }
 
+  double? _hover;
+
   @override
-  Widget build(BuildContext context) => Slider(
-    key: const ValueKey('reader-page-progress-slider'),
+  Widget build(BuildContext context) {
+    final slider = _slider();
+    if (!widget.desktop || !widget.enabled) return slider;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final width = math.max(1.0, bounds.maxWidth - 16);
+        final page = (((_hover ?? 0) - 8) / width).clamp(0.0, 1.0) * widget.max;
+        return MouseRegion(
+          onHover: (event) => setState(() => _hover = event.localPosition.dx),
+          onExit: (_) => setState(() => _hover = null),
+          child: Tooltip(
+            message:
+                widget.chapterTitle?.call(page.round()) ??
+                '第 ${page.round() + 1} 页  /  共 ${widget.divisions + 1} 页',
+            preferBelow: false,
+            waitDuration: const Duration(milliseconds: 160),
+            child: slider,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _slider() => Slider(
+    key: widget.chapterTitle == null
+        ? const ValueKey('reader-page-progress-slider')
+        : const ValueKey('reader-chapter-seek'),
     value: widget.value,
     min: 0,
     max: widget.max,
@@ -82,12 +113,14 @@ class _ReaderPageSliderState extends State<_ReaderPageSlider> {
   );
 }
 
-/// Classic bottom-sheet progress control. It listens to scroll and chrome
+/// Shared progress control. It listens to scroll and chrome
 /// visibility locally so a scroll tick updates the slider and page label
 /// without rebuilding the whole classic controls subtree on every frame.
 class _ReaderPageProgressControl extends StatefulWidget {
   const _ReaderPageProgressControl({
     required this.preset,
+    required this.desktop,
+    this.chapterTitle,
     required this.scrollController,
     required this.visibility,
     required this.countOf,
@@ -101,6 +134,8 @@ class _ReaderPageProgressControl extends StatefulWidget {
   });
 
   final ReaderThemePreset preset;
+  final bool desktop;
+  final String Function(int)? chapterTitle;
   final ScrollController scrollController;
   final ValueNotifier<bool> visibility;
   final int Function() countOf;
@@ -189,8 +224,11 @@ class _ReaderPageProgressControlState
     }
   }
 
+  // The desktop dock is mounted only while visible, including on hover.
+  bool get _visible => widget.desktop || widget.visibility.value;
+
   void _onExternalScroll() {
-    if (!mounted || !widget.visibility.value || _dragging) return;
+    if (!mounted || !_visible || _dragging) return;
     _syncVisibleFromHost();
     _schedulePostFrameRefresh();
   }
@@ -200,13 +238,13 @@ class _ReaderPageProgressControlState
     _postFrameRefreshScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _postFrameRefreshScheduled = false;
-      if (!mounted || !widget.visibility.value || _dragging) return;
+      if (!mounted || !_visible || _dragging) return;
       _syncVisibleFromHost();
     });
   }
 
   void _onVisibilityChanged() {
-    if (!mounted || !widget.visibility.value || _dragging) return;
+    if (!mounted || !_visible || _dragging) return;
     _syncVisibleFromHost();
   }
 
@@ -228,7 +266,7 @@ class _ReaderPageProgressControlState
           children: [
             if (showPrefix)
               Text(
-                '本章',
+                widget.chapterTitle == null ? '本章' : '全书',
                 maxLines: 1,
                 softWrap: false,
                 textScaler: labelScaler,
@@ -245,6 +283,8 @@ class _ReaderPageProgressControlState
                   divisions: math.max(1, count - 1),
                   enabled: _enabled,
                   generation: _generation,
+                  desktop: widget.desktop,
+                  chapterTitle: widget.chapterTitle,
                   onChangeStart: (value) {
                     _dragging = true;
                     widget.onChangeStart(value.round());
@@ -468,21 +508,52 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     showProgress: !_controlsVisible,
   );
 
-  Widget _readerPageProgressControl(ReaderThemePreset preset) =>
-      _ReaderPageProgressControl(
-        preset: preset,
-        scrollController: _scrollController,
-        visibility: _controlsVisibility,
-        countOf: () => _readerPageCount ?? 1,
-        currentIndexOf: _currentReaderPageIndex,
-        enabledOf: () =>
-            (_readerPageCount ?? 1) > 1 && !_loading && _progressReady,
-        generationOf: () => _loadGeneration,
-        onChangeStart: _startChapterPagePreview,
-        onChanged: _onChapterPageSliderChanged,
-        onChangeEnd: _commitChapterPage,
-        onCancel: _cancelChapterPagePreview,
-      );
+  Widget _readerPageProgressControl(
+    ReaderThemePreset preset, {
+    bool desktop = false,
+  }) {
+    final chapters =
+        desktop &&
+        _menuSettings.text('progressBarBehavior', 'page') == 'chapter' &&
+        _chapters.isNotEmpty;
+    int count() => chapters ? _chapters.length : _readerPageCount ?? 1;
+    return _ReaderPageProgressControl(
+      preset: preset,
+      desktop: desktop,
+      chapterTitle: chapters
+          ? (index) => _chapters[index.clamp(0, _chapters.length - 1)].title
+          : null,
+      scrollController: _scrollController,
+      visibility: _controlsVisibility,
+      countOf: count,
+      currentIndexOf: chapters
+          ? (total) => (_desktopSeek ?? _index).clamp(0, total - 1)
+          : _currentReaderPageIndex,
+      enabledOf: () => count() > 1 && !_loading && _progressReady,
+      generationOf: () => _loadGeneration,
+      onChangeStart: chapters
+          ? (index) => _setState(() => _desktopSeek = index)
+          : _startChapterPagePreview,
+      // The progress control repaints its own drag preview. Keep the dock
+      // mounted if the pointer leaves it, without rebuilding the reader.
+      onChanged: chapters
+          ? (index) => _desktopSeek = index
+          : _onChapterPageSliderChanged,
+      onChangeEnd: chapters
+          ? (index) {
+              _setState(() => _desktopSeek = null);
+              if (index != _index && index >= 0 && index < _chapters.length) {
+                unawaited(_jumpToChapterId(_chapters[index].itemId));
+              }
+            }
+          : _commitChapterPage,
+      onCancel: chapters
+          ? () {
+              _desktopSeek = null;
+            }
+          : _cancelChapterPagePreview,
+    );
+  }
 
   Future<void> _loadTitleFont(String path) async {
     try {

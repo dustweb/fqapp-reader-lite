@@ -29,6 +29,10 @@ class MediaItem {
   final String ep;
   final String kind; // 'book' | 'video' | 'manju' | 'manga' | 'audio'
 
+  /// 首页扁平卡片只出现在视频区块时保留来源，分页和快照恢复后仍可过滤。
+  /// 不改写 kind，区块归属本身不能证明这张卡可以播放。
+  final bool fromDramaCell;
+
   /// 榜单条目自带的在读人数，可能是裸数字（`"12345"`）或现成文案
   /// （`"286万人在读"`）。空串表示未知。
   final String readCount;
@@ -118,6 +122,7 @@ class MediaItem {
     required this.badge,
     required this.ep,
     required this.kind,
+    this.fromDramaCell = false,
     this.readCount = '',
     this.creationStatus = -1,
     this.wordNumber = 0,
@@ -145,6 +150,7 @@ class MediaItem {
   /// feed. Nullable fields cannot be cleared through this method, which is fine
   /// for its callers and keeps the signature free of sentinels.
   MediaItem copyWith({
+    bool? fromDramaCell,
     String? id,
     String? title,
     String? cover,
@@ -176,6 +182,7 @@ class MediaItem {
     badge: badge ?? this.badge,
     ep: ep ?? this.ep,
     kind: kind ?? this.kind,
+    fromDramaCell: fromDramaCell ?? this.fromDramaCell,
     readCount: readCount ?? this.readCount,
     creationStatus: creationStatus ?? this.creationStatus,
     wordNumber: wordNumber ?? this.wordNumber,
@@ -1760,6 +1767,7 @@ extension MediaItemJson on MediaItem {
     'badge': badge,
     'ep': ep,
     'kind': kind,
+    if (fromDramaCell) 'fromDramaCell': true,
     // 书旗 bookId 与番茄同为纯数字，来源必须随条目一起落盘，否则恢复后会被
     // 当成番茄书。`fanqie` 省略，旧缓存数据保持原样。
     if (source != 'fanqie') 'source': source,
@@ -1803,6 +1811,7 @@ extension MediaItemJson on MediaItem {
       badge: field('badge'),
       ep: field('ep'),
       kind: kind,
+      fromDramaCell: map['fromDramaCell'] == true,
       // 旧数据没有 source：默认番茄。
       source: source.isEmpty ? 'fanqie' : source,
       wordNumber: _asInt(map['wordNumber']) ?? 0,

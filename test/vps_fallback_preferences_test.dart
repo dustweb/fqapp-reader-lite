@@ -322,6 +322,83 @@ void main() {
   });
 
   group('resolveEffectiveSecretForUrl & atomic save', () {
+    test('默认线路留空使用内置密钥，保存和重启后不写入自定义密钥', () async {
+      final prefs = VpsFallbackPreferences.instance;
+      void restart() => prefs.resetForTest(
+        secretStorage: secureStorage,
+        builtInSecretOverride: 'test-built-in',
+      );
+      restart();
+      await prefs.save(const VpsFallbackConfig(), customSecret: 'old-custom');
+      const url = 'https://API.TTTQ.DE:443/';
+      expect(prefs.resolveEffectiveSecretForUrl(url), 'old-custom');
+      expect(
+        prefs.resolveEffectiveSecretForUrl(url, secretOverride: '  '),
+        'test-built-in',
+      );
+      expect(prefs.isVpsReadyFor(serverUrl: url, secretOverride: ''), isTrue);
+
+      await prefs.save(
+        const VpsFallbackConfig(serverUrl: url),
+        customSecret: '',
+      );
+      expect(prefs.isVpsReady, isTrue);
+      expect(prefs.effectiveSecret, 'test-built-in');
+      expect(
+        await secureStorage.read(VpsFallbackPreferences.secretKey),
+        isNull,
+      );
+
+      restart();
+      await prefs.ensureLoaded();
+      expect(prefs.hasCustomSecretHint, isFalse);
+      expect(prefs.customSecret.value, isEmpty);
+      expect(prefs.isVpsReady, isTrue);
+      expect(prefs.effectiveSecret, 'test-built-in');
+    });
+
+    test('自建地址和不同端口留空时不能使用内置密钥或草稿清空前的密钥', () async {
+      final prefs = VpsFallbackPreferences.instance;
+      prefs.resetForTest(
+        secretStorage: secureStorage,
+        builtInSecretOverride: 'test-built-in',
+      );
+      await prefs.save(const VpsFallbackConfig(), customSecret: 'old-custom');
+      for (final url in [
+        'https://custom.example.com',
+        'https://api.tttq.de:8443',
+      ]) {
+        expect(
+          prefs.isVpsReadyFor(serverUrl: url, secretOverride: ' '),
+          isFalse,
+        );
+        expect(
+          prefs.resolveEffectiveSecretForUrl(url, secretOverride: ''),
+          isEmpty,
+        );
+        expect(
+          prefs.isVpsReadyFor(serverUrl: url, secretOverride: 'own-key'),
+          isTrue,
+        );
+        await prefs.save(VpsFallbackConfig(serverUrl: url), customSecret: '');
+        expect(prefs.isVpsReady, isFalse);
+        expect(prefs.effectiveSecret, isEmpty);
+      }
+    });
+
+    test('构建时的密钥同时用于默认地址的草稿和已保存配置', () {
+      const key = String.fromEnvironment('FQAPP_VPS_HMAC_SECRET');
+      final prefs = VpsFallbackPreferences.instance;
+      expect(prefs.isVpsReady, key.trim().isNotEmpty);
+      expect(
+        prefs.isVpsReadyFor(
+          serverUrl: VpsFallbackConfig.defaultServerUrl,
+          secretOverride: '',
+        ),
+        key.trim().isNotEmpty,
+      );
+    });
+
     test(
       'resolves explicit/saved secret and rejects origin-mismatched host',
       () async {

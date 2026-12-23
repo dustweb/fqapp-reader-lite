@@ -46,6 +46,7 @@ class PlayerSeriesChromeMeta {
 class PlayerDanmakuChromeBinding {
   const PlayerDanmakuChromeBinding({
     this.entries = const [],
+    this.changes,
     this.enabled = true,
     this.onToggle,
     this.settings = const DanmakuSettings(),
@@ -53,6 +54,7 @@ class PlayerDanmakuChromeBinding {
   });
 
   final List<PlayletComment> entries;
+  final Listenable? changes;
   final bool enabled;
   final VoidCallback? onToggle;
   final DanmakuSettings settings;

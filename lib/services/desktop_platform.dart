@@ -29,6 +29,7 @@ import 'app_log.dart';
 import 'platform_channel.dart';
 import 'platform_capabilities.dart';
 import 'linux_platform.dart';
+import 'windows_audio_diagnostics.dart';
 
 export 'desktop_window_geometry.dart' show DesktopMiniWindowMode;
 
@@ -359,6 +360,10 @@ class DesktopPlatform with WindowListener {
       _utterance = null;
       _emit('fqapp/system_tts_events', {'type': 'error', 'id': id});
     });
+  }
+
+  void diagnoseWindowsAudio(int? id, double slider) {
+    _players[id]?.audioDiagnostics?.schedule('manual', slider: slider);
   }
 
   Widget videoSurface(int id, {Key? key}) {
@@ -2229,10 +2234,18 @@ class _DesktopPlayer {
       player.stream.duration.listen((v) => event('duration', v.inMilliseconds)),
       player.stream.playing.listen((v) {
         AppLog.d('desktop-player', 'id=$id playing=$v');
+        if (v && !disposed) {
+          audioDiagnostics?.schedule('play');
+        } else {
+          audioDiagnostics?.cancel();
+        }
         event('playing', v);
       }),
       player.stream.buffering.listen((v) => event('buffering', v)),
-      player.stream.completed.listen((v) => event('completed', v)),
+      player.stream.completed.listen((v) {
+        if (v) audioDiagnostics?.cancel();
+        event('completed', v);
+      }),
       player.stream.width.listen((_) => _size()),
       player.stream.height.listen((_) => _size()),
       player.stream.error.listen((message) {
@@ -2271,6 +2284,14 @@ class _DesktopPlayer {
     ),
   );
   late final VideoController video;
+  late final WindowsAudioDiagnostics? audioDiagnostics = Platform.isWindows
+      ? WindowsAudioDiagnostics(
+          id: id,
+          readProperty: (key) =>
+              (player.platform as NativePlayer).getProperty(key),
+          log: (message) => AppLog.i('windows-audio', message),
+        )
+      : null;
   final subscriptions = <StreamSubscription<dynamic>>[];
   final ready = Completer<void>();
   DesktopMedia? media;
@@ -2405,12 +2426,18 @@ class _DesktopPlayer {
         await player.seek(
           Duration(milliseconds: (args['positionMs'] as num).toInt()),
         );
+        if (!disposed && player.state.playing) {
+          audioDiagnostics?.schedule('seek');
+        }
       case 'setRate':
         await player.setRate((args['rate'] as num).toDouble());
       case 'setVolume':
-        await player.setVolume(
-          (args['volume'] as num).toDouble().clamp(0, 1) * 100,
-        );
+        final volume = (args['volume'] as num).clamp(0, 1).toDouble() * 100;
+        audioDiagnostics?.requestedVolume = volume;
+        await player.setVolume(volume);
+        if (!disposed && player.state.playing) {
+          audioDiagnostics?.schedule('volume');
+        }
       default:
         throw MissingPluginException(method);
     }
@@ -2419,6 +2446,7 @@ class _DesktopPlayer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
+    audioDiagnostics?.cancel();
     if (!ready.isCompleted) ready.complete();
     for (final subscription in subscriptions) {
       await subscription.cancel();

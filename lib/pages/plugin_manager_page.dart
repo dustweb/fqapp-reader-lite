@@ -1,7 +1,9 @@
+import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_popup_menu.dart';
 import '../services/plugin_manager.dart';
 import 'plugin_discover_page.dart';
 import 'plugin_novel_pages.dart';
@@ -457,7 +459,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                       ),
                                     ),
                                   const SizedBox(width: 4),
-                                  PopupMenuButton<String>(
+                                  AppPopupMenuButton<String>(
                                     tooltip: '更多操作',
                                     onSelected: (action) {
                                       if (action == 'logs') {
@@ -488,23 +490,40 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                                     itemBuilder: (_) => const [
                                       PopupMenuItem(
                                         value: 'logs',
-                                        child: Text('查看运行日志'),
+                                        child: AppMenuLabel(
+                                          LucideIcons.scroll_text,
+                                          '查看运行日志',
+                                        ),
                                       ),
                                       PopupMenuItem(
                                         value: 'isolation_check',
-                                        child: Text('调试：隔离存储与会话自检'),
+                                        child: AppMenuLabel(
+                                          LucideIcons.shield_check,
+                                          '调试：隔离存储与会话自检',
+                                        ),
                                       ),
                                       PopupMenuItem(
                                         value: 'clear_private',
-                                        child: Text('清除私有数据与会话'),
+                                        child: AppMenuLabel(
+                                          LucideIcons.eraser,
+                                          '清除私有数据与会话',
+                                          destructive: true,
+                                        ),
                                       ),
                                       PopupMenuItem(
                                         value: 'sandbox_check',
-                                        child: Text('调试：运行沙箱拦截自检'),
+                                        child: AppMenuLabel(
+                                          LucideIcons.shield,
+                                          '调试：运行沙箱拦截自检',
+                                        ),
                                       ),
                                       PopupMenuItem(
                                         value: 'uninstall',
-                                        child: Text('卸载插件'),
+                                        child: AppMenuLabel(
+                                          LucideIcons.package_minus,
+                                          '卸载插件',
+                                          destructive: true,
+                                        ),
                                       ),
                                     ],
                                   ),

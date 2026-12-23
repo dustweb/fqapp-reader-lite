@@ -1,7 +1,236 @@
 part of '../reader_page.dart';
 
+enum _MouseTextAction { copy, underline, remove, note, search }
+
 /// Paragraph selection, the action bar and underlines.
 extension _ReaderPageSelection on _ReaderPageState {
+  bool _handleMouseSelectionKey(KeyEvent event) {
+    final selection = _selection;
+    if (!_mouseSelection || selection == null || !selection.isValid) {
+      return false;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _closeSelectionBar(clearSelection: true);
+      return true;
+    }
+    final copy = isMacOSDesktop
+        ? const SingleActivator(LogicalKeyboardKey.keyC, meta: true)
+        : const SingleActivator(LogicalKeyboardKey.keyC, control: true);
+    if (!copy.accepts(event, HardwareKeyboard.instance)) return false;
+    unawaited(_copyMouseSelection());
+    return true;
+  }
+
+  Future<void> _copyMouseSelection() async {
+    try {
+      await _applySelectionAction(ReaderParagraphAction.copy);
+    } on Exception {
+      if (mounted) _showMessage('复制失败，请重试');
+    }
+  }
+
+  void _selectWithMouse(ReaderTextSelection next) {
+    if (_autoRead.isActive || _loading || !_routeCurrent || !_progressReady) {
+      return;
+    }
+    if (!next.isValid || _selectionPaintsNothing(next)) {
+      if (_mouseSelection) _closeSelectionBar(clearSelection: true);
+      return;
+    }
+    if (!_desktopFocusNode.hasPrimaryFocus) _desktopFocusNode.requestFocus();
+    final selection = next.copyWith(
+      isWholeParagraph: _isWholeParagraphSelection(next),
+    );
+    if (_mouseSelection && _selection == selection) return;
+    _clearLocationHighlight();
+    _setState(() {
+      _selectionBarOpen = false;
+      _mouseSelection = true;
+      _mouseSelectionScroll = _joined && _scrollController.hasClients
+          ? _scrollController.offset
+          : null;
+      _selection = selection;
+    });
+  }
+
+  // Right-click inside a selection keeps it intact. On a saved underline,
+  // prefer the stored range over a single word so the note is editable.
+  ReaderTextSelection _mouseTarget(int hit, ReaderTextSelection word) {
+    final current = _selection;
+    if (current != null && current.start <= hit && hit < current.end) {
+      return current;
+    }
+    for (final mark in _displayRangeUnderlines) {
+      if (mark.payload == null && mark.start <= hit && hit < mark.end) {
+        return ReaderTextSelection(start: mark.start, end: mark.end);
+      }
+    }
+    final block = _chapterLayout?.blockAtOffset(hit);
+    if (block != null && _underlines.contains(block.textId)) {
+      return ReaderTextSelection(start: block.start, end: block.end);
+    }
+    return word;
+  }
+
+  Future<void> _showMouseSelectionMenu(
+    int hit,
+    ReaderTextSelection word,
+    Offset global,
+  ) async {
+    final layout = _chapterLayout;
+    if (layout == null ||
+        _loading ||
+        _autoRead.isActive ||
+        !_routeCurrent ||
+        !_progressReady) {
+      return;
+    }
+    _selectWithMouse(_mouseTarget(hit, word));
+    final selection = _selection;
+    if (selection == null ||
+        layout.textInRange(selection.start, selection.end).trim().isEmpty) {
+      return;
+    }
+    final underlined = _selectionUnderlined;
+    final colors = _desktopChromePalette();
+    final overlay =
+        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final point = overlay.globalToLocal(global);
+    final generation = _loadGeneration;
+    final replacement = _replacementGeneration;
+    PopupMenuItem<_MouseTextAction> item(
+      _MouseTextAction value,
+      String label,
+      IconData icon,
+    ) => PopupMenuItem(
+      key: ValueKey('reader-mouse-${value.name}'),
+      value: value,
+      height: 38,
+      child: Row(
+        children: [
+          Icon(icon, size: 17, color: colors.muted),
+          const SizedBox(width: 12),
+          Text(label, style: TextStyle(color: colors.ink)),
+          if (value == _MouseTextAction.copy) ...[
+            const Spacer(),
+            Text(
+              isMacOSDesktop ? '⌘C' : 'Ctrl+C',
+              style: TextStyle(fontSize: 12, color: colors.muted),
+            ),
+          ],
+        ],
+      ),
+    );
+    final _MouseTextAction? action;
+    _readerPanelOpen = true;
+    try {
+      action = await showMenu<_MouseTextAction>(
+        context: context,
+        color: colors.barBackground,
+        position: RelativeRect.fromRect(
+          point & Size.zero,
+          Offset.zero & overlay.size,
+        ),
+        items: [
+          item(_MouseTextAction.copy, '复制', LucideIcons.copy),
+          if (underlined)
+            item(_MouseTextAction.remove, '删除划线', LucideIcons.eraser)
+          else
+            item(_MouseTextAction.underline, '划线', LucideIcons.underline),
+          item(
+            _MouseTextAction.note,
+            underlined ? '编辑笔记' : '添加笔记',
+            LucideIcons.notebook_pen,
+          ),
+          item(_MouseTextAction.search, '全书搜索', LucideIcons.search),
+        ],
+      );
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
+    if (action == null ||
+        !mounted ||
+        !identical(selection, _selection) ||
+        generation != _loadGeneration ||
+        replacement != _replacementGeneration) {
+      return;
+    }
+    switch (action) {
+      case _MouseTextAction.copy:
+        await _copyMouseSelection();
+        return;
+      case _MouseTextAction.search:
+        await _applySelectionAction(ReaderParagraphAction.search);
+      case _MouseTextAction.underline:
+        await _toggleSelectionUnderline(
+          add: true,
+          draft: const ReaderUnderlineDraft(color: null, note: ''),
+        );
+      case _MouseTextAction.remove:
+        await _toggleSelectionUnderline(add: false);
+      case _MouseTextAction.note:
+        await _editMouseNote(selection, underlined);
+    }
+    if (mounted && identical(_selection, selection)) {
+      _closeSelectionBar(clearSelection: true);
+    }
+  }
+
+  Future<void> _editMouseNote(
+    ReaderTextSelection selection,
+    bool underlined,
+  ) async {
+    final store = widget.underlineStore ?? ReaderUnderlineStore.instance;
+    final generation = _loadGeneration;
+    final revision = _replacementGeneration;
+    bool current() =>
+        mounted &&
+        identical(_selection, selection) &&
+        generation == _loadGeneration &&
+        revision == _replacementGeneration;
+    try {
+      final range = _rangeUnderlines
+          .where((m) => _markMatchesSelection(m, selection))
+          .firstOrNull;
+      ReaderUnderline? paragraph;
+      if (underlined && range == null) {
+        final id = _chapterLayout?.blockAtOffset(selection.start)?.textId;
+        final entries = await store.load(widget.bookId, _chapter.itemId);
+        if (!current()) return;
+        paragraph = entries.values.where((m) => m.id == id).firstOrNull;
+        if (paragraph == null) {
+          _showMessage('原划线已变化，请重新选择');
+          return;
+        }
+      }
+      if (!mounted) return;
+      final ReaderUnderlineDraft? draft;
+      _readerPanelOpen = true;
+      try {
+        draft = await showReaderUnderlineEditor(
+          context,
+          color: range?.color ?? paragraph?.color,
+          note: range?.note ?? paragraph?.note ?? '',
+          focusNote: true,
+        );
+      } finally {
+        _releaseReaderPanelIfCurrent();
+      }
+      if (draft == null || !current()) return;
+      final existing = range ?? paragraph;
+      if (existing == null) {
+        await _toggleSelectionUnderline(add: true, draft: draft);
+      } else {
+        await saveReaderUnderlineEdit(store, existing, draft);
+        if (!current()) return;
+        await _loadUnderlines();
+        if (current()) _showMessage('笔记已保存');
+      }
+    } catch (_) {
+      if (current()) _showMessage('笔记保存失败，请重试');
+    }
+  }
+
   List<ReaderRangeUnderline> get _displayRangeUnderlines {
     final layout = _chapterLayout;
     if (layout == null) return _rangeUnderlines;
@@ -70,6 +299,7 @@ extension _ReaderPageSelection on _ReaderPageState {
     Offset position,
   ) async {
     if (block.isTitle || block.isImage || block.textId == null) return;
+    _mouseSelection = false;
     _clearLocationHighlight();
     _longPressDragging = false;
     // Suppress only text selection for the whole session, including pauses.
@@ -346,6 +576,7 @@ extension _ReaderPageSelection on _ReaderPageState {
   }
 
   void _clearSelection() {
+    _mouseSelection = false;
     if (_nativeEpub) unawaited(_epubController.clearSelection());
     _longPressDragging = false;
     if (_selection == null) return;
@@ -680,7 +911,10 @@ extension _ReaderPageSelection on _ReaderPageState {
   /// 划线 on the current selection. A whole-paragraph selection keeps the
   /// paragraph-identity store (the pre-selection model, still how saved
   /// marks render); a dragged character range saves a range record.
-  Future<void> _toggleSelectionUnderline({required bool add}) async {
+  Future<void> _toggleSelectionUnderline({
+    required bool add,
+    ReaderUnderlineDraft? draft,
+  }) async {
     final selection = _selection;
     final layout = _chapterLayout;
     if (selection == null || layout == null || !selection.isValid) return;
@@ -694,7 +928,7 @@ extension _ReaderPageSelection on _ReaderPageState {
         (underline) => _markMatchesSelection(underline, selection),
       );
       if (block != null && !hasExactRange) {
-        await _toggleUnderline(block, add: add);
+        await _toggleUnderline(block, add: add, draft: draft);
         return;
       }
     }
@@ -706,7 +940,7 @@ extension _ReaderPageSelection on _ReaderPageState {
         .where((underline) => _markMatchesSelection(underline, selection))
         .toList();
     if (!add && existing.isEmpty) return;
-    final style = add ? await _editUnderlineStyle() : null;
+    final style = add ? draft ?? await _editUnderlineStyle() : null;
     if (add && style == null) return;
     if (!mounted ||
         loadGeneration != _loadGeneration ||
@@ -773,6 +1007,7 @@ extension _ReaderPageSelection on _ReaderPageState {
   Future<void> _toggleUnderline(
     ReaderContentBlock block, {
     required bool add,
+    ReaderUnderlineDraft? draft,
   }) async {
     final layout = _chapterLayout;
     final textId = block.textId;
@@ -786,7 +1021,7 @@ extension _ReaderPageSelection on _ReaderPageState {
       layout.sourceOffsetForDisplay(block.start),
       layout.sourceOffsetForDisplay(block.end, bias: TextBoundaryBias.end),
     );
-    final style = add ? await _editUnderlineStyle() : null;
+    final style = add ? draft ?? await _editUnderlineStyle() : null;
     if (add && style == null) return;
     // The editor can outlive a source update or chapter switch. Keep the
     // captured layout's text and reject stale edits before touching storage.

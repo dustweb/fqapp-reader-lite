@@ -14,7 +14,14 @@ import '../home/home_design.dart';
 import 'shelf_cover_image.dart';
 import 'shelf_design.dart';
 
-enum ShelfQuickAction { pinToggle, editInfo, moveCategory, exportEpub, remove }
+enum ShelfQuickAction {
+  pinToggle,
+  editInfo,
+  moveCategory,
+  exportEpub,
+  exportMedia,
+  remove,
+}
 
 /// Per-book quick action bottom sheet (triggered from trailing `⋯` or right-click).
 Future<ShelfQuickAction?> showShelfBookQuickActions(
@@ -80,6 +87,14 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
                 subtitle: const Text('导出为 TXT 或 EPUB，可选章节范围与保存目录'),
                 onTap: () =>
                     Navigator.pop(sheetContext, ShelfQuickAction.exportEpub),
+              )
+            else
+              ListTile(
+                key: const Key('shelf-quick-export-media'),
+                leading: const Icon(LucideIcons.share),
+                title: const Text('导出已缓存内容'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.exportMedia),
               ),
             ListTile(
               key: const Key('shelf-quick-remove'),

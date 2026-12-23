@@ -9,6 +9,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
     ReaderThemePreset preset,
     ReaderChapterLayout layout, {
     bool active = true,
+    bool Function()? activateForMouse,
   }) {
     // 用户自定义高亮色优先，null 时跟随主题按背景派生。
     final custom = _preferences.narrationHighlightColor;
@@ -44,6 +45,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
         _marksScope!.dialogueUnderline == dialogueUnderline) {
       return _marksScope!;
     }
+    final mouse = isMediaDesktop && (active || activateForMouse != null);
     final scope = ReaderSelectionScope(
       geometry: ReaderSelectionGeometry(),
       washColor: preset.paletteOf(context).selectionWashColor,
@@ -55,6 +57,20 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
       dialogueColor: dialogueColor,
       dialogueUnderline: dialogueUnderline,
       onMarkTap: active ? _onAiMarkTap : null,
+      onMouseRange: mouse
+          ? (selection) {
+              if (active || (selection.isValid && activateForMouse!())) {
+                _selectWithMouse(selection);
+              }
+            }
+          : null,
+      onMouseContext: mouse
+          ? (hit, word, point) {
+              if (active || activateForMouse!()) {
+                unawaited(_showMouseSelectionMenu(hit, word, point));
+              }
+            }
+          : null,
     );
     if (active) {
       _marksScope = scope;
@@ -73,6 +89,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
   /// sat at the block edge (first line's top, last line's bottom, page foot).
   /// Positions resolve through the geometry registry after layout.
   List<Widget> _selectionHandles(ReaderSelectionScope scope) {
+    if (_mouseSelection) return const [];
     final selection = _selection;
     if (selection == null || !selection.isValid) return const [];
     final start = _handleCaretOverlay(isStart: true);

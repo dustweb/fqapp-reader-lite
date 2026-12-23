@@ -69,10 +69,21 @@ object AiRequestServiceRegistry {
 
     fun hasLeases(): Boolean = synchronized(lock) { leases.isNotEmpty() }
 
-    fun updateNotification(text: String) {
+    internal fun updateNotification(update: AiTaskProgress) {
         handler.post {
-            val current = synchronized(lock) { service }
-            current?.updateNotification(text)
+            val current = synchronized(lock) {
+                if (accepting && update.leaseId in leases) service else null
+            }
+            current?.updateNotification(update)
+        }
+    }
+
+    fun refreshNotification() {
+        handler.post {
+            val current = synchronized(lock) {
+                service?.takeIf { accepting && it.activeLeaseId in leases }
+            }
+            current?.refreshNotification()
         }
     }
 
@@ -196,6 +207,9 @@ object AiRequestServiceRegistry {
                     stoppingNormally = false
                     return@synchronized
                 }
+                // stopSelf is asynchronous. Never hand out a lease that the
+                // pending onDestroy callback would immediately discard.
+                accepting = false
                 current.stopSelf()
             }
         }

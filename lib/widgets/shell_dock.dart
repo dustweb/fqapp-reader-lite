@@ -134,12 +134,12 @@ class ShellDock extends StatelessWidget {
   }
 
   Widget _buildDock(BuildContext context) {
-    final media = MediaQuery.of(context);
+    final padding = MediaQuery.paddingOf(context);
     final eink = WenkuTheme.isEinkOf(context);
     final underlay =
         !staticMaterial &&
         !eink &&
-        !media.highContrast &&
+        !MediaQuery.highContrastOf(context) &&
         PerformanceScope.of(context).edgeBlur;
     final blur = GlassAppearance.of(context).blur;
     return SizedBox(
@@ -201,9 +201,9 @@ class ShellDock extends StatelessWidget {
             alignment: Alignment.bottomCenter,
             child: Padding(
               padding: EdgeInsets.fromLTRB(
-                22 + media.padding.left,
+                22 + padding.left,
                 0,
-                22 + media.padding.right,
+                22 + padding.right,
                 DockLayout.bottomPaddingOf(context),
               ),
               child: GlassDock(
