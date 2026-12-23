@@ -47,7 +47,7 @@ void main() {
     'title': '清晨的书店',
   });
 
-  testWidgets('墨水屏切换插件频道时过滤混合推荐，忽略旧短剧请求', (tester) async {
+  testWidgets('精简版从已隐藏的插件频道回退到推荐，过滤混合内容并忽略过期请求', (tester) async {
     addTearDown(() => einkModeNotifier.value = false);
     final delayed = Completer<List<PluginDiscoverItem>>();
     final channels = <String>[];
@@ -65,7 +65,7 @@ void main() {
             initialChannelId: 'drama',
             loader: (_, channel) async {
               channels.add(channel);
-              if (channel == 'drama') return delayed.future;
+              if (channel == 'audio') return delayed.future;
               return [example, series];
             },
             rankingsLoader: (_, _) async => [],
@@ -73,28 +73,33 @@ void main() {
         ),
       ),
     );
-    expect(channels, ['drama']);
-    einkModeNotifier.value = true;
-    await tester.pump();
-    delayed.complete([series]);
     await tester.pumpAndSettle();
-    expect(channels, ['drama', 'recommend']);
-    expect(find.text('短剧'), findsNothing);
-    expect(find.text('漫剧'), findsNothing);
+    expect(channels, ['recommend']);
     expect(find.text('清晨的书店'), findsOneWidget);
     expect(find.text('视频作品'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('plugin_media_channel_comic')));
+    await tester.tap(find.text('听书'));
+    await tester.pump();
+    einkModeNotifier.value = true;
+    await tester.pump();
+    await tester.tap(find.text('小说'));
+    delayed.complete([
+      PluginDiscoverItem.fromJson({'bookId': 'late', 'title': '过期听书结果'}),
+    ]);
     await tester.pumpAndSettle();
-    expect(channels.last, 'comic');
+    expect(channels, ['recommend', 'audio', 'novel']);
+    expect(find.text('过期听书结果'), findsNothing);
+    expect(find.text('清晨的书店'), findsOneWidget);
+    expect(find.text('视频作品'), findsNothing);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
-    expect(find.text('短剧'), findsOneWidget);
-    expect(find.text('漫剧'), findsOneWidget);
-    expect(channels.last, 'comic');
-    expect(find.text('视频作品'), findsOneWidget);
+    for (final label in ['短剧', '漫剧', '漫画', '视频作品']) {
+      expect(find.text(label), findsNothing);
+    }
+    expect(channels.last, 'novel');
+    expect(find.text('清晨的书店'), findsOneWidget);
   });
 
-  testWidgets('墨水屏下插件分类从正在加载的短剧频道返回缓存频道', (tester) async {
+  testWidgets('精简版切换墨水屏时插件分类可返回缓存频道且持续隐藏短剧和漫画', (tester) async {
     addTearDown(() => einkModeNotifier.value = false);
     final delayed = Completer<List<PluginCategoryItem>>();
     await tester.pumpWidget(
@@ -102,7 +107,7 @@ void main() {
         home: PluginSourceCategoryPage(
           plugin: officialPlugin,
           loader: (_, tab) async {
-            if (tab == 6) return delayed.future;
+            if (tab == 2) return delayed.future;
             return const [
               PluginCategoryItem(id: '1', name: '书籍分类'),
               PluginCategoryItem(id: 'd', name: '漫剧'),
@@ -112,19 +117,23 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('plugin_category_tab_6')));
+    expect(find.byKey(const ValueKey('plugin_category_tab_6')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('plugin_category_tab_2')));
     await tester.pump();
     einkModeNotifier.value = true;
-    delayed.complete(const [PluginCategoryItem(id: '6', name: '视频分类')]);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('plugin_category_tab_1')));
+    delayed.complete(const [PluginCategoryItem(id: '2', name: '过期分类')]);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('plugin_category_tab_6')), findsNothing);
-    expect(find.byKey(const ValueKey('plugin_category_tab_5')), findsOneWidget);
+    expect(find.byKey(const ValueKey('plugin_category_tab_5')), findsNothing);
     expect(find.text('书籍分类'), findsOneWidget);
-    expect(find.text('视频分类'), findsNothing);
+    expect(find.text('过期分类'), findsNothing);
     expect(find.text('漫剧'), findsNothing);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
-    expect(find.text('漫剧'), findsOneWidget);
+    expect(find.text('漫剧'), findsNothing);
+    expect(find.text('书籍分类'), findsOneWidget);
   });
 
   const dramaRank = PluginRankItem(
@@ -156,7 +165,7 @@ void main() {
     expect(find.byType(PluginNovelDetailPage), findsNothing);
   });
 
-  testWidgets('墨水屏移除过滤后为空的插件首页榜单', (tester) async {
+  testWidgets('精简版持续隐藏仅含剧集的插件首页榜单', (tester) async {
     addTearDown(() => einkModeNotifier.value = false);
     await tester.pumpWidget(
       MaterialApp(
@@ -170,14 +179,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(ClassicHomeRankRail), findsOneWidget);
+    expect(find.byType(ClassicHomeRankRail), findsNothing);
     einkModeNotifier.value = true;
     await tester.pumpAndSettle();
     expect(find.byType(ClassicHomeRankRail), findsNothing);
     expect(find.text('清晨的书店'), findsOneWidget);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
-    expect(find.byType(ClassicHomeRankRail), findsOneWidget);
+    expect(find.byType(ClassicHomeRankRail), findsNothing);
   });
 
   testWidgets('墨水屏切换时插件完整榜单按分类和所有标签过滤', (tester) async {
@@ -188,6 +197,13 @@ void main() {
           plugin: officialPlugin,
           loader: (_) async => const [
             dramaRank,
+            PluginRankItem(
+              rank: 4,
+              bookId: 'c',
+              title: '图画系列',
+              author: '',
+              category: '漫画',
+            ),
             PluginRankItem(
               rank: 2,
               bookId: 'm',
@@ -201,16 +217,19 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('热播剧集'), findsOneWidget);
+    expect(find.text('热播剧集'), findsNothing);
     einkModeNotifier.value = true;
     await tester.pumpAndSettle();
     expect(find.text('普通图书'), findsOneWidget);
+    expect(find.text('图画系列'), findsNothing);
     expect(find.text('动画系列'), findsNothing);
     expect(find.text('热播剧集'), findsNothing);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
-    expect(find.text('动画系列'), findsOneWidget);
-    expect(find.text('热播剧集'), findsOneWidget);
+    expect(find.text('普通图书'), findsOneWidget);
+    expect(find.text('图画系列'), findsNothing);
+    expect(find.text('动画系列'), findsNothing);
+    expect(find.text('热播剧集'), findsNothing);
   });
 
   testWidgets(
@@ -494,7 +513,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('墨水屏过滤插件搜索里以标签标明的漫剧且保留原始结果', (tester) async {
+  testWidgets('精简版切换墨水屏后插件搜索持续过滤漫剧与漫画且无需重复加载', (tester) async {
     addTearDown(() => einkModeNotifier.value = false);
     var requests = 0;
     await tester.pumpWidget(
@@ -507,6 +526,11 @@ void main() {
             return [
               example,
               PluginDiscoverItem.fromJson({
+                'bookId': 'comic',
+                'title': '漫画作品',
+                'tags': ['都市', '漫画'],
+              }),
+              PluginDiscoverItem.fromJson({
                 'bookId': 'video',
                 'title': '动画作品',
                 'tags': ['都市', '漫剧'],
@@ -517,14 +541,18 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('动画作品'), findsOneWidget);
+    expect(find.text('动画作品'), findsNothing);
+    expect(find.text('漫画作品'), findsNothing);
+    expect(find.text('清晨的书店'), findsOneWidget);
     einkModeNotifier.value = true;
     await tester.pumpAndSettle();
     expect(find.text('清晨的书店'), findsOneWidget);
     expect(find.text('动画作品'), findsNothing);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
-    expect(find.text('动画作品'), findsOneWidget);
+    expect(find.text('动画作品'), findsNothing);
+    expect(find.text('漫画作品'), findsNothing);
+    expect(find.text('清晨的书店'), findsOneWidget);
     expect(requests, 1);
   });
 

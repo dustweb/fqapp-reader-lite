@@ -11,9 +11,8 @@ import 'plugin_manager.dart';
 
 /// 插件的混合结果没有 kind。分类常是题材，媒介类型可能在任意一个标签中。
 bool allowsPluginMedia(String category, List<String> tags) =>
-    DramaFeaturePreferences.visible ||
-    (!DramaFeaturePreferences.isDramaLabel(category) &&
-        !tags.any(DramaFeaturePreferences.isDramaLabel));
+    DramaFeaturePreferences.allowsLabel(category) &&
+    tags.every(DramaFeaturePreferences.allowsLabel);
 
 List<PluginDiscoverItem> visiblePluginItems(List<PluginDiscoverItem> items) {
   if (DramaFeaturePreferences.visible) return items;
