@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/plugin_media_identity.dart';
 import '../models/shelf_identity.dart';
+import '../models/listening_stats.dart';
 import '../models/shuqi_book.dart';
 import 'pending_local_marks_store.dart';
 import 'reader_bookmark_store.dart';
@@ -29,11 +31,19 @@ String historyStorageKeyFor(
   String contentId,
   String kind, {
   String source = ShelfIdentity.fanqie,
+  Object? pluginNamespace,
 }) {
   final normalized = ShelfIdentity.normalizeSource(source);
   if (normalized == ShelfIdentity.fanqie) {
     if (kind == 'audio' || kind == 'manga') return '$kind:$contentId';
     return contentId;
+  }
+  final channel = pluginMediaChannels[kind];
+  if (channel != null &&
+      pluginNamespace is String &&
+      pluginNamespace.startsWith('$normalized::')) {
+    final key = pluginMediaBookKey(pluginNamespace, channel, contentId);
+    return kind == 'audio' || kind == 'manga' ? '$kind:$key' : key;
   }
   // Keep the existing Shuqi key stable for old history and chapter caches.
   if (normalized == shuqiSourceId && kind == 'book') {
@@ -487,7 +497,12 @@ class LibraryStore implements ReaderStore {
         final contentId = (entry['contentId'] ?? entry['id']).toString();
         final source = historySource(entry);
         final identity = (source, kind, contentId);
-        final key = historyStorageKeyFor(contentId, kind, source: source);
+        final key = historyStorageKeyFor(
+          contentId,
+          kind,
+          source: source,
+          pluginNamespace: entry['pluginNamespace'],
+        );
         // Bare video/book keys may also be occupied by another kind. Do not
         // overwrite it or invoke legacy statistics migration during restore.
         if (identities.contains(identity) || _histBox.containsKey(key)) {
@@ -579,7 +594,12 @@ class LibraryStore implements ReaderStore {
       final contentId = (entry['contentId'] ?? entry['id'])?.toString() ?? '';
       if (contentId.isEmpty) continue;
       final source = historySource(entry);
-      final key = historyStorageKeyFor(contentId, kind, source: source);
+      final key = historyStorageKeyFor(
+        contentId,
+        kind,
+        source: source,
+        pluginNamespace: entry['pluginNamespace'],
+      );
       await _histBox.put(key, {
         ...entry,
         'id': key,
@@ -713,6 +733,7 @@ class LibraryStore implements ReaderStore {
     }
 
     final existing = _histBox.get(id);
+    if (record['kind'] == 'audio') mergeListeningHistory(record, existing);
     if (existing is Map && existing['fanqieImported'] == true) {
       record['fanqieImported'] = true;
     }

@@ -1,3 +1,4 @@
+import 'package:fqapp/services/reader_chapter_order.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -157,6 +158,258 @@ void main() {
         await pumpReaderAndSettle(tester);
         expect(find.textContaining('更新'), findsNothing);
         await pumpReaderWidget(tester, const SizedBox.shrink());
+      });
+    }
+
+    testWidgets('EPUB 未读角标按原书目录统计且不改写文件锚点', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      final book = MediaItem(
+        id: 'local_1234567890123456_1234abcd',
+        title: '目录测试',
+        cover: '',
+        author: '',
+        badge: '本地',
+        ep: '61',
+        kind: 'book',
+      );
+      await tester.runAsync(() async {
+        await ShelfStore.instance.add(book);
+        await LibraryStore.instance.addHistory({
+          'id': book.id,
+          'kind': 'book',
+          'title': book.title,
+          'episode': 5,
+          'chapterCount': 8,
+          'chapterId': '${book.id}:chapter:5',
+          'textOffset': 11424,
+          'epubEpisode': 9,
+          'epubChapterCount': 61,
+          'progress': 9 / 61,
+        });
+      });
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: false, metered: false),
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('51'), findsOneWidget);
+      final saved = await tester.runAsync(
+        () => LibraryStore.instance.historyEntry(book.id),
+      );
+      expect(saved?['episode'], 5);
+      expect(saved?['textOffset'], 11424);
+    });
+
+    testWidgets('未读角标按新目录计算，读到最新章后消失', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      await _seedShelf(tester);
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: MemoryChapterCache(),
+            connectivity: () async => (online: true, metered: false),
+            chapterCountLoader: (_) async => 83,
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('81'), findsOneWidget);
+      expect(find.text('更新'), findsNothing);
+      await tester.runAsync(
+        () => LibraryStore.instance.addHistory({
+          'id': _book.id,
+          'kind': 'book',
+          'title': _book.title,
+          'episode': 82,
+          'chapterCount': 83,
+        }),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('81'), findsNothing);
+      expect(find.text('0'), findsNothing);
+    });
+
+    testWidgets('倒序读至末章后仅更新章数不误报未读', (tester) async {
+      final wasReversed = ReaderChapterOrder.instance.isReversed(_book.id);
+      addTearDown(
+        () => ReaderChapterOrder.instance.setReversed(_book.id, wasReversed),
+      );
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      await tester.runAsync(() async {
+        await ReaderChapterOrder.instance.setReversed(_book.id, true);
+        await ShelfStore.instance.add(_book);
+        await LibraryStore.instance.addHistory({
+          'id': _book.id,
+          'kind': 'book',
+          'title': _book.title,
+          'chapterId': '1',
+          'episode': 2,
+          'chapterCount': 3,
+          'progress': 1.0,
+        });
+      });
+      final cache = MemoryChapterCache();
+      await cache.saveBook(
+        CachedBook(id: _book.id, title: _book.title, chapters: _chapters),
+      );
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: cache,
+            connectivity: () async => (online: true, metered: false),
+            chapterCountLoader: (_) async => 4,
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(ReaderChapterOrder.instance.isReversed(_book.id), isTrue);
+      expect(
+        find.text('1'),
+        findsNothing,
+        reason: 'A still last in DCBA order',
+      );
+    });
+
+    testWidgets('未读角标用缓存目录的章节 ID 校正前插章节', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      await _seedShelf(tester);
+      final cache = MemoryChapterCache();
+      await cache.saveBook(
+        CachedBook(
+          id: _book.id,
+          title: _book.title,
+          chapters: [
+            Chapter(itemId: 'preface', title: '序言', volumeName: ''),
+            ..._chapters,
+          ],
+        ),
+      );
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(home: LibraryPage(cacheStore: cache)),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('2'), findsNothing);
+    });
+
+    testWidgets('未读角标区分空导入、未解析的阅读锚点与旧版章节下标', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      await tester.runAsync(() async {
+        for (final id in ['111', '222', '333']) {
+          await ShelfStore.instance.add(_book.copyWith(id: id, ep: '共120章'));
+        }
+        await LibraryStore.instance.mergeFanqie([
+          for (final id in ['111', '222'])
+            {
+              'id': id,
+              'kind': 'book',
+              'time': 0,
+              'fanqieImported': true,
+              if (id == '222') 'chapterId': 'unknown',
+            },
+        ]);
+        await LibraryStore.instance.addHistory({
+          'id': '333',
+          'kind': 'book',
+          'chapterIndex': 4,
+          'chapterCount': 20,
+        });
+      });
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(home: LibraryPage(cacheStore: MemoryChapterCache())),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.text('120'), findsOneWidget);
+      expect(find.text('15'), findsOneWidget);
+    });
+
+    for (final source in ['shuqi', 'com.example.reader', 'fanqie']) {
+      testWidgets('未读角标按来源选择较新的明确章数（$source）', (tester) async {
+        addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+        setSingleChapterPrefs({
+          'shelfLayout': 'grid',
+          'shelfShowUnreadCount': true,
+        });
+        final item = _book.copyWith(source: source, ep: '共120章');
+        final historyId = historyStorageKeyFor(item.id, 'book', source: source);
+        Future<void> saveHistory({
+          required int time,
+          required int episode,
+        }) => LibraryStore.instance.addHistory({
+          'id': historyId,
+          if (source != 'fanqie') ...{'source': source, 'contentId': item.id},
+          'kind': 'book',
+          'title': item.title,
+          'episode': episode,
+          'chapterCount': 100,
+          'time': time,
+        });
+        await tester.runAsync(() async {
+          await saveHistory(time: 1000, episode: 99);
+          await ShelfStore.instance.add(item);
+        });
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(home: LibraryPage(cacheStore: MemoryChapterCache())),
+        );
+        await pumpReaderAndSettle(tester);
+        expect(
+          find.text('20'),
+          source == 'fanqie' ? findsNothing : findsOneWidget,
+        );
+
+        // A newer reading history is more authoritative than the shelf copy.
+        final record = ShelfStore.instance.records().single;
+        final historyTime = record.addedAt.millisecondsSinceEpoch + 1;
+        await tester.runAsync(() => saveHistory(time: historyTime, episode: 9));
+        await pumpReaderAndSettle(tester);
+        expect(find.text('90'), findsOneWidget);
+        expect(find.text('110'), findsNothing);
+
+        // A shortened catalogue cannot resolve the original chapter index.
+        await tester.runAsync(
+          () => ShelfStore.instance.updateRecord(
+            record.copyWith(
+              item: item.copyWith(ep: '共80章'),
+              addedAt: DateTime.fromMillisecondsSinceEpoch(historyTime + 1),
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        expect(
+          find.text('90'),
+          source == 'fanqie' ? findsOneWidget : findsNothing,
+        );
+        expect(find.text('70'), findsNothing);
       });
     }
 

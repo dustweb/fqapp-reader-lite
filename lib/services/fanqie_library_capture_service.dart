@@ -1,6 +1,7 @@
 import 'platform_channel.dart';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 
 import '../models/fanqie_library_capture.dart';
@@ -92,6 +93,53 @@ class FanqieLibraryCaptureService {
         'bytes': capture.encode(),
       }) ??
       false;
+
+  /// Stream validated sources one part at a time for preview and metadata resume.
+  static Future<void> readParts(
+    Iterable<String> names,
+    BackendRequest request,
+    void Function(String) progress,
+    void Function(Map<String, dynamic>) onSource,
+  ) async {
+    void checkCancelled() {
+      if (request.isCancelled) throw BackendRequestAborted('请求已取消');
+    }
+
+    var totalBytes = 0;
+    final uniqueParts = names.toSet().toList(growable: false);
+    for (var i = 0; i < uniqueParts.length; i++) {
+      final name = uniqueParts[i];
+      checkCancelled();
+      progress('正在读取备份分卷（${i + 1}/${uniqueParts.length}）');
+      final bytes = await _files.invokeMethod<Uint8List>(
+        'readFanqieCapturePart',
+        {'name': name},
+      );
+      if (bytes == null) throw const FormatException('原始分卷缺失，未导入');
+      totalBytes += bytes.length;
+      if (totalBytes > FanqieLibraryCapture.maxPartBytes) {
+        throw const FormatException('采集分卷总量超过 128 MB，未导入');
+      }
+      final part = bytes.length < 128 * 1024
+          ? _decodePart(bytes)
+          : await compute(_decodePart, bytes);
+      checkCancelled();
+      if (part is! Map ||
+          part['format'] != 'fqapp.fanqie-library-part' ||
+          part['version'] != 1 ||
+          part['sources'] is! List) {
+        throw const FormatException('原始分卷格式不兼容，未导入');
+      }
+      for (final source in part['sources'] as List) {
+        if (source is! Map<String, dynamic>) {
+          throw const FormatException('原始响应格式不兼容，未导入');
+        }
+        onSource(source);
+      }
+    }
+  }
+
+  static Object? _decodePart(Uint8List bytes) => jsonDecode(utf8.decode(bytes));
 
   Future<FanqieLibraryCapture?> latest() async {
     final bytes = await _files.invokeMethod<Uint8List>('latestFanqieCapture');
@@ -208,6 +256,7 @@ class _Collection {
           }
         }
       }
+      _addShelfNovels();
       // Query exact identities instead of guessing progress timestamp paging.
       // Bounded concurrency (4 in-flight batches) speeds up 5000+ book shelves
       // without flooding upstream or breaking response caps.
@@ -295,6 +344,14 @@ class _Collection {
     return _finish();
   }
 
+  // Use the same folder membership and media filters as the preview. Arbitrary
+  // nested item_id fields may identify chapters rather than books.
+  void _addShelfNovels() {
+    for (final id in shelfImport.shelfIds) {
+      if (_id(id) != null) books.putIfAbsent(0, () => <String>{}).add(id);
+    }
+  }
+
   Future<FanqieLibraryCapture> resumeMetadata(FanqieLibraryCapture seed) async {
     try {
       parts.addAll(seed.parts);
@@ -319,6 +376,29 @@ class _Collection {
           sources.add(Map<String, dynamic>.from(source));
         }
       }
+      // V1 sources were parsed by _add above. V2 summaries omit payloads
+      // and older captures have no progress batch for folder-only books.
+      if (seed.parts.isNotEmpty) {
+        final shelfSources = seed.sources.where(
+          (source) => FanqieLibraryImport.isShelfResource(source['resource']),
+        );
+        final indexed = shelfSources
+            .map((s) => s['part'])
+            .whereType<String>()
+            .toSet();
+        final names =
+            indexed.isNotEmpty && shelfSources.every((s) => s['part'] is String)
+            ? seed.parts.where(indexed.contains)
+            : seed.parts;
+        await FanqieLibraryCaptureService.readParts(names, request, progress, (
+          source,
+        ) {
+          if (FanqieLibraryImport.isShelfResource(source['resource'])) {
+            shelfImport.addSource(source);
+          }
+        });
+      }
+      _addShelfNovels();
       _completedResponses = sources
           .where((source) => source['status'] != 'incomplete')
           .length;
@@ -597,7 +677,11 @@ class _Collection {
       final isAll = data['is_all'];
       final more = hasMore == true || isAll == false;
       if (!more) return;
-      final next = _integer(data['next_offset']);
+      final next = FanqieLibraryImport.nextPageOffset(
+        data,
+        offset,
+        allowItems: true,
+      );
       if (hasMore == false || next == null || next <= offset || next > 100000) {
         await _noteIncomplete(
           resource,
@@ -893,7 +977,7 @@ class _Collection {
       if (id != null && const {0, 1, 2, 3, 4, 5, 6, 35}.contains(currentType)) {
         books.putIfAbsent(currentType, () => <String>{}).add(id);
       }
-      final folder = _id(node['folder_id']);
+      final folder = _id(node['folder_id_str']) ?? _id(node['folder_id']);
       if (folder != null && folder != '0') folders.add(folder);
       for (final child in node.values) {
         _identities(child, currentType, depth + 1);

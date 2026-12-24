@@ -18,11 +18,13 @@ class ThemeEditorPage extends StatefulWidget {
     required this.store,
     required this.baseStyle,
     this.package,
+    this.backgroundMode,
   });
 
   final AppThemeStyleStore store;
   final AppThemeStyle baseStyle;
   final ThemePackage? package;
+  final Brightness? backgroundMode;
 
   @override
   State<ThemeEditorPage> createState() => _ThemeEditorPageState();
@@ -59,6 +61,11 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.backgroundMode != null) {
+      _brightness = widget.backgroundMode!;
+      _backgroundExpanded = true;
+      _colorsExpanded = false;
+    }
     _draft =
         widget.package ??
         ThemePackage(

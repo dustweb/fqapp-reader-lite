@@ -9,6 +9,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:fqapp/models/shelf_categories.dart';
 import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/services/portable_settings_store.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
 
 void main() {
@@ -28,6 +29,28 @@ void main() {
   });
 
   group('load', () {
+    test(
+      'unread count preference survives reload and ignores invalid values',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          ShelfViewStore.unreadCountKey: 'true',
+        });
+        await store.load();
+        expect(store.state.showUnreadCount, isFalse);
+        for (final enabled in [true, false]) {
+          await store.setShowUnreadCount(enabled);
+          final prefs = await SharedPreferences.getInstance();
+          expect(
+            PortableSettingsStore.captureSettings(prefs).values,
+            isNot(contains(ShelfViewStore.unreadCountKey)),
+          );
+          store.resetForTest();
+          await store.load();
+          expect(store.state.showUnreadCount, enabled);
+        }
+      },
+    );
+
     test(
       'fresh install defaults to the upstream shelf list and writes nothing',
       () async {

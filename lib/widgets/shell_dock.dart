@@ -1,6 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/shell_layout.dart';
 import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
 import '../services/app_style_tokens.dart';
@@ -18,6 +19,7 @@ import 'wenku/wenku_ui.dart';
 class ShellDock extends StatelessWidget {
   const ShellDock({
     super.key,
+    this.layout = const ShellLayout(),
     required this.selectedIndex,
     required this.onSelected,
     required this.overVideo,
@@ -38,12 +40,12 @@ class ShellDock extends StatelessWidget {
 
   final bool animating;
   final bool showDrama;
+  final ShellLayout layout;
 
+  List<int> get _tabs => layout.visibleIds(showDrama);
   int get _displayIndex =>
-      !showDrama && selectedIndex > 0 ? selectedIndex - 1 : selectedIndex;
-
-  void _selectDisplayIndex(int index) =>
-      onSelected(!showDrama && index > 0 ? index + 1 : index);
+      _tabs.indexOf(selectedIndex).clamp(0, _tabs.length - 1);
+  void _selectDisplayIndex(int index) => onSelected(_tabs[index]);
 
   List<GlassDockItem> _localizedItems(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -88,19 +90,48 @@ class ShellDock extends StatelessWidget {
 
   Widget _buildShell(BuildContext context) {
     final presentation = Theme.of(context).extension<ThemePresentation>();
-    if (presentation != null && !einkModeNotifier.value) {
+    final tokens = AppStyleTokens.of(context);
+    final configured = presentation?.dock;
+    final floating =
+        layout.floating ?? configured?.floating ?? !tokens.isMinimal;
+    final opaque =
+        !PerformanceScope.of(context).blur ||
+        MediaQuery.highContrastOf(context) ||
+        oledActive() ||
+        usesSoftwareGpuRendering;
+    // Keep each built-in dock's native gestures whenever its shape supports
+    // the requested appearance. A custom package owns its nav icons.
+    if (!einkModeNotifier.value &&
+        (presentation != null ||
+            (layout.customDock && floating == tokens.isMinimal))) {
       return ThemePackageDock(
-        spec: presentation.dock,
-        navigation: presentation.navigation,
+        layout: layout,
+        spec: ThemeDockSpec(
+          floating: floating,
+          opacity: opaque
+              ? 1
+              : layout.opacity ??
+                    configured?.opacity ??
+                    (tokens.isMinimal
+                        ? 1.0
+                        : Theme.of(context).brightness == Brightness.dark
+                        ? .72
+                        : .82),
+          bottomInset: layout.bottomInset ?? configured?.bottomInset ?? 0,
+          position: configured?.position ?? 'center',
+        ),
+        navigation: presentation?.navigation ?? const ThemeNavigationSpec(),
         selectedIndex: selectedIndex,
         onSelected: onSelected,
         showDrama: showDrama,
         overVideo: overVideo,
       );
     }
-    final tokens = AppStyleTokens.of(context);
     if (tokens.isMinimal) {
       return MinimalShellDock(
+        tabs: _tabs,
+        opacity: opaque ? 1 : layout.opacity,
+        bottomInset: layout.bottomInset ?? 0,
         selectedIndex: _displayIndex,
         onSelected: _selectDisplayIndex,
         overVideo: overVideo,
@@ -109,12 +140,17 @@ class ShellDock extends StatelessWidget {
     }
     if (tokens.isClassic) {
       return ClassicShellDock(
+        key: ValueKey(_tabs.join()),
+        tabs: _tabs,
+        opacity: opaque ? 1 : layout.opacity,
+        bottomInset: layout.bottomInset ?? 0,
         selectedIndex: _displayIndex,
         onSelected: _selectDisplayIndex,
         overVideo: overVideo,
         showDrama: showDrama,
       );
     }
+    final glass = GlassAppearance.of(context);
     Widget dock = WenkuScope(
       entrance: false,
       performance: usesSoftwareGpuRendering
@@ -122,7 +158,14 @@ class ShellDock extends StatelessWidget {
           : staticMaterial
           ? _lightweight
           : const PerformancePreferences(),
-      child: Builder(builder: _buildDock),
+      child: KeyedSubtree(
+        key: ValueKey(layout.order.map((t) => t.name).join()),
+        child: GlassAppearance(
+          blur: glass.blur,
+          opacity: opaque ? 1 : layout.opacity ?? glass.opacity,
+          child: Builder(builder: _buildDock),
+        ),
+      ),
     );
     if (overVideo && Theme.of(context).brightness != Brightness.dark) {
       dock = Theme(
@@ -134,8 +177,10 @@ class ShellDock extends StatelessWidget {
   }
 
   Widget _buildDock(BuildContext context) {
+    final items = _localizedItems(context);
     final padding = MediaQuery.paddingOf(context);
     final eink = WenkuTheme.isEinkOf(context);
+    final gap = eink ? 0.0 : layout.bottomInset ?? 0.0;
     final underlay =
         !staticMaterial &&
         !eink &&
@@ -143,7 +188,7 @@ class ShellDock extends StatelessWidget {
         PerformanceScope.of(context).edgeBlur;
     final blur = GlassAppearance.of(context).blur;
     return SizedBox(
-      height: DockLayout.underlayExtentOf(context),
+      height: DockLayout.underlayExtentOf(context) + gap,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -153,10 +198,9 @@ class ShellDock extends StatelessWidget {
                 key: const ValueKey('dock-underlay'),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final plateau = DockLayout.bottomPaddingOf(
-                      context,
-                      viewPadding: true,
-                    );
+                    final plateau =
+                        DockLayout.bottomPaddingOf(context, viewPadding: true) +
+                        gap;
                     return Stack(
                       fit: StackFit.expand,
                       children: [
@@ -204,7 +248,7 @@ class ShellDock extends StatelessWidget {
                 22 + padding.left,
                 0,
                 22 + padding.right,
-                DockLayout.bottomPaddingOf(context),
+                DockLayout.bottomPaddingOf(context) + gap,
               ),
               child: GlassDock(
                 key: const ValueKey('liquid-dock'),
@@ -212,10 +256,7 @@ class ShellDock extends StatelessWidget {
                 reduceMotion: eink || usesSoftwareGpuRendering,
                 onSelected: _selectDisplayIndex,
                 onReselected: _selectDisplayIndex,
-                items: [
-                  for (final (index, item) in _localizedItems(context).indexed)
-                    if (showDrama || index != 1) item,
-                ],
+                items: [for (final id in _tabs) items[id]],
               ),
             ),
           ),

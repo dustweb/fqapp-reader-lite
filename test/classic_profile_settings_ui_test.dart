@@ -61,7 +61,7 @@ void main() {
       '听书与短剧',
       '通用与安全',
       '数据与同步',
-      '书源与扩展',
+      '内容源与扩展',
       '网络与服务',
       '关于',
     ]);
@@ -81,7 +81,7 @@ void main() {
     expect(categoryIcon('外观与显示'), LucideIcons.palette);
     expect(categoryIcon('阅读设置'), LucideIcons.book_open);
     expect(categoryIcon('数据与同步'), LucideIcons.folder);
-    expect(categoryIcon('书源与扩展'), LucideIcons.blocks);
+    expect(categoryIcon('内容源与扩展'), LucideIcons.blocks);
     final material = tester.widget<Material>(
       find
           .descendant(

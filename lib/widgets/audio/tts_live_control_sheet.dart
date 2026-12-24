@@ -1,15 +1,44 @@
 import 'dart:async';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/audio_playback_choice.dart';
 import '../../services/system_tts.dart';
+import '../../services/narration_roles.dart';
+import '../../services/narration_delivery.dart';
+import '../../services/reader_ai_features.dart';
+import '../../services/ai_reading/ai_client.dart' show AiNetworkException;
+import '../wenku/wenku_overlay.dart' show confirmArchiveAction;
 import '../../services/desktop_platform.dart';
 import 'desktop_listening_volume_button.dart';
 import '../home/home_design.dart';
+import '../home/home_sheet.dart';
+import '../settings/settings_presentation.dart';
+import '../settings/settings_widgets.dart';
 import 'audio_quick_rows.dart';
 import 'audio_sleep_timer.dart';
+import 'tts_mix_sheet.dart';
+
+part 'tts_roles_sheet.dart';
+part 'tts_delivery_sheet.dart';
+
+Future<T?> _showTtsSheet<T>(BuildContext context, WidgetBuilder builder) {
+  final palette = HomePalette.of(context);
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    shape: homeSheetShape(
+      palette,
+      top: HomeSheetFrame.effectiveRadius(context, palette),
+    ),
+    clipBehavior: Clip.antiAlias,
+    builder: builder,
+  );
+}
 
 /// Shared voice selector sheet used by both [SystemTtsSettingsPage] and
 /// [showTtsLiveControlSheet]. Prioritizes Chinese local voices and displays a
@@ -19,129 +48,101 @@ Future<String?> showSystemTtsVoiceSheet(
   required List<SystemTtsVoice> voices,
   required String? selectedVoice,
   VoidCallback? onOpenSystemSettings,
+  ValueChanged<String>? onSample,
+  String? inheritLabel,
 }) async {
   // Returns '' for engine default, non-empty voice name, or null on cancel.
-  return showModalBottomSheet<String>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (sheetContext) {
-      final palette = HomePalette.of(sheetContext);
-      return SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.78,
-          ),
-          child: Column(
-            key: const ValueKey('tts-voice-sheet'),
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+  return _showTtsSheet<String>(context, (sheetContext) {
+    final palette = HomePalette.of(sheetContext);
+    Widget option(SystemTtsVoice? voice) {
+      final selected = selectedVoice == voice?.name;
+      final title = voice?.displayLabel ?? inheritLabel ?? '引擎默认音色';
+      final String subtitle;
+      if (voice == null) {
+        subtitle = inheritLabel == null
+            ? '跟随系统或引擎内选定的默认中文音色'
+            : '试听会暂停正文，返回后可继续播放';
+      } else {
+        subtitle = voice.locale.isEmpty
+            ? voice.name
+            : '${voice.locale}${voice.isChinese ? ' · 中文优先' : ''}';
+      }
+      return Semantics(
+        selected: selected,
+        child: SettingsRow(
+          key: ValueKey('tts-voice-option-${voice?.name ?? 'default'}'),
+          title: title,
+          subtitle: subtitle,
+          icon: selected
+              ? LucideIcons.check
+              : (voice?.network == true
+                    ? LucideIcons.cloud
+                    : LucideIcons.audio_lines),
+          showChevron: false,
+          trailing: voice == null || onSample == null
+              ? null
+              : IconButton(
+                  tooltip: '试听 $title',
+                  icon: Icon(
+                    LucideIcons.volume_2,
+                    size: 19,
+                    color: palette.accentText,
+                  ),
+                  onPressed: () => onSample(voice.name),
+                ),
+          onTap: () => Navigator.pop(sheetContext, voice?.name ?? ''),
+        ),
+      );
+    }
+
+    return HomeSheetFrame(
+      key: const ValueKey('tts-voice-sheet'),
+      title: '选择朗读音色',
+      maxHeightFactor: .78,
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        child: AudioSettingsCard(
+          child: ListView(
+            shrinkWrap: true,
+            padding: EdgeInsets.zero,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        '选择朗读音色',
+              option(null),
+              if (voices.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '当前引擎未返回可选音色列表（部分第三方引擎如 MultiTTS 仅支持在引擎应用内切换音色）。',
                         style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          color: palette.muted,
+                          height: 1.5,
                         ),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () => Navigator.pop(sheetContext),
-                      icon: const Icon(LucideIcons.x, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    ListTile(
-                      key: const ValueKey('tts-voice-option-default'),
-                      leading: Icon(
-                        selectedVoice == null
-                            ? LucideIcons.check
-                            : LucideIcons.audio_lines,
-                        size: 18,
-                      ),
-                      title: const Text('引擎默认音色'),
-                      subtitle: const Text('跟随系统或引擎内选定的默认中文音色'),
-                      selected: selectedVoice == null,
-                      onTap: () => Navigator.pop(sheetContext, ''),
-                    ),
-                    if (voices.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '当前引擎未返回可选音色列表（部分第三方引擎如 MultiTTS 仅支持在引擎应用内切换音色）。',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: palette.muted,
-                                height: 1.5,
-                              ),
-                            ),
-                            if (onOpenSystemSettings != null) ...[
-                              const SizedBox(height: 12),
-                              OutlinedButton.icon(
-                                onPressed: () {
-                                  Navigator.pop(sheetContext);
-                                  onOpenSystemSettings();
-                                },
-                                icon: const Icon(
-                                  LucideIcons.settings_2,
-                                  size: 15,
-                                ),
-                                label: const Text('打开系统语音设置'),
-                              ),
-                            ],
-                          ],
+                      if (onOpenSystemSettings != null) ...[
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            onOpenSystemSettings();
+                          },
+                          icon: const Icon(LucideIcons.settings_2, size: 15),
+                          label: const Text('打开系统语音设置'),
                         ),
-                      )
-                    else
-                      for (final voice in voices)
-                        ListTile(
-                          key: ValueKey('tts-voice-option-${voice.name}'),
-                          leading: Icon(
-                            selectedVoice == voice.name
-                                ? LucideIcons.check
-                                : (voice.network
-                                      ? LucideIcons.cloud
-                                      : LucideIcons.audio_lines),
-                            size: 18,
-                          ),
-                          title: Text(
-                            voice.displayLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            voice.locale.isEmpty
-                                ? voice.name
-                                : '${voice.locale}${voice.isChinese ? ' · 中文优先' : ''}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          selected: selectedVoice == voice.name,
-                          onTap: () => Navigator.pop(sheetContext, voice.name),
-                        ),
-                  ],
-                ),
-              ),
+                      ],
+                    ],
+                  ),
+                )
+              else
+                for (final voice in voices) option(voice),
             ],
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 }
 
 /// Live in-reader control sheet for an active [SystemTtsPlayback] session:
@@ -150,12 +151,7 @@ Future<void> showTtsLiveControlSheet(
   BuildContext context,
   SystemTtsPlayback tts,
 ) {
-  return showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    builder: (sheetContext) => _TtsLiveControlSheet(tts: tts),
-  );
+  return _showTtsSheet<void>(context, (_) => _TtsLiveControlSheet(tts: tts));
 }
 
 class _TtsLiveControlSheet extends StatefulWidget {
@@ -189,7 +185,7 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadVoices());
+    if (!widget.tts.isHttpTts) unawaited(_loadVoices());
   }
 
   Future<void> _loadVoices() async {
@@ -223,208 +219,229 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
-        ),
-        child: ListenableBuilder(
-          listenable: widget.tts,
-          builder: (context, _) {
-            final tts = widget.tts;
-            final rate = _draggingRate ?? tts.rate;
-            final pitch = _draggingPitch ?? tts.pitch;
-            final timerText = sleepTimerLabel(
-              chapters: tts.sleepChoice.chapters,
-              remaining: tts.sleepRemaining,
-            );
-            return SingleChildScrollView(
-              key: const ValueKey('tts-live-control-sheet'),
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+    return ListenableBuilder(
+      listenable: widget.tts,
+      builder: (context, _) {
+        final tts = widget.tts;
+        final rate = _draggingRate ?? tts.rate;
+        final pitch = _draggingPitch ?? tts.pitch;
+        final timerText = sleepTimerLabel(
+          chapters: tts.sleepChoice.chapters,
+          remaining: tts.sleepRemaining,
+        );
+        return HomeSheetFrame(
+          title: tts.isHttpTts ? 'HTTP 朗读控制' : '系统朗读控制',
+          maxHeightFactor: .86,
+          scrollKey: const ValueKey('tts-live-control-sheet'),
+          headerAction: isMediaDesktop
+              ? DesktopListeningVolumeButton(apply: tts.applyListeningVolume)
+              : null,
+          children: [
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '朗读语速（即时生效）',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text(
+                  '${rate.toStringAsFixed(1)}×',
+                  key: const ValueKey('tts-live-rate-value'),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: HomePalette.accentOf(context),
+                  ),
+                ),
+              ],
+            ),
+            Slider(
+              key: const ValueKey('tts-live-rate-slider'),
+              value: rate.clamp(0.5, 3.0),
+              min: 0.5,
+              max: 3.0,
+              divisions: 25,
+              label: '${rate.toStringAsFixed(1)}×',
+              onChanged: (v) => setState(() => _draggingRate = v),
+              onChangeEnd: (v) {
+                setState(() => _draggingRate = null);
+                unawaited(tts.setLiveRate(v));
+              },
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final preset in _ratePresets)
+                  ChoiceChip(
+                    key: ValueKey('tts-live-rate-$preset'),
+                    label: Text('${preset.toStringAsFixed(1)}×'),
+                    selected: (rate - preset).abs() < 0.05,
+                    onSelected: (_) => unawaited(tts.setLiveRate(preset)),
+                  ),
+              ],
+            ),
+            if (!tts.isHttpTts) ...[
+              const SizedBox(height: 14),
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          '系统朗读控制',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      if (isMediaDesktop)
-                        DesktopListeningVolumeButton(
-                          apply: tts.applyListeningVolume,
-                        ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(LucideIcons.x, size: 18),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          '朗读语速（即时生效）',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      Text(
-                        '${rate.toStringAsFixed(1)}×',
-                        key: const ValueKey('tts-live-rate-value'),
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: HomePalette.accentOf(context),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Slider(
-                    key: const ValueKey('tts-live-rate-slider'),
-                    value: rate.clamp(0.5, 3.0),
-                    min: 0.5,
-                    max: 3.0,
-                    divisions: 25,
-                    label: '${rate.toStringAsFixed(1)}×',
-                    onChanged: (v) => setState(() => _draggingRate = v),
-                    onChangeEnd: (v) {
-                      setState(() => _draggingRate = null);
-                      unawaited(tts.setLiveRate(v));
-                    },
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final preset in _ratePresets)
-                        ChoiceChip(
-                          key: ValueKey('tts-live-rate-$preset'),
-                          label: Text('${preset.toStringAsFixed(1)}×'),
-                          selected: (rate - preset).abs() < 0.05,
-                          onSelected: (_) => unawaited(tts.setLiveRate(preset)),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          '朗读音调',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      Text(
-                        '${pitch.toStringAsFixed(1)}×',
-                        key: const ValueKey('tts-live-pitch-value'),
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: HomePalette.accentOf(context),
-                        ),
-                      ),
-                    ],
-                  ),
-                  Slider(
-                    key: const ValueKey('tts-live-pitch-slider'),
-                    value: pitch.clamp(0.5, 2.0),
-                    min: 0.5,
-                    max: 2.0,
-                    divisions: 15,
-                    label: '${pitch.toStringAsFixed(1)}×',
-                    onChanged: (v) => setState(() => _draggingPitch = v),
-                    onChangeEnd: (v) {
-                      setState(() => _draggingPitch = null);
-                      unawaited(tts.setLivePitch(v));
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          '定时关闭',
-                          style: TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      Text(
-                        timerText,
-                        key: const ValueKey('tts-live-timer-label'),
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: tts.hasSleepTimer
-                              ? HomePalette.accentOf(context)
-                              : palette.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final item in _timerPresets)
-                        ChoiceChip(
-                          key: ValueKey('tts-timer-${item.key}'),
-                          label: Text(item.label),
-                          selected: tts.sleepChoice == item.choice,
-                          onSelected: (_) => tts.setSleepTimer(item.choice),
-                        ),
-                      for (final chapters in [true, false])
-                        ChoiceChip(
-                          key: ValueKey(
-                            chapters
-                                ? 'tts-timer-chapters'
-                                : 'tts-timer-minutes',
-                          ),
-                          label: Text(chapters ? '自定义章数' : '自定义时长'),
-                          selected: chapters
-                              ? (tts.sleepChoice.chapters ?? 0) > 1
-                              : tts.sleepChoice.minutes != null &&
-                                    !_timerPresets.any(
-                                      (item) => item.choice == tts.sleepChoice,
-                                    ),
-                          onSelected: (_) async {
-                            final choice = await showCustomSleepTimer(
-                              context,
-                              chapters: chapters,
-                              current: tts.sleepChoice,
-                            );
-                            if (mounted && choice != null) {
-                              tts.setSleepTimer(choice);
-                            }
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Divider(height: 1),
-                  ListTile(
-                    key: const ValueKey('tts-live-voice-row'),
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(LucideIcons.audio_lines, size: 20),
-                    title: const Text('朗读音色'),
-                    subtitle: Text(
-                      _loadingVoices ? '正在读取引擎音色…' : _voiceLabel(tts.voice),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  const Expanded(
+                    child: Text(
+                      '朗读音调',
+                      style: TextStyle(fontWeight: FontWeight.w600),
                     ),
-                    trailing: const Icon(LucideIcons.chevron_right, size: 16),
-                    onTap: _pickVoice,
+                  ),
+                  Text(
+                    '${pitch.toStringAsFixed(1)}×',
+                    key: const ValueKey('tts-live-pitch-value'),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: HomePalette.accentOf(context),
+                    ),
                   ),
                 ],
               ),
-            );
-          },
-        ),
-      ),
+              Slider(
+                key: const ValueKey('tts-live-pitch-slider'),
+                value: pitch.clamp(0.5, 2.0),
+                min: 0.5,
+                max: 2.0,
+                divisions: 15,
+                label: '${pitch.toStringAsFixed(1)}×',
+                onChanged: (v) => setState(() => _draggingPitch = v),
+                onChangeEnd: (v) {
+                  setState(() => _draggingPitch = null);
+                  unawaited(tts.setLivePitch(v));
+                },
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '定时关闭',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text(
+                  timerText,
+                  key: const ValueKey('tts-live-timer-label'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: tts.hasSleepTimer
+                        ? HomePalette.accentOf(context)
+                        : palette.muted,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final item in _timerPresets)
+                  ChoiceChip(
+                    key: ValueKey('tts-timer-${item.key}'),
+                    label: Text(item.label),
+                    selected: tts.sleepChoice == item.choice,
+                    onSelected: (_) => tts.setSleepTimer(item.choice),
+                  ),
+                for (final chapters in [true, false])
+                  ChoiceChip(
+                    key: ValueKey(
+                      chapters ? 'tts-timer-chapters' : 'tts-timer-minutes',
+                    ),
+                    label: Text(chapters ? '自定义章数' : '自定义时长'),
+                    selected: chapters
+                        ? (tts.sleepChoice.chapters ?? 0) > 1
+                        : tts.sleepChoice.minutes != null &&
+                              !_timerPresets.any(
+                                (item) => item.choice == tts.sleepChoice,
+                              ),
+                    onSelected: (_) async {
+                      final choice = await showCustomSleepTimer(
+                        context,
+                        chapters: chapters,
+                        current: tts.sleepChoice,
+                      );
+                      if (mounted && choice != null) {
+                        tts.setSleepTimer(choice);
+                      }
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (tts.supportsMix) ...[
+              SettingsPresentation(
+                child: AudioSettingsCard(
+                  child: SettingsRow(
+                    key: const ValueKey('tts-live-mix'),
+                    icon: Icons.music_note_outlined,
+                    title: '背景音乐与音效',
+                    subtitle: tts.mix.enabled ? '已开启' : '已关闭',
+                    onTap: () => showTtsMixSheet(context, tts),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (!tts.isHttpTts)
+              SettingsPresentation(
+                child: AudioSettingsCard(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SettingsRow(
+                        key: const ValueKey('tts-live-voice-row'),
+                        icon: LucideIcons.audio_lines,
+                        title: '朗读音色',
+                        subtitle: _loadingVoices
+                            ? '正在读取引擎音色…'
+                            : _voiceLabel(tts.voice),
+                        onTap: _pickVoice,
+                      ),
+                      if (!tts.isHttpTts && tts.roles != null) ...[
+                        Divider(
+                          height: 1,
+                          indent: 48,
+                          endIndent: 16,
+                          color: palette.line,
+                        ),
+                        SettingsRow(
+                          key: const ValueKey('tts-live-roles'),
+                          icon: LucideIcons.users,
+                          title: '多角色朗读',
+                          subtitle: tts.roles!.enabled
+                              ? '已开启 · 本章 ${tts.roles!.lines.length} 句对话'
+                              : '给人物分配音色，逐句修改说话人',
+                          enabled: !_loadingVoices,
+                          onTap: _loadingVoices
+                              ? null
+                              : () {
+                                  final draft = tts.roles?.draft();
+                                  if (draft == null) return;
+                                  _showTtsSheet<void>(
+                                    context,
+                                    (_) => _RolesSheet(
+                                      tts: tts,
+                                      voices: _voices,
+                                      draft: draft,
+                                    ),
+                                  );
+                                },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

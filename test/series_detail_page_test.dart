@@ -80,6 +80,44 @@ void main() {
   });
   setUp(() async => ShelfStore.instance.clear());
 
+  testWidgets('选季续播仅在新季目录和历史就绪后触发一次', (tester) async {
+    final previous = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final plays = <int>[];
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final directory = Completer<List<List<Chapter>>>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SeriesDetailPage(
+            seriesId: '222',
+            resumeOnReady: true,
+            historyStore: MemoryReaderStore(
+              entry: {'episodeId': 'ep-b', 'episode': 0},
+            ),
+            onPlayEpisode: plays.add,
+            initialDetail: const SeriesDetail(title: '第二季'),
+            commentLoader: (_) async => const PlayletCommentPage(),
+            directoryLoader: (_) => directory.future,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(plays, isEmpty);
+      directory.complete([
+        [
+          for (final id in ['ep-a', 'ep-b'])
+            Chapter(itemId: id, title: id, volumeName: '季'),
+        ],
+      ]);
+      await tester.pumpAndSettle();
+      expect(plays, [1]);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = previous;
+    }
+  });
+
   // Defensive boundary coverage: constructing this page does not prove that
   // the Linux product currently exposes a route to it.
   for (final dispatch in ['selection', 'episode', 'route']) {

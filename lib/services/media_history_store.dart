@@ -23,7 +23,12 @@ String historyStatisticsId(Map<String, dynamic> entry) {
   final kind = entry['kind']?.toString() ?? 'book';
   final source = historySource(entry);
   if (source != ShelfIdentity.fanqie || kind == 'audio' || kind == 'manga') {
-    return historyStorageKeyFor(contentId, kind, source: source);
+    return historyStorageKeyFor(
+      contentId,
+      kind,
+      source: source,
+      pluginNamespace: entry['pluginNamespace'],
+    );
   }
   return (entry['contentId'] != null
               ? entry['id']
@@ -58,7 +63,7 @@ class _MediaHistoryStore implements ReaderStore {
     await delegate.addHistory({
       ...entry,
       'id': _key(id),
-      'contentId': id,
+      'contentId': entry['contentId'] ?? id,
       'kind': kind,
     });
   }

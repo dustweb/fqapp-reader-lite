@@ -131,7 +131,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
           _tab != 1 &&
           _tab != _cachedTabIndex)
         _classicInSearchToggle(palette),
-      _classicStoreSearchAction(palette),
+      if (!ShellLayoutStore.instance.value.searchLeft)
+        _classicStoreSearchAction(palette),
       _classicMoreAction(palette),
     ],
   );
@@ -583,6 +584,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
+        if (ShellLayoutStore.instance.value.searchLeft)
+          _classicStoreSearchAction(palette),
         Expanded(
           // The normal-size geometry is the old row; large accessibility text
           // can scroll the tabs without pushing search/more off screen.

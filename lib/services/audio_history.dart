@@ -6,6 +6,7 @@ import 'media_history_store.dart';
 class AudioHistory {
   static final _writes = Expando<Future<void>>('audio history writes');
   final ReaderStore store;
+  Map<String, dynamic>? _lastSaved;
 
   AudioHistory(ReaderStore store) : store = scopedHistoryStore(store, 'audio');
 
@@ -37,7 +38,20 @@ class AudioHistory {
       }
       if (!guard.canWriteHistory) return;
       try {
+        // A paused player may close after the user has read elsewhere.
+        // Keep its original checkpoint time when only settings were flushed.
+        final last = _lastSaved;
+        if (last != null &&
+            snapshot['chapterId'] != null &&
+            snapshot['position'] is num &&
+            last['id'] == snapshot['id'] &&
+            last['chapterId'] == snapshot['chapterId'] &&
+            last['position'] == snapshot['position'] &&
+            last['time'] != null) {
+          snapshot['time'] = last['time'];
+        }
         await store.addHistory(snapshot);
+        _lastSaved = snapshot;
       } catch (_) {
         // Keep playback and later writes usable after a storage failure.
       }

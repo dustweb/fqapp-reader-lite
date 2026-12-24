@@ -10,6 +10,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -43,6 +44,24 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     private var sink: EventChannel.EventSink? = null
     private var tts: TextToSpeech? = null
     private var currentEngine: String? = null
+    private var speechRate = 1f
+    private var speechPitch = 1f
+    private var shaping = false
+    private lateinit var resolveAsset: (String) -> String
+    private var mixRequest: String? = null
+    private val music = NarrationLoop(setOf("dawn", "night", "mist"), ::onMixFailure)
+    private val ambience = NarrationLoop(setOf("rain", "surf", "grove"), ::onMixFailure)
+
+    private fun onMixFailure() {
+        silenceMix()
+        sink?.success(mapOf("type" to "mixError", "request" to mixRequest))
+    }
+
+    private fun silenceMix() {
+        music.release()
+        ambience.release()
+    }
+    private var levels = SpeechLevelMeter()
     private var previewTts: TextToSpeech? = null
     private var pending: MethodChannel.Result? = null
     private var timeout: Runnable? = null
@@ -105,6 +124,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
      * 真正结束会话（[shutdown]、切章前的 [stop]）都会弃焦点。
      */
     private fun pauseKeepingFocus() {
+        silenceMix()
         // 暂停后再出声就是「重新开始出声」的时刻，脉冲要重新打一次：
         // 停下来这段时间里，「末次出声者」很可能已被别人抢走。
         pulseArmed = true
@@ -117,6 +137,8 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        val assets = binding.flutterAssets
+        resolveAsset = { assets.getAssetFilePathByName(it) }
         methods = MethodChannel(binding.binaryMessenger, "fqapp/system_tts")
         events = EventChannel(binding.binaryMessenger, "fqapp/system_tts_events")
         methods.setMethodCallHandler(this)
@@ -144,6 +166,22 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 "voices" -> queryVoices(call, result)
                 "preview" -> previewSpeech(call, result)
                 "initialize" -> initialize(call, result)
+                "narrationMix" -> {
+                    val gain = call.argument<Number>("musicVolume")?.toFloat() ?: 0f
+                    val effect = call.argument<Number>("effectVolume")?.toFloat() ?: 0f
+                    mixRequest = call.argument<String>("request")
+                    if (call.argument<Boolean>("http") != true && !focusGranted) {
+                        silenceMix()
+                    } else if (call.argument<Boolean>("hold") == true) {
+                        music.hold()
+                        ambience.hold()
+                    } else {
+                        music.update(context, call.argument("score"), gain, resolveAsset)
+                        ambience.update(context, call.argument("effect"), effect, resolveAsset)
+                    }
+                    result.success(null)
+                }
+                "deliverySupport" -> result.success(if (shaping) { if (Build.VERSION.SDK_INT >= 24) 2 else 1 } else 0)
                 "speak" -> {
                     val text = call.argument<String>("text").orEmpty()
                     val id = call.argument<String>("id").orEmpty()
@@ -166,7 +204,27 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                             liveIds.add(id)
                             activeId = id
                             val mode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-                            if (tts?.speak(text, mode, null, id) == TextToSpeech.SUCCESS) {
+                            val synthesizer = checkNotNull(tts)
+                            val gain = if (call.argument<Boolean>("balance") == true) {
+                                levels.begin(id, synthesizer.voice?.name.orEmpty())
+                            } else 1f
+                            val params = Bundle().apply {
+                                val volume = call.argument<Number>("roleVolume")?.toFloat() ?: 1f
+                                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (volume * gain).coerceIn(0f, 1f))
+                            }
+                            val rate = call.argument<Number>("roleRate")?.toFloat()
+                            val pitch = call.argument<Number>("rolePitch")?.toFloat()
+                            // Android snapshots the parameters when speak is called. Do not
+                            // leave a character's adjustments on the next line or preview.
+                            val status = try {
+                                if (rate != null) synthesizer.setSpeechRate(rate)
+                                if (pitch != null) synthesizer.setPitch(pitch)
+                                synthesizer.speak(text, mode, params, id)
+                            } finally {
+                                if (rate != null) synthesizer.setSpeechRate(speechRate)
+                                if (pitch != null) synthesizer.setPitch(speechPitch)
+                            }
+                            if (status == TextToSpeech.SUCCESS) {
                                 lastTtsEventAt = SystemClock.uptimeMillis()
                                 armStallWatchdog()
                                 result.success(null)
@@ -182,12 +240,14 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                 "setRate" -> {
                     val rate = (call.argument<Number>("rate")?.toFloat() ?: 1f).coerceIn(0.5f, 3f)
                     val accepted = tts?.setSpeechRate(rate) == TextToSpeech.SUCCESS
+                    if (accepted) speechRate = rate
                     if (accepted) result.success(null)
                     else result.error("tts_failed", "无法调整朗读语速", null)
                 }
                 "setPitch" -> {
                     val pitch = (call.argument<Number>("pitch")?.toFloat() ?: 1f).coerceIn(0.5f, 2f)
                     val accepted = tts?.setPitch(pitch) == TextToSpeech.SUCCESS
+                    if (accepted) speechPitch = pitch
                     if (accepted) result.success(null)
                     else result.error("tts_failed", "无法调整朗读音调", null)
                 }
@@ -196,9 +256,10 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                     val instance = tts
                     if (instance == null || !ready) {
                         result.error("not_ready", "朗读引擎尚未就绪", null)
-                    } else {
-                        applyVoice(instance, voiceName)
+                    } else if (applyVoice(instance, voiceName)) {
                         result.success(null)
+                    } else {
+                        result.error("voice_unavailable", "所选音色不可用", null)
                     }
                 }
                 // 暂停：停引擎但保住焦点，等 focus_resume 或用户点继续。
@@ -216,6 +277,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
             }
         } catch (_: Exception) {
             if (call.method == "initialize") shutdown()
+            if (call.method == "narrationMix") silenceMix()
             if (call.method == "speak") stop()
             result.error("tts_failed", "系统朗读不可用，请检查引擎设置后重试", null)
         }
@@ -257,12 +319,22 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                         }
                         applyVoice(instance, voiceName)
                         instance.setAudioAttributes(attributes)
-                        instance.setSpeechRate(rate)
-                        instance.setPitch(pitch)
+                        speechRate = rate
+                        speechPitch = pitch
+                        val rateOk = instance.setSpeechRate(rate) == TextToSpeech.SUCCESS
+                        shaping = instance.setPitch(pitch) == TextToSpeech.SUCCESS && rateOk
+                        val meter = SpeechLevelMeter()
+                        levels = meter
                         currentEngine = engine
                         instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                             override fun onStart(id: String?) = emit(token, id, "start")
-                            override fun onDone(id: String?) = emit(token, id, "done")
+                            override fun onBeginSynthesis(id: String?, rate: Int, encoding: Int, channels: Int) =
+                                meter.format(id, encoding == AudioFormat.ENCODING_PCM_16BIT)
+                            override fun onAudioAvailable(id: String?, audio: ByteArray?) = meter.audio(id, audio)
+                            override fun onDone(id: String?) {
+                                meter.finish(id)
+                                emit(token, id, "done")
+                            }
                             @Deprecated("Deprecated in Java")
                             override fun onError(id: String?) = emit(token, id, "error")
                             override fun onError(id: String?, errorCode: Int) = emit(token, id, "error")
@@ -287,17 +359,16 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         }
     }
 
-    private fun applyVoice(instance: TextToSpeech, voiceName: String?) {
-        try {
+    private fun applyVoice(instance: TextToSpeech, voiceName: String?): Boolean {
+        return try {
             if (voiceName.isNullOrBlank()) {
-                instance.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                return
+                instance.setLanguage(Locale.SIMPLIFIED_CHINESE) >= TextToSpeech.LANG_AVAILABLE
+            } else {
+                val matched = instance.voices?.firstOrNull { it.name == voiceName } ?: return false
+                instance.setVoice(matched) == TextToSpeech.SUCCESS
             }
-            val voices = instance.voices ?: return
-            val matched = voices.firstOrNull { it.name == voiceName } ?: return
-            instance.voice = matched
         } catch (_: Exception) {
-            // Keep SIMPLIFIED_CHINESE fallback if engine rejects custom voice.
+            false
         }
     }
 
@@ -607,6 +678,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     @Suppress("DEPRECATION")
     private fun stop() {
+        silenceMix()
         focusEpoch++
         // 全停即一次会话终止：下次重新开播时脉冲要重新打一次（资格可能
         // 已被其他出声者抢走），临时焦点标记也一并复位。

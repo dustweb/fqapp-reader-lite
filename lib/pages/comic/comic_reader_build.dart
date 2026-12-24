@@ -31,15 +31,17 @@ extension _ComicReaderBuild on _ComicReaderPageState {
                   enabled: !_loading,
                   onReadingMode: () => unawaited(_showModePicker()),
                   onReload: _reloadChapter,
-                  onDownload: () => unawaited(
-                    ComicDownloadSheet.show(
-                      context,
-                      item: _shelfEntry,
-                      chapters: widget.chapters,
-                      currentIndex: _chapterIndex,
-                      downloads: widget.downloads,
-                    ),
-                  ),
+                  onDownload: widget.pluginMedia != null
+                      ? null
+                      : () => unawaited(
+                          ComicDownloadSheet.show(
+                            context,
+                            item: _shelfEntry,
+                            chapters: widget.chapters,
+                            currentIndex: _chapterIndex,
+                            downloads: widget.downloads,
+                          ),
+                        ),
                   onDirectory: _showDirectory,
                   onSettings: () => unawaited(_showReadingSettings()),
                   shelfAction: ValueListenableBuilder<int>(

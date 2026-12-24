@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/related_series.dart';
 import '../../services/api_client.dart';
+import '../../services/drama_calendar.dart';
 import '../../services/backend_transport.dart';
 import '../../services/series_detail_cache.dart';
 import '../../services/user_facing_error.dart';
@@ -196,7 +197,54 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
     );
   }
 
+  Future<void> _reserve(RelatedSeries item, DateTime date) async {
+    final day = MaterialLocalizations.of(context).formatFullDate(date);
+    final time = TimeOfDay.fromDateTime(date).format(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('预约《${item.title}》'),
+        content: Text('预计 $day $time 上线。添加到本机新剧日历，届时在应用内提醒。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('预约提醒'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    var message = '已添加到新剧日历';
+    try {
+      await DramaCalendar.instance.reserve(
+        DramaRelease(
+          item.id,
+          item.title,
+          date,
+          kind: item.kind,
+          cover: item.cover,
+        ),
+      );
+    } catch (_) {
+      message = '预约失败，请检查排期时间和日历容量';
+    }
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   Widget _card(BuildContext context, RelatedSeries item) {
+    final schedule = item.scheduledAt;
+    final canReserve =
+        item.unavailable &&
+        schedule != null &&
+        schedule.isAfter(DateTime.now());
     final dark = widget.dark;
     final palette = HomePalette.of(context);
     final placeholder = ColoredBox(
@@ -215,7 +263,9 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
       child: InkWell(
         key: ValueKey('related-series-${item.id}'),
         borderRadius: BorderRadius.circular(8),
-        onTap: item.unavailable
+        onTap: canReserve
+            ? () => _reserve(item, schedule)
+            : item.unavailable
             ? null
             : () {
                 if (widget.onSelected != null) {
@@ -248,7 +298,9 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
             ),
             const SizedBox(height: 6),
             Text(
-              item.title,
+              item.season == null
+                  ? item.title
+                  : '第${item.season}季 · ${item.title}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -256,7 +308,9 @@ class _RelatedSeriesBlockState extends State<RelatedSeriesBlock> {
               ),
             ),
             Text(
-              item.unavailable
+              canReserve
+                  ? '预约上线提醒'
+                  : item.unavailable
                   ? '暂不可播放'
                   : item.episodeCount > 0
                   ? '共 ${item.episodeCount} 集'

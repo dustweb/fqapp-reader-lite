@@ -106,7 +106,7 @@ class _DramaDiscoverPageState extends State<DramaDiscoverPage> {
   );
 }
 
-/// 通用插件发现页：由已启用的书源插件 `discover` 接口提供题材数据，客户端统一渲染。
+/// 通用插件发现页：由已启用的内容源插件 `discover` 接口提供题材数据，客户端统一渲染。
 class PluginDiscoverPage extends StatefulWidget {
   const PluginDiscoverPage({super.key, required this.plugin});
 

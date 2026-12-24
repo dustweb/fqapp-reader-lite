@@ -12,6 +12,16 @@ extension _ReaderPageNavigation on _ReaderPageState {
   double? get _chapterLocalFraction {
     if (_loading || !_progressReady || _chapterLayout == null) return null;
     if (_chapterPreviewFraction != null) return _chapterPreviewFraction;
+    final entry = _currentEpubEntry;
+    if (entry != null) {
+      final layout = _chapterLayout!;
+      return _epubOutline!.fraction(
+        entry,
+        _chapter.itemId,
+        layout.sourceOffsetForDisplay(_textOffset),
+        layout.sourceTextLength,
+      );
+    }
     if (_nativeEpub) {
       final position = _epubPosition;
       if (position == null) return null;
@@ -194,6 +204,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
       return;
     }
     if (_chapterLocalFraction == null) return;
+    _epubScrubEntry = _currentEpubEntry;
     _pauseAutoTurn();
     _takeOverListening();
     _closeSelectionBar(clearSelection: true);
@@ -224,10 +235,83 @@ extension _ReaderPageNavigation on _ReaderPageState {
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  Future<void> _seekEpubPart(
+    ReaderEpubNavigationNode entry,
+    int section,
+    double fraction,
+  ) async {
+    final doc = _epubDocument!;
+    final id = doc.sections[section].chapterId;
+    final index = _chapters.indexWhere((c) => c.itemId == id);
+    if (index < 0) return;
+    final generation = ++_readerNavigationGeneration;
+    bool current() => mounted && generation == _readerNavigationGeneration;
+    if (index != _index) {
+      await _jumpToChapter(index, navigationGeneration: generation);
+      if (!current()) return;
+      await _awaitChapterLayoutReady();
+    }
+    final layout = _chapterLayout;
+    if (!current() ||
+        layout == null ||
+        _chapter.itemId != id ||
+        _epubDocument != doc) {
+      return;
+    }
+    final source = _epubOutline!.sourceAt(
+      entry,
+      section,
+      fraction,
+      layout.sourceTextLength,
+    );
+    final offset = layout.displayOffsetForSource(source);
+    await _landAtOffset(offset, end: offset, isCurrent: current);
+  }
+
+  Future<void> _previewEpubSource(int section, int source) async {
+    final revision = ++_epubSeekRevision;
+    try {
+      await _epubController.goTo(section, textOffset: source);
+      if (mounted && revision == _epubSeekRevision) {
+        _setState(() => _pinEpubTarget(source));
+      }
+    } on PlatformException catch (error) {
+      if (mounted && revision == _epubSeekRevision) {
+        _showMessage('进度定位失败：${error.message}');
+      }
+    }
+  }
+
   Future<void>? _applyChapterFraction(double value) {
     final layout = _chapterLayout;
     if (layout == null || _loading || !_progressReady) return null;
     final fraction = value.clamp(0.0, 1.0);
+    final entry = _epubScrubEntry;
+    if (entry != null) {
+      final outline = _epubOutline!;
+      final part = outline.partAt(entry, fraction);
+      _setState(() => _chapterPreviewFraction = fraction);
+      if (_epubDocument!.sections[part.section].chapterId != _chapter.itemId) {
+        return null;
+      }
+      final source = outline.sourceAt(
+        entry,
+        part.section,
+        part.fraction,
+        layout.sourceTextLength,
+      );
+      if (_nativeEpub) return _previewEpubSource(part.section, source);
+      final target = layout.displayOffsetForSource(source);
+      if (_paged) {
+        _pageIndex = layout.pageForOffset(target);
+        _pagedKey.currentState?.jumpToPage(_pageIndex);
+      } else {
+        _jumpScroll(layout.scrollForTextOffset(target));
+        _captureScrollProgress();
+      }
+      _pinEpubTarget(source);
+      return null;
+    }
     if (_nativeEpub) {
       final command = _epubController.command('fraction', {
         'fraction': fraction,
@@ -270,6 +354,16 @@ extension _ReaderPageNavigation on _ReaderPageState {
     _pendingChapterPreview = null;
     Future<void>? epubCommand;
     if (applied) {
+      final entry = _epubScrubEntry;
+      if (entry != null) {
+        final part = _epubOutline!.partAt(entry, value);
+        if (_epubDocument!.sections[part.section].chapterId !=
+            _chapter.itemId) {
+          _finishChapterPreview();
+          unawaited(_seekEpubPart(entry, part.section, part.fraction));
+          return;
+        }
+      }
       epubCommand = _applyChapterFraction(value.clamp(0.0, 1.0));
     }
     final moved = applied && _paged && !_nativeEpub && _pageIndex != startPage;
@@ -293,6 +387,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
     final latchEpubFraction = _nativeEpub && sameChapter && epubCommand != null;
     _setState(() {
       _progressPreviewActive = false;
+      _epubScrubEntry = null;
       if (!latchEpubFraction) _chapterPreviewFraction = null;
       _pagePreviewIndex = null;
       _pagePreviewStartPage = null;
@@ -855,6 +950,9 @@ extension _ReaderPageNavigation on _ReaderPageState {
       return;
     }
     _captureScrollProgress(updateTextOffset: true);
+    if (_epubOutline != null) {
+      _setState(() => _pinEpubTarget(layout.sourceOffsetForDisplay(start)));
+    }
     await _persistProgress();
   }
 

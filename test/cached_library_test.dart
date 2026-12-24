@@ -254,8 +254,8 @@ void main() {
     'lazy reconciliation reads persisted bodies and repairs a same-count wrong index',
     () async {
       await novel();
-      final catalog = Hive.box<dynamic>('chapter_cache_catalog_v1');
-      final raw = Map<String, dynamic>.from(catalog.get('book:same'));
+      final catalog = Hive.lazyBox<dynamic>('chapter_cache_catalog_v1');
+      final raw = Map<String, dynamic>.from(await catalog.get('book:same'));
       raw['cachedChapterIds'] = ['wrong'];
       raw['cachedByteCount'] = 1000;
       await catalog.put('book:same', raw);

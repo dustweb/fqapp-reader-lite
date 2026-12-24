@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
+import '../../services/appearance_preferences.dart';
 import '../../services/renderer_capabilities.dart';
 import '../../services/theme_package.dart';
 import '../../services/app_theme_style.dart';
@@ -476,7 +477,9 @@ class _WenkuScopeState extends State<WenkuScope>
     final tokens = AppStyleTokens.of(context);
     final colors = eink ? null : outer.extension<ThemeColors>();
     final presentation = eink ? null : outer.extension<ThemePresentation>();
+    final font = outer.extension<InterfaceFont>();
     final key = (
+      font?.family,
       outer.brightness,
       eink,
       oled,
@@ -496,7 +499,10 @@ class _WenkuScopeState extends State<WenkuScope>
       );
       final themed =
           colors?.apply(baseTheme, radius: tokens.panelRadius) ?? baseTheme;
-      final withTypography = presentation?.typography.apply(themed) ?? themed;
+      final withTypography =
+          font?.apply(themed) ??
+          presentation?.typography.apply(themed) ??
+          themed;
       _theme = withTypography.copyWith(
         extensions: [
           ...withTypography.extensions.values,

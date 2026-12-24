@@ -197,6 +197,31 @@ abstract interface class AudioDownloadStore {
   ValueListenable<int> get changes;
 }
 
+/// Keep the chapter count and size scoped to the same book and voice.
+extension AudioDownloadSummary on AudioDownloadStore {
+  Future<({Set<String> ids, int bytes})> downloadedSummary(
+    String bookId, {
+    required String toneId,
+  }) async {
+    final store = this;
+    if (store is HiveAudioDownloadStore) {
+      return store._summary(bookId, toneId);
+    }
+    final ids = await downloadedIds(bookId, toneId: toneId);
+    var bytes = 0;
+    for (final id in ids) {
+      final entry = await chapter(id, toneId: toneId);
+      if (entry != null &&
+          entry.bookId == bookId &&
+          entry.toneId == toneId &&
+          entry.bytes > 0) {
+        bytes += entry.bytes;
+      }
+    }
+    return (ids: ids, bytes: bytes);
+  }
+}
+
 class CachedAudioBookSummary {
   const CachedAudioBookSummary(this.book, this.chapters);
 
@@ -344,17 +369,29 @@ class HiveAudioDownloadStore implements AudioDownloadStore {
   });
 
   @override
-  Future<Set<String>> downloadedIds(String bookId, {required String toneId}) =>
-      _serialize((box) async {
-        if (bookId.isEmpty || toneId.isEmpty) return <String>{};
-        return <String>{
-          for (final value in box.values)
-            if (_isChapter(value) &&
-                value['bookId'] == bookId &&
-                value['toneId'] == toneId)
-              value['itemId'] as String,
-        };
-      });
+  Future<Set<String>> downloadedIds(
+    String bookId, {
+    required String toneId,
+  }) async => (await _summary(bookId, toneId)).ids;
+
+  Future<({Set<String> ids, int bytes})> _summary(
+    String bookId,
+    String toneId,
+  ) => _serialize((box) async {
+    final ids = <String>{};
+    var bytes = 0;
+    for (final value in box.values) {
+      if (!_isChapter(value) ||
+          value['bookId'] != bookId ||
+          value['toneId'] != toneId ||
+          !ids.add(value['itemId'] as String)) {
+        continue;
+      }
+      final size = value['bytes'];
+      if (size is num && size.isFinite && size > 0) bytes += size.toInt();
+    }
+    return (ids: ids, bytes: bytes);
+  });
 
   @override
   Future<void> removeChapter(String itemId, {required String toneId}) =>

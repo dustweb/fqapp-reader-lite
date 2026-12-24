@@ -1,5 +1,7 @@
 part of 'library_page.dart';
 
+typedef _ShelfChapterPosition = ({String id, int sourceIndex, int total});
+
 /// 书架 / 浏览历史 / 收藏行共用的展示模型与历史字段读取。
 ///
 /// 实现 [ShelfProjectable]，排序 / 阅读状态 / 来源筛选由
@@ -37,6 +39,7 @@ class _ShelfEntry implements ShelfProjectable {
   final int? chapterCount;
   final int? latestChapterCount;
   final int? fallbackEpCount;
+  final int? unreadCount;
   final bool importedResume;
 
   /// 番茄历史导入标记（fqapp 专有行为，tile meta 显示「番茄导入」）。
@@ -66,6 +69,7 @@ class _ShelfEntry implements ShelfProjectable {
     this.chapterCount,
     this.latestChapterCount,
     this.fallbackEpCount,
+    this.unreadCount,
     this.importedResume = false,
     this.fanqieImported = false,
     this.cached = false,
@@ -76,8 +80,10 @@ class _ShelfEntry implements ShelfProjectable {
     ShelfRecord record,
     Map<String, dynamic>? history, {
     int? latestChapterCount,
+    _ShelfChapterPosition? cachedPosition,
     bool cached = false,
   }) {
+    if (history != null) history = _epubShelfHistory(history);
     final chapterCount = _chapterCountOf(history);
     final knownTotal = _preferredTotal(chapterCount, latestChapterCount);
     final epTotal = parseTotalUnitCount(record.item.ep);
@@ -105,6 +111,13 @@ class _ShelfEntry implements ShelfProjectable {
       chapterCount: chapterCount,
       latestChapterCount: latestChapterCount,
       fallbackEpCount: knownTotal == null ? snapshot.total : null,
+      unreadCount: _unreadCount(
+        record.item,
+        history,
+        snapshot.episode,
+        _unreadTotalForRecord(record, history, knownTotal, epTotal),
+        cachedPosition,
+      ),
       importedResume:
           record.item.kind == 'book' &&
           history?['fanqieImported'] == true &&
@@ -115,6 +128,7 @@ class _ShelfEntry implements ShelfProjectable {
   }
 
   factory _ShelfEntry.fromHistory(Map<String, dynamic> history) {
+    history = _epubShelfHistory(history);
     final item = MediaItem(
       id: historyContentId(history),
       title: history['title']?.toString() ?? '未知作品',
@@ -305,6 +319,85 @@ class _ShelfEntry implements ShelfProjectable {
     updated: _hasUpdate,
     pinned: pinned,
   );
+}
+
+/// 书旗和普通插件详情会把明确的章数写成「共N章」。
+/// 只在书架记录晚于历史且已有章数的情况下，用该快照修正未读数；
+/// 番茄继续以实时/缓存目录为准，不能把任意旧 ep 当作最新目录。
+int? _unreadTotalForRecord(
+  ShelfRecord record,
+  Map<String, dynamic>? history,
+  int? knownTotal,
+  int? epTotal,
+) {
+  if (knownTotal == null) return epTotal;
+  final item = record.item;
+  final historyTime = _timeOf(history);
+  if (item.kind != 'book' ||
+      PluginManager.instance.usesCore(item.source) ||
+      item.source.startsWith('legado') ||
+      ImportedBookStore.isLocalBookId(item.id) ||
+      epTotal == null ||
+      item.ep != '共$epTotal章' ||
+      historyTime == null ||
+      record.addedAt.millisecondsSinceEpoch <= historyTime) {
+    return knownTotal;
+  }
+  // 目录变短时无法知道哪些章节被撤回，旧下标可能已漂移。
+  // 等新的阅读记录提供位置，而不是显示旧总数或臆造剩余数。
+  return epTotal < knownTotal ? null : epTotal;
+}
+
+Map<String, dynamic> _epubShelfHistory(Map<String, dynamic> history) {
+  final episode = history['epubEpisode'];
+  final count = history['epubChapterCount'];
+  if (episode is! int || count is! int || episode < 0 || episode >= count) {
+    return history;
+  }
+  return {...history, 'episode': episode, 'chapterCount': count};
+}
+
+int? _unreadCount(
+  MediaItem item,
+  Map<String, dynamic>? history,
+  int? episode,
+  int? total,
+  _ShelfChapterPosition? cached,
+) {
+  if (total == null || total <= 0) return null;
+  if (history == null) return total;
+  if (item.kind == 'book' && history['epubEpisode'] == null) {
+    // 目录可能在当前章节之前插入新章，稳定 ID 优先于保存时的序号。
+    if (cached != null &&
+        cached.id == history['chapterId'] &&
+        cached.total == total) {
+      episode = ReaderChapterOrder.instance.isReversed(item.id)
+          ? total - 1 - cached.sourceIndex
+          : cached.sourceIndex;
+    }
+    // A reversed index moves when the source appends chapters. Wait for
+    // a matching catalogue instead of guessing from a newer count.
+    if (ReaderChapterOrder.instance.isReversed(item.id) &&
+        cached?.total != total &&
+        (_chapterCountOf(history) ?? cached?.total) != total) {
+      return null;
+    }
+    final legacy = history['chapterIndex'];
+    if (episode == null && legacy is int && legacy >= 0) episode = legacy;
+    // 仅导入书架也会生成时间为零的历史占位。未解析的阅读锚点不能当作未读。
+    if (episode == null &&
+        history['fanqieImported'] == true &&
+        history['time'] == 0 &&
+        history['chapterId'] == null &&
+        history['progress'] == null &&
+        history['position'] == null &&
+        history['completed'] != true) {
+      return total;
+    }
+  }
+  if (episode == null) return null;
+  final remaining = total - episode - 1;
+  return remaining > 0 ? remaining : null;
 }
 
 int? _preferredTotal(int? chapterCount, int? latestChapterCount) =>

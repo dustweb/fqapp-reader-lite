@@ -334,6 +334,7 @@ class InlineVideoPlayback {
     Duration? startPosition,
     bool preservePlayIntent = false,
     DecoderRetry? decoderRetry,
+    ({String id, EpisodeSource source})? alternate,
   }) async {
     if (_disposed) return;
     if (!isVideoKind(series.kind)) {
@@ -472,16 +473,18 @@ class InlineVideoPlayback {
         position.value = Duration(milliseconds: startMs);
       }
       activeVid.value = episodes[index].itemId;
-      var source = await _sourceFor(
-        episodes[index],
-        decoderRetry: decoderRetry,
-      );
+      final backup = alternate?.id == episodes[index].itemId
+          ? alternate?.source
+          : null;
+      var source =
+          backup ??
+          await _sourceFor(episodes[index], decoderRetry: decoderRetry);
       if (!_current(generation)) return;
       // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
       // 的 variants 里找，找到就用，找不到回默认。记忆由
       // [QualityMemory] 在 Feed 与播放页之间共享；只记名、不搬
       // variant 对象——variant 的 URL 属于它自己的集。
-      final chosenName = decoderRetry == null
+      final chosenName = decoderRetry == null && backup == null
           ? QualityMemory.nameFor(contentId)
           : null;
       if (chosenName != null) {
@@ -1204,6 +1207,9 @@ class InlineVideoPlayback {
     // this episode before teardown clears its identity: a retry must fetch a
     // fresh source, not re-open the same failed two-minute cache entry.
     final episode = activeEpisode;
+    final backup = decoderRetry == null
+        ? _currentSource?.backupFor(failure)
+        : null;
     if (episode != null) _sources.invalidate(episode.itemId);
     _currentSource = null;
     AppLog.e('drama', '内联短剧取流或播放失败', error: failure);
@@ -1228,6 +1234,9 @@ class InlineVideoPlayback {
       startEpisodeIndex: retry.index,
       startPosition: resume,
       preservePlayIntent: true,
+      alternate: backup == null || episode == null
+          ? null
+          : (id: episode.itemId, source: backup),
       decoderRetry: decoderRetry,
     );
   }

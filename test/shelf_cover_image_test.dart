@@ -86,6 +86,16 @@ void main() {
     expect(inner, isA<CachedNetworkImageProvider>());
     final cached = inner as CachedNetworkImageProvider;
     expect(cached.url, 'https://img/cover.jpg');
+    expect(cached.headers, PosterCacheFileService.coverHeaders);
+    final other =
+        shelfCoverImageProvider(
+              'https://img/show.jpg',
+              120,
+              2,
+              bookCover: false,
+            )
+            as ResizeImage;
+    expect((other.imageProvider as CachedNetworkImageProvider).headers, isNull);
     expect(cached.maxWidth, isNull);
     expect(identical(cached.cacheManager, PosterCache.instance), isTrue);
   });
@@ -164,6 +174,7 @@ void main() {
       find.byType(CachedNetworkImage),
     );
     expect(identical(image.cacheManager, PosterCache.instance), isTrue);
+    expect(image.httpHeaders, PosterCacheFileService.coverHeaders);
     expect(image.memCacheWidth, shelfCoverDecodeWidth(120, 1));
     expect(image.fadeInDuration, Duration.zero);
     expect(image.fadeOutDuration, Duration.zero);

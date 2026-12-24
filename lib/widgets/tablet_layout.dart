@@ -1,6 +1,7 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/shell_layout.dart';
 import '../services/app_theme_style.dart';
 import 'home/home_design.dart';
 
@@ -41,6 +42,7 @@ class TabletLayout extends InheritedNotifier<ValueNotifier<bool>> {
 class TabletNavigation extends StatelessWidget {
   const TabletNavigation({
     super.key,
+    this.layout = const ShellLayout(),
     required this.selected,
     required this.onSelected,
     required this.showDrama,
@@ -49,6 +51,7 @@ class TabletNavigation extends StatelessWidget {
   final int selected;
   final ValueChanged<int> onSelected;
   final bool showDrama;
+  final ShellLayout layout;
 
   @override
   Widget build(BuildContext context) {
@@ -107,7 +110,7 @@ class TabletNavigation extends StatelessWidget {
       (LucideIcons.library_big, '书架'),
       (LucideIcons.circle_user_round, '我的'),
     ];
-    final indexes = [0, if (showDrama) 1, 2, 3];
+    final indexes = layout.visibleIds(showDrama);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: bgColor,

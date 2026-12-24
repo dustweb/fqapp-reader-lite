@@ -136,7 +136,7 @@ class SeriesDetail {
     if (code != null && code != 0 && code != 200) return empty;
     final data = payload['data'];
     if (data is! Map) return empty;
-    final video = _seriesVideoData(data, requestedSeriesId);
+    final video = seriesVideoData(data, requestedSeriesId);
     if (video == null) return empty;
 
     return SeriesDetail(
@@ -163,7 +163,7 @@ class SeriesDetail {
   }
 }
 
-Map? _seriesVideoData(Map data, String requestedSeriesId) {
+Map? seriesVideoData(Map data, String requestedSeriesId) {
   final normalized = data['video_data'];
   if (normalized is Map) {
     if (_isSeriesRecord(normalized)) return normalized;

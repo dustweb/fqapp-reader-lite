@@ -564,7 +564,7 @@ extension _ReaderDesktop on _ReaderPageState {
                           'prev',
                           '上一章',
                           LucideIcons.chevron_first,
-                          _index > 0 && !_loading ? _prev : null,
+                          _canPrevChapter ? _prev : null,
                         ),
                         if (width >= 330)
                           Expanded(
@@ -598,9 +598,7 @@ extension _ReaderDesktop on _ReaderPageState {
                           'next',
                           '下一章',
                           LucideIcons.chevron_last,
-                          _index < _chapters.length - 1 && !_loading
-                              ? _next
-                              : null,
+                          _canNextChapter ? _next : null,
                         ),
                         SizedBox(
                           height: 21,

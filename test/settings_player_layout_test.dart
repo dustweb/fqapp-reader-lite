@@ -12,6 +12,7 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
+import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
 import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
 import 'package:fqapp/widgets/wenku/wenku_overlay.dart';
@@ -64,6 +65,24 @@ void main() {
     await tester.tap(entry);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('unread count toggle writes the shelf preference', (
+    tester,
+  ) async {
+    final view = ShelfViewStore.instance..resetForTest();
+    addTearDown(view.resetForTest);
+    await mountSettings(tester);
+    await openCategory(tester, '外观与显示');
+    final toggle = find.text('书架显示未读章数');
+    expect(view.state.showUnreadCount, isFalse);
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(view.state.showUnreadCount, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(ShelfViewStore.unreadCountKey), isTrue);
+  });
 
   // 设置菜单选项在弹层里的定位：行内 selector 与菜单项可能显示同一个文案。
   Finder menuOption(String label) => find.descendant(

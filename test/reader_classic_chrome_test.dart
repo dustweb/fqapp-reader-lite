@@ -1681,7 +1681,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('经典音频面板接句跳转、seek、语速持久化和已有睡眠定时', (tester) async {
+  testWidgets('经典阅读菜单控制听书条显隐，收起不停播，暂停后仍可操作', (tester) async {
     final store = AppThemeStyleStore();
     addTearDown(store.dispose);
     await store.select(AppThemeStyle.classic);
@@ -1740,18 +1740,46 @@ void main() {
       findsNothing,
     );
     final capsule = find.byKey(const ValueKey('reader-menu-open'));
+    final toggle = find.byKey(const ValueKey('reader-menu-toggle'));
+    final more = find.byKey(const ValueKey('reader-menu-more'));
+    final close = find.byKey(const ValueKey('reader-menu-close'));
+    final surface = find.byKey(const ValueKey('reader-page-surface'));
+    Future<void> toggleMenu() async {
+      await tester.tapAt(tester.getCenter(surface));
+      // 听书时单击要先等双击跳读的判定窗口结束，再跑完菜单动画。
+      // 播放中封面持续旋转，不能等整个页面停止绘制。
+      await tester.pump(const Duration(milliseconds: 310));
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+
+    expect(player.playing, isTrue);
     expect(capsule, findsOneWidget);
-    // 收起菜单时左下角胶囊仍然可见且不被遮挡。
-    await tester.tapAt(const Offset(195, 220));
-    await tester.pump(const Duration(milliseconds: 350));
-    expect(capsule, findsOneWidget);
-    // 播放/暂停与关闭走胶囊原生按钮。
-    await tester.tap(find.byKey(const ValueKey('reader-menu-toggle')));
+    final position = tester.getRect(capsule);
+    expect(position.left, lessThan(24));
+    expect(tester.getTopLeft(panel).dy - position.bottom, closeTo(10, 1));
+    expect(more.hitTestable(), findsOneWidget);
+    await toggleMenu();
+    expect(panel, findsNothing);
+    for (final target in [capsule, toggle, more, close]) {
+      expect(target, findsNothing);
+    }
+    expect(player.playing, isTrue);
+
+    await toggleMenu();
+    expect(tester.getRect(capsule), position);
+    await tester.tap(toggle);
     await pumpReaderAndSettle(tester);
     expect(player.playing, isFalse);
-    await tester.tap(find.byKey(const ValueKey('reader-menu-close')));
+    expect(toggle.hitTestable(), findsOneWidget);
+    await toggleMenu();
+    expect(capsule, findsNothing);
+    await toggleMenu();
+    expect(player.playing, isFalse);
+    expect(toggle.hitTestable(), findsOneWidget);
+    await tester.tap(close);
     await pumpReaderAndSettle(tester);
-    await _openControls(tester);
+    expect(capsule, findsNothing);
+    expect(panel, findsOneWidget);
     expect(find.byKey(const ValueKey('reader-chapter-seek')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('reader-classic-playback-layer')),

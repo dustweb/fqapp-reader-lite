@@ -60,6 +60,47 @@ Future<ConnectivityView?> probeConnectivity() {
 Future<ConnectivityView> currentConnectivity() async =>
     await probeConnectivity() ?? (online: true, metered: false);
 
+/// A failed NetworkManager connection can throw outside the event stream's
+/// error handler. Keep plugin calls in their own zone, callbacks in the caller's.
+VoidCallback watchWifiOnly(
+  ValueChanged<bool> onChange, {
+  Stream<List<ConnectivityResult>>? events,
+  Future<List<ConnectivityResult>> Function()? probe,
+}) {
+  final owner = Zone.current;
+  StreamSubscription<List<ConnectivityResult>>? subscription;
+  var closed = false;
+  var observed = false;
+  void update(List<ConnectivityResult> states) {
+    if (closed) return;
+    observed = true;
+    final wifi =
+        states.isNotEmpty && states.every((s) => s == ConnectivityResult.wifi);
+    owner.runGuarded(() => onChange(wifi));
+  }
+
+  runZonedGuarded(() async {
+    final network = Connectivity();
+    subscription = (events ?? network.onConnectivityChanged).listen(
+      update,
+      onError: (Object _) => update([]),
+      onDone: () => update([]),
+    );
+    try {
+      final states = await (probe ?? network.checkConnectivity)().timeout(
+        const Duration(seconds: 2),
+      );
+      if (!observed) update(states);
+    } catch (_) {
+      if (!observed) update([]);
+    }
+  }, (_, _) => update([]));
+  return () {
+    closed = true;
+    unawaited(subscription?.cancel().catchError((Object _) {}));
+  };
+}
+
 /// Desktop adapter detection is advisory: VPNs, proxies and virtual adapters
 /// can report no connection even while the playback endpoint is reachable.
 /// Let the actual foreground request determine success on desktop. Keep the

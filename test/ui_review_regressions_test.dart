@@ -155,6 +155,41 @@ void main() {
     },
   );
 
+  testWidgets('听书主页面的内嵌字幕可以直接点句跳转', (tester) async {
+    final session = _AudioSession((_, _) async => _track);
+    await _mount(tester, session.app());
+    final line = find.descendant(
+      of: find.byKey(const Key('audio_real_subtitle')),
+      matching: find.text('第二句同步字幕'),
+    );
+    await tester.ensureVisible(line);
+    await tester.tap(line);
+    await tester.pumpAndSettle();
+    expect(session.players.first.calls, contains('seek:8000ms'));
+  });
+
+  testWidgets('字幕校准后高亮和点句跳转共用新时间轴', (tester) async {
+    final session = _AudioSession((_, _) async => _track);
+    await _mount(tester, session.app());
+    await _openReadAlong(tester);
+    await tester.tap(find.text('字幕校准'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('延后 0.1 秒'));
+    await tester.pumpAndSettle();
+    expect(find.text('字幕延后 0.1 秒'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭').last);
+    await tester.pumpAndSettle();
+    final player = session.players.first;
+    player.emitPosition(const Duration(seconds: 8));
+    await tester.pumpAndSettle();
+    expect(_currentSubtitle(tester), '第一句同步字幕');
+    await tester.tap(find.text('第二句同步字幕').last);
+    await tester.pumpAndSettle();
+    expect(player.calls, contains('seek:8100ms'));
+    expect(_currentSubtitle(tester), '第二句同步字幕');
+    expect(_track.cues.last.startMs, 8000);
+  });
+
   testWidgets('subtitle failure is optional and does not interrupt playback', (
     tester,
   ) async {

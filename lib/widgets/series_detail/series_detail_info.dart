@@ -1,9 +1,8 @@
-import '../../services/poster_cache.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import '../drama_artwork.dart';
+import '../../pages/drama_cast_page.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/series_detail.dart' show CastMember;
-import '../../services/api_client.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
 import 'series_detail_common.dart';
@@ -86,7 +85,10 @@ class _SeriesDetailIntroSectionState extends State<SeriesDetailIntroSection> {
       children: [
         for (var i = 0; i < widget.cast.length; i++) ...[
           if (i > 0) const SizedBox(width: 14),
-          _castMember(palette, widget.cast[i]),
+          InkWell(
+            onTap: () => DramaCastPage.open(context, widget.cast[i]),
+            child: _castMember(palette, widget.cast[i]),
+          ),
         ],
       ],
     ),
@@ -95,28 +97,7 @@ class _SeriesDetailIntroSectionState extends State<SeriesDetailIntroSection> {
   Widget _castMember(HomePalette palette, CastMember member) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: palette.soft,
-          shape: BoxShape.circle,
-          border: palette.eink ? Border.all(color: palette.line) : null,
-        ),
-        clipBehavior: Clip.antiAlias,
-        alignment: Alignment.center,
-        child: member.avatar.isEmpty
-            ? _initial(palette, member)
-            : CachedNetworkImage(
-                cacheManager: PosterCache.instance,
-                memCacheWidth: 120,
-                fadeInDuration: Duration.zero,
-                fadeOutDuration: Duration.zero,
-                imageUrl: ApiClient.instance.absoluteUrl(member.avatar),
-                fit: BoxFit.cover,
-                errorWidget: (_, _, _) => _initial(palette, member),
-              ),
-      ),
+      DramaPortrait(url: member.avatar, initial: member.initial),
       const SizedBox(height: 3),
       Text(
         member.actor,
@@ -126,7 +107,4 @@ class _SeriesDetailIntroSectionState extends State<SeriesDetailIntroSection> {
       ),
     ],
   );
-
-  Widget _initial(HomePalette palette, CastMember member) =>
-      Text(member.initial, style: TextStyle(fontSize: 14, color: palette.ink));
 }

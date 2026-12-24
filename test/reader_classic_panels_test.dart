@@ -138,6 +138,78 @@ void main() {
     });
 
     testWidgets(
+      'indexed EPUB opens at the unique active fragment and can switch to files',
+      (tester) async {
+        final store = await _style(AppThemeStyle.archive);
+        final outline = EpubChapterIndex.decode([
+          {
+            'label': '上编',
+            'children': [
+              {
+                'label': '开篇',
+                'chapterId': 'c1',
+                'sectionIndex': 0,
+                'start': 0,
+                'end': 20,
+                'words': 18,
+              },
+              {
+                'label': '续篇',
+                'chapterId': 'c1',
+                'sectionIndex': 0,
+                'start': 20,
+                'end': 44,
+                'words': 23,
+              },
+            ],
+          },
+        ])!;
+        final current = outline.at(0, 25)!;
+        await _launch<void>(
+          tester,
+          store,
+          _directory(
+            chapters: _volumes,
+            epubNavigation: outline.roots,
+            epubOutline: outline,
+            currentEpubEntry: current,
+          ),
+        );
+        expect(find.text('已读 3 / 3 项'), findsOneWidget);
+        expect(find.text('续篇'), findsOneWidget);
+        expect(find.text('23字'), findsOneWidget);
+        expect(
+          tester
+              .widget<Semantics>(
+                find.byKey(const ValueKey('reader-epub-navigation-0/1')),
+              )
+              .properties
+              .selected,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<Semantics>(
+                find.byKey(const ValueKey('reader-epub-navigation-0/0')),
+              )
+              .properties
+              .selected,
+          isFalse,
+        );
+        await tester.tap(find.byTooltip('折叠目录'));
+        await tester.pumpAndSettle();
+        expect(find.text('续篇'), findsNothing);
+        await _searchDirectory(tester, '续');
+        expect(find.text('续篇'), findsOneWidget);
+        expect(find.text('开篇'), findsNothing);
+        await _searchDirectory(tester, '');
+        await tester.tap(find.text('文件目录'));
+        await tester.pumpAndSettle();
+        expect(find.text('原书目录'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'publisher EPUB navigation expands and returns its fragment target',
       (tester) async {
         final store = await _style(AppThemeStyle.archive);
@@ -2068,6 +2140,8 @@ Widget _directory({
   int currentIndex = 0,
   ReaderThemePreset preset = ReaderThemePreset.light,
   List<ReaderEpubNavigationNode> epubNavigation = const [],
+  EpubChapterIndex? epubOutline,
+  ReaderEpubNavigationNode? currentEpubEntry,
   ValueChanged<ReaderEpubNavigationNode>? onEpubNavigationSelected,
 }) => ReaderDirectorySheet(
   chapters: chapters,
@@ -2080,6 +2154,8 @@ Widget _directory({
   aiController: AiReadingController.instance,
   preset: preset,
   epubNavigation: epubNavigation,
+  epubOutline: epubOutline,
+  currentEpubEntry: currentEpubEntry,
   onEpubNavigationSelected: onEpubNavigationSelected,
 );
 

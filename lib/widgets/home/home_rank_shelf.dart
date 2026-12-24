@@ -12,6 +12,8 @@ import '../../models/book_detail.dart' show formatCounter;
 import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
+import '../../services/book_cover_preferences.dart';
+import '../book_cover_template.dart';
 import '../../services/renderer_capabilities.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
@@ -269,6 +271,14 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _config = createLocalImageConfiguration(context);
+    final preferences = BookCoverScope.of(context);
+    final preferTemplate = preferences.value.preferTemplate;
+    if (_preferTemplate != preferTemplate) {
+      _preferTemplate = preferTemplate;
+      _releaseImages();
+      _coverRevision.value++;
+    }
+    _coverPreferences = preferences;
     _resolveImages();
   }
 
@@ -382,14 +392,24 @@ class _HomeRankShelfState extends State<HomeRankShelf> {
   /// 只为书架上的书解析封面；解析好的图交给 painter 直接画。
   ///
   /// 平面轨道由 [StoryCover] 自己加载封面，这里不重复解码。
+  bool _preferTemplate = false;
+  late BookCoverPreferences _coverPreferences;
   void _resolveImages() {
     if (_flat) return;
     for (final book in widget.books) {
       if (book.cover.isEmpty) continue;
+      if (usesBookCover(book) &&
+          (_coverPreferences.offlineOnly ||
+              _coverPreferences.value.preferTemplate)) {
+        continue;
+      }
       final key = _keyOf(book);
       if (_streams.containsKey(key)) continue;
       final provider = CachedNetworkImageProvider(
         book.cover,
+        headers: usesBookCover(book)
+            ? PosterCacheFileService.coverHeaders
+            : null,
         cacheManager: PosterCache.instance,
         maxWidth: 360,
       );

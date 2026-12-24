@@ -106,9 +106,9 @@ class ChapterDownloadState {
 /// [onContentAvailable] before its own disk write (a failed save still leaves
 /// the downloaded chapter available to an open reader).
 ///
-/// Up to [_maxPrefetchedChapters] chapter bodies are fetched ahead. Publication,
-/// progress and disk writes remain ordered: a later response never overtakes
-/// the chapter before it.
+/// Up to [_maxPrefetchedChapters] fetches run concurrently. Pinned text downloads
+/// can buffer completed responses, but publication, progress and disk writes
+/// remain ordered: a later response never overtakes the chapter before it.
 ///
 /// Note: 详情页「下载」直接下全本，批次与面板共用同一实现 — 见
 /// .agents/notes/implemented/feature/2026-09-20-offline-whole-book-download.md
@@ -128,6 +128,9 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   final void Function(Chapter chapter, String text)? onContentAvailable;
 
   static const _maxPrefetchedChapters = 3;
+  // A slow chapter must not idle the other two requests. Bound completed
+  // results too, so a stalled first response cannot buffer an entire book.
+  static const _downloadWindow = _maxPrefetchedChapters * 4;
 
   int _job = 0;
   bool _disposed = false;
@@ -137,6 +140,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
   bool _batchPin = false;
   bool _batchIncludeIllustrations = false;
   bool _batchRetryMissing = false;
+  int _batchJob = 0;
   int _batchCompleted = 0;
   int _batchUnrefreshedImages = 0;
   Map<String, Chapter> _batchMissing = const {};
@@ -265,6 +269,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       return;
     }
     final job = ++_job;
+    _batchJob = job;
     final offset = startOffset.clamp(0, chapters.length);
     _batchChapters = chapters;
     _batchPin = pin;
@@ -333,18 +338,52 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
       }
       if (!_alive(job)) return;
 
+      final store = cache;
+      // Reader callbacks and offline images need per-chapter publication.
+      final batchText =
+          pin && !includeIllustrations && onContentAvailable == null;
+      final batchStore = batchText && store is ChapterCacheStore ? store : null;
+      final window = batchStore != null
+          ? _downloadWindow
+          : _maxPrefetchedChapters;
+      final ready = <int, ChapterContent>{};
       final prefetched = <Future<_ChapterPrefetch>>[];
       var nextPrefetch = offset;
+      var fetching = 0;
+      var pendingErrors = 0;
+      Completer<void>? pendingRefresh;
       void fillWindow() {
-        while (nextPrefetch < chapters.length &&
-            prefetched.length < _maxPrefetchedChapters) {
+        while (pendingErrors == 0 &&
+            _alive(job) &&
+            nextPrefetch < chapters.length &&
+            fetching < _maxPrefetchedChapters &&
+            prefetched.length < window) {
+          final slot = nextPrefetch++;
+          fetching++;
+          final request = _prefetch(
+            job,
+            chapters[slot],
+            offline,
+            cachedOnly: retryMissing,
+          );
           prefetched.add(
-            _prefetch(
-              job,
-              chapters[nextPrefetch++],
-              offline,
-              cachedOnly: retryMissing,
-            ),
+            request.then((result) {
+              fetching--;
+              final waiter = pendingRefresh;
+              if (waiter != null) {
+                // Transfer the released slot to the ordered cache refresh
+                // before refilling the speculative window.
+                pendingRefresh = null;
+                fetching++;
+                waiter.complete();
+              }
+              if (batchStore != null && _alive(job)) {
+                if (result.error != null) pendingErrors++;
+                if (result.content case final content?) ready[slot] = content;
+                fillWindow();
+              }
+              return result;
+            }),
           );
         }
       }
@@ -354,8 +393,61 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         if (!_alive(job)) return;
         final chapter = chapters[index];
         activeChapter = chapter;
-        final ahead = await prefetched.removeAt(0);
+        final ahead = await prefetched.first;
         if (!_alive(job)) return;
+        // Only group consecutive new downloads already available. Never wait
+        // for a slower neighbour or skip a cache hit, refresh or failure.
+        if (batchStore != null &&
+            writeToken != null &&
+            ready.containsKey(index + 1)) {
+          final entries = <({Chapter chapter, String text})>[];
+          for (var i = index; i < chapters.length; i++) {
+            final content = ready[i];
+            if (content == null || content.needsImageRefresh()) break;
+            entries.add((chapter: chapters[i], text: content.toCacheText()));
+          }
+          if (entries.length > 1) {
+            final saved = await batchStore.tryWriteNewDownloads(
+              token: writeToken,
+              entries: entries,
+              isActive: () => _alive(job),
+            );
+            if (!_alive(job)) {
+              // A catalogue listener may pause/cancel after commit but
+              // before this future resumes. Never publish into a new batch.
+              if (saved &&
+                  !_disposed &&
+                  _batchJob == job &&
+                  (value.paused ||
+                      value.status == ChapterDownloadStatus.cancelled)) {
+                completed += entries.length;
+                _batchCompleted = completed;
+                value = snapshot(
+                  status: value.status,
+                  message: value.paused
+                      ? '已暂停下载，已保存 $completed/${chapters.length} 章'
+                      : value.message,
+                );
+              }
+              return;
+            }
+            if (saved) {
+              prefetched.removeRange(0, entries.length);
+              for (var i = 0; i < entries.length; i++) {
+                ready.remove(index + i);
+              }
+              index += entries.length - 1;
+              completed += entries.length;
+              _batchCompleted = completed;
+              value = snapshot(status: ChapterDownloadStatus.downloading);
+              fillWindow();
+              continue;
+            }
+          }
+        }
+        prefetched.removeAt(0);
+        ready.remove(index);
+        if (batchStore != null && ahead.error != null) pendingErrors--;
 
         // Earlier writes may have evicted the cache observed by the prefetch.
         // Re-read at the ordered commit point before publishing anything.
@@ -376,7 +468,13 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
           continue;
         }
         final error = ahead.error;
-        if (error != null && (offline == null || previous == null)) throw error;
+        // The reader may have saved a complete chapter while this request
+        // was failing. Use the same cache hit we would accept at prefetch.
+        if (error != null &&
+            (previous == null ||
+                (offline == null && previous.needsImageRefresh()))) {
+          throw error;
+        }
         final refresh =
             ahead.content == null &&
             error == null &&
@@ -391,7 +489,19 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         } else if (refresh) {
           // A prefetched cache hit no longer covers this chapter. Fetch again
           // instead of restoring the stale snapshot that was evicted.
-          final fetched = await _fetch(chapter);
+          if (fetching >= _maxPrefetchedChapters) {
+            final slot = pendingRefresh = Completer<void>();
+            await slot.future;
+            if (!_alive(job)) return;
+          } else {
+            fetching++;
+          }
+          final ChapterContent fetched;
+          try {
+            fetched = await _fetch(chapter);
+          } finally {
+            fetching--;
+          }
           if (!_alive(job)) return;
           // A reader refresh may have completed while this fallback fetched.
           final latest = await cache.read(
@@ -415,7 +525,7 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
         if (!_alive(job)) return;
         if (shouldWrite || (!retryMissing && (pin || offline != null))) {
           if (writeFence != null && writeToken != null) {
-            await writeFence.writeIfCurrent(
+            final saved = await writeFence.writeIfCurrent(
               token: writeToken,
               bookId: book.id,
               chapterId: chapter.itemId,
@@ -423,6 +533,9 @@ class ChapterDownload extends ValueNotifier<ChapterDownloadState> {
               text: cachedText,
               pinned: pin || offline != null,
             );
+            if (!saved && batchStore != null) {
+              throw StateError('缓存已清理，下载已停止');
+            }
           } else {
             await cache.write(
               bookId: book.id,

@@ -34,7 +34,7 @@ void main() {
         1,
       );
       expect(
-        Hive.box('chapter_cache_catalog_v1').containsKey('book:y'),
+        Hive.lazyBox('chapter_cache_catalog_v1').containsKey('book:y'),
         isTrue,
       );
     },
@@ -55,7 +55,7 @@ void main() {
       final store = ChapterCacheStore(maxEntries: 1);
       await store.saveBook(_book('a'));
       await store.saveBook(_book('b'));
-      final box = Hive.box('chapter_cache_catalog_v1');
+      final box = Hive.lazyBox('chapter_cache_catalog_v1');
       expect(box.containsKey('book:a'), isFalse);
       expect(box.containsKey('book:b'), isTrue);
     },
@@ -64,7 +64,7 @@ void main() {
   test('stale catalogue-only records are aged out', () async {
     final store = ChapterCacheStore();
     await store.books();
-    final box = Hive.box('chapter_cache_catalog_v1');
+    final box = Hive.lazyBox('chapter_cache_catalog_v1');
     await box.put('book:stale', {
       'id': 'stale',
       'title': '旧书',
@@ -85,7 +85,10 @@ void main() {
     await _write(store, 'x', '1', 'x-one');
     await _write(store, 'x', '2', 'x-two');
     await _write(store, 'x', '3', 'x-three');
-    expect(Hive.box('chapter_cache_catalog_v1').containsKey('book:a'), isTrue);
+    expect(
+      Hive.lazyBox('chapter_cache_catalog_v1').containsKey('book:a'),
+      isTrue,
+    );
   });
 }
 

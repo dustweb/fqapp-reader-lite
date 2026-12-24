@@ -103,6 +103,7 @@ class CoreLibraryManager {
     const CoreLibraryState(),
   );
 
+  Future<void>? _selection;
   Future<void>? _initializing;
   Directory? _backendDirectory;
   String? _activeImportedPath;
@@ -124,6 +125,7 @@ class CoreLibraryManager {
 
   Future<void> refreshState() async {
     if (_initialized) return;
+    await _freezeSelection();
     _publish(await _readState());
   }
 
@@ -179,6 +181,7 @@ class CoreLibraryManager {
   /// the next ordinary launch after this future succeeds.
   Future<CoreLibraryImportResult> importCoreFile(XFile candidate) async {
     final target = _currentTarget();
+    await _freezeSelection();
     final backend = await _backendDir();
     final extension = switch (target) {
       CoreLibraryTarget.androidArmv7 ||
@@ -274,7 +277,25 @@ class CoreLibraryManager {
     });
   }
 
+  // Remote-only sessions can open settings before the first local request.
+  // Freeze this process's choice before changing the next-launch journal.
+  Future<void> _freezeSelection() => _selection ??= _selectCore();
+
   Future<void> _prepareForStartup() async {
+    await _freezeSelection();
+    final saved = await _readState();
+    if (_activeImportedFileName != null) {
+      _startupUsesImportedCore = true;
+      if (saved['importedFile'] == _activeImportedFileName) {
+        saved['attempting'] = true;
+        await _writeState(saved);
+      }
+    }
+    _publish(saved);
+    _initialized = true;
+  }
+
+  Future<void> _selectCore() async {
     var saved = await _readState();
     final importedName = saved['importedFile'] as String?;
     final selected = saved['selected'] == true && importedName != null;
@@ -294,9 +315,6 @@ class CoreLibraryManager {
       if (await file.exists()) {
         _activeImportedPath = file.path;
         _activeImportedFileName = importedName;
-        _startupUsesImportedCore = true;
-        saved['attempting'] = true;
-        await _writeState(saved);
       } else {
         saved = {
           ...saved,
@@ -309,8 +327,23 @@ class CoreLibraryManager {
       }
     }
 
-    _publish(saved);
-    _initialized = true;
+    // The previous process may have kept a superseded library mapped.
+    // Only sweep files created by importCoreFile, before any new staging.
+    try {
+      await for (final entry in (await _backendDir()).list(
+        followLinks: false,
+      )) {
+        if (entry is! File) continue;
+        final name = entry.uri.pathSegments.last;
+        if (name != _activeImportedFileName &&
+            name != saved['importedFile'] &&
+            RegExp(r'^core-import-[0-9]+\.(so|dll|dylib)$').hasMatch(name)) {
+          await _deleteManagedFile(name);
+        }
+      }
+    } on FileSystemException {
+      // A cleanup failure must not block startup. Retry next launch.
+    }
   }
 
   /// Stores the reported version after FRB has completed its interface check.
@@ -327,6 +360,7 @@ class CoreLibraryManager {
   /// Selects the bundled core for the next process and removes the staged
   /// import. The active runtime remains fixed for this process.
   Future<void> restoreBundledCore() async {
+    await _freezeSelection();
     final saved = await _readState();
     final importedName = saved['importedFile'] as String?;
     saved
@@ -337,7 +371,9 @@ class CoreLibraryManager {
       ..['recoveryNotice'] = false;
     await _writeState(saved);
     _publish(saved);
-    await _deleteManagedFile(importedName);
+    if (importedName != _activeImportedFileName) {
+      await _deleteManagedFile(importedName);
+    }
   }
 
   /// Commits the attempted import after the existing backend health check.
@@ -345,6 +381,7 @@ class CoreLibraryManager {
     await prepareForStartup();
     if (!_startupUsesImportedCore) return;
     final saved = await _readState();
+    if (saved['importedFile'] != _activeImportedFileName) return;
     saved['attempting'] = false;
     saved['recoveryNotice'] = false;
     await _writeState(saved);
@@ -355,13 +392,17 @@ class CoreLibraryManager {
   Future<void> rollBackImportedCore() async {
     await prepareForStartup();
     final saved = await _readState();
-    final importedName = saved['importedFile'] as String?;
-    saved
-      ..['selected'] = false
-      ..['attempting'] = false
-      ..['recoveryNotice'] = true;
+    final failed = _activeImportedFileName;
+    if (saved['importedFile'] == failed) {
+      saved
+        ..['selected'] = false
+        ..['attempting'] = false
+        ..remove('importedFile')
+        ..remove('importedVersion');
+    }
+    saved['recoveryNotice'] = true;
     await _writeState(saved);
-    await _deleteManagedFile(importedName);
+    await _deleteManagedFile(failed);
     _activeImportedPath = null;
     _activeImportedFileName = null;
     _startupUsesImportedCore = false;

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../models/media_item.dart';
 import 'api_client.dart';
+import 'native_player.dart';
 
 class EpisodeVariant {
   final String name;
@@ -15,6 +16,39 @@ class EpisodeVariant {
 
   /// Quality tier expressed as the decoded short edge. Zero means unknown.
   final int qualityHeight;
+  final int bitrateBps;
+  final int sizeBytes;
+  final List<String> backupUrls;
+
+  String get qualityLabel => bitrateBps > 0
+      ? '$name · ${(bitrateBps / 1000000).toStringAsFixed(2)} Mbps'
+      : name;
+
+  String downloadLabel(Duration duration) {
+    final bytes = sizeBytes > 0
+        ? sizeBytes
+        : bitrateBps > 0 && duration > Duration.zero
+        ? (bitrateBps / 8 * duration.inMilliseconds / 1000).round()
+        : 0;
+    if (bytes <= 0) return name;
+    final size = bytes >= 1000000
+        ? '${(bytes / 1000000).toStringAsFixed(1)} MB'
+        : '${(bytes / 1000).ceil()} KB';
+    return '$name · 本集${sizeBytes > 0 ? '' : '约'}$size';
+  }
+
+  EpisodeVariant _route(String alternate) => EpisodeVariant(
+    name: name,
+    url: alternate,
+    keyHex: keyHex,
+    height: height,
+    qualityHeight: qualityHeight,
+    bitrateBps: bitrateBps,
+    sizeBytes: sizeBytes,
+    backupUrls: backupUrls
+        .where((item) => item != alternate)
+        .toList(growable: false),
+  );
 
   const EpisodeVariant({
     required this.name,
@@ -22,6 +56,9 @@ class EpisodeVariant {
     required this.keyHex,
     required this.height,
     this.qualityHeight = 0,
+    this.bitrateBps = 0,
+    this.sizeBytes = 0,
+    this.backupUrls = const [],
   });
 }
 
@@ -65,6 +102,49 @@ class EpisodeSource {
     codec,
   );
 
+  // Only a native transport error can consume a same-rendition alternative.
+  // Keep the existing retry budget. Never mix a URL with another tier's key.
+  EpisodeSource? backupFor(Object failure) {
+    if (failure is! NativePlaybackException ||
+        failure.isVideoDecoderError ||
+        !url.startsWith('https://')) {
+      return null;
+    }
+    final status = failure.httpStatusCode;
+    final transient = status != null && status >= 400
+        ? status == 408 || status >= 500 && status < 600
+        : failure.errorCode == 2001 || failure.errorCode == 2002;
+    if (!transient) return null;
+    final tier = variants
+        .where((v) => v.url == url && v.keyHex == keyHex)
+        .firstOrNull;
+    if (tier == null) return null;
+    for (final candidate in tier.backupUrls) {
+      final uri = Uri.tryParse(candidate);
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          uri.host.isEmpty ||
+          uri.port != 443 ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasFragment ||
+          variants.any((v) => Uri.tryParse(v.url) == uri)) {
+        continue;
+      }
+      return EpisodeSource(
+        candidate,
+        keyHex,
+        [
+          for (final v in variants)
+            identical(tier, v) ? tier._route(candidate) : v,
+        ],
+        vertical,
+        sourceTraceId,
+        codec,
+      );
+    }
+    return null;
+  }
+
   factory EpisodeSource.fromResponse(Map<String, dynamic> response) {
     final data = response['data'] is Map
         ? Map<String, dynamic>.from(response['data'] as Map)
@@ -97,11 +177,27 @@ class EpisodeSource {
             vUri.host.isEmpty) {
           continue;
         }
+        int metric(String key, int limit) {
+          final n = int.tryParse('${row[key]}') ?? 0;
+          return n > 0 && n <= limit ? n : 0;
+        }
+
+        final backups = row['backup_urls'];
         final parsedQuality = int.tryParse('${row['quality_height'] ?? ''}');
         variants.add(
           EpisodeVariant(
             name: name,
             url: vUrl,
+            bitrateBps: metric('bitrate_bps', 1000000000),
+            sizeBytes: metric('size_bytes', 1000000000000),
+            backupUrls: backups is List
+                ? backups
+                      .whereType<String>()
+                      .where((s) => s != vUrl)
+                      .take(2)
+                      .toSet()
+                      .toList()
+                : const [],
             keyHex: key,
             height: int.tryParse('${row['height'] ?? ''}') ?? 0,
             qualityHeight: parsedQuality != null && parsedQuality > 0

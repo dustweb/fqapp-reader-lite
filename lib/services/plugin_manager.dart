@@ -1070,6 +1070,42 @@ class PluginManager extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  Future<Map<String, dynamic>> media(
+    InstalledPlugin plugin,
+    String bookId,
+    String chapterId,
+    String channel,
+  ) async {
+    void check() {
+      if (!_plugins.contains(plugin) ||
+          !plugin.enabled ||
+          plugin.isRevoked ||
+          !plugin.hasCapability('media') ||
+          !plugin.hasCapability(channel) ||
+          !const {
+            'drama',
+            'motion_comic',
+            'audio',
+            'comic',
+          }.contains(channel)) {
+        throw StateError('插件已变更或不支持此媒体');
+      }
+    }
+
+    check();
+    try {
+      final result = await _invokeEnvelope(plugin, 'media', {
+        'bookId': bookId,
+        'chapterId': chapterId,
+        'channel': channel,
+      });
+      check();
+      return result;
+    } catch (_) {
+      throw StateError('内容源插件无法加载此媒体');
+    }
+  }
+
   Future<PluginChapterContent> content(
     InstalledPlugin plugin,
     String bookId,

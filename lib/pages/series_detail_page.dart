@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../models/drama_cast_index.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -57,6 +58,7 @@ class SeriesDetailPage extends StatefulWidget {
     this.startIndex,
     this.initialDetail,
     this.hasPlaybackProgress = false,
+    this.resumeOnReady = false,
     this.historyStore,
     this.onPlaySelection,
     this.watchedIds = const <String>{},
@@ -83,6 +85,7 @@ class SeriesDetailPage extends StatefulWidget {
   final int? startIndex;
   final SeriesDetail? initialDetail;
   final bool hasPlaybackProgress;
+  final bool resumeOnReady;
   final ReaderStore? historyStore;
 
   /// 携带已加载目录，feed 开播放器时无需再次请求。
@@ -134,6 +137,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 就以宿主为准，不重复请求）。
   List<Chapter> _loadedEpisodes = const [];
   bool _episodesDone = false;
+  bool _resumeConsumed = false;
   PlayletCommentPage? _comments;
 
   final ScrollController _scroll = ScrollController();
@@ -148,6 +152,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final initial = widget.initialDetail;
     if (initial != null && !initial.isEmpty) {
       _detail = initial;
+      DramaCastIndex.session.record(widget.seriesId, initial);
       _detailDone = true;
     }
     unawaited(_loadHistory());
@@ -196,6 +201,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       _currentIndex = _currentIndex.clamp(0, _episodes.length - 1);
     }
     _watched = watchedIndexes(_watchedIds, _episodes);
+    if (widget.resumeOnReady && !_resumeConsumed && _playable) {
+      _resumeConsumed = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            _playable &&
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed) {
+          _play(_currentIndex);
+        }
+      });
+    }
   }
 
   Future<void> _loadDetail() async {

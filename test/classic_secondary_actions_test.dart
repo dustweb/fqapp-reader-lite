@@ -364,6 +364,65 @@ void main() {
       });
     }
 
+    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+      testWidgets('仅含空分组的采集可直接导入 ${style.name}', (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        try {
+          final capture = FanqieLibraryCapture({
+            'format': 'fqapp.fanqie-library-capture',
+            'version': 1,
+            'sources': [
+              {
+                'resource': 'folder_list',
+                'status': 'received',
+                'payload': {
+                  'code': 0,
+                  'data': {
+                    'folders': [
+                      {'folder_name': '空分组'},
+                    ],
+                  },
+                },
+              },
+            ],
+          });
+          const channel = MethodChannel('fqapp/library_backup');
+          final messenger = tester.binding.defaultBinaryMessenger;
+          messenger.setMockMethodCallHandler(
+            channel,
+            (call) async =>
+                call.method == 'latestFanqieCapture' ? capture.encode() : null,
+          );
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+          await pumpStyled(
+            tester,
+            const FanqieHistoryImportPage(),
+            style: style,
+          );
+          final merge = find.text('导入书架分组 1 个');
+          await tapAndWait(
+            tester,
+            find.byKey(const ValueKey('fanqie-use-capture')),
+            find.textContaining('导入预览'),
+          );
+          await tester.scrollUntilVisible(
+            merge,
+            160,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await tester.ensureVisible(merge);
+          final success = find.textContaining('已合并书架分组 1 个');
+          await tapAndWait(tester, merge, success);
+          expect(success, findsOneWidget);
+          expect(ShelfGroupStore.instance.groups.values, ['空分组']);
+          expect(ShelfStore.instance.records(), isEmpty);
+          expect(LibraryStore.instance.historySnapshot(), isEmpty);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+
     testWidgets('最近采集预览并合并：仅书架小说进入书架，全部小说进入历史', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       try {

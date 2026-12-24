@@ -20,6 +20,7 @@ import '../services/app_theme_style.dart';
 import '../services/audio_history.dart';
 import '../services/audio_source_preferences.dart';
 import '../services/book_open_preferences.dart';
+import '../services/book_resume.dart';
 import '../services/catalogue_order_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
@@ -2423,23 +2424,15 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// Opens the listening page for the same work, starting where the saved
-  /// audio progress left off.
+  /// Resume the most recent chapter of this novel in listening mode.
   Future<void> _openListening() async {
     if (_allChapters.isEmpty || _opening) return;
     final generation = ++_openGeneration;
     setState(() => _opening = true);
     try {
-      // Listening progress lives in the audio scope, even when the entry
-      // being browsed is the text edition of the same book.
       final store = widget.readerStore ?? LibraryStore.instance;
-      Map<String, dynamic>? saved;
-      try {
-        saved = await AudioHistory(store).load(_contentId);
-      } catch (_) {
-        // History is optional. Its absence must not block opening a book.
-        saved = null;
-      }
+      final resume = await BookResume.load(store, _contentId, _allChapters);
+      final saved = resume.listening;
       if (saved == null ||
           ReaderChapterOrder.instance.needsOrderForResume(
             saved,
@@ -2469,6 +2462,8 @@ class _DetailPageState extends State<DetailPage> {
           historyStore: widget.readerStore,
           chapters: _allChapters,
           startIndex: index,
+          startFraction: resume.startFraction,
+          startPosition: resume.startPosition,
         ),
       );
     } finally {
@@ -2866,6 +2861,11 @@ class _DetailPageState extends State<DetailPage> {
         'manga' => await ReaderHistory(
           scopedHistoryStore(store, 'manga'),
         ).load(_contentId),
+        'book' => (await BookResume.load(
+          store,
+          _readerId,
+          _allChapters,
+        )).reading,
         _ => await ReaderHistory(store).load(_readerId),
       };
       if (saved?['kind'] != null &&
@@ -3294,6 +3294,22 @@ Future<void> openBookDetail(
         ),
       );
       return;
+    }
+    if (item.kind != 'book' && channelId != 'novel') {
+      final preferences = BookOpenPreferences.instance;
+      await preferences.load();
+      if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
+      if (resume ||
+          !plugin.supportsDetail ||
+          preferences.directReaderFor(entry)) {
+        await openPluginMediaCard(
+          context,
+          plugin: plugin,
+          item: discoverItem,
+          channelId: channelId,
+        );
+        return;
+      }
     }
     await Navigator.push<void>(
       context,

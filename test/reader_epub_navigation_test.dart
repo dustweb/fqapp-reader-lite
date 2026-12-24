@@ -9,6 +9,171 @@ import 'package:fqapp/services/reader_epub_document.dart';
 
 void main() {
   group('EPUB navigation', () {
+    test(
+      'logical ranges deduplicate targets, retain cover and continuation pages',
+      () {
+        final parsed = parseImportedBookBytes(
+          fileName: 'nested.epub',
+          bytes: _epub(
+            opf: _opf(
+              '''<item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+          <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          <item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>
+          <item id="two" href="Text/two.xhtml" media-type="application/xhtml+xml"/>''',
+              '<spine><itemref idref="cover"/><itemref idref="one"/><itemref idref="two"/></spine>',
+            ),
+            extra: {
+              'OEBPS/Text/cover.xhtml':
+                  '<html><body><img src="front.jpg"/></body></html>',
+              'OEBPS/Text/one.xhtml':
+                  '<html><body><h1>卷一</h1><h2 id="a">开篇</h2><p>甲乙</p><h2 id="b">下篇</h2><p>丙</p></body></html>',
+              'OEBPS/Text/two.xhtml': '<html><body><p>丁</p></body></html>',
+              'OEBPS/nav.xhtml': '''<html><body><nav epub:type="toc"><ol>
+          <li><a href="Text/one.xhtml">卷一</a><ol>
+          <li><a href="Text/one.xhtml#a">开篇</a></li>
+          <li><a href="Text/one.xhtml#a">重复</a></li>
+          <li><a href="Text/one.xhtml#b">下篇</a></li>
+          <li><a href="Text/one.xhtml#missing">缺失</a></li>
+          </ol></li></ol></nav></body></html>''',
+            },
+          ),
+        );
+        final index = ParsedReaderEpubPublication.fromTransfer(
+          parsed.epub!.toTransfer(),
+        ).outline!;
+        expect(index.count, 4);
+        expect(index.readable.map((e) => e.label), ['封面', '开篇', '下篇']);
+        expect(index.at(1, 3)?.start, 3);
+        expect(index.at(1, 8)?.end, 9);
+        expect(index.at(1, 9)?.label, '下篇');
+        expect(index.at(1, 9)?.words, 4);
+        expect(index.at(2, 0), same(index.at(1, 9)));
+        final reverse = index.ordered(true);
+        expect(reverse.ordered(true), same(reverse));
+        expect(reverse.ordered(false), same(index));
+        expect(reverse.readable.map((n) => n.label), ['开篇', '下篇', '封面']);
+        expect(reverse.numberOf(reverse.at(0, 0)!), 3);
+        expect(reverse.history(reverse.at(1, 9)!)['epubEpisode'], 2);
+        final first = index.at(1, 4)!;
+        expect(index.sourceAt(first, 1, 0, 44), 3);
+        expect(index.sourceAt(first, 1, 1, 44), 8);
+        expect(index.at(1, index.sourceAt(first, 1, 1, 44)), same(first));
+        expect(index.partAt(index.at(1, 9)!, 1), (section: 2, fraction: 1.0));
+      },
+    );
+
+    test('keeps a real preface and orders groups by first child offset', () {
+      final parsed = parseImportedBookBytes(
+        fileName: 'mixed.epub',
+        bytes: _epub(
+          opf: _opf(
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+                '<item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>',
+            '<spine><itemref idref="one"/></spine>',
+          ),
+          extra: {
+            'OEBPS/Text/one.xhtml':
+                '<html><body><h1>序</h1><p>序文</p><h2 id="a">绪论</h2><p>甲</p><h2 id="b">开篇</h2><p>乙</p></body></html>',
+            'OEBPS/nav.xhtml':
+                '<html><body><nav epub:type="toc"><ol>'
+                '<li><a href="Text/one.xhtml">序</a><ol><li><a href="Text/one.xhtml#a">绪论</a></li></ol></li>'
+                '<li><span>上卷</span><ol><li><a href="Text/one.xhtml#b">开篇</a></li></ol></li>'
+                '</ol></nav></body></html>',
+          },
+        ),
+      );
+      final index = parsed.epub!.outline!;
+      expect(index.roots.map((n) => n.label), ['序', '上卷']);
+      expect(index.at(0, 0)?.label, '序');
+      expect(index.readable.map(index.numberOf), [0, 1, 3]);
+      expect(index.at(0, index.readable.first.end!)?.label, '绪论');
+    });
+
+    final sample = Platform.environment['FQ_EPUB_HISTORY_SAMPLE'];
+    if (sample != null) {
+      test(
+        'optional local history volume fixture has 61 directory entries',
+        () async {
+          final root = await Directory.systemTemp.createTemp('fq-epub-read-');
+          addTearDown(() => root.delete(recursive: true));
+          final store = ImportedBookStore(
+            rootDirectoryProvider: () async => root,
+          );
+          final book = await store.importBytes(
+            fileName: 'sample.epub',
+            bytes: await File(sample).readAsBytes(),
+          );
+          final document = (await store.epubDocument(book.id))!;
+          final index = document.outline!;
+          expect(book.chapters.length, 8);
+          expect((await store.book(book.id))!.toMediaItem().ep, '61');
+          expect(index.count, 61);
+          final preface = index.at(4, 0)!;
+          expect(preface.label, '自序');
+          expect(preface.words, greaterThanOrEqualTo(530));
+          expect(index.at(4, preface.end!)?.label, '绪论');
+          expect(
+            index.roots.where((n) => n.label.startsWith('上编')).single.start,
+            isNull,
+          );
+          final fourth = index.readable.singleWhere(
+            (n) => n.fragment == 'sigil_toc_id_55',
+          );
+          expect(index.numberOf(fourth), 9);
+          expect(index.at(5, fourth.start!), same(fourth));
+          expect(fourth.words, greaterThan(4000));
+          expect(index.at(5, fourth.end!)?.fragment, 'sigil_toc_id_56');
+          expect(index.at(7, 0), same(index.readable.last));
+          final saved = book.chapters[5].itemId;
+          expect(fourth.chapterId, saved);
+          final marker = File(
+            '${book.directory}/epub-document-v2/publication.json',
+          );
+          final legacy = jsonDecode(await marker.readAsString()) as Map
+            ..remove('outline')
+            ..remove('outlineVersion');
+          await marker.writeAsString(jsonEncode(legacy));
+          for (var pass = 0; pass < 2; pass++) {
+            final upgraded = (await store.epubDocument(book.id))!.outline!;
+            final entry = upgraded.forChapter(saved, fourth.start!)!;
+            expect(entry.fragment, fourth.fragment);
+            expect(upgraded.history(entry), {
+              'epubEpisode': 9,
+              'epubChapterCount': 61,
+            });
+            expect(entry.words, fourth.words);
+          }
+        },
+      );
+    }
+    test('broken NAV anchors fall through to NCX and inline offsets are stable', () {
+      final parsed = parseImportedBookBytes(
+        fileName: 'fallback.epub',
+        bytes: _epub(
+          opf: _opf(
+            '''<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          <item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>''',
+            '<spine toc="ncx"><itemref idref="one"/></spine>',
+          ),
+          extra: {
+            'OEBPS/Text/one.xhtml':
+                '<html><body><h1>卷一</h1><p>甲乙<a id="middle"></a>丙丁</p></body></html>',
+            'OEBPS/nav.xhtml':
+                '<html><body><nav epub:type="toc"><ol><li><a href="Text/one.xhtml">有效</a></li><li><a href="Text/one.xhtml#invalid">坏链接</a></li></ol></nav></body></html>',
+            'OEBPS/toc.ncx': '''<ncx><navMap>
+          <navPoint><navLabel><text>甲</text></navLabel><content src="Text/one.xhtml"/></navPoint>
+          <navPoint><navLabel><text>丙</text></navLabel><content src="Text/one.xhtml#middle"/></navPoint>
+          </navMap></ncx>''',
+          },
+        ),
+      );
+      final index = parsed.epub!.outline!;
+      expect(index.at(0, 4)?.label, '甲');
+      expect(index.at(0, 5)?.label, '丙');
+      expect(index.at(0, 5)?.words, 2);
+    });
+
     test('parses EPUB3 nav hierarchy and maps fragments to spine order', () {
       final parsed = parseImportedBookBytes(
         fileName: 'epub3.epub',

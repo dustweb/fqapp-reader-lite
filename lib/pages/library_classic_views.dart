@@ -294,11 +294,11 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         _classicRootDockBottomGap +
         MediaQuery.viewPaddingOf(context).bottom +
         _classicRootDockBreathingRoom +
-        (Theme.of(context).extension<ThemePresentation>()?.dock.bottomInset ??
-            0);
+        ShellDockSpacing.of(context);
   }
 
   Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
+    final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
     // Capture one delegate per parent build. The collapsing header changes
     // only the viewport height, which the GridView handles during layout.
     Record? previous;
@@ -312,15 +312,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             : ShelfTokens.gridColumns;
         final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
             ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset +
-                  (Theme.of(
-                        context,
-                      ).extension<ThemePresentation>()?.dock.bottomInset ??
-                      0);
+            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context);
         final aspect = shelfGridChildAspectRatio(
           context,
           availableWidth: constraints.maxWidth,
           columns: columns,
+          showInfo: !unread,
         );
         final key = (constraints.maxWidth, columns, bottom, aspect);
         if (previous == key) return grid!;
@@ -346,8 +343,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
               item: entry.item,
-              badgeText: entry.badgeText,
-              infoText: entry.infoText,
+              badgeText: unread ? null : entry.badgeText,
+              coverBadge: unread ? _unreadBadge(entry) : null,
+              infoText: unread ? null : entry.infoText,
               editing: _editing,
               selected: _selected.contains(entry.selectionKey),
               pinned: entry.pinned,
@@ -360,58 +358,57 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
-  Widget _classicDoubleGrid(List<_ShelfEntry> entries, int tab) =>
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-              ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
-                    .floor()
-                    .clamp(2, 4)
-              : 2;
-          return GridView.builder(
-            physics: const AlwaysScrollableScrollPhysics(),
-            key: PageStorageKey('classic-shelf-double-$tab'),
-            padding: EdgeInsets.fromLTRB(
-              ShelfTokens.screenPadding,
-              ShelfTokens.spaceXS,
-              ShelfTokens.screenPadding,
-              isWindowsDesktop || TabletLayout.activeOf(context)
-                  ? MediaQuery.paddingOf(context).bottom + 24
-                  : ShelfTokens.contentBottomInset +
-                        (Theme.of(context)
-                                .extension<ThemePresentation>()
-                                ?.dock
-                                .bottomInset ??
-                            0),
-            ),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: ShelfTokens.gridSpacing,
-              mainAxisSpacing: ShelfTokens.gridSpacing,
-              childAspectRatio: shelfDoubleChildAspectRatio(
-                context,
-                availableWidth: constraints.maxWidth,
-                columns: columns,
-              ),
-            ),
-            itemCount: entries.length,
-            itemBuilder: (context, index) {
-              final entry = entries[index];
-              return BookshelfDoubleCard(
-                key: ValueKey('shelf-double-${entry.selectionKey}'),
-                item: entry.item,
-                badgeText: entry.badgeText,
-                subtitleText: entry.subtitleText,
-                editing: _editing,
-                selected: _selected.contains(entry.selectionKey),
-                pinned: entry.pinned,
-                onTap: () => _tap(entry),
-                onLongPress: () => _longPress(entry),
-              );
-            },
+  Widget _classicDoubleGrid(
+    List<_ShelfEntry> entries,
+    int tab,
+  ) => LayoutBuilder(
+    builder: (context, constraints) {
+      final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
+      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
+          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
+                .floor()
+                .clamp(2, 4)
+          : 2;
+      return GridView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        key: PageStorageKey('classic-shelf-double-$tab'),
+        padding: EdgeInsets.fromLTRB(
+          ShelfTokens.screenPadding,
+          ShelfTokens.spaceXS,
+          ShelfTokens.screenPadding,
+          isWindowsDesktop || TabletLayout.activeOf(context)
+              ? MediaQuery.paddingOf(context).bottom + 24
+              : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+        ),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          crossAxisSpacing: ShelfTokens.gridSpacing,
+          mainAxisSpacing: ShelfTokens.gridSpacing,
+          childAspectRatio: shelfDoubleChildAspectRatio(
+            context,
+            availableWidth: constraints.maxWidth,
+            columns: columns,
+          ),
+        ),
+        itemCount: entries.length,
+        itemBuilder: (context, index) {
+          final entry = entries[index];
+          return BookshelfDoubleCard(
+            key: ValueKey('shelf-double-${entry.selectionKey}'),
+            item: entry.item,
+            badgeText: unread ? null : entry.badgeText,
+            coverBadge: unread ? _unreadBadge(entry) : null,
+            subtitleText: entry.subtitleText,
+            editing: _editing,
+            selected: _selected.contains(entry.selectionKey),
+            pinned: entry.pinned,
+            onTap: () => _tap(entry),
+            onLongPress: () => _longPress(entry),
           );
         },
       );
+    },
+  );
 
   Widget _classicList(List<_ShelfEntry> entries, int tab) {
     final palette = HomePalette.of(context);
@@ -425,11 +422,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         top: minimal ? 8 : ShelfTokens.spaceXS,
         bottom: isWindowsDesktop || TabletLayout.activeOf(context)
             ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset +
-                  (Theme.of(
-                        context,
-                      ).extension<ThemePresentation>()?.dock.bottomInset ??
-                      0),
+            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
       ),
       itemCount: entries.length,
       separatorBuilder: (context, index) => minimal

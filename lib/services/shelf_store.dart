@@ -308,6 +308,16 @@ class ShelfStore {
 
   bool containsItem(MediaItem item) => _openBox?.get(keyOf(item)) is Map;
 
+  /// Read just the edited cover from the in-memory shelf for search/detail.
+  /// An empty edit clears the override. Use the source-qualified key.
+  String? editedCoverOf(MediaItem item) {
+    final raw = _openBox?.get(keyOf(item));
+    if (raw is! Map || !_editedFields(raw).contains('cover')) return null;
+    final path = raw['cover'];
+    if (path is! String || path.trim().isEmpty) return null;
+    return path.trim();
+  }
+
   ShelfRecord? recordOfKey(String storageKey) {
     final raw = _openBox?.get(storageKey);
     if (raw is! Map) return null;

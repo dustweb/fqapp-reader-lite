@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'drama_feature_preferences.dart';
+import 'shell_layout.dart';
 
 /// Root tab shown when the app starts.
 enum StartupPage {
@@ -52,6 +53,7 @@ class StartupPreferences {
   /// Loads preferences synchronously from an already-opened [SharedPreferences]
   /// instance. Never throws on missing or wrong-typed legacy values.
   void load(SharedPreferences preferences) {
+    ShellLayoutStore.instance.load(preferences);
     defaultPage.value = StartupPage.fromStorage(
       preferences.get(defaultPageKey),
     );
@@ -70,8 +72,9 @@ class StartupPreferences {
     final target = preferred ?? defaultPage.value;
     final visible = isEntryVisible != null
         ? isEntryVisible(target)
-        : target != StartupPage.drama ||
-              (dramaEnabled ?? DramaFeaturePreferences.visible);
+        : ShellLayoutStore.instance.value
+              .visibleIds(dramaEnabled ?? DramaFeaturePreferences.visible)
+              .contains(target.tabIndex);
     return visible ? target : StartupPage.shelf;
   }
 
@@ -93,6 +96,7 @@ class StartupPreferences {
 
   @visibleForTesting
   void resetForTest() {
+    ShellLayoutStore.instance.value = const ShellLayout();
     defaultPage.value = StartupPage.home;
     autoOpenLastRead.value = false;
   }

@@ -31,6 +31,14 @@ class _CoreLibraryPageState extends State<CoreLibraryPage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      final confirmed = await showSettingsConfirmDialog(
+        context: context,
+        title: '仅导入可信来源的核心库',
+        message: '校验时会加载并执行所选文件中的本机代码。兼容性检查无法确认文件来源，请仅选择你信任的核心库。',
+        confirmLabel: '选择文件',
+        scrollable: true,
+      );
+      if (!mounted || !confirmed) return;
       final result = await _manager.pickAndImportCore();
       if (result == null || !mounted) return;
       final choice = await showDialog<_CoreActivationChoice>(
@@ -75,6 +83,15 @@ class _CoreLibraryPageState extends State<CoreLibraryPage> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
+      final confirmed = await showSettingsConfirmDialog(
+        context: context,
+        title: '恢复内置核心？',
+        message: '将删除已导入的核心文件。当前运行的核心保持不变，下次启动使用内置核心。',
+        confirmLabel: '确认恢复',
+        destructive: true,
+        scrollable: true,
+      );
+      if (!mounted || !confirmed) return;
       await _manager.restoreBundledCore();
       if (mounted) _showMessage('已恢复内置核心，下次打开 App 时生效');
     } catch (_) {
@@ -116,8 +133,10 @@ class _CoreLibraryPageState extends State<CoreLibraryPage> {
                     SettingsRow(
                       icon: LucideIcons.info,
                       iconTile: true,
-                      title: '已验证导入核心',
-                      subtitle: '选择“立即重启生效”或下次打开时生效后才会启用',
+                      title: state.source == CoreLibrarySource.imported
+                          ? '下次启动将使用导入核心'
+                          : '下次启动将使用内置核心',
+                      subtitle: '当前运行的核心保持不变',
                       showChevron: false,
                     ),
                   if (!isIOSPlatform)
@@ -128,7 +147,8 @@ class _CoreLibraryPageState extends State<CoreLibraryPage> {
                       subtitle: '按本机平台、架构、接口和加载能力校验',
                       onTap: _busy ? null : _import,
                     ),
-                  if (state.source == CoreLibrarySource.imported)
+                  if (!isIOSPlatform &&
+                      state.source == CoreLibrarySource.imported)
                     SettingsRow(
                       icon: CupertinoIcons.arrow_counterclockwise,
                       iconTile: true,

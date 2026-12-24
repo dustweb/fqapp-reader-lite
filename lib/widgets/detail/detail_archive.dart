@@ -118,7 +118,7 @@ class DetailArchiveIdentity extends StatelessWidget {
           child: SizedBox(
             width: width,
             height: height,
-            child: item.cover.isEmpty
+            child: item.cover.isEmpty && !needsBookCoverPipeline(context, item)
                 ? fallback
                 : StoryCover(
                     item: item,

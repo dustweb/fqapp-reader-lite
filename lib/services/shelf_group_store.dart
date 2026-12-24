@@ -21,7 +21,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
@@ -47,10 +46,10 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
 
   // Structural limits for untrusted (restored) documents.
   static const int hardMaxGroupRecords = 1000;
-  static const int hardMaxAssignments = 10000;
+  static const int hardMaxAssignments = ShelfGroupLimits.assignments;
 
   @visibleForTesting
-  int maxVisibleGroups = 100;
+  int maxVisibleGroups = ShelfGroupLimits.visible;
   @visibleForTesting
   int maxGroupRecords = hardMaxGroupRecords;
   @visibleForTesting
@@ -337,6 +336,10 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
   /// skipped, and an invalid document throws before any write.
   Future<ShelfGroupMerge> mergeBackup(Object? organization) {
     final incoming = validateOrganization(organization);
+    // Converted captures can fill the remaining slots on a nonempty device.
+    // Ordinary backups still fail atomically on overflow.
+    final skipOverflow =
+        organization is Map && organization['skipOverflow'] == true;
     return _organize(() async {
       final box = _requireBox();
       final incomingGroups = incoming['groups'] as Map<String, dynamic>;
@@ -346,8 +349,9 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
       final nextGroups = next['groups'] as Map<String, dynamic>;
       final nextAssignments = next['assignments'] as Map<String, dynamic>;
       final remap = <String, String>{};
+      final local = groups;
       final idByName = <String, String>{
-        for (final entry in groups.entries) entry.value: entry.key,
+        for (final entry in local.entries) entry.value: entry.key,
       };
       var addedGroups = 0;
 
@@ -364,6 +368,11 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
           remap[id] = existing;
           continue;
         }
+        if (skipOverflow &&
+            (local.length + addedGroups >= maxVisibleGroups ||
+                nextGroups.length >= maxGroupRecords)) {
+          continue;
+        }
         nextGroups[id] = {'name': name, 'at': at, 'deleted': false};
         idByName[name] = id;
         remap[id] = id;
@@ -376,6 +385,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         final value = Map<String, dynamic>.from(entry.value as Map);
         final at = value['at'] as int;
         _advanceClock(at);
+        if (skipOverflow && nextAssignments.length >= maxAssignments) break;
         if (nextAssignments.containsKey(key)) continue;
         if (ShelfIdentity.isLocalContentKey(key)) continue;
         final incomingGroup = value['group'] as String;
@@ -410,6 +420,89 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
       }
       await _commit(box, next);
       return (groups: addedGroups, assignments: addedAssignments);
+    });
+  }
+
+  /// Imports groups from an external shelf capture (番茄书架分组 / 文件夹)。
+  ///
+  /// Groups are matched by their trimmed name so an existing local group with
+  /// the same name is reused instead of duplicated. Explicit local choices,
+  /// including moving a book to 未分类, survive repeated imports. Invalid
+  /// names and records beyond the structural limits are skipped rather than
+  /// failing the whole book import.
+  Future<ShelfGroupMerge> importGroups({
+    required Iterable<String> names,
+    required Map<String, String> assignments,
+  }) {
+    return _organize(() async {
+      final box = _requireBox();
+      final next = _copyOrganization(exportOrganization());
+      final nextGroups = next['groups'] as Map<String, dynamic>;
+      final nextAssignments = next['assignments'] as Map<String, dynamic>;
+      final idByName = <String, String>{};
+      var visibleGroups = 0;
+      for (final entry in nextGroups.entries) {
+        final value = entry.value;
+        if (value is! Map || value['deleted'] == true) continue;
+        visibleGroups++;
+        final name = value['name'];
+        if (name is String) idByName.putIfAbsent(name, () => entry.key);
+      }
+
+      var ensured = 0;
+      var created = 0;
+      final seenNames = <String>{};
+      for (final raw in names) {
+        final name = raw.trim();
+        if (name.isEmpty || name.length > 30 || !seenNames.add(name)) continue;
+        if (idByName.containsKey(name)) {
+          ensured++;
+          continue;
+        }
+        if (visibleGroups >= maxVisibleGroups ||
+            nextGroups.length >= maxGroupRecords) {
+          continue;
+        }
+        final at = _stamp();
+        var id = _newGroupId();
+        while (nextGroups.containsKey(id)) {
+          id = _newGroupId();
+        }
+        nextGroups[id] = {'name': name, 'at': at, 'deleted': false};
+        idByName[name] = id;
+        visibleGroups++;
+        created++;
+        ensured++;
+      }
+
+      var assigned = 0;
+      for (final entry in assignments.entries) {
+        final key = entry.key;
+        if (ShelfIdentity.parseContentKey(key) == null) continue;
+        final group = idByName[entry.value.trim()];
+        if (group == null) continue;
+        final previous = nextAssignments[key];
+        if (previous is Map) {
+          final existing = previous['group'];
+          if (existing == unfiled ||
+              (existing is String && _visibleIn(nextGroups, existing))) {
+            continue;
+          }
+        }
+        if (previous == null && nextAssignments.length >= maxAssignments) {
+          continue;
+        }
+        nextAssignments[key] = {'group': group, 'at': _stamp()};
+        assigned++;
+      }
+
+      if (ensured == 0 && assigned == 0) {
+        return (groups: 0, assignments: 0);
+      }
+      if (created > 0 || assigned > 0) {
+        await _commit(box, next);
+      }
+      return (groups: ensured, assignments: assigned);
     });
   }
 
@@ -622,12 +715,8 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
   }
 
   String _newGroupId() {
-    final random = Random.secure();
     for (var attempt = 0; attempt < 4; attempt++) {
-      final id =
-          'g${_clock.toRadixString(36)}-'
-          '${random.nextInt(0x100000000).toRadixString(36)}'
-          '${random.nextInt(0x100000000).toRadixString(36)}';
+      final id = newShelfGroupId(_clock);
       if (!_groups.containsKey(id)) return id;
     }
     throw const FormatException('分类标识生成失败，请重试');

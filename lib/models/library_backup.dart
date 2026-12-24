@@ -6,6 +6,7 @@ import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import 'backup_extras.dart';
 import 'media_item.dart';
+import 'plugin_media_identity.dart';
 import 'reader_marks_backup.dart';
 import 'shelf_identity.dart';
 import 'shuqi_book.dart';
@@ -119,7 +120,15 @@ class LibraryBackup {
 
     final portableHistory = <Map<String, dynamic>>[];
     for (final record in history) {
-      if (!include(_portableHistoryContentId(record)?.toString() ?? '')) {
+      final id = _portableHistoryContentId(record)?.toString() ?? '';
+      // Match the shelf's local-only treatment of opaque plugin IDs such
+      // as URLs, without relaxing the portable identifier allowlist.
+      if (record['pluginNamespace'] is String &&
+          !ShelfIdentity.isValidContentId(id)) {
+        excluded++;
+        continue;
+      }
+      if (!include(id)) {
         continue;
       }
       portableHistory.add({
@@ -259,6 +268,17 @@ class LibraryBackup {
         }
       }
       if (source != ShelfIdentity.fanqie) clean['source'] = source;
+      // Only carry the source namespace. Local storage keys are recomputed,
+      // and the chapter hash is resolved against the fresh plugin catalogue.
+      if (record['pluginNamespace'] != null &&
+          source != ShelfIdentity.fanqie &&
+          pluginMediaChannels.containsKey(clean['kind'])) {
+        final namespace = _text(record['pluginNamespace'], 'pluginNamespace');
+        if (!namespace.startsWith('$source::')) {
+          throw const FormatException('插件媒体来源与进度不一致');
+        }
+        clean['pluginNamespace'] = namespace;
+      }
       if (source == shuqiSourceId) {
         final id = clean['id'] as String;
         final bookId = clean['bookId'] as String? ?? id;
@@ -544,6 +564,7 @@ class LibraryBackup {
         (valid['assignments'] as Map).isEmpty) {
       return const {};
     }
+    if (value['skipOverflow'] == true) valid['skipOverflow'] = true;
     return valid;
   }
 

@@ -519,6 +519,43 @@ void main() {
     expect(player.playWhenReady, false);
   });
 
+  nativeTest('iOS decoder handoff preserves the shared media intent', (
+    tester,
+    player,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const session = MethodChannel('fqapp/audio_session');
+    const events = MethodChannel('fqapp/audio_session/events');
+    final sessionCalls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(session, (call) async {
+      sessionCalls.add(call);
+      return null;
+    });
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    try {
+      await _createPlayer(tester, player);
+      await player.play();
+      expect(sessionCalls.map((call) => call.method), contains('setPlaying'));
+      sessionCalls.clear();
+      await player.pauseForHandoff();
+      expect(player.playWhenReady, isFalse);
+      expect(calls.last.method, 'pause');
+      expect(sessionCalls, isEmpty);
+      // A real user pause must retain its cancellation semantics.
+      await player.pause();
+      expect(
+        sessionCalls.map((call) => call.method),
+        containsAllInOrder(['cancelInterruption', 'setPlaying']),
+      );
+      await player.dispose();
+    } finally {
+      messenger.setMockMethodCallHandler(session, null);
+      messenger.setMockMethodCallHandler(events, null);
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   nativeTest(
     'Windows video awake vote follows play, buffering, pause, end and disposal',
     (tester, player) async {

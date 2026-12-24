@@ -930,6 +930,228 @@ void main() {
     expect(find.text('已显示 1 个结果'), findsOneWidget);
   });
 
+  testWidgets('clearing a category filter looks up an exact author once', (
+    tester,
+  ) async {
+    const title = '剧透铠甲：传奇抗压王李昊天';
+    final requests = <(int, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchPage(
+          initialQuery: '菜鸟卫',
+          initialTag: '玄幻',
+          initialCategory: SearchCategory.book,
+          searchLoader: (query, {required tabType, required offset}) async {
+            requests.add((tabType, offset));
+            if (tabType == 3) {
+              return [
+                SearchTab(
+                  title: '书籍',
+                  items: [_item('other', '其他小说')],
+                  hasMore: false,
+                ),
+              ];
+            }
+            return [
+              SearchTab(
+                title: '综合',
+                items: [_item('other-tab', '综合结果')],
+                authors: [
+                  _author('wrong', '菜鸟卫队'),
+                  _author('author', '菜鸟卫', featuredWork: title),
+                ],
+                hasMore: false,
+              ),
+            ];
+          },
+          authorLoader: (id) async {
+            expect(id, 'author');
+            return const AuthorProfile(
+              name: '菜鸟卫',
+              works: [AuthorWork(id: 'target', title: title)],
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [(3, 0)]);
+    await tester.tap(find.text('清除筛选').first);
+    await tester.pumpAndSettle();
+    expect(requests, [(3, 0), (1, 0)]);
+    expect(find.byType(SearchAuthorTile), findsOneWidget);
+    expect(find.text('代表作《$title》'), findsOneWidget);
+  });
+
+  testWidgets('novel search reuses only the exact author from general', (
+    tester,
+  ) async {
+    const title = '剧透铠甲：传奇抗压王李昊天';
+    final requests = <(int, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchPage(
+          initialQuery: '菜鸟卫',
+          initialCategory: SearchCategory.book,
+          searchLoader: (query, {required tabType, required offset}) async {
+            requests.add((tabType, offset));
+            if (tabType == 3) {
+              return [
+                SearchTab(
+                  title: '书籍',
+                  items: [_item('other', '其他小说')],
+                  hasMore: false,
+                ),
+              ];
+            }
+            return [
+              SearchTab(
+                title: '综合',
+                items: [_item('other-tab', '综合结果')],
+                authors: [
+                  _author('wrong', '菜鸟卫队'),
+                  _author('author', '菜鸟卫', featuredWork: title),
+                ],
+                hasMore: false,
+              ),
+            ];
+          },
+          authorLoader: (id) async {
+            expect(id, 'author');
+            return const AuthorProfile(
+              name: '菜鸟卫',
+              works: [AuthorWork(id: 'target', title: title)],
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchAuthorTile), findsOneWidget);
+    expect(find.text('代表作《$title》'), findsOneWidget);
+    expect(find.text('菜鸟卫队'), findsNothing);
+    expect(find.text('综合结果'), findsNothing);
+    expect(find.text('其他小说'), findsOneWidget);
+    await tester.tap(searchSegment('综合'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchAuthorTile), findsNWidgets(2));
+    await tester.tap(searchSegment('小说'));
+    await tester.pumpAndSettle();
+    expect(requests, [(3, 0), (1, 0)]);
+    await tester.tap(find.byType(SearchAuthorTile));
+    await tester.pumpAndSettle();
+    expect(find.byType(AuthorPage), findsOneWidget);
+    expect(find.text(title), findsOneWidget);
+  });
+
+  testWidgets('empty novel page waits for a pending exact author', (
+    tester,
+  ) async {
+    final pending = Completer<List<SearchTab>>();
+    final calls = <int>[];
+    await tester.pumpWidget(
+      _app((query, {required int tabType, required int offset}) async {
+        calls.add(tabType);
+        if (tabType == 1) return pending.future;
+        return [SearchTab(title: '书籍', items: [], hasMore: false)];
+      }),
+    );
+    await tester.pump();
+    await tester.tap(searchSegment('小说'));
+    await tester.pump();
+    expect(searchFirstPageSkeleton, findsOneWidget);
+    pending.complete([
+      SearchTab(title: '综合', items: [], authors: [_author('exact', '测试')]),
+    ]);
+    await tester.pumpAndSettle();
+    expect(calls, [1, 3]);
+    expect(find.byType(SearchAuthorTile), findsOneWidget);
+  });
+
+  testWidgets('late author lookup cannot replace the next novel query', (
+    tester,
+  ) async {
+    final pending = Completer<List<SearchTab>>();
+    final requests = <(String, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchPage(
+          initialQuery: '菜鸟卫',
+          initialCategory: SearchCategory.book,
+          searchLoader: (query, {required tabType, required offset}) async {
+            requests.add((query, tabType));
+            if (tabType == 1) return pending.future;
+            return [
+              SearchTab(
+                title: '书籍',
+                items: [_item('1', query == '菜鸟卫' ? '其他小说' : query)],
+                hasMore: false,
+              ),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('其他小说'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '新书名');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    pending.complete([
+      SearchTab(title: '综合', items: [], authors: [_author('stale', '新书名')]),
+    ]);
+    await tester.pumpAndSettle();
+    expect(requests, [('菜鸟卫', 3), ('菜鸟卫', 1), ('新书名', 3)]);
+    expect(find.byType(SearchAuthorTile), findsNothing);
+    expect(find.text('新书名'), findsWidgets);
+  });
+
+  testWidgets(
+    'author lookup failure leaves novel pagination and retry intact',
+    (tester) async {
+      final calls = <(int, int)>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SearchPage(
+            initialQuery: '菜鸟卫',
+            initialCategory: SearchCategory.book,
+            searchLoader: (query, {required tabType, required offset}) async {
+              calls.add((tabType, offset));
+              if (tabType == 1) {
+                if (calls.where((c) => c.$1 == 1).length == 1) {
+                  throw Exception('lookup unavailable');
+                }
+                return [
+                  SearchTab(
+                    title: '综合',
+                    items: [],
+                    authors: [_author('a', query)],
+                  ),
+                ];
+              }
+              return [
+                SearchTab(
+                  title: '书籍',
+                  items: [_item('$offset', '小说 $offset')],
+                  hasMore: offset == 0,
+                  nextOffset: 14,
+                ),
+              ];
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(calls, [(3, 0), (1, 0), (3, 14)]);
+      expect(find.text('小说 0'), findsOneWidget);
+      expect(find.text('小说 14'), findsOneWidget);
+      await tester.tap(searchSegment('综合'));
+      await tester.pumpAndSettle();
+      expect(calls.last, (1, 0));
+      expect(find.byType(SearchAuthorTile), findsOneWidget);
+    },
+  );
+
   testWidgets('deduplicates paginated author results without media', (
     tester,
   ) async {

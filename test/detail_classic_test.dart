@@ -625,6 +625,7 @@ void main() {
       expect(offline.title, '来源小说');
       expect(offline.cover, 'target-cover');
       expect(offline.toneId, 'voice-7');
+      expect(offline.currentIndex, 1);
       expect(offline.chapters.map((chapter) => chapter.itemId), [
         'target-1',
         'target-2',

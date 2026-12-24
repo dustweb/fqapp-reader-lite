@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'book_cover_preferences.dart';
+
 /// The app's single image cache.
 ///
 /// Covers, posters, avatars and comic pages all share one budgeted store
@@ -113,7 +115,15 @@ class PosterCacheFileService extends FileService {
   static const defaultResponseTimeout = Duration(seconds: 15);
   static const defaultChunkTimeout = Duration(seconds: 15);
 
+  // Private queue metadata. WebHelper carries headers through its queue, so
+  // the decision can use the current connection when the request is dequeued.
+  // Consume this marker here, never put it on the wire or change cache keys.
+  static const _coverKey = 'x-internal-book-cover';
+  static const coverHeaders = {_coverKey: '1'};
+  final BookCoverPreferences? coverPreferences;
+
   PosterCacheFileService({
+    this.coverPreferences,
     http.Client? httpClient,
     this.connectTimeout = defaultConnectTimeout,
     this.responseTimeout = defaultResponseTimeout,
@@ -140,6 +150,10 @@ class PosterCacheFileService extends FileService {
     String url, {
     Map<String, String>? headers,
   }) async {
+    if (headers?[_coverKey] == '1' &&
+        (coverPreferences ?? BookCoverPreferences.instance).offlineOnly) {
+      throw const io.SocketException('Book cover requires Wi-Fi');
+    }
     final abort = Completer<void>();
     final request = http.AbortableRequest(
       'GET',
@@ -147,7 +161,11 @@ class PosterCacheFileService extends FileService {
       abortTrigger: abort.future,
     );
     if (headers != null) {
-      request.headers.addAll(headers);
+      for (final entry in headers.entries) {
+        if (entry.key.toLowerCase() != _coverKey) {
+          request.headers[entry.key] = entry.value;
+        }
+      }
     }
     final pending = _httpClient.send(request);
     final http.StreamedResponse response;

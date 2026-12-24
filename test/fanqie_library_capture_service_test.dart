@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/models/fanqie_library_capture.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/fanqie_library_capture_service.dart';
@@ -56,6 +57,13 @@ void main() {
     messenger.setMockMethodCallHandler(
       const MethodChannel('fqapp/library_backup'),
       (call) async {
+        if (call.method == 'readFanqieCapturePart') {
+          final name = (call.arguments as Map)['name'] as String;
+          final index = int.parse(name.split('-')[1]);
+          return Uint8List.fromList(
+            utf8.encode(jsonEncode(storedParts[index])),
+          );
+        }
         if (call.method != 'storeFanqieCapturePart') return null;
         activePartWrites++;
         if (activePartWrites > peakPartWrites) {
@@ -103,6 +111,125 @@ void main() {
     responseLimit: responseLimit,
     shelfSnapshotLimit: shelfSnapshotLimit,
   );
+
+  test(
+    'items snapshots page by row count and folder books get progress',
+    () async {
+      final offsets = <int>[];
+      final requested = <String>[];
+      final capture = await service(
+        loader:
+            ({
+              required cookie,
+              required resource,
+              deviceId,
+              offset = 0,
+              bookType = 0,
+              bookIds = const [],
+              folderId,
+              count,
+            }) async {
+              if (resource == 'shelf_list') {
+                offsets.add(offset);
+                return _response(resource, {
+                  'items': [
+                    {
+                      'book': {'book_id': '${offset + 1}', 'book_type': 0},
+                    },
+                  ],
+                  'has_more': offset == 0,
+                  'total': 3,
+                });
+              }
+              if (resource == 'folder_list') {
+                return _response(resource, {
+                  'folders': [
+                    {'folder_id': '8', 'folder_name': '分组'},
+                  ],
+                  'has_more': false,
+                });
+              }
+              if (resource == 'folder_detail') {
+                return _response(resource, {
+                  'items': [
+                    {
+                      'item_id': '3',
+                      'progress': {'item_id': '999'},
+                    },
+                    {
+                      'item_id': '4',
+                      'book_info': {'book_type': 1},
+                    },
+                  ],
+                  'has_more': false,
+                });
+              }
+              if (resource == 'progress_batch') requested.addAll(bookIds);
+              return _response(resource, {'has_more': false});
+            },
+      ).collect(BackendRequest(), (_) {});
+      expect(offsets, [0, 1]);
+      expect(capture!.shelfCoverage!.verified, isTrue);
+      expect(requested, unorderedEquals(['1', '2', '3']));
+    },
+  );
+
+  for (final multipart in [false, true]) {
+    test(
+      'resume finds folder-only IDs in old captures (parts: $multipart)',
+      () async {
+        final source = {
+          'resource': 'folder_detail',
+          'status': 'received',
+          'payload': {
+            'code': 0,
+            'data': {
+              'items': [
+                {'item_id': '42'},
+              ],
+            },
+          },
+        };
+        const name = 'part-0-abc.json';
+        if (multipart) {
+          storedParts.add({
+            'format': 'fqapp.fanqie-library-part',
+            'version': 1,
+            'sources': [source],
+          });
+        }
+        final seed = FanqieLibraryCapture({
+          'sources': [
+            if (multipart)
+              {'resource': 'folder_detail', 'status': 'received', 'part': name}
+            else
+              source,
+          ],
+          'parts': <String>[if (multipart) name],
+        });
+        final ids = <String>[];
+        final collector = FanqieLibraryCaptureService(
+          metadataLoader: (id) async {
+            ids.add(id);
+            return {
+              'code': 0,
+              'data': {'book_id': id},
+            };
+          },
+        );
+        final result = await collector.completeMetadata(
+          seed,
+          BackendRequest(),
+          (_) {},
+        );
+        expect(ids, ['42']);
+        expect(
+          result.sources.where((s) => s['resource'] == 'book_detail'),
+          hasLength(1),
+        );
+      },
+    );
+  }
 
   test(
     'count bound fetches all 5004 shelf books and verifies coverage',

@@ -1,3 +1,4 @@
+import 'package:fqapp/services/native_player.dart';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -9,6 +10,26 @@ import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/services/playback_issue.dart';
 
 void main() {
+  test('首备只多了默认端口时应跳到下一条 CDN', () {
+    const primary = 'https://a.example.test/media?id=1';
+    const alias = 'https://a.example.test:443/media?id=1';
+    const alternative = 'https://b.example.test/media?id=1';
+    const source = EpisodeSource(primary, 'key', [
+      EpisodeVariant(
+        name: '720P',
+        height: 720,
+        url: primary,
+        keyHex: 'key',
+        backupUrls: [alias, alternative],
+      ),
+    ]);
+    expect(Uri.parse(primary), Uri.parse(alias));
+    final retry = source.backupFor(
+      const NativePlaybackException('network', errorCode: 2001),
+    );
+    expect(retry?.url, alternative);
+  });
+
   testWidgets(
     'ordinary streams pass through and ByteVC2 still needs a transcoder',
     (tester) async {

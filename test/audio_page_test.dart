@@ -1,3 +1,4 @@
+import 'package:fqapp/services/audio_source_preferences.dart';
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:fqapp/services/desktop_listening_volume.dart';
@@ -388,6 +389,41 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a reading fraction overrides older audio seconds and saves the spoken paragraph',
+    (tester) async {
+      final session = _Session(
+        startFraction: 0.25,
+        timePoints: const AudioTimeTrack([
+          AudioSyncPoint(
+            startTime: 30000,
+            startPara: 7,
+            startParaOff: 2,
+            endPara: 7,
+            endParaOff: 9,
+          ),
+        ]),
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'position': 90,
+            'duration': 120,
+          },
+        ),
+      );
+      await _mount(tester, session);
+      await _flush(tester);
+      expect(session.players.single.position, const Duration(seconds: 30));
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      expect(session.store.entry?['position'], 30.0);
+      expect(session.store.entry?['listeningParagraph'], 7);
+      expect(session.store.entry?['listeningOffset'], 2);
+    },
+  );
+
   // 从本段听 on a plain-text chapter (no `<span start_time>`): the reader
   // hands over the paragraph, the player resolves the spoken start from the
   // chapter's own /timepoints timeline. Wins over a completed history entry.
@@ -497,6 +533,25 @@ void main() {
     // 假片长 2 分钟，读到一半 ⇒ 1 分钟。
     expect(session.players.single.position, const Duration(minutes: 1));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('saved voice preserves reading fraction', (tester) async {
+    await AudioSourcePreferences.instance.remember(
+      const AudioSourceChoice(
+        workId: 'book',
+        kind: AudioSourceKind.intelligent,
+        bookId: 'book',
+        toneId: '96',
+      ),
+    );
+    final session = _Session(
+      startFraction: 0.5,
+      timePoints: const AudioTimeTrack([]),
+    );
+    await _mount(tester, session);
+    await _flush(tester);
+    expect(session.requests, contains('1:96'));
+    expect(session.players.single.position, const Duration(seconds: 60));
   });
 
   // 时间轴命中时比例不得抢先：精确锚点永远优先于折算。
@@ -787,6 +842,55 @@ void main() {
     expect(find.text('暂无可选音色'), findsNothing);
   });
 
+  testWidgets('speed sheet keeps exact defaults, steps and presets in sync', (
+    tester,
+  ) async {
+    await AudioPreferences.instance.setDefaultRate(1.25);
+    final session = _Session();
+    await _mount(tester, session);
+    final opener = find.byKey(const ValueKey('audio-speed'));
+    await tester.ensureVisible(opener);
+    await tester.tap(opener);
+    await tester.pumpAndSettle();
+
+    void checkRate(double rate, String label) {
+      expect(session.players.single.rate, rate);
+      expect(
+        tester
+            .widget<Slider>(find.byKey(const ValueKey('audio-speed-slider')))
+            .value,
+        rate,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('audio-speed-value')))
+            .data,
+        label,
+      );
+    }
+
+    checkRate(1.25, '1.25×');
+    await tester.tap(find.byTooltip('减慢 0.05 倍'));
+    await tester.pumpAndSettle();
+    checkRate(1.2, '1.2×');
+    await tester.tap(find.byTooltip('加快 0.05 倍'));
+    await tester.pumpAndSettle();
+    checkRate(1.25, '1.25×');
+    await tester.tap(find.text('1.75×'));
+    await tester.pumpAndSettle();
+    checkRate(1.75, '1.75×');
+    expect(session.store.entry?['rate'], 1.75);
+    await tester.tap(find.byTooltip('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(opener);
+    await tester.pumpAndSettle();
+    checkRate(1.75, '1.75×');
+    await tester.tap(find.text('原速'));
+    await tester.pumpAndSettle();
+    checkRate(1, '1.0×');
+    expect(AudioPreferences.instance.defaultRate.value, 1.25);
+  });
+
   testWidgets('a chosen speed is applied to later chapters and saved', (
     tester,
   ) async {
@@ -795,8 +899,7 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('audio-speed')));
     await tester.tap(find.byKey(const ValueKey('audio-speed')));
     await tester.pumpAndSettle();
-    // 语速面板是可拖的滑条（0.1 一档），没有固定档位按钮可点：直接把 1.5
-    // 交给 onChanged，等价于把滑块拖到 1.5。
+    // 模拟把滑块拖到 1.5，检查切章时的倍速与持久化记录。
     tester
         .widget<Slider>(find.byKey(const ValueKey('audio-speed-slider')))
         .onChanged!(1.5);

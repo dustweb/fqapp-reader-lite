@@ -12,6 +12,7 @@ import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/classic_shelf_header_preferences.dart';
 import 'package:fqapp/services/classic_shelf_layout.dart';
@@ -144,6 +145,17 @@ void main() {
       ClassicShelfHeaderPreferences.instance.resetForTest();
     });
 
+    testWidgets('moving search does not duplicate the store action', (t) async {
+      await _pumpLibrary(t);
+      final search = find.byKey(const Key('library-search-button'));
+      final tabs = find.byKey(const Key('library-tabs'));
+      expect(t.getCenter(search).dx, greaterThan(t.getCenter(tabs).dx));
+      ShellLayoutStore.instance.value = const ShellLayout(searchLeft: true);
+      addTearDown(() => ShellLayoutStore.instance.value = const ShellLayout());
+      await t.pumpAndSettle();
+      expect(search, findsOneWidget);
+      expect(t.getCenter(search).dx, lessThan(t.getCenter(tabs).dx));
+    });
     testWidgets('A is default and all three layouts share the same controls', (
       tester,
     ) async {

@@ -781,6 +781,7 @@ class ThemePackageFiles {
   Future<void> discardDraftBackgrounds(
     Iterable<String?> paths, {
     required Iterable<ThemePackage> retainedPackages,
+    bool Function(String)? canDelete,
   }) async {
     final retained = <String>{};
     for (final package in retainedPackages) {
@@ -792,7 +793,11 @@ class ThemePackageFiles {
     for (final path in paths.toSet()) {
       if (path == null || path.isEmpty) continue;
       final file = await _ownedFile(path);
-      if (file != null && !retained.contains(file.path)) await file.delete();
+      if (file != null &&
+          !retained.contains(file.path) &&
+          (canDelete?.call(file.path) ?? true)) {
+        await file.delete();
+      }
     }
   }
 

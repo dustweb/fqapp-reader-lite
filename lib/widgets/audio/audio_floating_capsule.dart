@@ -257,7 +257,27 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     await _showListenEngineSheet(context);
   }
 
-  /// 系统朗读的三点：播放中可调速/音调/定时、进朗读设置或直接切引擎，暂停时直接选引擎。
+  Widget _playerEntry(VoidCallback onTap) => ListTile(
+    key: const ValueKey('capsule-tts-player'),
+    leading: const Icon(LucideIcons.maximize_2),
+    title: const Text('全屏朗读'),
+    subtitle: const Text('点悬浮封面或长按阅读菜单封面进入'),
+    onTap: onTap,
+  );
+
+  void _expandTts(BuildContext context, SystemTtsPlayback tts) {
+    if (!context.mounted || tts.closed || tts != _tts) return;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (playerContext) => TtsPlayerPage(
+          tts: tts,
+          switchEngine: () => _showListenEngineSheet(playerContext),
+        ),
+      ),
+    );
+  }
+
+  /// 暂停时仍然直接显示引擎选择，同时保留进入全屏朗读的入口。
   Future<void> _showTtsMore(BuildContext context, SystemTtsPlayback tts) async {
     if (tts.wantPlay && !tts.closed) {
       final timerText = sleepTimerLabel(
@@ -268,12 +288,15 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
         context: context,
         title: '朗读选项',
         children: [
+          _playerEntry(() => Navigator.pop(context, 'player')),
           ListTile(
             key: const ValueKey('capsule-more-tts-live'),
             leading: const Icon(LucideIcons.gauge),
-            title: const Text('调速、音调与定时'),
+            title: Text(tts.isHttpTts ? '调速与定时' : '调速、音调与定时'),
             subtitle: Text(
-              '语速 ${tts.rate.toStringAsFixed(1)}× · 音调 ${tts.pitch.toStringAsFixed(1)}× · $timerText',
+              tts.isHttpTts
+                  ? '语速 ${tts.rate.toStringAsFixed(1)}× · $timerText'
+                  : '语速 ${tts.rate.toStringAsFixed(1)}× · 音调 ${tts.pitch.toStringAsFixed(1)}× · $timerText',
             ),
             onTap: () => Navigator.pop(context, 'live'),
           ),
@@ -292,7 +315,9 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
         ],
       );
       if (!mounted || !context.mounted) return;
-      if (action == 'live') {
+      if (action == 'player') {
+        _expandTts(context, tts);
+      } else if (action == 'live') {
         await showTtsLiveControlSheet(context, tts);
       } else if (action == 'settings') {
         _openTtsSettings(context);
@@ -301,19 +326,30 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
       }
       return;
     }
-    await _showListenEngineSheet(context);
+    await _showListenEngineSheet(context, pausedTts: tts);
   }
 
   /// 「选择播放引擎」：智能朗读（作品音频）或系统朗读（手机本地 TTS）。
   ///
   /// 选完写进 [AudioPreferences]，之后所有听书入口起播都按它走——阅读页
   /// 的听书按钮、胶囊的播放键都算。
-  Future<void> _showListenEngineSheet(BuildContext context) async {
+  Future<void> _showListenEngineSheet(
+    BuildContext context, {
+    SystemTtsPlayback? pausedTts,
+  }) async {
     final current = AudioPreferences.instance.listenEngine.value;
+    var expand = false;
+    Future<Object?>? sheetClosed;
+    final previous = _tts;
     final picked = await showHomeSheet<ListenEngine>(
       context: context,
       title: '选择播放引擎',
       children: [
+        if (pausedTts != null)
+          _playerEntry(() {
+            expand = true;
+            Navigator.pop(context);
+          }),
         for (final engine in ListenEngine.values.where(
           (engine) => engine != ListenEngine.system || supportsSystemTts,
         ))
@@ -355,13 +391,24 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
                 trailing: engine == current
                     ? Icon(LucideIcons.check, color: palette.accentText)
                     : null,
-                onTap: () => Navigator.pop(tileContext, engine),
+                onTap: () {
+                  sheetClosed = ModalRoute.of(tileContext)?.completed;
+                  Navigator.pop(tileContext, engine);
+                },
               );
             },
           ),
       ],
     );
+    if (expand && pausedTts != null && mounted && context.mounted) {
+      _expandTts(context, pausedTts);
+      return;
+    }
     if (picked == null || !mounted) return;
+    // Switching closes the old player route. Let the sheet detach from its
+    // overlay first so its accessibility tree cannot outlive that route.
+    if (previous != null) await sheetClosed;
+    if (!mounted || !context.mounted || previous != _tts) return;
     await AudioPreferences.instance.setListenEngine(picked);
     if (!mounted || !context.mounted) return;
     // 暂停态换引擎要立刻接上：以前只记偏好，当前会话还挂着旧引擎，用户
@@ -472,6 +519,7 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
             visible: visible,
             bottomInset: routes?.bottomInset ?? 0,
             onOpen: () => _openTts(tts, onOpenBook: onOpenBook),
+            onExpand: () => _expandTts(context, tts),
             onToggle: () => unawaited(tts.toggle()),
             // 播放中给朗读设置（语速等），暂停时给「选择播放引擎」。
             onMore: inReaderMenu

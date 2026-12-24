@@ -91,7 +91,7 @@ class WebDavSyncTransport implements SyncTransport {
     // arbitrary missing parent paths or touch files outside that folder.
     final r = await request('MKCOL', root);
     if (![200, 201, 204, 405].contains(r.status)) {
-      throw SyncFailure('WebDAV 文件夹不可用（HTTP ${r.status}）');
+      throw SyncFailure(webDavFailure('新建目录', r.status));
     }
   }
 
@@ -107,7 +107,7 @@ class WebDavSyncTransport implements SyncTransport {
         ),
       ),
     );
-    if (r.status != 207) throw SyncFailure('WebDAV 列表失败（HTTP ${r.status}）');
+    if (r.status != 207) throw SyncFailure(webDavFailure('读取目录', r.status));
     try {
       final xml = XmlDocument.parse(utf8.decode(r.bytes));
       final names = <String>{};
@@ -134,7 +134,7 @@ class WebDavSyncTransport implements SyncTransport {
     checkSlotName(name);
     final r = await request('GET', root.resolve(name));
     if (r.status == 404) return null;
-    if (r.status != 200) throw SyncFailure('WebDAV 读取失败（HTTP ${r.status}）');
+    if (r.status != 200) throw SyncFailure(webDavFailure('读取', r.status));
     return r.bytes;
   }
 
@@ -148,7 +148,7 @@ class WebDavSyncTransport implements SyncTransport {
       headers: {'Content-Type': 'application/json; charset=utf-8'},
     );
     if (![200, 201, 204].contains(r.status)) {
-      throw SyncFailure('WebDAV 写入失败（HTTP ${r.status}）');
+      throw SyncFailure(webDavFailure('写入', r.status));
     }
   }
 

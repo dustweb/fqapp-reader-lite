@@ -35,6 +35,54 @@ void main() {
   tearDown(QualityMemory.clearForTesting);
 
   test(
+    'inline transport retry uses the selected tier backup once without a new lookup',
+    () async {
+      const primary = 'https://media.example.test/first';
+      const backup = 'https://media.example.test/second';
+      final players = <ControlledNativePlayer>[];
+      var requests = 0;
+      final session = InlineVideoPlayback(
+        directoryLoader: (id, tab) async => [
+          [Chapter(itemId: 'a-1', title: 'one', volumeName: '')],
+        ],
+        sources: EpisodeSourceCache(
+          loader: (chapter, {required bool prefetch}) async {
+            requests++;
+            return const EpisodeSource(primary, 'k', [
+              EpisodeVariant(
+                name: '720P',
+                url: primary,
+                keyHex: 'k',
+                height: 720,
+                backupUrls: [backup],
+              ),
+            ]);
+          },
+        ),
+        historyStore: MemoryReaderStore(),
+        playerFactory: () {
+          final player = ControlledNativePlayer(hasFirstFrame: false);
+          players.add(player);
+          return player;
+        },
+      );
+      addTearDown(session.dispose);
+      await session.activate(_series('a'));
+      const error = NativePlaybackException('offline', errorCode: 2001);
+      players.single.errors.add(error);
+      await Future<void>.delayed(Duration.zero);
+      expect(players, hasLength(2));
+      expect(players.last.calls, contains('create:$backup'));
+      expect(players.last.createdKeys, ['k']);
+      expect(session.currentVariant?.url, backup);
+      players.last.errors.add(error);
+      await Future<void>.delayed(Duration.zero);
+      expect(players, hasLength(2));
+      expect(requests, 1);
+    },
+  );
+
+  test(
     'Windows decoder retry must not let remembered quality reselect the failed stream',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;

@@ -280,6 +280,51 @@ void main() {
     fail('download did not settle: ${engine.value.map((t) => t.status)}');
   }
 
+  for (final failed in [false, true]) {
+    test(
+      'reselecting a ${failed ? "failed" : "paused"} task uses the new batch order',
+      () async {
+        final starts = <String>[];
+        var failFirst = failed;
+        final engine = downloader(
+          concurrency: 1,
+          resolve: (_, id, tone) async {
+            if (failFirst) {
+              failFirst = false;
+              throw const DownloadTransferFailure.permanent('test failure');
+            }
+            starts.add(id);
+            return AudioSource(
+              itemId: id,
+              url: cdn.url,
+              toneId: tone,
+              keyHex: '00112233445566778899aabbccddeeff',
+            );
+          },
+        );
+        final catalogue = book();
+        final first = engine.enqueue(
+          book: catalogue,
+          chapters: [catalogue.chapters.last],
+        );
+        if (!failed) engine.pauseAll();
+        await first;
+        await settle(engine);
+        expect(
+          engine.value.single.status,
+          failed ? AudioDownloadStatus.failed : AudioDownloadStatus.paused,
+        );
+        await engine.enqueue(book: catalogue, chapters: catalogue.chapters);
+        await settle(engine);
+        expect(starts, ['ch1', 'ch2']);
+        expect(
+          store.chapters.keys,
+          unorderedEquals(['ch1|toneA', 'ch2|toneA']),
+        );
+      },
+    );
+  }
+
   test('downloads a chapter, writes the file and records the key', () async {
     final engine = downloader();
     await engine.enqueue(book: book(), chapters: [chapterOne()]);

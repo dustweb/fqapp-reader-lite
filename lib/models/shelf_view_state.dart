@@ -297,6 +297,7 @@ class ShelfViewState {
     this.source = ShelfSourceFilter.all,
     this.category = ShelfCategory.all,
     this.density = const BookGridDensity.auto(),
+    this.showUnreadCount = false,
     this.shelfPreferences = const BookShelfPreferences.defaults(),
     this.shelfContent = const BookShelfContentPreferences.defaults(),
     this.shelf3d = true,
@@ -310,6 +311,7 @@ class ShelfViewState {
   /// 仅书架 tab 持久化；历史/收藏 tab 由 `ShelfViewStore` 在内存里各自记忆。
   final String category;
   final BookGridDensity density;
+  final bool showUnreadCount;
   final BookShelfPreferences shelfPreferences;
 
   /// followCollection 恒为 true；数据模型按上游预留独立筛选字段。
@@ -323,6 +325,7 @@ class ShelfViewState {
     ShelfSourceFilter? source,
     String? category,
     BookGridDensity? density,
+    bool? showUnreadCount,
     BookShelfPreferences? shelfPreferences,
     BookShelfContentPreferences? shelfContent,
     bool? shelf3d,
@@ -333,6 +336,7 @@ class ShelfViewState {
     source: source ?? this.source,
     category: category ?? this.category,
     density: density ?? this.density,
+    showUnreadCount: showUnreadCount ?? this.showUnreadCount,
     shelfPreferences: shelfPreferences ?? this.shelfPreferences,
     shelfContent: shelfContent ?? this.shelfContent,
     shelf3d: shelf3d ?? this.shelf3d,
@@ -347,6 +351,7 @@ class ShelfViewState {
       source == other.source &&
       category == other.category &&
       density == other.density &&
+      showUnreadCount == other.showUnreadCount &&
       shelfPreferences == other.shelfPreferences &&
       shelfContent == other.shelfContent &&
       shelf3d == other.shelf3d;
@@ -359,6 +364,7 @@ class ShelfViewState {
     source,
     category,
     density,
+    showUnreadCount,
     shelfPreferences,
     shelfContent,
     shelf3d,

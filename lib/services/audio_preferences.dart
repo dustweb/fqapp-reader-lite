@@ -42,6 +42,79 @@ class AudioPreferences {
   ];
   final defaultRate = ValueNotifier<double>(1);
 
+  /// 只记录主动调整的项目。未调整时仍沿用历史和全局默认值。
+  Future<
+    ({
+      double? rate,
+      double volume,
+      bool? autoAdvance,
+      int subtitleDelay,
+      bool smartSkip,
+    })
+  >
+  bookPlayback(String id) async {
+    const defaults = (
+      rate: null,
+      volume: 1.0,
+      autoAdvance: null,
+      subtitleDelay: 0,
+      smartSkip: false,
+    );
+    if (id.isEmpty) return defaults;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rate = prefs.get('audio_book_rate_$id');
+      final volume = prefs.get('audio_book_volume_$id');
+      final advance = prefs.get('audio_book_advance_$id');
+      final delay = prefs.get('audio_book_subtitle_delay_$id');
+      return (
+        smartSkip: prefs.get('audio_smart_skip_$id') == true,
+        subtitleDelay: delay is int ? delay.clamp(-10000, 10000) : 0,
+        rate: rate is num && rate >= .5 && rate <= 3 ? rate.toDouble() : null,
+        volume: volume is num && volume >= 0 && volume <= 1
+            ? volume.toDouble()
+            : 1.0,
+        autoAdvance: advance is bool ? advance : null,
+      );
+    } catch (_) {
+      return defaults;
+    }
+  }
+
+  Future<void> saveBookPlayback(
+    String id, {
+    int? subtitleDelay,
+    bool? smartSkip,
+    double? rate,
+    double? volume,
+    bool? autoAdvance,
+  }) async {
+    if (id.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (smartSkip != null) {
+        await prefs.setBool('audio_smart_skip_$id', smartSkip);
+      }
+      if (subtitleDelay != null) {
+        await prefs.setInt(
+          'audio_book_subtitle_delay_$id',
+          subtitleDelay.clamp(-10000, 10000),
+        );
+      }
+      if (rate != null && rate >= .5 && rate <= 3) {
+        await prefs.setDouble('audio_book_rate_$id', rate);
+      }
+      if (volume != null && volume >= 0 && volume <= 1) {
+        await prefs.setDouble('audio_book_volume_$id', volume);
+      }
+      if (autoAdvance != null) {
+        await prefs.setBool('audio_book_advance_$id', autoAdvance);
+      }
+    } catch (_) {
+      // 偏好写入失败不打断当前播放。
+    }
+  }
+
   Future<void> setDefaultRate(double rate) async {
     if (!playbackRates.contains(rate)) throw ArgumentError.value(rate, 'rate');
     final preferences = await SharedPreferences.getInstance();

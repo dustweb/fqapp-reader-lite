@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/shell_layout.dart';
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
 import '../models/media_item.dart';
@@ -209,6 +210,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   void initState() {
     super.initState();
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
+    ShellLayoutStore.instance.addListener(_onLocalDataChanged);
     final store = LibraryStore.instance;
     if (store.isInitialized) {
       _historyListenable = store.historyListenable
@@ -342,6 +344,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       controller.dispose();
     }
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
+    ShellLayoutStore.instance.removeListener(_onLocalDataChanged);
     _tabProgress.dispose();
     super.dispose();
   }
@@ -844,7 +847,10 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 「继续阅读」显示哪一本：只在推荐页、有阅读史、且这一本没被关掉时出现。
   ReadingNow? _readingNow(HomeState state) {
-    if (state.tabIndex != 0) return null;
+    if (state.tabIndex != 0 ||
+        !ShellLayoutStore.instance.value.continueReading) {
+      return null;
+    }
     final now = latestReadingNow();
     if (now == null) return null;
     return HomeContinuePreferences.instance.isDismissed(now.item) ? null : now;

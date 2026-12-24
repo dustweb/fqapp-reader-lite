@@ -279,7 +279,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
           identity.source,
         );
         if (plugin == null || !plugin.supportsContent) {
-          throw StateError('此章节未缓存，请检查原书源插件');
+          throw StateError('此章节未缓存，请检查原内容源插件');
         }
         final res = await PluginManager.instance.content(
           plugin,

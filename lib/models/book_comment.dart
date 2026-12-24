@@ -213,10 +213,8 @@ Map<String, dynamic>? resolveCommentData(Map<String, dynamic> payload) {
 /// counters under `common_list_info`, unlike the book-review endpoint's flat
 /// `comment[]` plus `comment_cnt`. Both are normalized to [BookCommentPage].
 BookCommentPage parseParagraphComments(Map<String, dynamic> payload) {
-  // Any non-success business code means there is no usable page (103001
-  // "invalid param", 1301008 "no available speech text", ...). Returning an
-  // empty page keeps the caller on the "no comments" path instead of surfacing
-  // a failure for a section that is only decoration.
+  // ApiClient.paragraphComments surfaces business errors before parsing so
+  // the sheet can offer a retry. Keep direct parsing tolerant of unusable data.
   final code = payload['code'];
   if (code != null && code != 0 && code != 200) {
     return const BookCommentPage();

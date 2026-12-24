@@ -7,6 +7,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
+import 'package:fqapp/pages/tts_player_page.dart';
 import 'package:fqapp/services/audio_floating_routes.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
@@ -81,6 +82,168 @@ void main() {
     await _flush(tester);
     expect(find.text('选择播放引擎'), findsOneWidget);
     expect(find.byType(SystemTtsSettingsPage), findsNothing);
+  });
+
+  testWidgets('播放中展开、切换和收起全屏朗读不重启引擎', (tester) async {
+    final app = await _mount(tester);
+    await _startTts(app, tester);
+    ttsCalls.clear();
+    await tester.tap(find.byKey(more));
+    await _flush(tester);
+    await tester.tap(find.text('全屏朗读'));
+    await _flush(tester);
+    expect(find.text('情景'), findsNothing);
+    final routes = AudioFloatingRouteScope.read(
+      tester.element(find.byType(TtsPlayerPage)),
+    )!;
+    expect(routes.visible, isFalse);
+    await tester.tap(find.text('原文'));
+    await _flush(tester);
+    expect(find.text('A sentence to speak.'), findsOneWidget);
+    await tester.tap(find.text('沉浸'));
+    await _flush(tester);
+    await tester.tap(find.byTooltip('收起朗读'));
+    await _flush(tester);
+    expect(find.byType(TtsPlayerPage), findsNothing);
+    expect(routes.visible, isTrue);
+    await tester.longPress(find.byKey(open));
+    await _flush(tester);
+    expect(find.byType(TtsPlayerPage), findsOneWidget);
+    await tester.tap(find.text('原文'));
+    await _flush(tester);
+    await tester.tap(find.byTooltip('收起朗读'));
+    await _flush(tester);
+    await tester.longPress(find.byKey(open));
+    await _flush(tester);
+    expect(find.text('A sentence to speak.'), findsOneWidget);
+    expect(app.openBookCalls, 0);
+    expect(ListeningSession.instance.playing, isTrue);
+    expect(ttsCalls, isNot(contains('speak')));
+    expect(ttsCalls, isNot(contains('stop')));
+  });
+
+  testWidgets('暂停时点句保留位置，情景纠错、拖动和跨章共用同一个会话', (tester) async {
+    SharedPreferences.setMockInitialValues({'tts_roles_v1_local:cast': true});
+    final app = await _mount(tester);
+    await AudioPlaybackScope.startSystemTts(
+      app.navigator.currentContext!,
+      SystemTtsBook(
+        bookId: 'local:cast',
+        title: '海边小镇',
+        chapters: [
+          for (var i = 1; i < 3; i++)
+            Chapter(itemId: 'c$i', title: '第$i章', volumeName: ''),
+        ],
+        startIndex: 0,
+        localOnly: true,
+        initialContent: ChapterContent.fromCacheText(
+          '林风说道：“回来了。”\n小夏问道：“还出海吗？”\n${'潮水🌊退去。' * 35}',
+        ),
+        textLoader: (_) async => '灯塔亮了。',
+        historyStore: MemoryReaderStore(),
+      ),
+    );
+    await _flush(tester);
+    await tester.tap(find.byKey(toggle));
+    await _flush(tester);
+    ttsCalls.clear();
+    await tester.tap(find.byKey(more));
+    await _flush(tester);
+    await tester.tap(find.text('全屏朗读'));
+    await _flush(tester);
+    final tts = tester.widget<TtsPlayerPage>(find.byType(TtsPlayerPage)).tts;
+    final selectedTab = find.ancestor(
+      of: find.text('沉浸'),
+      matching: find.byType(TextButton),
+    );
+    expect(tester.getSize(selectedTab).height, 26);
+    expect(
+      tester.getCenter(find.text('情景')).dx,
+      closeTo(tester.getCenter(find.byType(TtsPlayerPage)).dx, 1),
+    );
+    await tester.tap(find.text('原文'));
+    await _flush(tester);
+    await tester.tap(find.text('“回来了。”'));
+    await _flush(tester);
+    expect(tts.spokenOffset, tts.spokenText.indexOf('“回来了。”'));
+    expect(tts.wantPlay, isFalse);
+    await tester.drag(find.text('“回来了。”'), const Offset(0, -175));
+    await _flush(tester);
+    await tester.tap(find.text('回到当前句'));
+    await _flush(tester);
+    await tester.tap(find.text('情景'));
+    await _flush(tester);
+    expect(find.text('林风'), findsOneWidget);
+    await tester.tap(find.text('情景'));
+    await _flush(tester);
+    expect(find.byTooltip('退出全屏'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tts-progress')), findsNothing);
+    expect(find.text('“回来了。”'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _flush(tester);
+    expect(find.byTooltip('退出全屏'), findsNothing);
+    expect(find.byTooltip('收起朗读'), findsOneWidget);
+    await tester.longPress(find.text('“回来了。”'));
+    await _flush(tester);
+    expect(find.text('修改说话人'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField), '林舟');
+    await tester.tap(find.text('确定'));
+    await _flush(tester);
+    await tester.tap(find.text('应用'));
+    await _flush(tester);
+    expect(find.text('林舟'), findsOneWidget);
+    expect(ttsCalls, isNot(contains('speak')));
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await _flush(tester);
+    await tester.tap(find.text('沉浸'));
+    await _flush(tester);
+    final slider = find.byKey(const ValueKey('tts-progress'));
+    await tester.tapAt(tester.getCenter(slider));
+    await _flush(tester);
+    expect(tts.spokenOffset, greaterThan(tts.spokenText.indexOf('潮水')));
+    expect(tts.wantPlay, isFalse);
+    await tester.tap(find.byTooltip('继续朗读'));
+    await _flush(tester);
+    expect(ttsCalls, contains('speak'));
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    expect(tts.chapter.itemId, 'c2');
+    await tester.tap(find.text('原文'));
+    await _flush(tester);
+    expect(find.text('灯塔亮了。'), findsOneWidget);
+    expect(find.text('“回来了。”'), findsNothing);
+    await tester.binding.setSurfaceSize(const Size(568, 320));
+    await _flush(tester);
+    expect(tester.takeException(), isNull);
+    await tester.binding.setSurfaceSize(const Size(430, 932));
+    await _flush(tester);
+    await tester.tap(find.text('引擎'));
+    await _flush(tester);
+    expect(find.text('切换播放引擎'), findsOneWidget);
+    await tester.tap(find.text('定时'));
+    await _flush(tester);
+    await tester.tap(find.text('听完本章'));
+    await _flush(tester);
+    expect(tts.sleepAtChapterEnd, isTrue);
+    await tester.tap(find.text('目录'));
+    await _flush(tester);
+    await tester.tap(find.text('第1章'));
+    await _flush(tester);
+    expect(tts.chapter.itemId, 'c1');
+    expect(tts.roles!.speaker(0), '林舟');
+    await tester.tap(find.text('角色'));
+    await _flush(tester);
+    expect(find.text('完整角色页'), findsOneWidget);
+    await tester.tap(find.text('完整角色页'));
+    await _flush(tester);
+    await tester.tap(find.text('本书启用'));
+    await _flush(tester);
+    await tester.tap(find.text('应用'));
+    await _flush(tester);
+    expect(find.text('情景'), findsNothing);
+    await tts.close();
+    await _flush(tester);
+    expect(find.byType(TtsPlayerPage), findsNothing);
   });
 
   testWidgets('点封面回书页：不叠控制页，也不叠第二个书页', (tester) async {

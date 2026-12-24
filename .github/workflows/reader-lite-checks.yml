@@ -21,7 +21,9 @@ jobs:
       - run: flutter test --no-pub test/reader_ideas_test.dart
       - run: flutter test --no-pub test/legacy_encrypted_hive_migration_test.dart
       - name: Test Reader Lite extension settings
-        run: flutter test --no-pub test/settings_extensions_disabled_test.dart
+        run: flutter test --no-pub test/settings_extensions_test.dart
+      - name: Test Reader Lite navigation layout editor
+        run: flutter test --no-pub test/shell_layout_page_test.dart
       - name: Test Reader Lite category filters
         run: flutter test --no-pub test/category_page_test.dart
       - name: Test Reader Lite navigation

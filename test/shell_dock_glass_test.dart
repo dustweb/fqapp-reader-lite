@@ -1,3 +1,5 @@
+import 'package:fqapp/services/shell_layout.dart';
+import 'package:fqapp/widgets/wenku/wenku_glass.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -185,5 +187,62 @@ void main() {
     expect(find.byKey(const ValueKey('dock-underlay')), findsNothing);
     expect(find.byType(GlassDock), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+  testWidgets('archive drag after changing spacing', (t) async {
+    for (final layout in const [
+      ShellLayout(),
+      ShellLayout(bottomInset: 2),
+      ShellLayout(opacity: .55),
+      ShellLayout(
+        bottomInset: 40,
+        opacity: .7,
+        order: [
+          ShellTab.profile,
+          ShellTab.shelf,
+          ShellTab.home,
+          ShellTab.drama,
+        ],
+        hidden: {ShellTab.drama},
+      ),
+    ]) {
+      var selected = -1;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.archive,
+          ),
+          home: Scaffold(
+            bottomNavigationBar: ShellDock(
+              layout: layout,
+              selectedIndex: 0,
+              onSelected: (id) => selected = id,
+              overVideo: false,
+              staticMaterial: true,
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (layout.opacity != null) {
+        expect(
+          GlassAppearance.of(t.element(find.byType(GlassDock))).opacity,
+          layout.opacity,
+        );
+      }
+      await t.tap(find.text('我的'));
+      await t.pumpAndSettle();
+      expect(selected, 3);
+      final start = t.getCenter(find.text('首页'));
+      final end = t.getCenter(find.text('书架'));
+      await t.timedDragFrom(
+        start,
+        end - start,
+        const Duration(milliseconds: 500),
+      );
+      await t.pumpAndSettle();
+
+      expect(selected, 2);
+    }
   });
 }

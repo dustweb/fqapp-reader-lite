@@ -333,7 +333,7 @@ Future<void> _prepare(
   // cleanup have run, while both settings I/O and widget callbacks can finish.
   await prepareReaderPortTestConfiguration(tester);
   addTearDown(() async {
-    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await tester.pumpWidget(const SizedBox.shrink());
     await pumpReaderAndSettle(tester);
     await tester.pump(const Duration(seconds: 4));
     if (bookId != null) {

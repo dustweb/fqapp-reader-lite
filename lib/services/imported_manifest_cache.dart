@@ -104,6 +104,10 @@ ImportedBook? _importedBookFromManifest(
   final rawLen = raw['sourceByteLength'];
   return ImportedBook._(
     id: expectedId,
+    epubChapterCount:
+        raw['epubChapterCount'] is int && (raw['epubChapterCount'] as int) > 0
+        ? raw['epubChapterCount'] as int
+        : null,
     title: title,
     author: raw['author']?.toString() ?? '',
     format: raw['format']?.toString() ?? '',

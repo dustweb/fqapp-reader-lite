@@ -509,7 +509,7 @@ class BookExportSourceResolver {
           item.source,
         );
         if (plugin == null) {
-          throw StateError('找不到书源插件：${item.source}');
+          throw StateError('找不到内容源插件：${item.source}');
         }
         final content = await PluginManager.instance.content(
           plugin,

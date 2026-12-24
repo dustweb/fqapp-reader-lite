@@ -158,6 +158,8 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
           chapterId,
         ),
         initialContent: content,
+        outline: _epubOutline,
+        initialSourceOffset: textId == null ? _currentEpubEntry?.start : null,
         replacementSnapshot: effectiveSnapshot,
         replacementStore: _replacementStore,
         replacementContext: bookContext,
@@ -311,6 +313,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
             chapter.itemId,
             paraIndex: paragraph.paraIndex,
             ordinal: paragraph.ordinal,
+            autoplay: true,
           );
         }
         if (!mounted) return;
@@ -376,7 +379,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       if (!accepted && mounted) {
         _showMessage('无法开始播放，请检查网络');
       } else if (accepted && mounted) {
-        _showMessage('已提交播放请求，可从底部胶囊查看状态');
+        _showMessage('已提交播放请求，可在阅读菜单中查看播放状态');
       }
     } catch (_) {
       if (mounted) _showMessage('无法开始播放，请检查网络后重试');
@@ -412,9 +415,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
           _epubPositionChapterId != _chapter.itemId) {
         return (startMs: null, textId: null);
       }
-      final offset = layout.displayOffsetForSource(
-        _epubPosition?.textOffset ?? 0,
-      );
+      final offset = _textOffset;
       final end = layout.displayOffsetForSource(
         _epubPosition?.endOffset ?? layout.sourceTextLength,
         bias: TextBoundaryBias.end,

@@ -75,6 +75,7 @@ class ImportedBook {
   final String? sourceSha256;
   final int? sourceByteLength;
   final String? sourceFileName;
+  final int? epubChapterCount;
   final List<String> _chapterFiles;
 
   ImportedBook._({
@@ -95,6 +96,7 @@ class ImportedBook {
     this.sourceSha256,
     this.sourceByteLength,
     this.sourceFileName,
+    this.epubChapterCount,
   }) : chapters = List.unmodifiable(chapters),
        _chapterFiles = List.unmodifiable(chapterFiles);
 
@@ -118,7 +120,7 @@ class ImportedBook {
     cover: coverPath ?? '',
     author: author,
     badge: '本地',
-    ep: chapters.length.toString(),
+    ep: (epubChapterCount ?? chapters.length).toString(),
     kind: 'book',
   );
 
@@ -137,6 +139,7 @@ class ImportedBook {
     if (sourceSha256 != null) 'sourceSha256': sourceSha256,
     if (sourceByteLength != null) 'sourceByteLength': sourceByteLength,
     if (sourceFileName != null) 'sourceFileName': sourceFileName,
+    if (epubChapterCount != null) 'epubChapterCount': epubChapterCount,
     'chapters': [
       for (var index = 0; index < chapters.length; index++)
         {
@@ -798,6 +801,7 @@ class ImportedBookStore {
         sourceSha256: sourceSha256,
         sourceByteLength: byteLength,
         sourceFileName: fileName,
+        epubChapterCount: parsed.epub?.outline?.count,
         chapters: chapters,
         chapterFiles: files,
       );
@@ -1169,6 +1173,8 @@ class ImportedBookStore {
       tocRulePattern: existing.tocRulePattern,
       sourceSha256: existing.sourceSha256,
       sourceByteLength: existing.sourceByteLength,
+      sourceFileName: existing.sourceFileName,
+      epubChapterCount: existing.epubChapterCount,
       chapters: existing.chapters,
       chapterFiles: existing._chapterFiles,
     );
@@ -1457,6 +1463,15 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
   final cover = _extractEpubCover(elements, manifest, baseDirectory, archive);
   final chapters = <ParsedBookChapter>[];
   final sections = <ParsedReaderEpubSection>[];
+  final sectionText = <EpubSectionText>[];
+  final guide = <String, String>{
+    for (final ref in elements.where((e) => e.localName == 'reference'))
+      if (ref.getAttribute('href') != null)
+        _resolveArchiveHref(
+          baseDirectory,
+          ref.getAttribute('href')!.split('#').first,
+        ): ref.getAttribute('type') ?? '',
+  };
   final spine = elements.where((e) => e.localName == 'itemref').toList();
   for (var spineIndex = 0; spineIndex < spine.length; spineIndex++) {
     final idref = spine[spineIndex].getAttribute('idref');
@@ -1483,13 +1498,38 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
       hidden.remove();
     }
     final legacy = parseChapterContent(source, parsedBody: body);
+    final anchors = <String, (int, int)>{};
+    if (body.id.isNotEmpty) anchors[body.id] = (0, 0);
     final content = parseChapterContent(
       source,
       parsedBody: body,
       imageUrlResolver: (raw) => readerEpubImageUrl(path, raw),
+      onAnchor: (id, block, character) =>
+          anchors.putIfAbsent(id, () => (block, character)),
     );
     final chapterTitle = heading.isEmpty ? '第${chapters.length + 1}章' : heading;
     final cache = content.toCacheText();
+    final fileName = path.split('/').last.toLowerCase();
+    sectionText.add(
+      EpubSectionText(
+        content,
+        chapterTitle,
+        anchors,
+        exclude:
+            spine[spineIndex].getAttribute('linear') == 'no' ||
+            guide[path] == 'toc' ||
+            item.properties.contains('nav') ||
+            (const {
+                  'toc.xhtml',
+                  'toc.html',
+                  'toc.htm',
+                  'nav.xhtml',
+                }.contains(fileName) &&
+                body.querySelectorAll('a[href]').length > 1 &&
+                heading.isEmpty),
+        cover: guide[path] == 'cover' || fileName == 'cover.xhtml',
+      ),
+    );
     // Every supported spine occurrence owns a chapter, even an image-only or
     // zero-text DOM page. Historical omitted pages cannot be guessed back in.
     chapters.add(ParsedBookChapter(title: chapterTitle, text: cache));
@@ -1518,6 +1558,7 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
     baseDirectory: baseDirectory,
     resources: resources,
     sections: sections,
+    sectionText: sectionText,
   );
   return ParsedImportedBook(
     title: title,
@@ -1530,6 +1571,7 @@ ParsedImportedBook _parseEpub(String fileTitle, Uint8List bytes) {
       resources: resources,
       sections: sections,
       navigation: navigation,
+      outline: EpubChapterIndex.build(navigation, sectionText, sections),
     ),
   );
 }
@@ -1544,8 +1586,33 @@ List<ReaderEpubNavigationNode> _parseEpubNavigation({
   required String baseDirectory,
   required Map<String, Uint8List> resources,
   required List<ParsedReaderEpubSection> sections,
+  required List<EpubSectionText> sectionText,
 }) {
   final sectionByPath = <String, int>{};
+  List<ReaderEpubNavigationNode> unverifiedNav = const [];
+  // A working cover link alone must not mask broken body fragments.
+  ({int targets, bool broken}) coverage(List<ReaderEpubNavigationNode> tree) {
+    final targets = <(int, int)>{};
+    var broken = false;
+    void visit(ReaderEpubNavigationNode node) {
+      final i = node.sectionIndex;
+      if (i != null && !sectionText[i].exclude) {
+        final offset = node.fragment == null
+            ? 0
+            : sectionText[i].offsets[node.fragment];
+        if (offset == null) {
+          broken = true;
+        } else if (!sectionText[i].cover) {
+          targets.add((i, offset));
+        }
+      }
+      node.children.forEach(visit);
+    }
+
+    tree.forEach(visit);
+    return (targets: targets.length, broken: broken);
+  }
+
   for (var index = 0; index < sections.length; index++) {
     sectionByPath.putIfAbsent(sections[index].path, () => index);
   }
@@ -1576,7 +1643,9 @@ List<ReaderEpubNavigationNode> _parseEpubNavigation({
             depth: 0,
             visited: () => ++visited,
           );
-          if (tree.isNotEmpty) return tree;
+          final nav = coverage(tree);
+          if (nav.targets > 0 && !nav.broken) return tree;
+          unverifiedNav = tree;
         }
       } catch (_) {
         // Navigation is optional. A bad document must not break spine import.
@@ -1597,16 +1666,16 @@ List<ReaderEpubNavigationNode> _parseEpubNavigation({
                 'application/x-dtbncx+xml',
           )
           .firstOrNull;
-  if (ncxItem == null) return const [];
+  if (ncxItem == null) return unverifiedNav;
   final ncxPath = _resolveArchiveHref(baseDirectory, ncxItem.href);
   final ncxBytes = resources[ncxPath];
-  if (ncxPath.isEmpty || ncxBytes == null) return const [];
+  if (ncxPath.isEmpty || ncxBytes == null) return unverifiedNav;
   try {
     final ncx = XmlDocument.parse(_decodeXmlBytes(ncxBytes));
     final navMap = _firstElement(ncx, 'navMap');
-    if (navMap == null) return const [];
+    if (navMap == null) return unverifiedNav;
     var visited = 0;
-    return _parseEpubNcxNavigationPoints(
+    final tree = _parseEpubNcxNavigationPoints(
       navMap,
       ncxPath,
       sectionByPath,
@@ -1614,8 +1683,18 @@ List<ReaderEpubNavigationNode> _parseEpubNavigation({
       depth: 0,
       visited: () => ++visited,
     );
+    final nav = coverage(unverifiedNav);
+    final ncxQuality = coverage(tree);
+    return unverifiedNav.isEmpty ||
+            ncxQuality.targets > nav.targets ||
+            (nav.broken &&
+                !ncxQuality.broken &&
+                ncxQuality.targets > 0 &&
+                ncxQuality.targets == nav.targets)
+        ? tree
+        : unverifiedNav;
   } catch (_) {
-    return const [];
+    return unverifiedNav;
   }
 }
 

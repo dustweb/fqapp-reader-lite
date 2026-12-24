@@ -1,3 +1,5 @@
+import 'package:fqapp/widgets/tablet_layout.dart';
+import 'package:fqapp/services/audio_floating_routes.dart';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +10,7 @@ import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -46,6 +49,72 @@ void main() {
       await hiveDir.delete(recursive: true);
     }
   });
+
+  testWidgets(
+    'hiding the current page falls back to shelf and keeps it mounted on reorder',
+    (t) async {
+      await t.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(home: RootShell(backendStarter: () async {})),
+        ),
+      );
+      await t.pump();
+      final store = ShellLayoutStore.instance;
+      await store.save(const ShellLayout(hidden: {ShellTab.home}));
+      await t.pump();
+      expect(shellVisibleTab.value, 2);
+      final state = t.state(find.byType(LibraryPage));
+      await store.save(
+        const ShellLayout(
+          order: [
+            ShellTab.profile,
+            ShellTab.home,
+            ShellTab.shelf,
+            ShellTab.drama,
+          ],
+        ),
+      );
+      await t.pump();
+      expect(t.state(find.byType(LibraryPage)), same(state));
+      expect(shellVisibleTab.value, 2);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'custom order keeps shelf identity and protects hidden home on startup',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'shell_layout_v1':
+            '{"order":["profile","shelf","home","drama"],"hidden":["home","drama"]}',
+      });
+      StartupPreferences.instance.load(await SharedPreferences.getInstance());
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(home: RootShell(backendStarter: () async {})),
+        ),
+      );
+      await tester.pump();
+      expect(shellVisibleTab.value, 2);
+      expect(find.byType(LibraryPage), findsOneWidget);
+      Finder label(String name) => find.descendant(
+        of: find.byType(ShellDock),
+        matching: find.text(name),
+      );
+      expect(label('首页'), findsNothing);
+      expect(label('短剧'), findsNothing);
+      expect(
+        tester.getCenter(label('我的')).dx,
+        lessThan(tester.getCenter(label('书架')).dx),
+      );
+      await tester.tap(label('我的'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(shellVisibleTab.value, 3);
+      await tester.tap(label('书架'));
+      await tester.pump();
+      expect(shellVisibleTab.value, 2);
+    },
+  );
 
   group('StartupPreferences', () {
     test(
@@ -292,6 +361,69 @@ void main() {
       DramaFeaturePreferences.instance.enabled.value = false;
       await tester.pump();
       expect(find.text('书架'), findsOneWidget);
+    },
+  );
+
+  testWidgets('root audio clearance follows the dock gap', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    final rail = ValueNotifier(true);
+    addTearDown(rail.dispose);
+    final routes = AudioFloatingRoutes(defaultBottomInset: 72);
+    addTearDown(routes.dispose);
+    await t.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          navigatorObservers: [routes],
+          builder: (context, child) =>
+              AudioFloatingRouteScope(routes: routes, child: child!),
+          home: TabletLayout(
+            preference: rail,
+            child: RootShell(backendStarter: () async {}),
+          ),
+        ),
+      ),
+    );
+    for (final gap in [0.0, 40.0]) {
+      await ShellLayoutStore.instance.save(ShellLayout(bottomInset: gap));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(routes.bottomInset, 72 + gap);
+      final top = t.getTopLeft(find.byType(ShellDock)).dy;
+      expect(844 - routes.bottomInset - 18, lessThanOrEqualTo(top));
+    }
+    t.view.physicalSize = const Size(1024, 844);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.byType(TabletNavigation), findsOneWidget);
+    expect(routes.bottomInset, 0);
+    t.view.physicalSize = const Size(390, 844);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(routes.bottomInset, 112);
+  });
+
+  testWidgets(
+    'explicit fallback selection survives restoring home and restarting',
+    (t) async {
+      final startup = StartupPreferences.instance;
+      final layout = ShellLayoutStore.instance;
+      await layout.save(const ShellLayout(hidden: {ShellTab.home}));
+      await t.pumpWidget(const MaterialApp(home: SettingsPage()));
+      await t.pumpAndSettle();
+      await t.tap(find.text('通用与安全'));
+      await t.pumpAndSettle();
+      expect(find.text('书架'), findsOneWidget);
+      expect(startup.defaultPage.value, StartupPage.home);
+      await t.tap(find.text('启动默认页'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('书架').last);
+      await t.pumpAndSettle();
+      await layout.save(const ShellLayout());
+      startup.load(await SharedPreferences.getInstance());
+      expect(startup.defaultPage.value, StartupPage.shelf);
+      expect(startup.resolveDefaultPage(), StartupPage.shelf);
     },
   );
 }

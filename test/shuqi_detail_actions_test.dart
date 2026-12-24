@@ -71,6 +71,7 @@ Map<String, dynamic> _toc(int size) => {
 
 ShuqiDetailPage _page({
   int size = 3,
+  bool withTotal = true,
   int? resume,
   String intro = '书旗简介',
   MemoryChapterCache? cache,
@@ -79,7 +80,14 @@ ShuqiDetailPage _page({
 }) => ShuqiDetailPage(
   bookId: '42',
   bookLoader: (_) async => {
-    'data': {'bookId': '42', 'name': '测试书', 'author': '笔名', 'intro': intro},
+    'data': {
+      'bookId': '42',
+      'name': '测试书',
+      'author': '笔名',
+      'intro': intro,
+      if (withTotal) 'chapterTotalNum': size,
+      'status': '完结',
+    },
   },
   tocLoader: toc ?? (_) async => _toc(size),
   chapterLoader: loader ?? (chapter) async => '这是书旗正文 ${chapter.itemId}。',
@@ -140,6 +148,16 @@ void main() {
     if (dir.existsSync()) await dir.delete(recursive: true);
   });
   for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+    testWidgets('$style shelf uses loaded catalogue and completion status', (
+      tester,
+    ) async {
+      await prepareReaderPortTestConfiguration(tester);
+      await _mount(tester, _page(withTotal: false), style: style);
+      await _toggleShelf(tester, '已加入书架');
+      final item = ShelfStore.instance.records().single.item;
+      expect(item.ep, '共3章');
+      expect(item.creationStatus, 0);
+    });
     testWidgets(
       '$style shelf works without a directory and stays source scoped',
       (tester) async {
@@ -155,6 +173,7 @@ void main() {
           isTrue,
         );
         expect(ShelfStore.instance.contains('book', '42'), isFalse);
+        expect(ShelfStore.instance.records().single.item.ep, '共3章');
         await store.select(
           style == AppThemeStyle.classic
               ? AppThemeStyle.archive

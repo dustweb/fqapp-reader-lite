@@ -236,6 +236,7 @@ class AudioRealSubtitle extends StatelessWidget {
   final SubtitleTrack track;
   final Duration position;
   final Duration duration;
+  final ValueChanged<int>? onSeek;
 
   /// 字幕数据、时间点、原著章节三者齐备时才显示「展开」。
   final bool showExpand;
@@ -263,6 +264,7 @@ class AudioRealSubtitle extends StatelessWidget {
     required this.track,
     required this.position,
     this.duration = Duration.zero,
+    this.onSeek,
     this.showExpand = false,
     this.onExpand,
   });
@@ -299,6 +301,7 @@ class AudioRealSubtitle extends StatelessWidget {
                       shaderCallback: _fadeEdges,
                       child: AudioSubtitleScroller(
                         track: track,
+                        onSeek: onSeek,
                         position: position,
                         duration: duration,
                         viewportHeight: height,

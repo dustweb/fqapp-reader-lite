@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'shell_layout.dart';
+
 /// Presentation arrangements for the classic shelf header.
 ///
 /// The three styles share one set of header controls and differ only in how
@@ -38,6 +40,9 @@ class ClassicShelfHeaderPreferences extends ChangeNotifier {
   static final instance = ClassicShelfHeaderPreferences();
   static const preferenceKey = 'classic_shelf_header_style';
 
+  // Until the new layout is durable, the previous header remains authoritative.
+  static const _pending = 'classic_shelf_header_pending_v1';
+
   final Future<SharedPreferences> Function() _preferences;
   ClassicShelfHeaderStyle _value = ClassicShelfHeaderStyle.minimal;
   ClassicShelfHeaderStyle _saved = ClassicShelfHeaderStyle.minimal;
@@ -55,9 +60,7 @@ class ClassicShelfHeaderPreferences extends ChangeNotifier {
     try {
       await _writes;
       final prefs = await _preferences();
-      final saved =
-          ClassicShelfHeaderStyle.tryParse(prefs.get(preferenceKey)) ??
-          ClassicShelfHeaderStyle.minimal;
+      final saved = _read(prefs);
       if (revision != _revision) return;
       if (saved != _value) {
         _value = saved;
@@ -69,20 +72,87 @@ class ClassicShelfHeaderPreferences extends ChangeNotifier {
     }
   }
 
-  Future<void> setStyle(ClassicShelfHeaderStyle style) {
+  ClassicShelfHeaderStyle _read(SharedPreferences prefs) {
+    final pending = prefs.get(_pending);
+    if (pending is List &&
+        pending.length == 2 &&
+        prefs.get(ShellLayoutStore.key) != pending.last) {
+      return ClassicShelfHeaderStyle.tryParse(pending.first) ??
+          ClassicShelfHeaderStyle.minimal;
+    }
+    return ClassicShelfHeaderStyle.tryParse(prefs.get(preferenceKey)) ??
+        ClassicShelfHeaderStyle.minimal;
+  }
+
+  // A rejected compensating write must leave the journal in place, including
+  // across restarts. Resolve it before allowing another layout/header write.
+  Future<void> _finishPending(SharedPreferences prefs) async {
+    if (!prefs.containsKey(_pending)) return;
+    final style = _read(prefs);
+    if (style != ClassicShelfHeaderStyle.tryParse(prefs.get(preferenceKey)) &&
+        !await prefs.setString(preferenceKey, style.storageValue)) {
+      throw StateError('Could not restore shelf header');
+    }
+    if (!await prefs.remove(_pending)) {
+      throw StateError('Could not finish shelf header update');
+    }
+  }
+
+  Future<void> setStyle(ClassicShelfHeaderStyle style) => _save(style, null);
+
+  Future<void> saveLayout(
+    ShellLayout layout, {
+    ClassicShelfHeaderStyle? header,
+  }) => _save(header, layout);
+
+  Future<void> _save(ClassicShelfHeaderStyle? header, ShellLayout? layout) {
     final revision = ++_revision;
-    if (_value != style) {
-      _value = style;
+    if (layout == null && header != null && _value != header) {
+      _value = header;
       notifyListeners();
     }
     final write = () async {
       final pending = _writes;
       if (pending != null) await pending;
       final prefs = await _preferences();
-      if (!await prefs.setString(preferenceKey, style.storageValue)) {
-        throw StateError('Could not save classic shelf header style');
+      try {
+        await _finishPending(prefs);
+        final changeLayout =
+            layout != null &&
+            prefs.get(ShellLayoutStore.key) != layout.encode();
+        if (header != null) {
+          if (changeLayout &&
+              !await prefs.setStringList(_pending, [
+                _read(prefs).storageValue,
+                layout.encode(),
+              ])) {
+            throw StateError('Could not stage shelf header update');
+          }
+          if (!await prefs.setString(preferenceKey, header.storageValue)) {
+            throw StateError('Could not save classic shelf header style');
+          }
+        }
+        if (changeLayout) await ShellLayoutStore.instance.save(layout);
+        _saved = header ?? _read(prefs);
+      } catch (_) {
+        // SharedPreferences optimistically caches even rejected writes.
+        await prefs.reload();
+        _saved = _read(prefs);
+        rethrow;
+      } finally {
+        if (prefs.containsKey(_pending)) {
+          try {
+            await _finishPending(prefs);
+          } catch (_) {
+            // _read also handles incomplete cleanup on the next launch.
+            await prefs.reload();
+          }
+        }
       }
-      _saved = style;
+      if (_revision == revision && _value != _saved) {
+        _value = _saved;
+        notifyListeners();
+      }
     }();
     _writes = write.catchError((Object _) {});
     // A failed write rolls the visible value back only when no newer choice

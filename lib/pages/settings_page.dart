@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/shell_layout.dart';
 import '../services/app_build_info.dart';
 import '../services/app_theme.dart';
 import '../services/renderer_capabilities.dart';
@@ -27,6 +28,7 @@ import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
+import '../services/shelf_view_store.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
@@ -67,15 +69,18 @@ import '../l10n/app_localizations.dart';
 import '../services/app_locale_service.dart';
 import 'language_settings_page.dart';
 import 'theme_page.dart';
+import 'appearance_page.dart';
+import 'shell_layout_page.dart';
+import 'book_cover_settings_page.dart';
 import 'reader_preferences_page.dart';
 import 'ai_reading/settings/ai_settings_page.dart';
 
 /// Application settings share one category inventory across both layouts.
-/// Android Lite keeps ZIP plugin management available independently.
+/// One-switch gate for the "内容源与扩展" entries (内容源插件 / Legado 书源 / 核心库).
 ///
 /// Flip to `true` to restore all three entries and remove the experimental
 /// banner without touching any underlying feature code or stored user data.
-const bool kExtensionsEntriesEnabled = false;
+const bool kExtensionsEntriesEnabled = true;
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -177,6 +182,23 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsCategorySection(
             title: '主题与语言',
             items: [
+              SettingsItem(
+                icon: CupertinoIcons.paintbrush_fill,
+                title: '外观定制',
+                subtitle: '主题管理、配色、背景与字体',
+                keywords: const [
+                  '自定义颜色',
+                  '组件材质',
+                  '液态玻璃',
+                  '切换图标',
+                  '字体大小',
+                  '界面字体',
+                ],
+                onTap: (context, _) => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AppearancePage()),
+                ),
+              ),
               _themeModeItem(),
               SettingsItem(
                 icon: CupertinoIcons.paintbrush,
@@ -234,10 +256,33 @@ class _SettingsPageState extends State<SettingsPage> {
           SettingsCategorySection(
             title: '显示与布局',
             items: [
+              SettingsItem(
+                icon: CupertinoIcons.square_grid_2x2,
+                title: '界面布局',
+                subtitle: '导航顺序、底栏与书架顶栏',
+                keywords: const ['导航排序', '悬浮底栏', '隐藏首页', '搜索位置', '继续阅读'],
+                onTap: (context, _) => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ShellLayoutPage()),
+                ),
+              ),
+              SettingsItem(
+                icon: CupertinoIcons.photo,
+                title: '封面设置',
+                subtitle: '日夜模板、封面图集与加载规则',
+                keywords: const ['默认封面', '文字封面', '封面形状', '仅 Wi-Fi'],
+                onTap: (context, _) => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const BookCoverSettingsPage(),
+                  ),
+                ),
+              ),
               _effectsItem(),
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
+              _shelfUnreadCountItem(),
               if (!isMediaDesktop) _tabletModeItem(),
               if (isDarkAppearance(
                 systemBrightness: MediaQuery.platformBrightnessOf(context),
@@ -574,22 +619,32 @@ class _SettingsPageState extends State<SettingsPage> {
         id: 'extensions',
         icon: CupertinoIcons.cube_box,
         title: l10n.settingsExtensionsTitle,
-        subtitle: '书源插件、Legado 书源与核心库',
+        subtitle: '内容源插件、Legado 书源与核心库',
         group: SettingsCategoryGroup.dataAndExtensions,
-        keywords: const ['书源插件', 'Legado 书源', '核心库', 'ZIP', 'JSON', '扩展'],
+        keywords: const [
+          '书源与扩展',
+          '内容源插件',
+          'Legado 书源',
+          '核心库',
+          'ZIP',
+          'JSON',
+          '扩展',
+        ],
         bannerBuilder: kExtensionsEntriesEnabled
             ? null
             : _buildExtensionsExperimentalBanner,
         sections: [
           SettingsCategorySection(
-            title: '书源管理',
+            title: '内容源管理',
             items: [
               SettingsItem(
                 icon: CupertinoIcons.cube_box,
-                title: '书源插件',
-                subtitle: '导入、启用或卸载本地 ZIP 书源插件',
-                keywords: const ['ZIP', '插件', 'WASM', '扩展'],
-                enabled: isAndroidPlatform || kExtensionsEntriesEnabled,
+                title: '内容源插件',
+                subtitle: isAndroidPlatform
+                    ? '导入 ZIP 插件，扩展小说与听书来源'
+                    : '导入 ZIP 插件，扩展小说、听书、漫画与视频来源',
+                keywords: const ['书源插件', '插件书源', 'ZIP', '插件', 'WASM', '扩展'],
+                enabled: kExtensionsEntriesEnabled,
                 onTap: (context, _) => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const PluginManagerPage()),
@@ -598,7 +653,7 @@ class _SettingsPageState extends State<SettingsPage> {
               SettingsItem(
                 icon: CupertinoIcons.doc_text_search,
                 title: 'Legado 书源',
-                subtitle: '导入社区 Legado JSON 书源、管理分组与批量校验',
+                subtitle: '导入社区 JSON 书源，分组与批量校验',
                 keywords: const ['JSON', '社区书源', '导入书源', '校验'],
                 enabled: kExtensionsEntriesEnabled,
                 onTap: (context, _) => Navigator.push(
@@ -817,9 +872,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  isAndroidPlatform
-                      ? '书源插件为实验功能，请仅导入来源可信的 ZIP 文件。Legado 书源与核心库暂未开放。'
-                      : '书源插件、Legado 书源与核心库仍在稳定中，暂未开放。已导入数据已保留，后续开放后可继续使用。',
+                  '内容源插件、Legado 书源与核心库仍在稳定中，暂未开放。已导入数据已保留，后续开放后可继续使用。',
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.4,
@@ -895,6 +948,32 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     }
   }
+
+  SettingsItem _shelfUnreadCountItem() => SettingsItem(
+    icon: LucideIcons.book_open_check,
+    title: '书架显示未读章数',
+    keywords: const ['角标', '封面', '剩余章节', '阅读进度'],
+    rowBuilder: (context) => ListenableBuilder(
+      listenable: ShelfViewStore.instance,
+      builder: (context, _) => SettingsToggleRow(
+        icon: LucideIcons.book_open_check,
+        title: '书架显示未读章数',
+        description: '宫格和双列封面只显示当前章节之后的未读数，追平后隐藏',
+        value: ShelfViewStore.instance.state.showUnreadCount,
+        onChanged: (value) async {
+          try {
+            await ShelfViewStore.instance.setShowUnreadCount(value);
+          } catch (_) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text('未读章数显示已更新，但未能保存')));
+            }
+          }
+        },
+      ),
+    ),
+  );
 
   SettingsItem _shelfHeaderStyleItem() => SettingsItem(
     icon: LucideIcons.panels_top_left,
@@ -1245,22 +1324,24 @@ class _SettingsPageState extends State<SettingsPage> {
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         StartupPreferences.instance.defaultPage,
+        ShellLayoutStore.instance,
         DramaFeaturePreferences.visibility,
       ]),
       builder: (context, _) {
-        final showDrama = DramaFeaturePreferences.visible;
-        final effective = StartupPreferences.instance.resolveDefaultPage(
-          dramaEnabled: showDrama,
+        final tabs = ShellLayoutStore.instance.value.visibleIds(
+          DramaFeaturePreferences.visible,
         );
+        final effective = StartupPreferences.instance.resolveDefaultPage();
         return GlassSettingMenu<StartupPage>(
           key: const ValueKey('settings-startup-default-page'),
           icon: CupertinoIcons.home,
           label: '启动默认页',
-          value: effective,
+          value: StartupPreferences.instance.defaultPage.value,
+          valueLabel: effective.label,
           options: {
-            StartupPage.home: StartupPage.home.label,
+            if (tabs.contains(0)) StartupPage.home: StartupPage.home.label,
             StartupPage.shelf: StartupPage.shelf.label,
-            if (showDrama) StartupPage.drama: StartupPage.drama.label,
+            if (tabs.contains(1)) StartupPage.drama: StartupPage.drama.label,
           },
           reduceMotion: MediaQuery.disableAnimationsOf(context),
           onChanged: (page) => _setStartupDefaultPage(context, page),

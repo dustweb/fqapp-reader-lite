@@ -11,6 +11,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/listening_options.dart';
 import 'package:fqapp/services/audio_source_preferences.dart';
 import 'package:fqapp/models/audio_time_track.dart';
 
@@ -114,7 +115,7 @@ void main() {
     await _flush(tester);
     await tester.tap(find.byKey(const ValueKey('audio-speed')));
     await tester.pumpAndSettle();
-    // 语速面板改成 0.1 一档的滑条，没有固定档位按钮可点。
+    // 通过滑条设置倍速，检查切换音色后仍沿用该值。
     tester
         .widget<Slider>(find.byKey(const ValueKey('audio-speed-slider')))
         .onChanged!(1.5);
@@ -174,6 +175,26 @@ void main() {
     },
   );
 
+  testWidgets(
+    'permanent focus loss during voice staging cancels both play intents',
+    (tester) async {
+      final session = _Session(advanceCandidates: false);
+      await _mount(tester, session);
+      await _showVoices(tester);
+      await tester.tap(find.byKey(const ValueKey('voice_option_85')));
+      await _flush(tester);
+      expect(session.players, hasLength(2));
+      final candidate = session.players.last;
+      expect(candidate.isPlaying, isTrue);
+      candidate.onAudioFocusLost!();
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 21));
+      await _flush(tester);
+      expect(session.players.first.isPlaying, isFalse);
+      expect(candidate.isPlaying, isFalse);
+    },
+  );
+
   testWidgets('retains the original player until the candidate advances', (
     tester,
   ) async {
@@ -227,6 +248,38 @@ void main() {
       expect(await AudioSourcePreferences.instance.load(_novelBook), isNull);
     },
   );
+
+  testWidgets('预选音色冷启动应用本书回退并定位同步字幕句首', (tester) async {
+    final options = ListeningOptions()..rewind = 10;
+    await options.save(_audioBook);
+    await AudioSourcePreferences.instance.remember(
+      const AudioSourceChoice(
+        workId: _novelBook,
+        kind: AudioSourceKind.intelligent,
+        bookId: _novelBook,
+        toneId: '96',
+      ),
+      aliases: [_audioBook],
+    );
+    final session = _Session(
+      subtitles: (_, _) async =>
+          const SubtitleTrack([SubtitleCue(startMs: 23000, text: '句首')]),
+    );
+    session.store.entries['audio:$_novelBook'] = {
+      'id': 'audio:$_novelBook',
+      'kind': 'audio',
+      'chapterId': _novelChapter,
+      'toneId': '96',
+      'time': 1,
+      'position': 35.0,
+    };
+    await _mount(tester, session);
+    await _flush(tester);
+    expect(
+      session.players.single.calls,
+      containsAllInOrder(['seek:25000ms', 'seek:23000ms']),
+    );
+  });
 
   testWidgets(
     'failed saved startup restores the original work and rejects stale voices',
@@ -440,6 +493,7 @@ Future<void> _mount(WidgetTester tester, _Session session) async {
 
 class _Session {
   _Session({
+    this.subtitles,
     this.directory,
     this.tracks,
     this.advanceCandidates = true,
@@ -451,6 +505,7 @@ class _Session {
   });
 
   final TimePointLoader? tracks;
+  final SubtitleLoader? subtitles;
   final bool advanceCandidates;
   final bool failFirstCandidate;
   final bool failInitialCreation;
@@ -475,6 +530,7 @@ class _Session {
       downloadStore: downloadStore,
       resumeSession: resumeSession,
       timePointLoader: tracks,
+      subtitleLoader: subtitles,
       voicesLoader: () async => const [],
       extrasLoader:
           extras ??

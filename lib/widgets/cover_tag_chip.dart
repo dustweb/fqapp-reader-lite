@@ -2,6 +2,34 @@ import 'package:material_ui/material_ui.dart';
 
 import 'wenku/src/app_text.dart';
 
+/// 角标位于封面裁剪区域之外。空间不足时保留右上角的数字，置顶移到下一行。
+class ShelfGridBadges extends StatelessWidget {
+  const ShelfGridBadges({super.key, this.pin, this.badge});
+
+  final Widget? pin;
+  final Widget? badge;
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+    top: 4,
+    left: 4,
+    right: 4,
+    child: OverflowBar(
+      alignment: pin == null
+          ? MainAxisAlignment.end
+          : MainAxisAlignment.spaceBetween,
+      overflowDirection: VerticalDirection.up,
+      overflowAlignment: OverflowBarAlignment.end,
+      overflowSpacing: 2,
+      spacing: 2,
+      children: [
+        if (pin != null) FittedBox(fit: BoxFit.scaleDown, child: pin),
+        if (badge != null) FittedBox(fit: BoxFit.scaleDown, child: badge),
+      ],
+    ),
+  );
+}
+
 /// Small chip overlaid on a cover.
 ///
 /// Used for the card's kind label and for the optional corner tag the upstream

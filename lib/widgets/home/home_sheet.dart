@@ -15,7 +15,9 @@ class HomeSheetFrame extends StatelessWidget {
   const HomeSheetFrame({
     super.key,
     required this.title,
-    required this.children,
+    List<Widget>? children,
+    this.body,
+    this.headerAction,
     this.closeTooltip = '关闭',
     this.closeKey,
     this.onClose,
@@ -23,7 +25,8 @@ class HomeSheetFrame extends StatelessWidget {
     this.contentPadding = const EdgeInsets.fromLTRB(20, 4, 20, 16),
     this.showHandle = true,
     this.scrollKey,
-  });
+  }) : assert((body == null) != (children == null)),
+       children = children ?? const [];
 
   /// 统一的弹层顶部圆角（与阅读设置面板一致）。
   static const double radius = 22;
@@ -33,6 +36,12 @@ class HomeSheetFrame extends StatelessWidget {
 
   final String title;
   final List<Widget> children;
+
+  /// 长列表可接管滚动和内容内边距，保留按需构建。
+  final Widget? body;
+
+  /// 固定在关闭按钮前，滚动列表时仍可操作。
+  final Widget? headerAction;
   final String closeTooltip;
 
   /// 关闭按钮的 key：面板原有的测试 / 无障碍契约（如
@@ -101,14 +110,16 @@ class HomeSheetFrame extends StatelessWidget {
               Flexible(
                 child: Padding(
                   padding: EdgeInsets.only(bottom: bottomInset),
-                  child: SingleChildScrollView(
-                    key: scrollKey,
-                    padding: contentPadding,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: children,
-                    ),
-                  ),
+                  child:
+                      body ??
+                      SingleChildScrollView(
+                        key: scrollKey,
+                        padding: contentPadding,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: children,
+                        ),
+                      ),
                 ),
               ),
             ],
@@ -144,6 +155,7 @@ class HomeSheetFrame extends StatelessWidget {
             ),
           ),
         ),
+        ?headerAction,
         IconButton(
           key: closeKey,
           tooltip: closeTooltip,

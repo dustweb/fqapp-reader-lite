@@ -258,6 +258,7 @@ class ShelfBookGridTile extends StatelessWidget {
     this.trailing,
     this.onLongPress,
     this.badge,
+    this.coverBadge,
     this.progress,
     this.meta,
     this.cached = false,
@@ -272,6 +273,7 @@ class ShelfBookGridTile extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onLongPress;
   final String? badge, progress, meta;
+  final Widget? coverBadge;
   final bool cached, fanqieImported, editing, selected, pinned;
   final Object? coverHeroTag;
 
@@ -298,17 +300,20 @@ class ShelfBookGridTile extends StatelessWidget {
                 ),
               ),
             ),
-            if (!editing && badge != null && badge!.isNotEmpty)
-              Positioned(
-                top: 4,
-                right: 4,
-                child: ShelfCoverBadge(text: badge!),
-              ),
-            if (!editing && pinned)
-              const Positioned(
-                top: 4,
-                left: 4,
-                child: ShelfCoverBadge(key: Key('shelf-pin-badge'), text: '置顶'),
+            if (!editing &&
+                (pinned || coverBadge != null || (badge?.isNotEmpty ?? false)))
+              ShelfGridBadges(
+                pin: pinned
+                    ? const ShelfCoverBadge(
+                        key: Key('shelf-pin-badge'),
+                        text: '置顶',
+                      )
+                    : null,
+                badge:
+                    coverBadge ??
+                    ((badge?.isNotEmpty ?? false)
+                        ? ShelfCoverBadge(text: badge!)
+                        : null),
               ),
             if (editing) ShelfSelectionMark(selected: selected),
           ],

@@ -176,6 +176,15 @@ void main() {
         final before = t.getRect(surface);
         final panel = key('reader-ideas-panel');
         final window = t.getRect(find.byType(Overlay).first);
+        final mouse = TestPointer(1, PointerDeviceKind.mouse);
+        await t.sendEventToBinding(mouse.addPointer());
+        await t.sendEventToBinding(mouse.hover(t.getCenter(find.text('17'))));
+        await t.pump();
+        final cursor = t.binding.mouseTracker.debugDeviceActiveCursor(
+          mouse.device,
+        );
+        await t.sendEventToBinding(mouse.removePointer());
+        expect(cursor, SystemMouseCursors.basic);
         await t.tap(find.text('17'), kind: PointerDeviceKind.mouse);
         await t.pump();
         await t.pump(const Duration(milliseconds: 50));

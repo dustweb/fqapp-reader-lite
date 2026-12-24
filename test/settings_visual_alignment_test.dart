@@ -63,7 +63,7 @@ void main() {
       '听书与短剧',
       '通用与安全',
       '数据与同步',
-      '书源与扩展',
+      '内容源与扩展',
       '网络与服务',
       '关于',
     ]) {
@@ -99,6 +99,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(themeTransitionEnabledNotifier.value, isFalse);
     expect(prefs.getBool(themeTransitionEnabledKey), isFalse);
+  });
+
+  testWidgets('旧名称能搜到内容源与扩展和内容源插件', (tester) async {
+    await pumpSettings(tester);
+    final search = find.byKey(const ValueKey('settings-search'));
+    await tester.enterText(search, '书源与扩展');
+    await tester.pumpAndSettle();
+    expect(find.text('内容源与扩展'), findsOneWidget);
+    final result = find.widgetWithText(SettingsCategoryRow, '内容源插件');
+    for (final query in ['内容源插件', '书源插件']) {
+      await tester.enterText(search, query);
+      await tester.pumpAndSettle();
+      expect(result, findsOneWidget);
+    }
+    await tester.tap(result);
+    await tester.pumpAndSettle();
+    expect(find.text('内容源管理'), findsOneWidget);
+    expect(find.text('Legado 书源'), findsOneWidget);
+    expect(find.text('核心库'), findsOneWidget);
   });
 
   testWidgets('设置首页搜索关键词可跨收敛分类直达子设置并高亮', (tester) async {

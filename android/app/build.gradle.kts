@@ -107,6 +107,9 @@ android {
             useLegacyPackaging = true
             // Keep the pinned core byte-for-byte identical to prebuilt/core.
             keepDebugSymbols += "**/libfqapi_core.so"
+            // Vosk 0.3.75 ships a 4 KiB-only ARMv7 ELF. Keep the 16 KiB
+            // requirement and omit only this optional speech recognizer.
+            excludes += "**/armeabi-v7a/libvosk.so"
         }
     }
 
@@ -169,6 +172,9 @@ kotlin {
 }
 
 dependencies {
+    // On-device recognition of downloaded narration. The model is opt-in.
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75@aar")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("commons-net:commons-net:3.12.0")
     implementation("com.hierynomus:smbj:0.14.0")

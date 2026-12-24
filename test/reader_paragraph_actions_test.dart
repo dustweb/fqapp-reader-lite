@@ -14,6 +14,8 @@ import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/reader_underline_store.dart';
+import 'package:fqapp/widgets/reader/reader_chapter_layout.dart'
+    show readerVerticalGlyphRect;
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_paragraph_menu.dart';
 import 'package:fqapp/widgets/reader/reader_text_selection.dart';
@@ -201,6 +203,7 @@ void main() {
       WidgetTester tester, {
       bool paged = false,
       bool joined = false,
+      bool vertical = false,
     }) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       copied.clear();
@@ -225,6 +228,7 @@ void main() {
       setSingleChapterPrefs({
         'reader_page_mode': paged ? 'paged' : 'scroll',
         if (joined) 'reader_scroll_chapter_mode': 'joined',
+        if (vertical) 'reader_text_layout_mode': 'vertical',
         'reader_column_mode': 'single',
       });
       final store = _MemoryUnderlines();
@@ -319,7 +323,61 @@ void main() {
       },
     );
 
+    Future<void> checkCursors(
+      WidgetTester tester,
+      Map<Offset, MouseCursor> targets, {
+      bool resize = false,
+    }) async {
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.addPointer());
+      MouseCursor? cursor() =>
+          tester.binding.mouseTracker.debugDeviceActiveCursor(pointer.device);
+      for (final target in targets.entries) {
+        await tester.sendEventToBinding(pointer.hover(target.key));
+        await tester.pump();
+        expect(cursor(), target.value, reason: 'At ${target.key}');
+      }
+      if (resize) {
+        // The last glyph moves away from the stationary mouse.
+        await tester.binding.setSurfaceSize(const Size(2240, 820));
+        await pumpReaderAndSettle(tester);
+        expect(cursor(), SystemMouseCursors.basic);
+      }
+      await tester.sendEventToBinding(pointer.removePointer());
+    }
+
+    testWidgets('text cursor follows vertical glyphs', (tester) async {
+      await open(tester, paged: true, vertical: true);
+      final w = layer(tester, 0);
+      expect(w.spec.isVertical, isTrue);
+      final box = w.scope.geometry.entryFor(w.block.index)!.box;
+      final last = readerVerticalGlyphRect(w.block, w.spec, first.length - 1);
+      await checkCursors(tester, {
+        box.localToGlobal(last.center): SystemMouseCursors.text,
+        box.localToGlobal(last.bottomCenter + const Offset(0, 8)):
+            SystemMouseCursors.basic,
+      });
+    });
+
     for (final paged in [true, false]) {
+      testWidgets(
+        'text cursor follows glyphs within a paragraph (paged=$paged)',
+        (tester) async {
+          await open(tester, paged: paged);
+          final w = layer(tester, 0);
+          final box = w.scope.geometry.entryFor(w.block.index)!.box;
+          final last = at(tester, 0, first.length - 1);
+          final bounds = box.localToGlobal(Offset.zero) & box.size;
+          await checkCursors(tester, {
+            last: SystemMouseCursors.text,
+            Offset(bounds.right - 4, last.dy): SystemMouseCursors.basic,
+            Offset(bounds.left + 2, last.dy): SystemMouseCursors.basic,
+            at(tester, 1, second.indexOf(' ')): SystemMouseCursors.basic,
+            at(tester, 1, second.indexOf('hello')): SystemMouseCursors.text,
+          }, resize: true);
+        },
+      );
+
       testWidgets(
         'slow reverse drag, copy, escape and cross-paragraph drag (paged=$paged)',
         (tester) async {

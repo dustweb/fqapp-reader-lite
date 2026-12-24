@@ -2087,7 +2087,8 @@ class _ScanCache extends ChapterCacheStore {
 
   final Future<List<CachedBookSummary>> Function() scan;
   @override
-  Future<List<CachedBookSummary>> books() => scan();
+  Future<Set<String>> cachedBookIds() async =>
+      (await scan()).map((entry) => entry.book.id).toSet();
 
   @override
   Future<CachedBook?> savedCatalogue(String bookId) async => null;

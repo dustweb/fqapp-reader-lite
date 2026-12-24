@@ -179,6 +179,40 @@ void main() {
     return ApiClient(transport: transport);
   }
 
+  test('failed paragraph fallback surfaces the original error', () async {
+    final api = await startApiClient();
+    // Both routes fail. The core returns the original capitalized error
+    // envelope with HTTP 200 when it cannot recover the paragraph.
+    mockPayload = jsonEncode({
+      'Code': 110001,
+      'Message': '未知异常',
+      'BaseResp': {'StatusCode': 110001, 'StatusMessage': '未知异常'},
+    });
+    Future<BookCommentPage> load() => api.paragraphComments(
+      '1111111111111111111',
+      '2222222222222222222',
+      itemVersion: '1',
+      paraIndex: 0,
+    );
+
+    await expectLater(
+      load(),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.upstreamCode, 'upstreamCode', 110001)
+            .having((e) => e.message, 'message', '未知异常'),
+      ),
+    );
+    expect(
+      mockRequests.map((uri) => uri.path),
+      contains('/reading/ugc/idea/comment_list/v'),
+    );
+
+    // A genuine empty list is still a successful response on retry.
+    mockPayload = '{"code":0,"data":{"data_list":[]}}';
+    expect((await load()).comments, isEmpty);
+  });
+
   test(
     'paragraph reply count and opaque cursor reach upstream through shipped core',
     () async {

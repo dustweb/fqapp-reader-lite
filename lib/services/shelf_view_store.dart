@@ -42,6 +42,7 @@ class ShelfViewStore extends ChangeNotifier {
   static const String filterKey = 'shelfFilter';
   static const String sourceKey = 'shelfSourceFilter';
   static const String gridDensityKey = 'shelfGridDensity';
+  static const String unreadCountKey = 'shelfShowUnreadCount';
   static const String shelfPreferencesKey = 'shelfPreferences';
   static const String shelfContentKey = 'shelfContent';
   static const String shelf3dKey = 'shelf3dEnabled';
@@ -160,6 +161,11 @@ class ShelfViewStore extends ChangeNotifier {
       if (_untouched(marks, 'density')) {
         next = next.copyWith(density: density);
       }
+      if (_untouched(marks, 'showUnreadCount')) {
+        next = next.copyWith(
+          showUnreadCount: prefs.get(unreadCountKey) == true,
+        );
+      }
       if (_untouched(marks, 'shelfPreferences')) {
         next = next.copyWith(shelfPreferences: shelfPreferences);
       }
@@ -269,6 +275,14 @@ class ShelfViewStore extends ChangeNotifier {
     _state = _state.copyWith(shelfContent: next);
     notifyListeners();
     await _writeString(shelfContentKey, next.record);
+  }
+
+  Future<void> setShowUnreadCount(bool value) async {
+    _touch('showUnreadCount');
+    if (_state.showUnreadCount == value) return;
+    _state = _state.copyWith(showUnreadCount: value);
+    notifyListeners();
+    await _writeBool(unreadCountKey, value);
   }
 
   Future<void> setShelf3d(bool value) async {

@@ -1,7 +1,12 @@
 part of '../pages/audio_page.dart';
 
 /// 分钟档到点暂停，按章定时由 [_onChapterFinished] 在章末处理。
-void _applySleepTimerChoice(_AudioPlaybackController c, SleepTimerChoice next) {
+void _applySleepTimerChoice(
+  _AudioPlaybackController c,
+  SleepTimerChoice next, {
+  Duration? extended,
+  bool automatic = false,
+}) {
   if (c._closed) return;
   c._sleepTimer?.cancel();
   c._sleepTimer = null;
@@ -17,20 +22,36 @@ void _applySleepTimerChoice(_AudioPlaybackController c, SleepTimerChoice next) {
   final minutes = next.minutes;
   c._update(() {
     c._sleepChoice = next;
-    c._sleepRemaining = minutes == null ? null : Duration(minutes: minutes);
+    c._sleepRemaining = minutes == null
+        ? null
+        : extended ?? Duration(minutes: minutes);
   });
+  if (!automatic && extended == null) {
+    ++c._sleepRevision;
+    c._pendingSleepBook = next.isOff ? null : c._bookId;
+    if (!next.isOff) unawaited(c._persistProgress());
+  }
+  if (next.isOff) c._pendingSleepBook = null;
+  _syncShake(c);
+  // At chapter end restore the volume only after native pause completes.
+  if (!automatic || !next.isOff) _syncFade(c);
   c._publishMoreState();
   if (minutes == null) return;
-  c._sleepTimer = Timer(Duration(minutes: minutes), () {
+  c._sleepTimer = Timer(c._sleepRemaining!, () {
     c._sleepTimer = null;
     c._sleepTimerTick?.cancel();
     if (c._closed) return;
+    c._pendingSleepBook = null;
     // 到期也要撤销锁屏、挂起和音频中断留下的自动恢复意图。
-    unawaited(c._pauseForOtherMedia());
+    if (c._wantPlay && !c._completed) {
+      unawaited(c._persistProgress(sleepStop: '$minutes 分钟'));
+    }
+    unawaited(c._pauseForOtherMedia().whenComplete(() => _syncFade(c)));
     c._update(() {
       c._sleepChoice = const SleepTimerChoice.off();
       c._sleepRemaining = null;
     });
+    _syncShake(c);
     c._publishMoreState();
   });
   _startSleepTicker(c);
@@ -44,9 +65,68 @@ void _startSleepTicker(_AudioPlaybackController c) {
     if (c._closed) return;
     final next = duration - Duration(seconds: timer.tick);
     c._update(() => c._sleepRemaining = next > Duration.zero ? next : null);
+    if (next > Duration.zero) _syncFade(c);
     c._publishMoreState();
     if (next <= Duration.zero) c._sleepTimerTick?.cancel();
   });
+}
+
+void _syncFade(_AudioPlaybackController c) {
+  if (c._closed || isMediaDesktop) return;
+  var left = c._sleepRemaining;
+  if (c._sleepChoice.endOfChapter && c._duration > Duration.zero) {
+    final outro = c._effectiveOutro(
+      c._smartSkip && c._detectedGeneration == c._generation,
+    );
+    left = c._options.chapterRemaining(
+      c._duration,
+      c._position.value,
+      outro.outroSeconds,
+      c._rate,
+    );
+  }
+  final factor = c._options.fadeFactor(left);
+  if (c._fadeFactor == factor) return;
+  c._fadeFactor = factor;
+  unawaited(c._changeBookVolume(c._bookVolume));
+}
+
+void _syncShake(_AudioPlaybackController c) {
+  if (c._closed ||
+      !isAndroidPlatform ||
+      !c._appActive ||
+      !c._options.shake ||
+      c._sleepRemaining == null) {
+    unawaited(c._shake?.cancel());
+    c._shake = null;
+    return;
+  }
+  c._shake ??= const AppEventChannel('fqapp/sleep_shake')
+      .receiveBroadcastStream()
+      .listen(
+        (event) {
+          final left = c._sleepRemaining;
+          if (event != true ||
+              c._closed ||
+              !c._appActive ||
+              !c._options.shake ||
+              left == null ||
+              left.inMinutes >= 1435) {
+            return;
+          }
+          _applySleepTimerChoice(
+            c,
+            SleepTimerChoice.minutes(c._sleepChoice.minutes! + 5),
+            extended: left + const Duration(minutes: 5),
+          );
+        },
+        onError: (Object _) {
+          c._options.shake = false;
+        },
+        onDone: () {
+          c._shake = null;
+        },
+      );
 }
 
 bool _hasPendingTrackRecovery(_AudioPlaybackController c) =>
@@ -152,6 +232,7 @@ Future<void> _recoverSubtitlesOnce(
     if (track.isNotEmpty || !c._subtitlesEstimated) {
       c._subtitles = track;
       c._subtitlesEstimated = false;
+      c._detectRepeats();
     }
     c._publishReadAlong();
     c._publishListeningSession(playing: c._player?.playing ?? false);
@@ -203,15 +284,15 @@ void _onChapterFinished(
     if (next.isOff) {
       c._visibilityResumeGeneration = null;
       IosAudioSession.cancelInterruption(c._mediaOwner);
-      _applySleepTimerChoice(c, next);
-      unawaited(c._pause(player, generation));
+      _applySleepTimerChoice(c, next, automatic: true);
+      unawaited(c._pause(player, generation).whenComplete(() => _syncFade(c)));
       return;
     }
     // 从两章减到一章时，已预取的下一章仍需播放。
     c._update(() => c._sleepChoice = next);
     c._publishMoreState();
   }
-  if (shouldAdvance && c._index + 1 < c._chapters.length) {
+  if (shouldAdvance) {
     unawaited(
       c._switchChapter(
         c._index + 1,
@@ -231,8 +312,9 @@ void _onChapterFinished(
 void _handleChapterCompleted(
   _AudioPlaybackController c,
   NativePlayer player,
-  int generation,
-) {
+  int generation, {
+  int? outroEvent,
+}) {
   if (c._closed || c._completed) return;
   final pending = c._stagedSelection;
   if (pending != null && !pending.installed) {
@@ -250,10 +332,16 @@ void _handleChapterCompleted(
         'skip_outro=${c._skipOutroFired}',
   );
   _cancelTrackRecovery(c);
-  final shouldAdvance = c._wantPlay && c._autoAdvance;
+  final shouldAdvance =
+      c._wantPlay &&
+      c._autoAdvance &&
+      !c._sleepChoice.endOfChapter &&
+      !c.atLastChapter;
   c._update(() {
     c._completed = true;
-    c._wantPlay = false;
+    // 本章照常记为听完。移动端在下一章准备好前仍可暂停。
+    c._advancing = (isAndroidPlatform || isIOSPlatform) && shouldAdvance;
+    c._wantPlay = c._advancing;
     c._position.value = _AudioPlaybackController._boundedPosition(
       player.position,
       c._duration,
@@ -262,7 +350,12 @@ void _handleChapterCompleted(
   c._publishReadAlong();
   c._listenTime.stop();
   c._syncForeground();
-  unawaited(c._persistProgress());
+  unawaited(
+    c._persistProgress(
+      sleepStop: c._sleepChoice.endOfChapter ? '听完本章' : null,
+      outroEvent: outroEvent,
+    ),
+  );
   // _openChapter resets completion before its source is ready.
   // The next player's playing event will publish the actual start.
   c._publishListeningSession(playing: false);

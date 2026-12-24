@@ -1,4 +1,5 @@
 import '../services/poster_cache.dart';
+import '../pages/drama_cast_page.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -197,10 +198,14 @@ class WindowsHongguoDetail extends StatelessWidget {
                                 for (final actor in detail.cast)
                                   Tooltip(
                                     message: actor.label,
-                                    child: _tag(
-                                      actor.actor.isEmpty
-                                          ? actor.role
-                                          : actor.actor,
+                                    child: InkWell(
+                                      onTap: () =>
+                                          DramaCastPage.open(context, actor),
+                                      child: _tag(
+                                        actor.actor.isEmpty
+                                            ? actor.role
+                                            : actor.actor,
+                                      ),
                                     ),
                                   ),
                               ],

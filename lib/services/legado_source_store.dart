@@ -124,6 +124,7 @@ class LegadoSourceStore extends ChangeNotifier {
         (e) => e.bookSourceUrl == src.bookSourceUrl,
       );
       if (idx >= 0) {
+        _checkResults.remove(src.bookSourceUrl);
         _sources[idx] = src;
         updated++;
       } else {
@@ -220,16 +221,20 @@ class LegadoSourceStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> recordCheckResult(LegadoSourceCheckResult result) async {
-    _checkResults[result.sourceUrl] = result;
+  Future<bool> recordCheckResult(
+    LegadoSourceCheckResult result, {
+    required LegadoBookSource checked,
+  }) async {
     final idx = _sources.indexWhere((s) => s.bookSourceUrl == result.sourceUrl);
-    if (idx >= 0) {
-      _sources[idx] = _sources[idx].copyWith(
-        respondTime: result.ok ? result.elapsedMs : 180000,
-      );
-      await _saveSources();
-    }
+    // An import or removal while validation was in flight invalidates its result.
+    if (idx < 0 || !identical(_sources[idx], checked)) return false;
+    _checkResults[result.sourceUrl] = result;
+    _sources[idx] = checked.copyWith(
+      respondTime: result.ok ? result.elapsedMs : 180000,
+    );
+    await _saveSources();
     notifyListeners();
+    return identical(_checkResults[result.sourceUrl], result);
   }
 
   /// Disable all sources whose latest check result failed, appending `失效`

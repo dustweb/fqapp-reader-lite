@@ -121,6 +121,10 @@ mixin _ReaderPageFields on State<ReaderPage> {
   ReaderConfigValues _epubFeatures = const ReaderConfigValues();
   final _epubController = ReaderEpubController();
   ReaderEpubPosition? _epubPosition;
+  // Preserve the selected source position when several anchors share a viewport.
+  ({String id, int offset, double scroll, int page})? _epubTarget;
+  ReaderEpubNavigationNode? _epubScrubEntry;
+  int _epubSeekRevision = 0;
   String? _epubPositionChapterId;
   ReaderChapterLayout? _epubProjectionLayout;
   final _epubRuleRanges =
@@ -393,6 +397,7 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _textOffset = 0;
   int _pageIndex = 0;
   Map<String, dynamic>? _savedPosition;
+  ({String chapter, int offset, int time})? _listeningCheckpoint;
   bool _needsRestore = true;
   bool _requestedStartAtEnd = false;
 

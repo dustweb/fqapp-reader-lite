@@ -17,7 +17,10 @@
 // had. No upstream UI or storage constant is copied.
 library;
 
+import 'dart:convert';
+
 import 'media_item.dart';
+import 'plugin_media_identity.dart';
 
 /// Parses and formats the durable identity of one shelf entry.
 abstract final class ShelfIdentity {
@@ -76,10 +79,22 @@ abstract final class ShelfIdentity {
     String kind,
     String contentId, {
     String source = fanqie,
-  }) => '$storagePrefix${contentKeyFor(kind, contentId, source: source)}';
+  }) {
+    final key =
+        '$storagePrefix${contentKeyFor(kind, contentId, source: source)}';
+    // Hive keys are byte-limited. Keep the original opaque ID on the record.
+    final channel = pluginMediaChannels[kind];
+    if (channel != null &&
+        normalizeSource(source) != fanqie &&
+        !isValidContentId(contentId) &&
+        utf8.encode(key).length > 255) {
+      return '$storagePrefix$source/$kind:@${pluginMediaBookKey(source, channel, contentId)}';
+    }
+    return key;
+  }
 
   static String storageKeyOf(MediaItem item) =>
-      '$storagePrefix${contentKeyOf(item)}';
+      storageKeyFor(item.kind, item.seriesId ?? item.id, source: item.source);
 
   /// Parses `[source/]kind:<contentId>`. Returns null for malformed keys.
   static ({String source, String kind, String contentId})? parseContentKey(

@@ -27,6 +27,7 @@ extension _ComicReaderSession on _ComicReaderPageState {
   ///
   /// 写入失败不影响阅读：拿不到目录最多是下次仍走详情页。
   Future<void> _rememberCatalogue() async {
+    if (widget.pluginMedia != null) return;
     try {
       final store = widget.cache ?? ChapterCacheStore.instance;
       await store.saveBook(
@@ -526,6 +527,9 @@ extension _ComicReaderSession on _ComicReaderPageState {
                 .clamp(0.0, 1.0),
       if (completed) 'completed': true,
       'time': DateTime.now().millisecondsSinceEpoch,
+      ...?widget.pluginMedia?.historyFields(
+        widget.chapters[span.chapter].itemId,
+      ),
     }, createHistory: createHistory);
   }
 

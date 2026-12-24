@@ -1,11 +1,158 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
+import 'package:fqapp/services/listening_options.dart';
+import 'package:fqapp/services/listening_review.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/audio_source_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('按章渐弱以实际跳过片尾的时间和倍速为准', () {
+    final o = ListeningOptions()..fade = true;
+    const duration = Duration(seconds: 120);
+    expect(
+      o.fadeFactor(
+        o.chapterRemaining(duration, const Duration(seconds: 60), 45, 1),
+      ),
+      .5,
+    );
+    expect(
+      o.fadeFactor(
+        o.chapterRemaining(duration, const Duration(seconds: 90), 0, 2),
+      ),
+      .5,
+    );
+    expect(
+      o.chapterRemaining(duration, const Duration(seconds: 80), 45, 1),
+      Duration.zero,
+    );
+  });
+  test('回顾隔离跳过、未来、不同书与未听完的句子，拒绝无效引用', () {
+    final review = ListeningReview();
+    const track = SubtitleTrack([
+      SubtitleCue(startMs: 0, text: '已听'),
+      SubtitleCue(startMs: 1000, text: '跳过'),
+      SubtitleCue(startMs: 2000, text: '回来'),
+      SubtitleCue(startMs: 3000, text: '未来'),
+    ]);
+    void play(int ms) =>
+        review.observe('b', 'a', track, Duration(milliseconds: ms));
+    play(0);
+    play(1000);
+    review.interrupt();
+    play(2000);
+    play(3000);
+    const order = ['a', 'b'];
+    final lines = review.excerpt(
+      'b',
+      order,
+      0,
+      const Duration(seconds: 3),
+      ReviewKind.recap,
+    );
+    expect(lines, ['已听', '回来']);
+    expect(
+      review.excerpt(
+        'b',
+        order,
+        0,
+        const Duration(seconds: 1),
+        ReviewKind.people,
+      ),
+      ['已听'],
+    );
+    expect(
+      review.excerpt('b', order, 1, Duration.zero, ReviewKind.chapter),
+      isEmpty,
+    );
+    expect(
+      review.excerpt('b', order, 1, Duration.zero, ReviewKind.recap),
+      lines,
+    );
+    expect(
+      review.excerpt(
+        'other',
+        order,
+        0,
+        const Duration(seconds: 4),
+        ReviewKind.recap,
+      ),
+      isEmpty,
+    );
+    expect(
+      ListeningReview.parse(
+        '{"points":[{"line":1,"text":"回顾"},{"line":3,"text":"错误"}]}',
+        lines,
+      ),
+      '回顾\n「回来」',
+    );
+  });
+  test('预加载按缓冲情况提前，自动切声不会覆盖用户选择', () async {
+    final o = ListeningOptions()
+      ..wifiOnly = true
+      ..backupTone = true;
+    await o.save('a');
+    final loaded = ListeningOptions();
+    await loaded.load('a');
+    expect(loaded.wifiOnly, isTrue);
+    expect(loaded.preloadLeadSeconds(0), 120);
+    expect(loaded.preloadLeadSeconds(2), 240);
+    loaded.preload = false;
+    expect(loaded.preloadLeadSeconds(2), 0);
+    const voices = ['0', 'a', 'b'];
+    expect(loaded.alternatives(voices, {'a'}, automatic: true, fixed: false), {
+      'b',
+    });
+    expect(
+      loaded.alternatives(
+        [...voices, 'c', 'd'],
+        {'a', 'b'},
+        automatic: true,
+        fixed: false,
+      ),
+      {'c', 'd'},
+    );
+    expect(
+      loaded.alternatives(voices, {'a'}, automatic: false, fixed: false),
+      isEmpty,
+    );
+    expect(
+      loaded.alternatives(voices, {'a'}, automatic: true, fixed: true),
+      isEmpty,
+    );
+  });
+  test('睡前预设按书保存，取消定时立即取消渐弱', () async {
+    final o = ListeningOptions()
+      ..fade = true
+      ..shake = true
+      ..bedtime = 45;
+    expect(await o.save('a'), isTrue);
+    final loaded = ListeningOptions();
+    await loaded.load('a');
+    expect(loaded.bedtime, 45);
+    expect(loaded.shake, isTrue);
+    expect(loaded.fadeFactor(const Duration(seconds: 15)), .5);
+    expect(loaded.fadeFactor(null), 1);
+    await loaded.load('b');
+    expect(loaded.fadeFactor(const Duration(seconds: 15)), 1);
+  });
+  test('续听回退按书保存且只在暂停至少五分钟后生效', () async {
+    SharedPreferences.setMockInitialValues({});
+    final options = ListeningOptions()..rewind = 10;
+    await options.save('a');
+    final loaded = ListeningOptions();
+    await loaded.load('a');
+    const position = Duration(seconds: 35);
+    const track = SubtitleTrack([SubtitleCue(startMs: 23120, text: '句首')]);
+    expect(loaded.resume(position, 100, track, now: 300099), position);
+    expect(
+      loaded.resume(position, 100, track, now: 300100).inMilliseconds,
+      23120,
+    );
+    await loaded.load('b');
+    expect(loaded.rewind, 0);
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
@@ -67,6 +214,34 @@ void main() {
       },
     );
   }
+
+  test('按书保存音量、倍速和连播，局部修改保留其余设置', () async {
+    final prefs = AudioPreferences.instance;
+    await prefs.saveBookPlayback(
+      'A',
+      rate: 1.7,
+      volume: .45,
+      autoAdvance: false,
+    );
+    await prefs.saveBookPlayback('A', volume: .8);
+    await prefs.saveBookPlayback('A', subtitleDelay: -500, smartSkip: true);
+    await prefs.saveBookPlayback('A', rate: double.nan, volume: -1);
+    prefs.resetForTest();
+    expect(await prefs.bookPlayback('A'), (
+      subtitleDelay: -500,
+      smartSkip: true,
+      rate: 1.7,
+      volume: .8,
+      autoAdvance: false,
+    ));
+    expect(await prefs.bookPlayback('B'), (
+      subtitleDelay: 0,
+      smartSkip: false,
+      rate: null,
+      volume: 1.0,
+      autoAdvance: null,
+    ));
+  });
 
   test('defaults to background playback enabled', () async {
     expect(AudioPreferences.instance.backgroundPlayback.value, true);

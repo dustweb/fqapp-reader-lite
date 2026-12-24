@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
 import '../models/shuqi_book.dart';
+import '../services/book_resume.dart';
 import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/comic_downloads.dart';
@@ -64,15 +65,21 @@ Future<bool> openRecentBook(
   CachedBook? book;
   int? index;
   try {
-    final saved = await ReaderHistory(historyStore).load(readerId);
-    if (saved == null || (saved['kind'] != null && saved['kind'] != kind)) {
-      return false;
-    }
     // 漫画没有正文缓存，只能看目录是否存过；小说要求正文还在（下面再判）。
     book = isManga
         ? await store.savedCatalogue(readerId)
         : await store.cachedBook(readerId);
     if (book == null) return false;
+    final saved = isManga
+        ? await ReaderHistory(historyStore).load(readerId)
+        : (await BookResume.load(
+            historyStore,
+            readerId,
+            book.chapters,
+          )).reading;
+    if (saved == null || (saved['kind'] != null && saved['kind'] != kind)) {
+      return false;
+    }
     final normalizedSaved = {
       ...saved,
       if (saved['chapterId'] != null)
@@ -252,7 +259,7 @@ class _RecentBookReaderState extends State<_RecentBookReader>
                     );
                     return res.paragraphs.join('\n');
                   }
-                : (_) => Future<String>.error(StateError('此章节未缓存，请检查原书源插件')))
+                : (_) => Future<String>.error(StateError('此章节未缓存，请检查原内容源插件')))
           : null,
     );
   }
@@ -301,7 +308,12 @@ Future<bool> openCachedBook(
   if (cached.isEmpty || !context.mounted) return false;
   Map<String, dynamic>? saved;
   try {
-    saved = await ReaderHistory(historyStore).load(book.id);
+    saved = (await BookResume.load(
+      historyStore,
+      book.id,
+      book.chapters,
+      available: cached,
+    )).reading;
   } catch (_) {
     // An unavailable history store must not block cached chapters.
   }

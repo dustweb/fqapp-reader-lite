@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/app_locale_service.dart';
 import '../services/app_style_tokens.dart';
+import '../services/book_cover_preferences.dart';
+import 'book_cover_template.dart';
+import 'cover_tag_chip.dart';
 import 'home/home_design.dart';
 import 'shelf/shelf_cover_image.dart';
 import 'shelf/shelf_design.dart';
@@ -19,7 +22,7 @@ class _ShelfCover extends StatelessWidget {
   final double width;
   final double height;
   final double radius;
-  final String? badgeText;
+  final Widget? badge;
   final bool selected;
   final bool pinned;
 
@@ -28,7 +31,7 @@ class _ShelfCover extends StatelessWidget {
     required this.width,
     required this.height,
     required this.radius,
-    this.badgeText,
+    this.badge,
     this.selected = false,
     this.pinned = false,
   });
@@ -37,52 +40,58 @@ class _ShelfCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final fallback = _DefaultCover(item: item);
+    final options = BookCoverScope.of(context).value;
+    final design = options.custom && usesBookCover(item)
+        ? options.design(Theme.of(context).brightness)
+        : null;
     return SizedBox(
       key: const Key('bookshelf-cover'),
       width: width,
       height: height,
-      child: applyThemeCoverStyle(
-        context,
-        Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(
-              color: palette.soft,
-              child: ShelfCoverImage(
-                item: item,
-                fallback: fallback,
-                width: width,
-                height: height,
-              ),
-            ),
-            // 选中态：accent 18% 蒙层 + 2dp accent 描边（沿用既有视觉）。
-            if (selected)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: HomePalette.accentOf(context).withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(radius),
-                  border: Border.all(
-                    color: HomePalette.accentOf(context),
-                    width: 2,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          applyThemeCoverStyle(
+            context,
+            Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(
+                  color: palette.soft,
+                  child: ShelfCoverImage(
+                    item: item,
+                    radius: design == null ? 0 : radius,
+                    fallback: fallback,
+                    width: width,
+                    height: height,
                   ),
                 ),
-              ),
-            if (badgeText != null && !selected)
-              Positioned(
-                top: ShelfTokens.spaceXS,
-                right: ShelfTokens.spaceXS,
-                child: _ProgressBadge(text: badgeText!),
-              ),
-            if (pinned && !selected)
-              const Positioned(
-                top: ShelfTokens.spaceXS,
-                left: ShelfTokens.spaceXS,
-                child: _PinBadge(),
-              ),
-          ],
-        ),
-        radius: radius,
-        includeOverlay: false,
+                // 选中态：accent 18% 蒙层 + 2dp accent 描边（沿用既有视觉）。
+                if (selected)
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: HomePalette.accentOf(
+                        context,
+                      ).withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(radius),
+                      border: Border.all(
+                        color: HomePalette.accentOf(context),
+                        width: 2,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            radius: radius,
+            includeOverlay: false,
+            override: design?.spec,
+          ),
+          if (!selected && (badge != null || pinned))
+            ShelfGridBadges(
+              pin: pinned ? const _PinBadge() : null,
+              badge: badge,
+            ),
+        ],
       ),
     );
   }
@@ -579,6 +588,7 @@ class _DefaultCoverPainter extends CustomPainter {
 class BookshelfGridCard extends StatelessWidget {
   final MediaItem item;
   final String? badgeText;
+  final Widget? coverBadge;
   final String? infoText;
   final bool editing;
   final bool selected;
@@ -591,6 +601,7 @@ class BookshelfGridCard extends StatelessWidget {
     required this.item,
     required this.onTap,
     this.badgeText,
+    this.coverBadge,
     this.infoText,
     this.editing = false,
     this.selected = false,
@@ -630,7 +641,12 @@ class BookshelfGridCard extends StatelessWidget {
                         width: width,
                         height: width * ShelfTokens.gridCoverRatio,
                         radius: ShelfTokens.radiusCover,
-                        badgeText: editing ? null : badgeText,
+                        badge: editing
+                            ? null
+                            : coverBadge ??
+                                  (badgeText == null
+                                      ? null
+                                      : _ProgressBadge(text: badgeText!)),
                         selected: selected,
                         pinned: !editing && pinned,
                       ),
@@ -696,6 +712,7 @@ class BookshelfGridCard extends StatelessWidget {
 class BookshelfDoubleCard extends StatelessWidget {
   final MediaItem item;
   final String? badgeText;
+  final Widget? coverBadge;
   final String? subtitleText;
   final bool editing;
   final bool selected;
@@ -708,6 +725,7 @@ class BookshelfDoubleCard extends StatelessWidget {
     required this.item,
     required this.onTap,
     this.badgeText,
+    this.coverBadge,
     this.subtitleText,
     this.editing = false,
     this.selected = false,
@@ -773,7 +791,12 @@ class BookshelfDoubleCard extends StatelessWidget {
                             width: coverWidth,
                             height: coverHeight,
                             radius: ShelfTokens.radiusCover,
-                            badgeText: editing ? null : badgeText,
+                            badge: editing
+                                ? null
+                                : coverBadge ??
+                                      (badgeText == null
+                                          ? null
+                                          : _ProgressBadge(text: badgeText!)),
                             selected: selected,
                             pinned: !editing && pinned,
                           ),

@@ -9,7 +9,11 @@ import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/narration_sentence.dart';
+import 'package:fqapp/services/narration_roles.dart';
 import 'package:fqapp/services/system_tts.dart';
+import 'package:fqapp/services/reader_epub_document.dart';
+import 'package:fqapp/services/reader_chapter_order.dart';
+import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/services/native_player.dart';
@@ -135,6 +139,8 @@ void main() {
     Future<void> Function()? gate,
     String text = '正文。',
     String chapterTitle = '第一章',
+    EpubChapterIndex? outline,
+    ChapterContent? content,
     Future<String> Function(Chapter)? loader,
     TextReplacementStore? replacements,
   }) => SystemTtsPlayback(
@@ -147,7 +153,8 @@ void main() {
       ],
       startIndex: 0,
       localOnly: true,
-      initialContent: ChapterContent.fromPlainText(text),
+      initialContent: content ?? ChapterContent.fromPlainText(text),
+      outline: outline,
       textLoader: loader,
       replacementStore: replacements,
     ),
@@ -448,6 +455,56 @@ void main() {
         await tester.pump();
       }
     });
+    testWidgets('EPUB rejects delayed notification seek within one file', (
+      tester,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final playback = session(
+        text: '甲乙丙丁戊己\n天地玄黄宇宙',
+        chapterTitle: '上编',
+        outline: EpubChapterIndex.decode([
+          {
+            'label': '甲',
+            'chapterId': 'c1',
+            'sectionIndex': 0,
+            'start': 3,
+            'end': 10,
+          },
+          {
+            'label': '乙',
+            'chapterId': 'c1',
+            'sectionIndex': 0,
+            'start': 10,
+            'end': 16,
+          },
+        ]),
+      );
+      try {
+        playback.start();
+        await tester.pump();
+        final old = notices.last;
+        expect(old['chapterId'], 'c1@3');
+        pendingNotice = Completer<void>();
+        await playback.pause();
+        await tester.pump();
+        final next = playback.openDirectoryEntry(1);
+        await tester.pump();
+        await action('seekTo', from: old);
+        pendingNotice!.complete();
+        await tester.pump();
+        await next;
+        expect(playback.chapterTitle, '乙');
+        expect(playback.progress, 0);
+        expect(notices.last['chapterId'], 'c1@10');
+      } finally {
+        if (pendingNotice != null && !pendingNotice!.isCompleted) {
+          pendingNotice!.complete();
+        }
+        await playback.close();
+        await tester.pump();
+      }
+    });
+
     testWidgets(
       'a late seek cannot move the next chapter while a notice is pending',
       (tester) async {
@@ -1140,6 +1197,215 @@ void main() {
       expect(nextSentenceRange('甲。\n ', 2, maxLength: 300), isNull);
     });
   });
+
+  testWidgets(
+    'EPUB reverses files once and restores the current spoken entry',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final order = ReaderChapterOrder.instance;
+      await order.setReversed('local:book', true);
+      final index = EpubChapterIndex.decode([
+        {
+          'label': '甲',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 3,
+          'end': 6,
+        },
+        {
+          'label': '乙',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 6,
+          'end': 8,
+        },
+        {
+          'label': '丙',
+          'chapterId': 'c2',
+          'sectionIndex': 1,
+          'start': 0,
+          'end': 6,
+        },
+      ])!;
+      final playback = session(
+        text: '甲。\n乙。',
+        chapterTitle: '上编',
+        outline: index.ordered(true),
+      );
+      try {
+        playback.start();
+        await tester.pump();
+        expect(playback.directory.map((c) => c.title), ['丙', '甲', '乙']);
+        expect(playback.directoryIndex, 1);
+        final id = playback.speechId;
+        await order.setReversed('local:book', false);
+        await tester.pump();
+        expect(playback.directory.map((c) => c.title), ['甲', '乙', '丙']);
+        expect(playback.directoryIndex, 0);
+        expect(playback.speechId, id);
+      } finally {
+        await playback.close();
+        await order.setReversed('local:book', false);
+      }
+    },
+  );
+
+  test('EPUB inherits matching original dialogue assignments once', () async {
+    const whole = '“甲”\n“乙”';
+    final original = NarrationRoles('book', 'file', whole, 'engine')
+      ..manual[0] = '甲'
+      ..manual[1] = '乙'
+      ..inferred[1] = '角色乙';
+    await original.save();
+    final entire = NarrationRoles('book', 'file@0', whole, 'engine');
+    await entire.load(originalId: 'file', originalText: whole);
+    expect(entire.manual, original.manual);
+    final split = NarrationRoles('book', 'file@4', '“乙”', 'engine');
+    await split.load(
+      originalId: 'file',
+      originalText: whole,
+      originalOffset: 4,
+    );
+    expect(split.manual, {0: '乙'});
+    expect(split.inferred, {0: '角色乙'});
+    split.manual.clear();
+    await split.save();
+    final reopened = NarrationRoles('book', 'file@4', '“乙”', 'engine');
+    await reopened.load(
+      originalId: 'file',
+      originalText: whole,
+      originalOffset: 4,
+    );
+    expect(reopened.manual, isEmpty);
+  });
+
+  testWidgets('EPUB skips an image-only range without replaying the file', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final content = parseChapterContent(
+      '<p>甲。</p><img src="https://example.org/test.jpg"/><p>乙。</p>',
+    );
+    expect(content.blocks.length, 3);
+    final playback = session(
+      chapterTitle: '上编',
+      content: content,
+      outline: EpubChapterIndex.decode([
+        {
+          'label': '甲',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 3,
+          'end': 6,
+        },
+        {
+          'label': '图',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 6,
+          'end': 8,
+        },
+        {
+          'label': '乙',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 8,
+          'end': 10,
+        },
+      ]),
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      await event({
+        'type': 'done',
+        'id': (spoken().single.arguments as Map)['id'],
+      });
+      await tester.pump();
+      expect(playback.chapterTitle, '乙');
+      expect(playback.directoryIndex, 2);
+      expect(spoken().map((s) => (s.arguments as Map)['text']), ['甲。', '乙。']);
+    } finally {
+      await playback.close();
+    }
+  });
+
+  testWidgets(
+    'EPUB chapter timer stops inside a section and resume keeps source coordinates',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final outline = EpubChapterIndex.decode([
+        {
+          'label': '甲章',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 3,
+          'end': 6,
+        },
+        {
+          'label': '乙章',
+          'chapterId': 'c1',
+          'sectionIndex': 0,
+          'start': 6,
+          'end': 8,
+        },
+      ])!;
+      final playback = session(
+        text: '甲。\n乙。',
+        chapterTitle: '上编',
+        outline: outline,
+      );
+      try {
+        playback.start();
+        await tester.pump();
+        expect(playback.directory.length, 2);
+        expect(playback.chapterTitle, '甲章');
+        expect(playback.spokenText.trim(), '甲。');
+        playback.setSleepTimer(const SleepTimerChoice.endOfChapter());
+        final first = spoken().single.arguments as Map;
+        await event({'type': 'done', 'id': first['id']});
+        await tester.pump();
+        expect(playback.completed, isTrue);
+        expect(playback.wantPlay, isFalse);
+        final handoff = playback.enginePosition;
+        expect(handoff, (index: 0, offset: 0, sourceOffset: 6));
+        await playback.resume();
+        await tester.pump();
+        expect(playback.chapterTitle, '乙章');
+        expect(playback.spokenText, '乙。');
+        expect(playback.physicalSpokenOffset, 6);
+        expect(playback.chapter.itemId, 'c1');
+        final second = spoken().last.arguments as Map;
+        await event({'type': 'start', 'id': second['id']});
+        await tester.pump();
+        expect(ListeningSession.instance.sentenceSourceRange, (
+          start: 6,
+          end: 8,
+        ));
+        await playback.openDirectoryEntry(0);
+        expect(playback.directoryIndex, 0);
+        await playback.close();
+        final replacement = session(
+          text: '甲。\n乙。',
+          chapterTitle: '上编',
+          outline: outline,
+        );
+        try {
+          replacement.start(
+            resumeAt: (index: handoff.index, offset: handoff.offset),
+            resumeSourceOffset: handoff.sourceOffset,
+          );
+          await tester.pump();
+          expect(replacement.chapterTitle, '乙章');
+          expect((spoken().last.arguments as Map)['text'], '乙。');
+        } finally {
+          await replacement.close();
+        }
+      } finally {
+        await playback.close();
+      }
+    },
+  );
 
   testWidgets('one utterance per sentence drives the highlight', (
     tester,

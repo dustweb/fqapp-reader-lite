@@ -485,4 +485,331 @@ void main() {
       expect(parser.records.map((r) => r['id']), ['201']);
     },
   );
+
+  group('shelf folders', () {
+    test(
+      'folder fallbacks respect nested type, deletion and shelf type in either order',
+      () {
+        final shelf = source('shelf_list', {
+          'total_count': 3,
+          'book_shelf_info_all': [
+            {'book_id': '1', 'book_type': 0},
+            {'book_id': '2', 'book_type': 1},
+            {'book_id': '3', 'book_type': 1},
+          ],
+        });
+        final folder = source('folder_detail', {
+          'folder_name': '保留',
+          'items': [
+            {'item_id': '1'},
+            {'item_id': '2'},
+            {
+              'item_id': '3',
+              'book_detail': {'book_id': '3', 'book_type': 1},
+            },
+            {
+              'item_id': '4',
+              'book_info': {'book_id': '4', 'book_type': 0, 'is_delete': 1},
+            },
+            {
+              'item_id': '5',
+              'book': {'book_type': 1},
+            },
+          ],
+        });
+        for (final sources in [
+          [shelf, folder],
+          [folder, shelf],
+        ]) {
+          final parser = FanqieLibraryImport();
+          sources.forEach(parser.addSource);
+          expect(parser.shelfCoverage.verified, isTrue);
+          expect(parser.shelfIds, {'1'});
+          expect(parser.records.single['id'], '1');
+          expect(parser.bookFolders, {'1': '保留'});
+        }
+      },
+    );
+
+    test(
+      'typed folder details correct untyped entries without dropping real history',
+      () {
+        final list = source('folder_list', {
+          'folders': [
+            {
+              'folder_name': '分类',
+              'items': [
+                {'item_id': '10'},
+                {'item_id': '11'},
+                {'item_id': '12'},
+              ],
+            },
+          ],
+        });
+        final detail = source('folder_detail', {
+          'folder_name': '分类',
+          'items': [
+            {
+              'item_id': '10',
+              'book_info': {'book_type': 1},
+            },
+            {
+              'item_id': '11',
+              'book': {'is_delete': 1},
+            },
+            {
+              'item_id': '12',
+              'item_detail': {'is_delete': true},
+            },
+          ],
+        });
+        for (final sources in [
+          [list, detail],
+          [detail, list],
+        ]) {
+          final parser = FanqieLibraryImport()
+            ..addSource(
+              source('history', {
+                'data_list': [
+                  {'book_id': '12', 'book_type': 0, 'book_name': '历史'},
+                ],
+              }),
+            );
+          sources.forEach(parser.addSource);
+          expect(parser.shelfCoverage.received, 0);
+          expect(parser.shelfIds, isEmpty);
+          expect(parser.bookFolders, isEmpty);
+          expect(parser.records.single['title'], '历史');
+        }
+      },
+    );
+
+    test(
+      'children never inherit the request id or replace the parent mapping',
+      () {
+        final parser = FanqieLibraryImport()
+          ..addSource(
+            source('shelf_list', {
+              'items': [
+                {'book_id': '1', 'book_type': 0, 'group_id': '77'},
+              ],
+            }),
+          )
+          ..addSource(
+            source('folder_list', {
+              'folders': [
+                {
+                  'folder_id': '77',
+                  'folder_name': '父组',
+                  'sub_folders': [
+                    {'folder_name': '空子组'},
+                    {
+                      'folder_name': '列表子组',
+                      'items': [
+                        {'item_id': '2'},
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+          )
+          ..addSource({
+            ...source('folder_detail', {
+              'sub_folders': [
+                {
+                  'folder_name': '详情子组',
+                  'items': [
+                    {'item_id': '3'},
+                  ],
+                },
+              ],
+            }),
+            'folderId': '77',
+          });
+        expect(parser.folderNames, ['父组', '空子组', '列表子组', '详情子组']);
+        expect(parser.bookFolders, {'1': '父组', '2': '列表子组', '3': '详情子组'});
+      },
+    );
+
+    test('folder list/detail and shelf group_name map to folder names', () {
+      final parser = FanqieLibraryImport();
+      parser.addSource(
+        source('shelf_list', {
+          'total_count': 4,
+          'book_shelf_info_all': [
+            {'book_id': '101', 'book_type': 0, 'group_name': '都市高武'},
+            {'book_id': '102', 'book_type': 0},
+            {'book_id': '103', 'book_type': 1, 'group_name': '听书'},
+            {
+              'book_id': '104',
+              'book_type': 0,
+              'group_id': 7256818815672190000,
+              'group_name': '玄幻脑洞',
+            },
+          ],
+        }),
+      );
+      parser.addSource(
+        source('folder_list', {
+          'folders': [
+            {'folder_id': '9001', 'folder_name': '都市高武'},
+            {'folder_id': '9002', 'folder_name': '悬疑脑洞'},
+            {'folder_id': '9003', 'folder_name': '西方奇幻'},
+          ],
+          'has_more': false,
+        }),
+      );
+      parser.addSource({
+        ...source('folder_detail', {
+          'folder_id': '9002',
+          'items': [
+            {'item_id': '102', 'book_type': 0, 'book_name': 'Folder Book'},
+            {'item_id': '201', 'book_type': 1},
+          ],
+          'has_more': false,
+        }),
+        'folderId': '9002',
+      });
+
+      expect(parser.folderNames, ['都市高武', '悬疑脑洞', '西方奇幻', '玄幻脑洞']);
+      expect(parser.shelfIds, {'101', '102', '104'});
+      expect(parser.bookFolders, {'101': '都市高武', '102': '悬疑脑洞', '104': '玄幻脑洞'});
+      expect(parser.skipped, 2);
+      expect(parser.shelfCoverage.verified, isTrue);
+    });
+
+    test(
+      'folder detail item_id defaults to a novel and folder wins over hint',
+      () {
+        final parser = FanqieLibraryImport();
+        parser.addSource(
+          source('shelf_list', {
+            'total_count': 2,
+            'book_shelf_info_all': [
+              {'book_id': '101', 'book_type': 0, 'group_name': '旧分组'},
+              {'book_id': '102', 'book_type': 0},
+            ],
+          }),
+        );
+        parser.addSource(
+          source('folder_list', {
+            'folders': [
+              {'folder_id': '9001', 'folder_name': '新分组'},
+            ],
+            'has_more': false,
+          }),
+        );
+        parser.addSource({
+          ...source('folder_detail', {
+            'folder_id': '9001',
+            'items': [
+              {'item_id': '101'},
+              {
+                'item_id': '102',
+                'book_detail': {'book_name': 'Nested Detail'},
+              },
+            ],
+            'has_more': false,
+          }),
+          'folderId': '9001',
+        });
+
+        expect(parser.shelfIds, {'101', '102'});
+        expect(parser.bookFolders, {'101': '新分组', '102': '新分组'});
+        expect(
+          parser.records.singleWhere((r) => r['id'] == '102')['title'],
+          'Nested Detail',
+        );
+        expect(parser.shelfCoverage.verified, isTrue);
+      },
+    );
+
+    test('invalid and duplicate folder names are ignored or merged', () {
+      final parser = FanqieLibraryImport();
+      parser.addSource(
+        source('folder_list', {
+          'folders': [
+            {'folder_id': '1', 'folder_name': '   '},
+            {'folder_id': '2', 'folder_name': 'x' * 31},
+            {'folder_id': '3', 'folder_name': ' 正常 '},
+            {'folder_id': '4', 'folder_name': '正常'},
+          ],
+          'has_more': false,
+        }),
+      );
+      parser.addSource(
+        source('shelf_list', {
+          'total_count': 1,
+          'book_shelf_info_all': [
+            {'book_id': '101', 'book_type': 0, 'group_name': '正常'},
+          ],
+        }),
+      );
+      expect(parser.folderNames, ['正常']);
+      expect(parser.bookFolders, {'101': '正常'});
+    });
+
+    test('folder detail without folder_name resolves id from folder list', () {
+      final parser = FanqieLibraryImport();
+      parser.addSource(
+        source('folder_list', {
+          'folders': [
+            {'folder_id': '77', 'folder_name': '分组甲'},
+          ],
+          'has_more': false,
+        }),
+      );
+      parser.addSource({
+        ...source('folder_detail', {
+          'folder_id': '77',
+          'items': [
+            {'item_id': '301', 'book_type': 0},
+          ],
+          'has_more': false,
+        }),
+        'folderId': '77',
+      });
+      expect(parser.folderNames, ['分组甲']);
+      expect(parser.bookFolders, {'301': '分组甲'});
+    });
+  });
+
+  test('profile bookshelf items paginate by page size and stay reconciled', () {
+    final parser = FanqieLibraryImport();
+    Map<String, dynamic> page(
+      int offset,
+      bool hasMore,
+      List<Map<String, dynamic>> books,
+    ) => {
+      'resource': 'shelf_list',
+      'status': 'received',
+      'offset': offset,
+      'snapshotLimit': 20000,
+      'payload': {
+        'code': 0,
+        'data': {
+          'total': 2,
+          'has_more': hasMore,
+          'items': [
+            for (final book in books)
+              {'relative_type': 1, 'book': book, 'booklist': null},
+          ],
+        },
+      },
+    };
+    parser.addSource(
+      page(0, true, [
+        {'book_id': '101', 'book_type': '0', 'book_name': 'A'},
+      ]),
+    );
+    parser.addSource(
+      page(1, false, [
+        {'book_id': '102', 'book_type': '0', 'book_name': 'B'},
+      ]),
+    );
+    expect(parser.shelfCoverage.verified, isTrue);
+    expect(parser.shelfIds, {'101', '102'});
+    expect(parser.records.map((r) => r['title']), ['A', 'B']);
+  });
 }

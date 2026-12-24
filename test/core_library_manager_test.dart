@@ -101,10 +101,11 @@ void main() {
   test(
     'valid host core is copied read-only and staged only after FRB validation',
     () async {
+      final suffix = Platform.isLinux ? 'linux-x86_64.so' : 'windows-x64.dll';
       final candidates = Directory('prebuilt/core')
           .listSync()
           .whereType<File>()
-          .where((file) => file.path.endsWith('windows-x64.dll'))
+          .where((file) => file.path.endsWith(suffix))
           .toList();
       expect(candidates, isNotEmpty);
       final manager = CoreLibraryManager(supportDirectory: () async => support);
@@ -123,6 +124,68 @@ void main() {
       expect(manager.currentState.source, CoreLibrarySource.bundled);
       expect(await managed.exists(), isFalse);
     },
-    skip: ffi.Abi.current() != ffi.Abi.windowsX64,
+    skip: ![ffi.Abi.windowsX64, ffi.Abi.linuxX64].contains(ffi.Abi.current()),
+  );
+
+  test(
+    'remote startup defers staged imports and reclaims superseded files next launch',
+    () async {
+      final suffix = Platform.isLinux ? 'linux-x86_64.so' : 'windows-x64.dll';
+      final candidate = XFile(
+        Directory(
+          'prebuilt/core',
+        ).listSync().firstWhere((file) => file.path.endsWith(suffix)).path,
+      );
+      CoreLibraryManager launch() =>
+          CoreLibraryManager(supportDirectory: () async => support);
+      File file(String name) => File('${support.path}/backend/$name');
+      final remote = launch();
+      await remote.refreshState();
+      final a = await remote.importCoreFile(candidate);
+      await remote.prepareForStartup();
+      expect(remote.activeImportedPath, isNull);
+      expect(remote.currentState.pendingRestart, isTrue);
+      final next = launch();
+      await next.refreshState();
+      expect(
+        jsonDecode(
+          await file('core_library.json').readAsString(),
+        )['attempting'],
+        isFalse,
+      );
+      final b = await next.importCoreFile(candidate);
+      await next.prepareForStartup();
+      expect(next.activeImportedPath, file(a.fileName).path);
+      expect(file(a.fileName).existsSync(), isTrue);
+      await next.recordVersion('A');
+      await next.markStartupHealthy();
+      final last = launch();
+      await last.prepareForStartup();
+      expect(last.activeImportedPath, file(b.fileName).path);
+      await last.recordVersion('B');
+      await last.markStartupHealthy();
+      await last.restoreBundledCore();
+      await launch().prepareForStartup();
+      expect(file(a.fileName).existsSync(), isFalse);
+      expect(file(b.fileName).existsSync(), isFalse);
+    },
+    skip: ![ffi.Abi.windowsX64, ffi.Abi.linuxX64].contains(ffi.Abi.current()),
+  );
+  test(
+    'a failed old core cannot roll back a different pending selection',
+    () async {
+      final manager = await managerWithState(
+        importedFile: 'core-import-11.so',
+        attempting: false,
+      );
+      await manager.prepareForStartup();
+      final next = await managerWithState(
+        importedFile: 'core-import-22.so',
+        attempting: false,
+      );
+      await manager.rollBackImportedCore();
+      await next.prepareForStartup();
+      expect(next.activeImportedPath, endsWith('core-import-22.so'));
+    },
   );
 }

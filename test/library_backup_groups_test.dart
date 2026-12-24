@@ -13,6 +13,8 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
+import '../scripts/convert_fanqie_capture.dart' as converter;
+
 /// 备份中的书架分组：可选顶层 `groups`、只补缺恢复、旧文件兼容。
 ///
 /// 契约来自设计 §3.6 与 decisions #8：版本号仍为 1；空分组不写字段；
@@ -203,6 +205,75 @@ void main() {
         assignments: 0,
       ));
       expect(groups.groups, hasLength(2));
+    },
+  );
+
+  Future<LibraryBackup> convert(String id, String name, {int count = 1}) async {
+    final manifest = File('${directory.path}/manifest.json');
+    final output = File('${directory.path}/backup-$id.json');
+    await manifest.writeAsString(
+      jsonEncode({
+        'format': 'fqapp.fanqie-library-capture',
+        'version': 1,
+        'sources': [
+          {
+            'resource': 'folder_list',
+            'status': 'received',
+            'payload': {
+              'code': 0,
+              'data': {
+                'folders': [
+                  for (var i = 0; i < count; i++)
+                    {
+                      'folder_name': '$name-$i',
+                      if (i == 0 || i == 100)
+                        'items': [
+                          {'item_id': '${int.parse(id) + i}'},
+                        ],
+                    },
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await converter.main([directory.path, output.path]);
+    return LibraryBackup.decode(await output.readAsBytes());
+  }
+
+  test(
+    'converted captures keep independent groups through restore and reload',
+    () async {
+      await groups.init();
+      final service = LibraryBackupService();
+      await service.restore(await convert('1', '甲'));
+      await service.restore(await convert('2', '乙'));
+      await service.restore(await convert('3', '甲'));
+      await groups.reload();
+      expect(groups.groups.values, ['甲-0', '乙-0']);
+      expect(groups.nameOf(groups.groupOfKey('book:1')), '甲-0');
+      expect(groups.nameOf(groups.groupOfKey('book:2')), '乙-0');
+      expect(groups.nameOf(groups.groupOfKey('book:3')), '甲-0');
+    },
+  );
+
+  test(
+    'converted overflow keeps shelf and history even with local groups',
+    () async {
+      await groups.init();
+      final backup = await convert('5', '分类', count: 101);
+      expect(backup.groupCount, 100);
+      expect(backup.assignmentCount, 1);
+      await groups.addGroup('本机');
+      final result = await LibraryBackupService().restore(backup);
+      expect(result.shelf, 2);
+      expect(result.history, 2);
+      expect(result.groups, 99);
+      await groups.reload();
+      expect(groups.groups, hasLength(100));
+      expect(groups.nameOf(groups.groupOfKey('book:5')), '分类-0');
+      expect(groups.groupOfKey('book:105'), ShelfGroupStore.unfiled);
     },
   );
 

@@ -447,6 +447,7 @@ ChapterContent parseChapterContent(
   String? baseUrl,
   dom.Element? parsedBody,
   String? Function(String raw)? imageUrlResolver,
+  void Function(String id, int block, int character)? onAnchor,
 }) {
   final blocks = <ChapterBlock>[];
   var pending = StringBuffer();
@@ -518,6 +519,25 @@ ChapterContent parseChapterContent(
     } else if (node is dom.Element) {
       final tag = node.localName;
       if (_hiddenTags.contains(tag)) return;
+      if (onAnchor != null) {
+        final id = node.id;
+        final name = tag == 'a' ? node.attributes['name'] : null;
+        if (id.isNotEmpty || name != null) {
+          // Do not flush inline anchors: that would change the saved text.
+          final prefix = splitChapterParagraphs(
+            _stripContentMarkers(pending.toString()),
+          );
+          final inline =
+              !_paragraphTags.contains(tag) &&
+              prefix.isNotEmpty &&
+              tag != 'pre' &&
+              tag != 'table';
+          final index = blocks.length + prefix.length - (inline ? 1 : 0);
+          final within = inline ? prefix.last.length : 0;
+          if (id.isNotEmpty) onAnchor(id, index, within);
+          if (name != null && name.isNotEmpty) onAnchor(name, index, within);
+        }
+      }
       if (tag == 'pre') {
         flush();
         final start = node.sourceSpan?.end.offset;

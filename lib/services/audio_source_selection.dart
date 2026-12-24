@@ -269,6 +269,16 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     final originalTone = originalKind == AudioSourceKind.narrator
         ? '0'
         : (request.initialToneId ?? _toneId);
+    // A text fraction is independent of the selected intelligent voice.
+    // Keep it until the target player reports its own duration.
+    final keepFraction =
+        request.startFraction != null &&
+        request.startPosition == null &&
+        request.startParagraph == null &&
+        choice.kind == AudioSourceKind.intelligent &&
+        choice.bookId == request.bookId &&
+        originalChapter != null &&
+        directory.any((c) => c.itemId == originalChapter.itemId);
     int index;
     _TextAudioAnchor? anchor;
     if (explicit && originalChapter != null) {
@@ -312,7 +322,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
             );
           }
         }
-      } else if (changed && request.startParagraph == null) {
+      } else if (changed && !keepFraction && request.startParagraph == null) {
         final original = AudioSourceChoice(
           workId: choice.workId,
           kind: originalKind,
@@ -359,7 +369,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     );
     if (_closed) return;
     Duration? position;
-    if (explicit && changed) {
+    if (explicit && changed && !keepFraction) {
       final track = await _selectionTrack(
         choice,
         directory[index].itemId,
@@ -410,9 +420,9 @@ extension _AudioSourceSelection on _AudioPlaybackController {
       final sameChapter = resumeAudioChapterIndex(saved, directory) == index;
       final sameTone =
           (saved?['requestedToneId'] ?? saved?['toneId']) == source.toneId;
-      position = sameChapter && sameTone
-          ? _AudioPlaybackController._savedDuration(saved?['position'])
-          : Duration.zero;
+      // Null lets _openChapter restore the same history with the book's
+      // rewind preference. A different source cannot reuse those seconds.
+      position = sameChapter && sameTone ? null : Duration.zero;
     }
     _startupPreferenceFallback = changed;
     _workId = choice.workId;
@@ -425,7 +435,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     _versionHasFixedTone = choice.kind == AudioSourceKind.narrator;
     _resolvedInitialTone = choice.toneId;
     _resolvedStartSource = source;
-    if (changed || !explicit) {
+    if ((changed && !keepFraction) || !explicit) {
       _resolvedStartPosition = position;
       _resolvedStartParagraph = null;
       _resolvedStartFraction = null;
@@ -720,6 +730,12 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         title: choice.title,
         cover: choice.cover,
       );
+      // Permanent focus loss can precede the first position and _subscribe.
+      player.onAudioFocusLost = () {
+        if (current() && !transaction.installed) {
+          unawaited(_pauseForOtherMedia());
+        }
+      };
       transaction.subscriptions.add(
         player.positionStream.listen((position) {
           if (player.playing &&
@@ -731,8 +747,8 @@ extension _AudioSourceSelection on _AudioPlaybackController {
           }
         }),
       );
-      if (isMediaDesktop) {
-        await DesktopListeningVolume.apply(player);
+      if (isMediaDesktop || _bookVolume != 1 || _fadeFactor != 1) {
+        await _applyBookVolume(player);
         if (!current()) throw StateError('声音切换已取消');
       }
       if (_wantPlay) {
@@ -829,7 +845,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
         previousCompleted = _completed;
     final oldPosition = transaction.oldPlayer?.position ?? _position.value;
     final oldDuration = _duration,
-        subtitles = _subtitles,
+        subtitles = _originalSubtitles,
         timeTrack = _timeTrack;
     final estimated = _subtitlesEstimated, trackReady = _timeTrackReady;
     final excerpt = _excerpt, played = _hasPlayed, skip = _skipPoints;
@@ -919,6 +935,7 @@ extension _AudioSourceSelection on _AudioPlaybackController {
     _bindChapterOrder();
     _publishReadAlong();
     _publishMoreState();
+    _scheduleDownloadMatch();
     _publishListeningSession(playing: _player!.playing && _wantPlay);
     _syncForeground();
     _syncListenClock();

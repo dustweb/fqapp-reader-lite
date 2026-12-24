@@ -19,6 +19,9 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/widgets/shelf/shelf_design.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
+import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
 
 import 'support/fakes.dart';
 
@@ -57,13 +60,18 @@ Future<void> _loadFonts(WidgetTester tester) async {
   });
 }
 
-Future<void> _capture(WidgetTester tester, String name) async {
+Future<void> _capture(WidgetTester tester, String name, {Rect? region}) async {
   if (_captureDirectory.isEmpty) return;
   final boundary = tester.renderObject<RenderRepaintBoundary>(
     find.byKey(_boundaryKey),
   );
   await tester.runAsync(() async {
-    final image = await boundary.toImage(pixelRatio: 1.5);
+    final image = region == null
+        ? await boundary.toImage(pixelRatio: 1.5)
+        : await (boundary.debugLayer! as OffsetLayer).toImage(
+            region,
+            pixelRatio: 1.5,
+          );
     try {
       final data = await image.toByteData(format: ui.ImageByteFormat.png);
       final file = File('$_captureDirectory/$name.png');
@@ -157,6 +165,100 @@ void main() {
 
   for (final classic in [true, false]) {
     final style = classic ? 'classic' : 'archive';
+    testWidgets('$style grid unread counts replace progress and hide zero', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final records = ShelfStore.instance.records();
+        const covers = [
+          '山水墨影.jpg',
+          '秋山书意-夜间.webp',
+          '竹影之韵.webp',
+          '午后沙滩.jpg',
+          '深宫魅影.jpg',
+          '秋山书意-日间.webp',
+        ];
+        for (final (index, record) in records.indexed) {
+          final item = record.item.copyWith(
+            cover: _captureDirectory.isEmpty
+                ? ''
+                : File(
+                    'assets/reader/backgrounds/${covers[index]}',
+                  ).absolute.path,
+          );
+          if (index == 0) {
+            await ShelfStore.instance.add(
+              item.copyWith(ep: '共1053章', creationStatus: 0),
+            );
+            continue;
+          }
+          if (_captureDirectory.isNotEmpty) await ShelfStore.instance.add(item);
+          if (index == 5) continue;
+          await LibraryStore.instance.addHistory({
+            'id': item.id,
+            'title': item.title,
+            'kind': 'book',
+            'chapterCount': 150,
+            'episode': [0, 68, 115, 22, 149][index],
+          });
+        }
+      });
+      final store = ShelfViewStore.instance;
+      await tester.runAsync(() => store.setMode(BookCollectionMode.grid));
+      await pumpShelf(tester, classic: classic, dark: false);
+      expect(find.text('69/150'), findsOneWidget);
+      await tester.runAsync(() => store.setShowUnreadCount(true));
+      await tester.pumpAndSettle();
+      for (final count in ['81', '34', '127', '1053']) {
+        expect(find.text(count), findsOneWidget);
+      }
+      expect(find.text('0'), findsNothing);
+      expect(find.text('69/150'), findsNothing);
+      expect(find.text('第69章 · 共150章'), findsNothing);
+      expect(tester.takeException(), isNull);
+      if (_captureDirectory.isNotEmpty) {
+        final covers = find.byType(ShelfCoverImage);
+        final loaded = find.descendant(
+          of: covers,
+          matching: find.byWidgetPredicate(
+            (w) => w is RawImage && w.image != null,
+          ),
+        );
+        for (var i = 0; i < 100 && loaded.evaluate().length < 6; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        expect(loaded, findsNWidgets(6));
+        await tester.pumpAndSettle();
+        final top = tester.getTopLeft(covers.first).dy;
+        await _capture(
+          tester,
+          '$style-unread',
+          region: Rect.fromLTRB(
+            0,
+            classic ? 0 : top - 6,
+            390,
+            tester.getBottomLeft(covers.last).dy + 69,
+          ),
+        );
+      }
+      if (classic) {
+        await tester.runAsync(
+          () => ClassicShelfLayout.instance.setLayout(
+            BookshelfLayout.doubleColumn,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('81'), findsOneWidget);
+      }
+      await tester.runAsync(() => store.setShowUnreadCount(false));
+      await tester.pumpAndSettle();
+      expect(find.text('69/150'), findsOneWidget);
+      expect(find.text('81'), findsNothing);
+    });
+
     for (final dark in [false, true]) {
       final appearance = dark ? 'dark' : 'light';
       testWidgets('$style category sheet ($appearance) renders from shelf', (

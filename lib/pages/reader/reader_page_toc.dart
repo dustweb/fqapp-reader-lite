@@ -89,6 +89,8 @@ extension _ReaderToc on _ReaderPageState {
       });
       // Do not sample the old joined-scroll state against the newly ordered list.
       if (matched >= 0) {
+        final source = (anchor['textOffset'] as int?) ?? 0;
+        final entry = _epubEntryAt(chapterId, source);
         await _history.save({
           ...?saved,
           ...anchor,
@@ -99,13 +101,21 @@ extension _ReaderToc on _ReaderPageState {
           'cover': widget.cover,
           'episode': next,
           'chapterCount': chapters.length,
-          'progress':
-              (next +
-                  (activeLayout == null || activeLayout.sourceTextLength == 0
-                      ? 0
-                      : (anchor['textOffset'] as int? ?? 0) /
-                            activeLayout.sourceTextLength)) /
-              chapters.length,
+          if (entry != null) ..._epubOutline!.history(entry),
+          'progress': entry != null
+              ? _epubOutline!.progress(
+                  entry,
+                  chapterId,
+                  source,
+                  activeLayout?.sourceTextLength ?? 0,
+                )
+              : (next +
+                        (activeLayout == null ||
+                                activeLayout.sourceTextLength == 0
+                            ? 0
+                            : (anchor['textOffset'] as int? ?? 0) /
+                                  activeLayout.sourceTextLength)) /
+                    chapters.length,
           'time': DateTime.now().millisecondsSinceEpoch,
         });
       }
@@ -197,7 +207,12 @@ extension _ReaderToc on _ReaderPageState {
     onResplitToc: _isLocalTxtBook
         ? () => unawaited(_openTxtTocResplit())
         : null,
-    epubNavigation: _epubDocument?.navigation ?? const [],
+    epubOutline: _epubOutline,
+    currentEpubEntry: _currentEpubEntry,
+    epubNavigation:
+        _epubOutline?.roots ??
+        (_nativeEpub ? _epubDocument?.navigation : null) ??
+        const [],
     onEpubNavigationSelected:
         onEpubNavigation ?? (entry) => unawaited(_openEpubNavigation(entry)),
     canExportOriginalTxt: _isLocalTxtBook,

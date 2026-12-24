@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
@@ -28,6 +29,26 @@ void main() {
     oledModeNotifier.value = false;
   });
 
+  testWidgets('sidebar display order changes without changing page IDs', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+    );
+    ShellLayoutStore.instance.value = const ShellLayout(
+      order: [ShellTab.shelf, ShellTab.profile, ShellTab.home, ShellTab.drama],
+      hidden: {ShellTab.home},
+    );
+    addTearDown(() => ShellLayoutStore.instance.value = const ShellLayout());
+    await t.pumpAndSettle();
+    Finder nav(int id) => find.byKey(ValueKey('desktop-nav-tab-$id'));
+    expect(nav(0), findsNothing);
+    expect(t.getCenter(nav(3)).dy, lessThan(t.getCenter(nav(1)).dy));
+    await t.tap(nav(3));
+    await t.pump();
+    expect(desktopTab.value, 3);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('frame title is 什锦铺; global search hides on the drama tab', (
     tester,
   ) async {

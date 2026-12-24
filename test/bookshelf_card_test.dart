@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/bookshelf_card.dart';
 import 'package:fqapp/widgets/shelf/shelf_design.dart';
 
@@ -52,6 +53,45 @@ void main() {
     expect(find.text('35%'), findsOneWidget);
     expect(find.text('第12章 · 35%'), findsOneWidget);
     expect(find.text('宫格作品'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('椭圆窄封面大字号下置顶和未读角标都完整可见', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          extensions: const [
+            ThemePresentation(covers: ThemeCoverSpec(shape: 'oval')),
+          ],
+        ),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Center(
+            child: SizedBox(
+              width: 88,
+              height: 320,
+              child: BookshelfGridCard(
+                item: _item('置顶书'),
+                pinned: true,
+                coverBadge: const Text('1053', style: TextStyle(fontSize: 12)),
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final number = find.text('1053');
+    final pin = find.byKey(const Key('shelf-pin-badge'));
+    final cover = tester.getRect(find.byKey(const Key('bookshelf-cover')));
+    expect(find.byType(ClipOval), findsWidgets);
+    expect(
+      find.ancestor(of: number, matching: find.byType(ClipOval)),
+      findsNothing,
+    );
+    expect(tester.getRect(pin).overlaps(tester.getRect(number)), isFalse);
+    expect(cover.contains(tester.getTopRight(number)), isTrue);
+    expect(cover.contains(tester.getBottomLeft(pin)), isTrue);
     expect(tester.takeException(), isNull);
   });
 

@@ -710,6 +710,45 @@ void main() {
     expect(find.text('重试'), findsOneWidget);
   });
 
+  for (final listen in [false, true]) {
+    testWidgets(
+      'book resumes the latest ${listen ? 'reading' : 'listening'} location',
+      (tester) async {
+        final observer = _RouteObserver();
+        SharedPreferences.setMockInitialValues({});
+        final store = _PairedHistory(listen);
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            navigatorObservers: [observer],
+            home: DetailPage(
+              item: _book,
+              readerStore: store,
+              detailLoader: (id, {String tab = '小说'}) async => {},
+              directoryLoader: (id, {String tab = '小说'}) async => [_chapters],
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        final context = tester.element(find.byType(DetailPage));
+        await tester.tap(
+          find.byKey(Key(listen ? 'detail_action_听书' : 'detail_read_button')),
+        );
+        await tester.idle();
+        final page = (observer.lastRoute! as MaterialPageRoute).builder(
+          context,
+        );
+        if (listen) {
+          expect((page as AudioPage).startIndex, 0);
+          expect(page.startFraction, 0.5);
+        } else {
+          expect((page as ReaderPage).startIndex, 1);
+        }
+        await pumpReaderWidget(tester, const SizedBox.shrink());
+      },
+    );
+  }
+
   testWidgets('continue follows the saved chapter ID', (tester) async {
     final observer = _RouteObserver();
     await pumpReaderWidget(
@@ -1112,6 +1151,33 @@ class _RouteObserver extends NavigatorObserver {
     // pushReplacement (direct reader) swaps the route without a push.
     if (newRoute != null) lastRoute = newRoute;
   }
+}
+
+class _PairedHistory extends MemoryReaderStore {
+  _PairedHistory(this.readLast);
+  final bool readLast;
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) async => switch (id) {
+    'book' => {
+      'kind': 'book',
+      'id': id,
+      'chapterId': 'first',
+      'episode': 0,
+      'chapterCount': 2,
+      'progress': 0.25,
+      'time': readLast ? 30 : 10,
+    },
+    'audio:book' => {
+      'kind': 'audio',
+      'id': id,
+      'chapterId': 'second',
+      'episode': 1,
+      'position': 30.0,
+      'duration': 120.0,
+      'time': 20,
+    },
+    _ => null,
+  };
 }
 
 class _PendingHistory extends MemoryReaderStore {

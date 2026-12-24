@@ -382,7 +382,7 @@ void main() {
       );
       expect(fixture.detailLoads, 1);
       expect(AppUiScope.debugFallbackReads, 0);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -414,7 +414,7 @@ void main() {
             await pumpReaderAndSettle(tester);
             expect(fixture.events, ['search']);
             expect(tester.takeException(), isNull);
-            await pumpReaderWidget(tester, const SizedBox());
+            await tester.pumpWidget(const SizedBox.shrink());
           } finally {
             semantics.dispose();
           }
@@ -502,7 +502,7 @@ void main() {
             findsNothing,
           );
           expect(tester.takeException(), isNull);
-          await pumpReaderWidget(tester, const SizedBox());
+          await tester.pumpWidget(const SizedBox.shrink());
         },
       );
     }
@@ -519,7 +519,7 @@ void main() {
         await _tap(tester, _key('reader-book-ai'));
       }
       expect(fixture.events, ['ai', 'ai', 'ai']);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   }
 
@@ -541,7 +541,7 @@ void main() {
       await _tap(tester, _key('reader-book-tab-0'));
       expect(find.text('重新加载后的完整简介').hitTestable(), findsOneWidget);
       expect(fixture.detailLoads, 1);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -562,7 +562,7 @@ void main() {
       expect(chip.top - header.bottom, lessThanOrEqualTo(12));
       expect(body.top - chip.bottom, lessThanOrEqualTo(14));
       expect(tester.takeException(), isNull);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -603,7 +603,7 @@ void main() {
     final body = tester.getRect(find.text('重新加载后的完整简介'));
     expect(body.top - lastChipBottom, closeTo(12, 1));
     expect(tester.takeException(), isNull);
-    await pumpReaderWidget(tester, const SizedBox());
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('details without tags keeps one compact gap above the abstract', (
@@ -635,7 +635,7 @@ void main() {
     final body = tester.getRect(find.text('重新加载后的完整简介'));
     expect(body.top - header.bottom, closeTo(12, 1));
     expect(tester.takeException(), isNull);
-    await pumpReaderWidget(tester, const SizedBox());
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final preset in const [ReaderThemePreset.dark, ReaderThemePreset.eink]) {
@@ -654,7 +654,7 @@ void main() {
       expect(chipRect.height, lessThanOrEqualTo(36));
       expect(chipRect.top - header.bottom, lessThanOrEqualTo(12));
       expect(tester.takeException(), isNull);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   }
 
@@ -712,7 +712,7 @@ void main() {
           );
         }
         expect(tester.takeException(), isNull);
-        await pumpReaderWidget(tester, const SizedBox());
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   }
@@ -854,7 +854,7 @@ void main() {
       await _tap(tester, _key('reader-book-tab-2'));
       expect(_key('reader-book-notes-confirm-delete'), findsOneWidget);
       expect(fixture.detailLoads, 1);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -890,7 +890,7 @@ void main() {
       expect(find.text('书籍信息暂时无法加载'), findsNothing);
       await _tap(tester, _key('reader-book-author'));
       expect(fixture.events.last, same(_author));
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -955,7 +955,7 @@ void main() {
         await _tap(tester, find.byTooltip('全文搜索'));
         expect(fixture.events.last, 'search');
         expect(tester.takeException(), isNull);
-        await pumpReaderWidget(tester, const SizedBox());
+        await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   }
@@ -1050,7 +1050,7 @@ void main() {
       }
       expect(find.text('本章正文已被替换规则清空'), findsOneWidget);
       expect(find.text('正文尚未就绪，请稍后打开书签'), findsOneWidget);
-      await pumpReaderWidget(tester, const SizedBox());
+      await tester.pumpWidget(const SizedBox.shrink());
       await pumpReaderAndSettle(tester);
     },
   );
@@ -1212,7 +1212,7 @@ void main() {
         expect(landed.selection?.start, start);
         expect(landed.selection?.end, end);
         expect(tester.takeException(), isNull);
-        await pumpReaderWidget(tester, const SizedBox());
+        await tester.pumpWidget(const SizedBox.shrink());
         await pumpReaderAndSettle(tester);
       },
     );

@@ -85,6 +85,29 @@ void main() {
     expect(placed.top, _surface.height - _height - 18);
   });
 
+  testWidgets('maximum dock gap clears both edges and yields to keyboard', (
+    t,
+  ) async {
+    await _pump(
+      t,
+      closes: [0],
+      bottomInset: 72 + 40,
+      viewPadding: const EdgeInsets.only(bottom: 16),
+    );
+    final top = _surface.height - _height - 18 - 16 - 112;
+    expect(_positioned(t).top, top);
+    await t.drag(_pan, const Offset(200, 0));
+    await t.pumpAndSettle();
+    expect(_positioned(t).left, _surface.width - 1 - _width);
+    expect(_positioned(t).top, top);
+    t.view.viewInsets = const FakeViewPadding(bottom: 310);
+    await t.pumpAndSettle();
+    expect(_positioned(t).top, _surface.height - _height - 18 - 310);
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    expect(_positioned(t).top, top);
+  });
+
   testWidgets('releasing above the rest rect snaps back to 142dp', (
     tester,
   ) async {

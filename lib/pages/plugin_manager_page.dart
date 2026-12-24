@@ -107,10 +107,10 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
         existing != null && existing.publisher != inspection.publisher;
 
     final dialogTitle = isDowngrade
-        ? (inspection.isOfficial ? '覆盖降级官方书源插件' : '覆盖降级第三方插件警告')
+        ? (inspection.isOfficial ? '覆盖降级官方内容源插件' : '覆盖降级第三方插件警告')
         : isUpgrade
-        ? (inspection.isOfficial ? '覆盖升级官方书源插件' : '覆盖升级第三方插件警告')
-        : (inspection.isOfficial ? '安装官方书源插件' : '安装第三方书源插件警告');
+        ? (inspection.isOfficial ? '覆盖升级官方内容源插件' : '覆盖升级第三方插件警告')
+        : (inspection.isOfficial ? '安装官方内容源插件' : '安装第三方内容源插件警告');
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -311,7 +311,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
     final plugins = _manager.plugins;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('书源插件'),
+        title: const Text('内容源插件'),
         actions: [
           TextButton.icon(
             onPressed: _pickAndImportZip,
@@ -342,7 +342,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                     child: Padding(
                       padding: EdgeInsets.all(24),
                       child: Text(
-                        '尚未安装书源插件\n默认书源无需插件即可使用。如需其他书源，点击右上角「导入 ZIP」。',
+                        '尚未安装内容源插件\n默认书源无需插件。如需添加其他来源，点击右上角「导入 ZIP」。',
                         textAlign: TextAlign.center,
                       ),
                     ),

@@ -4,6 +4,33 @@ import 'package:material_ui/material_ui.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../home/home_design.dart';
 
+/// 播放设置和多角色朗读共用的分组卡片。
+class AudioSettingsCard extends StatelessWidget {
+  const AudioSettingsCard({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    return Material(
+      color: homeSheetCardColor(palette),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(
+          AudioQuickRows.cardRadiusOf(context, palette),
+        ),
+        side: BorderSide(
+          color: palette.eink
+              ? Colors.black
+              : palette.line.withValues(alpha: 0.7),
+          width: 0.8,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
 /// 播放设置面板顶部的三列快捷卡：语速 / 定时 / 音色。
 ///
 /// 对应官方 `bik.xml`/`bil.xml` 的三项高频入口（`dh` 语速、`di` 定时、

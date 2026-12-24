@@ -94,14 +94,20 @@ class ShuqiBook {
     );
   }
 
-  MediaItem toMediaItem() {
+  MediaItem toMediaItem({int catalogueSize = 0}) {
+    final total = chapterTotalNum > 0 ? chapterTotalNum : catalogueSize;
     return MediaItem(
       id: bookId,
       title: name,
       cover: coverUrl,
       author: author,
       badge: '',
-      ep: '',
+      ep: total > 0 ? '共$total章' : '',
+      creationStatus: switch (status.trim()) {
+        '完结' || '已完结' => 0,
+        '连载' || '连载中' => 1,
+        _ => -1,
+      },
       kind: 'book',
       intro: intro,
       categories: _splitKinds(kind),

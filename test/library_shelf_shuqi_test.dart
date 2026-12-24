@@ -398,7 +398,8 @@ class _SummaryCache extends ChapterCacheStore {
   final List<CachedBookSummary> summaries;
 
   @override
-  Future<List<CachedBookSummary>> books() async => summaries;
+  Future<Set<String>> cachedBookIds() async =>
+      summaries.map((entry) => entry.book.id).toSet();
 }
 
 MediaItem _item(

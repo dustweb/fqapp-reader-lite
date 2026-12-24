@@ -6,7 +6,10 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../models/media_item.dart';
 import '../../services/app_theme.dart';
+import '../../services/book_cover_preferences.dart';
+import '../book_cover_template.dart';
 import '../../services/poster_cache.dart';
+import '../../services/shelf_store.dart';
 import '../../services/theme_package.dart';
 import '../home/home_archive.dart' show einkCoverFilter;
 import '../reader/heif_illustration_provider.dart';
@@ -44,10 +47,11 @@ Widget applyThemeCoverStyle(
   Widget child, {
   double radius = 0,
   bool includeOverlay = true,
+  ThemeCoverSpec? override,
 }) {
   final spec = einkModeNotifier.value
       ? null
-      : Theme.of(context).extension<ThemePresentation>()?.covers;
+      : override ?? Theme.of(context).extension<ThemePresentation>()?.covers;
   Widget styled = child;
   if (includeOverlay && spec?.overlay == true) {
     styled = Stack(
@@ -97,6 +101,7 @@ ImageProvider<Object> shelfCoverImageProvider(
   double width,
   double devicePixelRatio, {
   int? decodeWidth,
+  bool bookCover = true,
   @visibleForTesting bool? useHeifBridge,
   @visibleForTesting HeifBytesLoader? heifLoader,
   @visibleForTesting HeifPngDecoder? heifDecoder,
@@ -110,7 +115,14 @@ ImageProvider<Object> shelfCoverImageProvider(
         value,
         maxWidth: resolvedWidth,
         maxHeight: shelfCoverHeifMaxHeight(resolvedWidth),
-        loader: heifLoader,
+        loader:
+            heifLoader ??
+            (bookCover
+                ? (url) => loadCachedIllustrationBytes(
+                    url,
+                    cache: const PosterCacheHeifCache.bookCover(),
+                  )
+                : null),
         decoder: heifDecoder,
       );
     }
@@ -120,7 +132,11 @@ ImageProvider<Object> shelfCoverImageProvider(
     return ResizeImage.resizeIfNeeded(
       resolvedWidth,
       null,
-      CachedNetworkImageProvider(value, cacheManager: PosterCache.instance),
+      CachedNetworkImageProvider(
+        value,
+        cacheManager: PosterCache.instance,
+        headers: bookCover ? PosterCacheFileService.coverHeaders : null,
+      ),
     );
   }
   if (value.isEmpty || _isSvgPath(value)) {
@@ -144,13 +160,24 @@ Future<void> precacheShelfCover(
   String url,
   double width, {
   double? devicePixelRatio,
+  MediaItem? item,
 }) async {
   final value = url.trim();
   if (!isRemoteCover(value)) return;
+  final prefs = BookCoverPreferences.instance;
+  if ((item == null || usesBookCover(item)) &&
+      (prefs.offlineOnly || prefs.value.preferTemplate)) {
+    return;
+  }
   final ratio = devicePixelRatio ?? MediaQuery.devicePixelRatioOf(context);
   try {
     await precacheImage(
-      shelfCoverImageProvider(value, width, ratio),
+      shelfCoverImageProvider(
+        value,
+        width,
+        ratio,
+        bookCover: item == null || usesBookCover(item),
+      ),
       context,
       onError: (_, _) {},
     );
@@ -258,6 +285,8 @@ class ShelfCoverImage extends StatelessWidget {
     required this.height,
     this.fallback,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
+    this.editingCover = false,
     this.radius = 0,
     this.decodeWidth,
     @visibleForTesting this.useHeifBridge,
@@ -268,6 +297,10 @@ class ShelfCoverImage extends StatelessWidget {
   final double width, height;
   final Widget? fallback;
   final BoxFit fit;
+  final Alignment alignment;
+
+  /// The editor owns its draft, including a deliberate clear.
+  final bool editingCover;
   final double radius;
   final int? decodeWidth;
   @visibleForTesting
@@ -279,19 +312,39 @@ class ShelfCoverImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final settings = BookCoverScope.of(context);
+    final options = usesBookCover(item)
+        ? settings.value
+        : const BookCoverOptions();
+    final brightness = Theme.of(context).brightness;
+    final design = options.custom ? options.design(brightness) : null;
     final baseFallback = fallback ?? _fallback();
-    final value = item.cover.trim();
+    final overridePath = editingCover
+        ? item.cover.trim()
+        : usesBookCover(item) && item.id.trim().isNotEmpty
+        ? ShelfStore.instance.editedCoverOf(item)
+        : null;
+    final original = item.cover.trim();
+    final preferred = overridePath ?? (options.preferTemplate ? '' : original);
     final ratio = MediaQuery.devicePixelRatioOf(context);
     final decode = decodeWidth ?? shelfCoverDecodeWidth(width, ratio);
-    final coverSpec = einkModeNotifier.value
-        ? null
-        : Theme.of(context).extension<ThemePresentation>()?.covers;
+    final coverSpec =
+        design?.spec ??
+        (einkModeNotifier.value
+            ? null
+            : Theme.of(context).extension<ThemePresentation>()?.covers);
     final seedKey = item.id.trim().isNotEmpty
         ? '${item.kind}:${item.id.trim()}'
         : item.title.trim();
     final themeCoverPath = coverSpec?.resolveCoverPath(seedKey);
     final Widget placeholder =
-        themeCoverPath != null && themeCoverPath.isNotEmpty
+        design != null || (options.active && themeCoverPath == null)
+        ? BookCoverTemplate(
+            item: item,
+            design: design ?? const CoverDesign(),
+            brightness: brightness,
+          )
+        : themeCoverPath != null && themeCoverPath.isNotEmpty
         ? Image.file(
             File(themeCoverPath),
             key: const ValueKey('theme-shelf-cover'),
@@ -302,72 +355,114 @@ class ShelfCoverImage extends StatelessWidget {
             errorBuilder: (_, _, _) => baseFallback,
           )
         : baseFallback;
-    final Widget art;
-    if (value.isEmpty) {
-      art = placeholder;
-    } else if (isRemoteCover(value)) {
-      if (useHeifBridge ?? shouldUseHeifBridge(value)) {
-        art = Image(
-          image: shelfCoverImageProvider(
-            value,
-            width,
-            ratio,
-            decodeWidth: decode,
-            useHeifBridge: true,
-            heifLoader: heifLoader,
-            heifDecoder: heifDecoder,
-          ),
+    // Build the next candidate only on failure. A loading placeholder must
+    // never start a speculative network request for the original image.
+    Widget source(String value, Widget Function() onMissing) {
+      final Widget art;
+      if (value.isEmpty) {
+        return placeholder;
+      } else if (isRemoteCover(value) &&
+          options.wifiOnly &&
+          settings.offlineOnly) {
+        art = _OfflineCover(
+          key: ValueKey(value),
+          url: value,
+          lookup: settings.lookupCached ?? _cachedCoverPath,
+          onMissing: onMissing,
+          bridge: useHeifBridge ?? shouldUseHeifBridge(value),
+          decode: decode,
           fit: fit,
-          gaplessPlayback: true,
-          excludeFromSemantics: true,
-          frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
-            if (wasSynchronouslyLoaded || frame != null) return child;
-            return placeholder;
-          },
-          errorBuilder: (_, _, _) => placeholder,
+          alignment: alignment,
+          placeholder: placeholder,
         );
+      } else if (isRemoteCover(value)) {
+        if (useHeifBridge ?? shouldUseHeifBridge(value)) {
+          art = Image(
+            image: shelfCoverImageProvider(
+              value,
+              width,
+              ratio,
+              decodeWidth: decode,
+              useHeifBridge: true,
+              bookCover: usesBookCover(item),
+              heifLoader: heifLoader,
+              heifDecoder: heifDecoder,
+            ),
+            fit: fit,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            frameBuilder: (_, child, frame, wasSynchronouslyLoaded) {
+              if (wasSynchronouslyLoaded || frame != null) return child;
+              return placeholder;
+            },
+            errorBuilder: (_, _, _) => onMissing(),
+          );
+        } else {
+          art = CachedNetworkImage(
+            cacheManager: PosterCache.instance,
+            imageUrl: value,
+            httpHeaders: usesBookCover(item)
+                ? PosterCacheFileService.coverHeaders
+                : null,
+            fit: fit,
+            alignment: alignment,
+            memCacheWidth: decode,
+            // New grid cells enter the viewport continuously while scrolling.
+            // A fade on every cache miss reads as a flash and keeps compositing
+            // work on the scroll path; paint the cached result as soon as ready.
+            fadeInDuration: Duration.zero,
+            fadeOutDuration: Duration.zero,
+            placeholderFadeInDuration: Duration.zero,
+            useOldImageOnUrlChange: true,
+            placeholder: (_, _) => placeholder,
+            errorWidget: (_, _, _) => onMissing(),
+          );
+        }
       } else {
-        art = CachedNetworkImage(
-          cacheManager: PosterCache.instance,
-          imageUrl: value,
-          fit: fit,
-          memCacheWidth: decode,
-          // New grid cells enter the viewport continuously while scrolling.
-          // A fade on every cache miss reads as a flash and keeps compositing
-          // work on the scroll path; paint the cached result as soon as ready.
-          fadeInDuration: Duration.zero,
-          fadeOutDuration: Duration.zero,
-          placeholderFadeInDuration: Duration.zero,
-          useOldImageOnUrlChange: true,
-          placeholder: (_, _) => placeholder,
-          errorWidget: (_, _, _) => placeholder,
-        );
+        final file = _coverFile(value);
+        if (file == null) {
+          art = onMissing();
+        } else if (_isSvgPath(value)) {
+          art = SvgPicture.file(
+            file,
+            fit: fit,
+            placeholderBuilder: (_) => placeholder,
+            errorBuilder: (_, _, _) => onMissing(),
+          );
+        } else {
+          art = Image.file(
+            file,
+            fit: fit,
+            cacheWidth: decode,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => onMissing(),
+          );
+        }
       }
-    } else {
-      final file = _coverFile(value);
-      if (file == null) {
-        art = placeholder;
-      } else if (_isSvgPath(value)) {
-        art = SvgPicture.file(
-          file,
-          fit: fit,
-          placeholderBuilder: (_) => placeholder,
-        );
-      } else {
-        art = Image.file(
-          file,
-          fit: fit,
-          cacheWidth: decode,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => placeholder,
-        );
-      }
+      return art;
     }
-    Widget result = SizedBox(width: width, height: height, child: art);
+
+    final art = source(preferred, () {
+      if (options.preferTemplate || original.isEmpty || original == preferred) {
+        return placeholder;
+      }
+      return source(original, () => placeholder);
+    });
+    Widget result = art;
     if (einkModeNotifier.value) {
       result = ColorFiltered(colorFilter: einkCoverFilter, child: result);
     }
-    return applyThemeCoverStyle(context, result, radius: radius);
+    final styled = applyThemeCoverStyle(
+      context,
+      result,
+      radius: radius,
+      override: design?.spec,
+    );
+    return SizedBox(
+      width: width,
+      height: height,
+      child: fitBookCover(styled, design?.ratio ?? CoverRatio.original),
+    );
   }
 
   Widget _fallback() => ShelfCoverFallback(
@@ -375,5 +470,73 @@ class ShelfCoverImage extends StatelessWidget {
     width: width,
     height: height,
     applyThemeStyle: false,
+  );
+}
+
+Future<String?> _cachedCoverPath(String url) async =>
+    (await PosterCache.instance.getFileFromCache(url))?.file.path;
+
+/// CacheManager.getFileFromCache never refreshes a stale file over the network.
+/// Cache the lookup per URL, including while rebuilding a scrolling shelf.
+class _OfflineCover extends StatefulWidget {
+  const _OfflineCover({
+    super.key,
+    required this.url,
+    required this.lookup,
+    required this.onMissing,
+    required this.bridge,
+    required this.decode,
+    required this.fit,
+    required this.alignment,
+    required this.placeholder,
+  });
+  final String url;
+  final bool bridge;
+  final Widget Function() onMissing;
+  final Future<String?> Function(String) lookup;
+  final int decode;
+  final BoxFit fit;
+  final Alignment alignment;
+  final Widget placeholder;
+  @override
+  State<_OfflineCover> createState() => _OfflineCoverState();
+}
+
+class _OfflineCoverState extends State<_OfflineCover> {
+  late final Future<String?> cached = widget.lookup(widget.url);
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+    future: cached,
+    builder: (context, snapshot) {
+      final path = snapshot.data;
+      if (snapshot.connectionState != ConnectionState.done) {
+        return widget.placeholder;
+      }
+      if (path == null) return widget.onMissing();
+      if (widget.bridge) {
+        // Use a local key and loader: never revalidate a stale URL on mobile.
+        final file = File(path);
+        return Image(
+          image: HeifIllustrationProvider(
+            file.uri.toString(),
+            maxWidth: widget.decode,
+            maxHeight: shelfCoverHeifMaxHeight(widget.decode),
+            loader: (_) => file.readAsBytes(),
+          ),
+          fit: widget.fit,
+          alignment: widget.alignment,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => widget.onMissing(),
+        );
+      }
+      return Image.file(
+        File(path),
+        fit: widget.fit,
+        alignment: widget.alignment,
+        cacheWidth: widget.decode,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => widget.onMissing(),
+      );
+    },
   );
 }

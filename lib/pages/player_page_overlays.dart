@@ -142,18 +142,56 @@ extension _PlayerPageOverlays on _PlayerPageState {
     );
   }
 
-  Future<void> _openRelatedSeries() => _withPlayerOverlay(() async {
-    // 横屏与选集抽屉/视频设置同一形态：右侧面板（宽屏上的底部弹层会被拉
-    // 成一条通栏）。竖屏仍是官方底部 sheet。
-    final size = MediaQuery.sizeOf(context);
-    final landscape = size.width > size.height;
-    final entry = landscape
-        ? await RelatedSeriesSheet.showSidePanel(context, _page.bookId)
-        : await RelatedSeriesSheet.show(context, _page.bookId);
-    if (entry != null && mounted) await _switchRelatedSeries(entry);
-  });
+  void _offerSeason(int generation, NativePlayer player) {
+    if (_offeredSeason == generation ||
+        _paging ||
+        _externalPanelOpen ||
+        _seriesDetail?.status != 1 ||
+        _seriesDetail?.hasRelatedSeries != true ||
+        !hasCompleteEpisodeCatalogue(_page.eps) ||
+        (_seriesDetail?.episodeCount ?? 0) > _page.eps.length ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _offeredSeason = generation;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        persist: false,
+        content: const Text('本季已播完'),
+        action: SnackBarAction(
+          label: '选季续播',
+          onPressed: () {
+            if (_current(generation, player) &&
+                player.completed &&
+                !_paging &&
+                ModalRoute.of(context)?.isCurrent == true) {
+              unawaited(_openRelatedSeries(resume: true));
+            }
+          },
+        ),
+      ),
+    );
+  }
 
-  Future<void> _switchRelatedSeries(RelatedSeries entry) async {
+  Future<void> _openRelatedSeries({bool resume = false}) =>
+      _withPlayerOverlay(() async {
+        final generation = _loadGeneration;
+        // 横屏与选集抽屉/视频设置同一形态：右侧面板（宽屏上的底部弹层会被拉
+        // 成一条通栏）。竖屏仍是官方底部 sheet。
+        final size = MediaQuery.sizeOf(context);
+        final landscape = size.width > size.height;
+        final entry = landscape
+            ? await RelatedSeriesSheet.showSidePanel(context, _page.bookId)
+            : await RelatedSeriesSheet.show(context, _page.bookId);
+        if (entry != null && _current(generation)) {
+          await _switchRelatedSeries(entry, resume: resume);
+        }
+      });
+
+  Future<void> _switchRelatedSeries(
+    RelatedSeries entry, {
+    bool resume = false,
+  }) async {
     if (!mounted ||
         _switchingSeries ||
         entry.unavailable ||
@@ -174,7 +212,7 @@ extension _PlayerPageOverlays on _PlayerPageState {
     _loadTrace?.finish('relatedSeries');
     try {
       // Capture progress synchronously, then release even if storage is slow.
-      final saved = _persistProgress();
+      final saved = _persistProgress(completed: _player?.completed == true);
       await _teardownPlayer();
       await saved;
       if (!mounted) return;
@@ -182,6 +220,7 @@ extension _PlayerPageOverlays on _PlayerPageState {
         MaterialPageRoute<void>(
           builder: (_) => SeriesDetailPage(
             seriesId: entry.id,
+            resumeOnReady: resume,
             kind: entry.kind,
             title: entry.title,
             cover: entry.cover,
@@ -529,6 +568,7 @@ extension _PlayerPageOverlays on _PlayerPageState {
       currentIndex: _index,
       // 画质只列这部剧真实给到的档位，避免"选了 720 实际只有 360"。
       qualities: _currentSource?.variants ?? const [],
+      episodeDuration: _duration,
     );
   }
 

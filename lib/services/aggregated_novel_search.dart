@@ -302,7 +302,7 @@ class AggregatedNovelSearchService {
     final failures = <AggregatedNovelSearchFailure>[];
     final shuqiRequest = cancellation?.shuqiRequest ?? BackendRequest();
     final catalogsFuture = Future.wait([
-      _loadCatalog(_pluginCatalogLoader, '插件书源', failures),
+      _loadCatalog(_pluginCatalogLoader, '内容源插件', failures),
       _loadCatalog(_legadoCatalogLoader, 'Legado 书源', failures),
     ]);
     final catalogs = cancellation == null

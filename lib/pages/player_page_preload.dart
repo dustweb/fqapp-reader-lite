@@ -223,6 +223,9 @@ extension _PlayerPagePreload on _PlayerPageState {
         _decoderRetry != null || PlaybackIssue.needsCodecFallback(error)
         ? DecoderRetry(error, _currentSource, _decoderRetry)
         : null;
+    final alternate = decoderRetry == null
+        ? _currentSource?.backupFor(error)
+        : null;
     _silentRetriesLeft--;
     final generation = _loadGeneration;
     void retry() {
@@ -233,6 +236,7 @@ extension _PlayerPagePreload on _PlayerPageState {
           refresh: true,
           autoplay: _lastAutoplay,
           silent: true,
+          alternate: alternate,
           decoderRetry: decoderRetry,
           avoidVariant: second && decoderRetry == null
               ? _currentVariantName()

@@ -244,6 +244,18 @@ class SelfSignedWebDavServer {
       return;
     }
 
+    if (request.method == 'DELETE' && path.contains('/fqapp-probe-')) {
+      await request.drain<void>();
+      final match = request.headers.value('if-match');
+      if (match != null && files[path]?.etag != match) {
+        response.statusCode = 412;
+      } else {
+        response.statusCode = files.remove(path) == null ? 404 : 204;
+      }
+      await response.close();
+      return;
+    }
+
     if (request.method == 'PUT') {
       final body = BytesBuilder(copy: false);
       await for (final chunk in request) {

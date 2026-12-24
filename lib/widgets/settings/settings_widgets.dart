@@ -481,12 +481,14 @@ Future<bool> showSettingsConfirmDialog({
   String confirmLabel = '确定',
   String cancelLabel = '取消',
   bool destructive = false,
+  bool scrollable = false,
 }) async {
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (dialogContext) {
       final palette = HomePalette.of(dialogContext);
       return AlertDialog(
+        scrollable: scrollable,
         title: Text(title),
         content: message == null ? null : Text(message),
         actions: [

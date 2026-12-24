@@ -41,7 +41,9 @@ abstract class HeifCache {
 /// The production cache: [PosterCache], so the HEIF path shares the store,
 /// cache keys and byte budget with every other illustration.
 class PosterCacheHeifCache implements HeifCache {
-  const PosterCacheHeifCache([this._manager]);
+  const PosterCacheHeifCache([this._manager]) : _bookCover = false;
+  const PosterCacheHeifCache.bookCover() : _manager = null, _bookCover = true;
+  final bool _bookCover;
 
   final BaseCacheManager? _manager;
 
@@ -61,7 +63,10 @@ class PosterCacheHeifCache implements HeifCache {
 
   @override
   Future<Uint8List> fetchAndRead(String url) async {
-    final file = await _cache.getSingleFile(url);
+    final file = await _cache.getSingleFile(
+      url,
+      headers: _bookCover ? PosterCacheFileService.coverHeaders : const {},
+    );
     return await file.readAsBytes();
   }
 }

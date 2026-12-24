@@ -140,7 +140,10 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
           onBack: () => Navigator.pop(panelContext),
           options: [
             for (final variant in widget.qualityVariants)
-              PlayerSidePanelOption(label: variant.name, value: variant),
+              PlayerSidePanelOption(
+                label: variant.qualityLabel,
+                value: variant,
+              ),
           ],
         ),
       );

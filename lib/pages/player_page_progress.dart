@@ -42,6 +42,7 @@ extension _PlayerPageProgress on _PlayerPageState {
       'maxScroll': durationMs / 1000,
       'cover': _page.cover,
       'time': DateTime.now().millisecondsSinceEpoch,
+      ...?_page.pluginMedia?.historyFields(_page.eps[index].itemId),
     };
   }
 }

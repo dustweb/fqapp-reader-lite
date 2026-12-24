@@ -10,6 +10,7 @@ import '../models/search_discovery.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/library_store.dart';
 import '../services/plugin_manager.dart';
+import '../services/plugin_media.dart';
 import '../services/plugin_media_router.dart';
 import '../services/reader_history.dart';
 import '../services/reading_progress.dart';
@@ -578,6 +579,9 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   MediaItem _buildShelfItem() {
     final d = _detail;
     final init = widget.initialItem;
+    final total = d != null && d.chapterCount > 0
+        ? d.chapterCount
+        : _chapters.length;
     return MediaItem(
       id: widget.bookId,
       title: (d != null && d.title.isNotEmpty) ? d.title : widget.initialTitle,
@@ -588,9 +592,12 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       badge: (d != null && d.category.isNotEmpty)
           ? d.category
           : (init?.category ?? widget.plugin.name),
-      ep: (d != null && d.latestChapter.isNotEmpty)
+      ep: _kind == 'book' && total > 0
+          ? '共$total章'
+          : (d != null && d.latestChapter.isNotEmpty)
           ? d.latestChapter
           : (init?.latestChapter ?? ''),
+      creationStatus: _creationStatusOf(d?.status ?? ''),
       kind: _kind,
       source: widget.plugin.id,
     );
@@ -658,7 +665,20 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
   }
 
   Future<void> _loadResume() async {
-    if (_kind != 'book' || _chapters.isEmpty) return;
+    if (_chapters.isEmpty) return;
+    if (_kind != 'book') {
+      final media = PluginMedia(
+        widget.plugin,
+        widget.bookId,
+        kindToPluginChannel(_kind),
+      );
+      media.catalogue(_chapters);
+      final chapter = await media.savedChapter();
+      if (!mounted) return;
+      final index = _chapters.indexWhere((c) => c.chapterId == chapter);
+      setState(() => _resumeIndex = index < 0 ? null : index);
+      return;
+    }
     try {
       final resume = await ReaderHistory(
         LibraryStore.instance,
@@ -804,7 +824,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     }
   }
 
-  Future<void> _openChapterAt(int index) async {
+  Future<void> _openChapterAt(int index, {bool resume = false}) async {
     if (_kind == 'book') {
       await _openInMainReader(index);
       return;
@@ -814,6 +834,8 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
     await openPluginMediaCard(
       context,
       plugin: widget.plugin,
+      directory: _chapters,
+      selectedChapterId: resume ? null : _chapters[index].chapterId,
       item:
           init ??
           PluginDiscoverItem(
@@ -833,6 +855,7 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
           ),
       channelId: widget.channelId,
     );
+    if (mounted) await _loadResume();
   }
 
   void _openCommentsSheet() {
@@ -882,9 +905,9 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
       return '继续阅读 · 第${_resumeIndex! + 1}章';
     }
     return switch (_kind) {
-      'audio' => '立即听书',
-      'video' || 'manju' => '立即观看',
-      'manga' => '开始看漫',
+      'audio' => _resumeIndex == null ? '立即听书' : '继续听书',
+      'video' || 'manju' => _resumeIndex == null ? '立即观看' : '继续观看',
+      'manga' => _resumeIndex == null ? '开始看漫' : '继续看漫',
       _ => '开始阅读',
     };
   }
@@ -1233,7 +1256,8 @@ class _PluginNovelDetailPageState extends State<PluginNovelDetailPage> {
         opening: false,
         enabled: !_loading && chapters.isNotEmpty,
         actionsEnabled: false,
-        onRead: () => unawaited(_openChapterAt(_resumeIndex ?? 0)),
+        onRead: () =>
+            unawaited(_openChapterAt(_resumeIndex ?? 0, resume: true)),
       ),
     );
   }

@@ -28,6 +28,7 @@ class _ThemePageState extends State<ThemePage> {
   AppThemeStyleStore get _store => widget.store ?? AppThemeStyleStore.instance;
   int _selection = 0;
   bool _transferring = false;
+  Brightness? _preview;
   bool _showBuiltInPreviews = false;
   final _files = ThemePackageFiles();
 
@@ -86,50 +87,27 @@ class _ThemePageState extends State<ThemePage> {
         );
         if (outcome == null) return;
         final imported = outcome.package;
-        if (!mounted) {
-          await _discardImages(imported);
-          return;
-        }
-        final saved = await _store.savePackage(imported, select: true);
-        if (!saved) {
-          await _discardImages(imported);
-          throw const FormatException('未能保存导入的主题，请重试。');
-        }
-        if (mounted) {
-          if (outcome.ignoredCategories.isNotEmpty) {
-            await showDialog<void>(
-              context: context,
-              builder: (context) => AlertDialog(
-                key: const ValueKey('theme-import-ignored-dialog'),
-                title: const Text('主题包已导入并使用'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('已导入「${imported.name}」。以下外部主题项当前版本暂不支持，已忽略：'),
-                      const SizedBox(height: 10),
-                      for (final item in outcome.ignoredCategories)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Text('• $item'),
-                        ),
-                    ],
-                  ),
+        var saved = false;
+        try {
+          if (!mounted || einkModeNotifier.value) return;
+          final apply = await showDialog<bool>(
+            context: context,
+            builder: (context) => _ImportPreview(outcome: outcome),
+          );
+          if (apply == null || !mounted || einkModeNotifier.value) return;
+          saved = await _store.savePackage(imported, select: apply);
+          if (!saved) throw const FormatException('未能保存导入的主题，请重试。');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  apply ? '已导入并应用「${imported.name}」' : '已保存到「我的主题」',
                 ),
-                actions: [
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('知道了'),
-                  ),
-                ],
               ),
             );
-          } else {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(const SnackBar(content: Text('主题包已作为副本导入并使用。')));
           }
+        } finally {
+          if (!saved) await _discardImages(imported);
         }
       }
     } catch (error) {
@@ -250,7 +228,11 @@ class _ThemePageState extends State<ThemePage> {
   Widget build(BuildContext context) {
     final classic = AppStyleTokens.of(context).isClassic;
     final body = ListenableBuilder(
-      listenable: Listenable.merge([_store, einkModeNotifier]),
+      listenable: Listenable.merge([
+        _store,
+        einkModeNotifier,
+        oledModeNotifier,
+      ]),
       builder: (context, _) => _ThemeBody(
         selected: _store.value,
         store: _store,
@@ -258,6 +240,8 @@ class _ThemePageState extends State<ThemePage> {
         onDelete: (package) => unawaited(_delete(package)),
         onSelect: (style) => unawaited(_select(style)),
         transferring: _transferring,
+        preview: _preview,
+        onPreview: (value) => setState(() => _preview = value),
         showBuiltInPreviews: _showBuiltInPreviews,
         onToggleBuiltInPreviews: () =>
             setState(() => _showBuiltInPreviews = !_showBuiltInPreviews),
@@ -275,8 +259,7 @@ class _ThemePageState extends State<ThemePage> {
   }
 }
 
-/// Two miniature screens side by side, so both styles can be compared without
-/// scrolling. Narrow or large-text layouts fall back to one column.
+/// Keep preview brightness independent of the system and the active theme.
 class _ThemeBody extends StatelessWidget {
   const _ThemeBody({
     required this.selected,
@@ -285,6 +268,8 @@ class _ThemeBody extends StatelessWidget {
     required this.onEdit,
     required this.onDelete,
     required this.transferring,
+    required this.preview,
+    required this.onPreview,
     required this.showBuiltInPreviews,
     required this.onToggleBuiltInPreviews,
     required this.onImport,
@@ -297,6 +282,8 @@ class _ThemeBody extends StatelessWidget {
   final void Function(ThemePackage?) onEdit;
   final ValueChanged<ThemePackage> onDelete;
   final bool transferring;
+  final Brightness? preview;
+  final ValueChanged<Brightness> onPreview;
   final bool showBuiltInPreviews;
   final VoidCallback onToggleBuiltInPreviews;
   final VoidCallback onImport;
@@ -306,60 +293,34 @@ class _ThemeBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = AppStyleTokens.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final classic = tokens.isClassic;
+    final eink = einkModeNotifier.value;
+    final selectedPackage = store.selectedPackage;
+    final packages = store.themes;
+    final title = TextStyle(
+      fontWeight: FontWeight.w700,
+      fontSize: 17,
+      color: scheme.onSurface,
+    );
+    final brightness = eink
+        ? Brightness.light
+        : preview ?? Theme.of(context).brightness;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final gutter = classic ? 16.0 : tokens.pageGutter;
-        final available = constraints.maxWidth - gutter * 2;
-        final normalText = MediaQuery.textScalerOf(context).scale(14) <= 19;
-        final selectedPackage = store.selectedPackage;
-        final builtInCards = [
-          for (final style in AppThemeStyle.values)
-            showBuiltInPreviews
-                ? _ThemeChoice(
-                    style: style,
-                    selected: store.selectedId == null && selected == style,
-                    onTap: () => onSelect(style),
-                  )
-                : _CompactBuiltInChoice(
-                    style: style,
-                    selected: store.selectedId == null && selected == style,
-                    onTap: () => onSelect(style),
-                  ),
-        ];
-        final builtInColumns = !normalText || available < 300 ? 1 : 2;
-        final builtInRows = <Widget>[];
-        if (builtInColumns == 1) {
-          for (var i = 0; i < builtInCards.length; i++) {
-            if (i > 0) builtInRows.add(const SizedBox(height: 10));
-            builtInRows.add(builtInCards[i]);
-          }
-        } else {
-          for (var i = 0; i < builtInCards.length; i += builtInColumns) {
-            if (i > 0) builtInRows.add(const SizedBox(height: 10));
-            builtInRows.add(
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var col = 0; col < builtInColumns; col++) ...[
-                    if (col > 0) const SizedBox(width: 10),
-                    Expanded(
-                      child: i + col < builtInCards.length
-                          ? builtInCards[i + col]
-                          : const SizedBox.shrink(),
-                    ),
-                  ],
-                ],
-              ),
-            );
-          }
-        }
+        final gutter = tokens.isClassic ? 16.0 : tokens.pageGutter;
+        final width = constraints.maxWidth - 2 * gutter;
+        final large = MediaQuery.textScalerOf(context).scale(14) > 19;
+        final stackActions = large || width < 300;
+        final columns = width >= 680 && !large
+            ? 4
+            : width < 300 || large
+            ? 1
+            : 2;
         return ListView(
           key: const PageStorageKey('theme-selection'),
           padding: EdgeInsets.fromLTRB(
             gutter,
-            classic
-                ? 12
+            tokens.isClassic
+                ? 10
                 : MediaQuery.paddingOf(context).top +
                       FrostedHeader.toolbarHeight +
                       20,
@@ -367,74 +328,144 @@ class _ThemeBody extends StatelessWidget {
             MediaQuery.paddingOf(context).bottom + 32,
           ),
           children: [
-            Text(
-              '当前主题',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: scheme.onSurface,
-              ),
-            ),
-            const SizedBox(height: 8),
-            _CurrentThemeCard(
+            CurrentThemeCard(
               selectedStyle: selected,
               selectedPackage: selectedPackage,
-              eink: einkModeNotifier.value,
-              onEdit: selectedPackage != null && !einkModeNotifier.value
+              eink: eink,
+              onEdit: selectedPackage != null && !eink
                   ? () => onEdit(selectedPackage)
                   : null,
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 14),
             Row(
-              key: const ValueKey('theme-my-section'),
               children: [
-                Expanded(
-                  child: Text(
-                    '我的主题',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
+                Expanded(child: Text('内置主题', style: title)),
+                if (!eink && !large && width >= 320)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text(
+                      '预览',
+                      style: TextStyle(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
-                ),
-                TextButton.icon(
-                  key: const ValueKey('theme-create'),
-                  onPressed: einkModeNotifier.value ? null : () => onEdit(null),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('新建主题'),
+                if (!eink)
+                  _PreviewSwitch(brightness: brightness, onPreview: onPreview),
+                IconButton(
+                  key: const ValueKey('theme-builtin-preview-toggle'),
+                  tooltip: showBuiltInPreviews ? '收起预览' : '展开预览',
+                  icon: Icon(
+                    showBuiltInPreviews
+                        ? LucideIcons.minimize
+                        : LucideIcons.maximize,
+                    size: 17,
+                  ),
+                  color: scheme.onSurfaceVariant,
+                  onPressed: onToggleBuiltInPreviews,
                 ),
               ],
             ),
-            if (einkModeNotifier.value) ...[
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text('墨水屏模式不使用自定义主题。退出墨水屏后可新建、编辑和选择。'),
+            const SizedBox(height: 6),
+            for (
+              var start = 0;
+              start < AppThemeStyle.values.length;
+              start += columns
+            ) ...[
+              Row(
+                children: [
+                  for (var i = start; i < start + columns; i++) ...[
+                    if (i != start) const SizedBox(width: 12),
+                    Expanded(
+                      child: i >= AppThemeStyle.values.length
+                          ? const SizedBox.shrink()
+                          : _ThemeChoice(
+                              style: AppThemeStyle.values[i],
+                              selected:
+                                  selectedPackage == null &&
+                                  selected == AppThemeStyle.values[i],
+                              onTap: () => onSelect(AppThemeStyle.values[i]),
+                              brightness: brightness,
+                              expanded: showBuiltInPreviews,
+                            ),
+                    ),
+                  ],
+                ],
               ),
+              const SizedBox(height: 12),
             ],
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: einkModeNotifier.value || transferring
-                    ? null
-                    : onImport,
-                icon: const Icon(Icons.file_open_outlined),
-                label: Text(transferring ? '正在处理主题文件…' : '导入主题包'),
-              ),
-            ),
-            if (store.themes.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                child: Text(
-                  '把喜欢的颜色存成主题，随时换上。',
-                  style: TextStyle(color: scheme.onSurfaceVariant),
+            const SizedBox(height: 10),
+            Text('我的主题', key: const ValueKey('theme-my-section'), style: title),
+            const SizedBox(height: 12),
+            if (eink)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Text('墨水屏模式不使用自定义主题。退出墨水屏后可新建、编辑和选择。'),
+              )
+            else
+              Material(
+                color: scheme.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    tokens.isArchive ? 6 : 16,
+                  ),
+                  side: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: .5),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Flex(
+                  direction: stackActions ? Axis.vertical : Axis.horizontal,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final create in [true, false]) ...[
+                      if (!create)
+                        Container(
+                          color: scheme.outlineVariant,
+                          width: stackActions ? width - 32 : 1,
+                          height: stackActions ? 1 : 22,
+                        ),
+                      Flexible(
+                        fit: stackActions ? FlexFit.loose : FlexFit.tight,
+                        child: TextButton.icon(
+                          key: ValueKey(
+                            create ? 'theme-create' : 'theme-import',
+                          ),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size.fromHeight(58),
+                            shape: const RoundedRectangleBorder(),
+                            foregroundColor: scheme.onSurface,
+                          ),
+                          icon: Icon(
+                            create ? LucideIcons.plus : LucideIcons.folder_open,
+                            size: 19,
+                            color: scheme.primary,
+                          ),
+                          label: Text(
+                            create
+                                ? '新建主题'
+                                : transferring
+                                ? '处理中…'
+                                : '导入主题包',
+                          ),
+                          onPressed: transferring
+                              ? null
+                              : create
+                              ? () => onEdit(null)
+                              : onImport,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            for (final package in store.themes)
+            if (packages.isNotEmpty) const SizedBox(height: 12),
+            for (final package in packages)
               _PackageChoice(
                 package: package,
                 selected: store.selectedId == package.id,
-                enabled: !einkModeNotifier.value,
+                enabled: !eink,
                 onTap: () async {
                   final saved = await store.selectPackage(package.id);
                   if (!saved && context.mounted) {
@@ -447,39 +478,6 @@ class _ThemeBody extends StatelessWidget {
                 onDelete: () => onDelete(package),
                 onExport: transferring ? null : () => onExport(package),
               ),
-            const SizedBox(height: 18),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '内置主题',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  key: const ValueKey('theme-builtin-preview-toggle'),
-                  onPressed: onToggleBuiltInPreviews,
-                  child: Text(showBuiltInPreviews ? '收起预览' : '展开预览'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '点选即生效，随时可以换回。',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.4,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 12),
-            ...builtInRows,
-            const SizedBox(height: 16),
-            _Footnote(tokens: tokens),
           ],
         );
       },
@@ -487,14 +485,74 @@ class _ThemeBody extends StatelessWidget {
   }
 }
 
-class _CurrentThemeCard extends StatelessWidget {
-  const _CurrentThemeCard({
+class _PreviewSwitch extends StatelessWidget {
+  const _PreviewSwitch({required this.brightness, required this.onPreview});
+  final Brightness brightness;
+  final ValueChanged<Brightness> onPreview;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        shape: const StadiumBorder(),
+        color: scheme.onSurface.withValues(alpha: .055),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final value in [Brightness.light, Brightness.dark])
+            Semantics(
+              selected: brightness == value,
+              child: IconButton(
+                key: ValueKey('theme-preview-${value.name}'),
+                tooltip: value == Brightness.light ? '预览浅色外观' : '预览深色外观',
+                style: IconButton.styleFrom(
+                  minimumSize: const Size(44, 36),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  backgroundColor: brightness == value
+                      ? scheme.surface
+                      : Colors.transparent,
+                  foregroundColor: brightness == value
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                  shape: const StadiumBorder(),
+                ),
+                icon: Icon(
+                  value == Brightness.light
+                      ? LucideIcons.sun
+                      : LucideIcons.moon,
+                  size: 16,
+                ),
+                onPressed: () => onPreview(value),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+extension on AppThemeStyle {
+  String get tagline => switch (this) {
+    AppThemeStyle.classic => '封面书架 · 阅读统计',
+    AppThemeStyle.archive => '档案编号 · 纸感留白',
+    AppThemeStyle.minimal => '素净底色 · 分组卡片',
+    AppThemeStyle.study => '宣纸暖底 · 黛青点缀',
+  };
+}
+
+class CurrentThemeCard extends StatelessWidget {
+  const CurrentThemeCard({
+    super.key,
     required this.selectedStyle,
     required this.selectedPackage,
     required this.eink,
     this.onEdit,
+    this.compact = false,
   });
 
+  final bool compact;
   final AppThemeStyle selectedStyle;
   final ThemePackage? selectedPackage;
   final bool eink;
@@ -502,182 +560,75 @@ class _CurrentThemeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    final outer = Theme.of(context).colorScheme;
-    final colors = selectedPackage != null
-        ? selectedPackage!.colors(brightness)
-        : ThemeColors.fromTheme(
-            AppTheme.createTheme(brightness, style: selectedStyle),
-          );
-    final title = selectedPackage?.name ?? selectedStyle.label;
-    final subtitle = selectedPackage != null
-        ? '自定义主题 · 基于${selectedPackage!.baseStyle.label}'
-        : '内置主题 · ${selectedStyle.description}';
+    final scheme = Theme.of(context).colorScheme;
+    final accent = scheme.primary;
+    final background = Color.lerp(scheme.surface, accent, .10)!;
+    final radius = BorderRadius.circular(
+      selectedStyle == AppThemeStyle.archive ? 6 : 20,
+    );
+    final small = MediaQuery.textScalerOf(context).scale(14) > 19;
     return Material(
       key: const ValueKey('theme-current-card'),
-      color: eink ? outer.surface : colors.background,
+      color: eink ? scheme.surface : background,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: outer.primary, width: 1.5),
+        borderRadius: radius,
+        side: eink ? BorderSide(color: scheme.onSurface) : BorderSide.none,
       ),
       clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: eink ? outer.surface : colors.card,
-                borderRadius: BorderRadius.circular(
-                  (selectedPackage?.radius ?? 10).clamp(4, 12),
-                ),
-                border: Border.all(
-                  color: eink ? outer.outlineVariant : colors.line,
-                ),
-              ),
-              child: Icon(
-                selectedPackage != null
-                    ? Icons.palette_outlined
-                    : Icons.auto_awesome_outlined,
-                color: eink ? outer.onSurface : colors.accent,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: eink ? outer.onSurface : colors.text,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: eink ? outer.onSurfaceVariant : colors.muted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (onEdit != null)
-              TextButton(
-                key: const ValueKey('theme-current-edit'),
-                onPressed: onEdit,
-                child: const Text('编辑'),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CompactBuiltInChoice extends StatelessWidget {
-  const _CompactBuiltInChoice({
-    required this.style,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final AppThemeStyle style;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    final outer = Theme.of(context).colorScheme;
-    final colors = ThemeColors.fromTheme(
-      AppTheme.createTheme(brightness, style: style),
-    );
-    return Semantics(
-      selected: selected,
-      inMutuallyExclusiveGroup: true,
-      button: true,
-      label: '${style.label}，${style.description}',
-      child: Material(
-        color: colors.background,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(
-            color: selected ? outer.primary : outer.outlineVariant,
-            width: selected ? 2 : 1,
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: ValueKey('theme-choice-${style.name}'),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(10),
+      child: CustomPaint(
+        painter: eink || small
+            ? null
+            : _Landscape(accent: accent, paper: scheme.surface),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          child: FractionallySizedBox(
+            widthFactor: eink || small ? 1 : .65,
+            alignment: Alignment.centerLeft,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    for (final swatch in [
-                      colors.accent,
-                      colors.background,
-                      colors.card,
-                      colors.text,
-                    ])
-                      Container(
-                        width: 12,
-                        height: 12,
-                        margin: const EdgeInsets.only(right: 4),
-                        decoration: BoxDecoration(
-                          color: swatch,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: colors.line, width: 0.75),
-                        ),
-                      ),
-                    const Spacer(),
-                    if (selected)
-                      Icon(
-                        key: ValueKey('theme-selected-${style.name}-$selected'),
-                        Icons.check_circle,
-                        size: 16,
-                        color: outer.primary,
-                      )
-                    else
-                      SizedBox(
-                        key: ValueKey('theme-selected-${style.name}-$selected'),
-                        width: 16,
-                        height: 16,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
                 Text(
-                  style.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  '当前主题',
                   style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: colors.text,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 4),
                 Text(
-                  style.description,
-                  maxLines: 1,
+                  selectedPackage?.name ?? selectedStyle.label,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: colors.muted),
+                  style: TextStyle(
+                    fontSize: 22,
+                    height: 1.35,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
+                  ),
                 ),
+                if (!compact) ...[
+                  const SizedBox(height: 5),
+                  if (onEdit == null)
+                    Text(
+                      eink
+                          ? '墨水屏模式'
+                          : scheme.brightness == Brightness.dark
+                          ? '内置主题 · 深色外观'
+                          : '内置主题 · 浅色外观',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    )
+                  else
+                    TextButton.icon(
+                      key: const ValueKey('theme-current-edit'),
+                      onPressed: onEdit,
+                      icon: const Icon(LucideIcons.pencil, size: 15),
+                      label: const Text('编辑'),
+                    ),
+                ],
               ],
             ),
           ),
@@ -685,6 +636,91 @@ class _CompactBuiltInChoice extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A small landscape printed in the active theme ink. All coordinates are
+/// relative to the right edge so the text area remains clear on wide screens.
+class _Landscape extends CustomPainter {
+  const _Landscape({required this.accent, required this.paper});
+  final Color accent;
+  final Color paper;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = (size.width * .56).clamp(0.0, 235.0);
+    canvas.save();
+    canvas.translate(size.width - w, 0);
+    canvas.scale(w / 200, size.height / 112);
+    final brush = Paint();
+    Color tint(double t) => Color.lerp(paper, accent, t)!;
+    void ridge(Path p, double t) {
+      canvas.drawPath(
+        p
+          ..lineTo(200, 112)
+          ..lineTo(0, 112)
+          ..close(),
+        brush..color = tint(t),
+      );
+    }
+
+    canvas.save();
+    canvas.translate(136, 40);
+    canvas.scale(1, (w / 200) / (size.height / 112));
+    canvas.drawCircle(Offset.zero, 25, brush..color = tint(.17));
+    canvas.drawCircle(Offset.zero, 19, brush..color = tint(.82));
+    canvas.restore();
+    ridge(
+      Path()
+        ..moveTo(0, 112)
+        ..cubicTo(40, 104, 70, 42, 97, 54)
+        ..cubicTo(133, 70, 154, 24, 174, 37)
+        ..lineTo(200, 53),
+      .24,
+    );
+    ridge(
+      Path()
+        ..moveTo(0, 112)
+        ..cubicTo(45, 108, 76, 66, 101, 70)
+        ..cubicTo(141, 75, 161, 48, 200, 40),
+      .38,
+    );
+    ridge(
+      Path()
+        ..moveTo(0, 112)
+        ..quadraticBezierTo(45, 113, 88, 92)
+        ..cubicTo(134, 66, 132, 102, 200, 52),
+      .58,
+    );
+    ridge(
+      Path()
+        ..moveTo(0, 112)
+        ..cubicTo(105, 112, 128, 102, 200, 76),
+      .84,
+    );
+    brush
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.35
+      ..strokeCap = StrokeCap.round
+      ..color = tint(.9);
+    for (final pt in [
+      const Offset(75, 34),
+      const Offset(88, 25),
+      const Offset(95, 38),
+    ]) {
+      canvas.drawPath(
+        Path()
+          ..moveTo(pt.dx - 4, pt.dy - 2)
+          ..quadraticBezierTo(pt.dx - 1, pt.dy - 2, pt.dx, pt.dy + 1)
+          ..quadraticBezierTo(pt.dx + 1, pt.dy - 2, pt.dx + 4, pt.dy - 3),
+        brush,
+      );
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_Landscape oldDelegate) =>
+      oldDelegate.accent != accent || oldDelegate.paper != paper;
 }
 
 class _PackageChoice extends StatelessWidget {
@@ -733,7 +769,7 @@ class _PackageChoice extends StatelessWidget {
               child: Row(
                 children: [
                   Container(
-                    width: 42,
+                    width: 52,
                     height: 48,
                     decoration: BoxDecoration(
                       color: enabled ? colors.card : outer.surface,
@@ -741,10 +777,18 @@ class _PackageChoice extends StatelessWidget {
                         package.radius.clamp(0, 12),
                       ),
                     ),
-                    child: Icon(
-                      Icons.palette_outlined,
-                      color: enabled ? colors.accent : outer.onSurface,
-                    ),
+                    child: enabled
+                        ? Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              for (final palette in [
+                                package.light,
+                                package.dark,
+                              ])
+                                FittedBox(child: _Swatches(colors: palette)),
+                            ],
+                          )
+                        : Icon(Icons.palette_outlined, color: outer.onSurface),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -820,6 +864,8 @@ class _PackageChoice extends StatelessWidget {
 
 class _ThemeChoice extends StatelessWidget {
   const _ThemeChoice({
+    required this.brightness,
+    required this.expanded,
     required this.style,
     required this.selected,
     required this.onTap,
@@ -829,56 +875,99 @@ class _ThemeChoice extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
+  final Brightness brightness;
+  final bool expanded;
+
   @override
   Widget build(BuildContext context) {
-    final outer = Theme.of(context);
+    final outer = Theme.of(context).colorScheme;
+    final eink = einkModeNotifier.value;
     final theme = WenkuTheme.create(
-      outer.brightness,
-      eink: einkModeNotifier.value,
-      oled: oledActive(systemBrightness: outer.brightness),
+      brightness,
+      eink: eink,
+      oled: !eink && brightness == Brightness.dark && oledModeNotifier.value,
       highContrast: MediaQuery.highContrastOf(context),
       style: style,
     );
-    final tokens = AppStyleTokens.forStyle(style);
-    final scheme = theme.colorScheme;
     final radius = BorderRadius.circular(
-      tokens.isMinimal
-          ? 20
-          : tokens.isClassic
-          ? 16
-          : 6,
+      AppStyleTokens.of(context).isArchive ? 6 : 16,
     );
+    final tint = switch (style) {
+      AppThemeStyle.classic => const Color(0xffec8059),
+      AppThemeStyle.archive => const Color(0xffb39567),
+      AppThemeStyle.minimal => const Color(0xff8294b4),
+      AppThemeStyle.study => const Color(0xff548780),
+    };
     return Semantics(
       button: true,
       selected: selected,
       inMutuallyExclusiveGroup: true,
-      label: '${style.label}，${style.description}',
-      child: Theme(
-        data: theme,
-        child: Material(
-          color: theme.scaffoldBackgroundColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: radius,
-            side: BorderSide(
-              color: selected ? outer.colorScheme.primary : outer.dividerColor,
-              width: selected ? 2 : 1,
-            ),
+      label: '${style.label}，${style.tagline}',
+      child: Material(
+        color: outer.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: selected
+                ? outer.primary
+                : eink
+                ? outer.onSurface
+                : outer.outlineVariant.withValues(alpha: .55),
+            width: selected ? 2 : 1,
           ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: ValueKey('theme-choice-${style.name}'),
-            onTap: onTap,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey('theme-choice-${style.name}'),
+          onTap: onTap,
+          child: ExcludeSemantics(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                AspectRatio(
-                  aspectRatio: 200 / 276,
-                  child: ExcludeSemantics(
-                    child: _MiniScreen(style: style, scheme: scheme),
+                ColoredBox(
+                  color: eink
+                      ? outer.surface
+                      : Color.lerp(outer.surface, tint, .23)!,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(12, 14, 12, expanded ? 14 : 0),
+                    child: ClipRect(
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        heightFactor: expanded ? 1 : .66,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 240),
+                          child: FractionallySizedBox(
+                            widthFactor: expanded ? 1 : .82,
+                            child: Material(
+                              elevation: 0,
+                              color: theme.scaffoldBackgroundColor,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                                side: BorderSide(
+                                  color: theme.colorScheme.outlineVariant,
+                                  width: .7,
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: AspectRatio(
+                                aspectRatio: 200 / 276,
+                                child: Theme(
+                                  data: theme,
+                                  child: _MiniScreen(
+                                    style: style,
+                                    scheme: theme.colorScheme,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                  padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -887,38 +976,34 @@ class _ThemeChoice extends StatelessWidget {
                           Expanded(
                             child: Text(
                               style.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14.5,
+                              style: TextStyle(
                                 fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                                color: outer.onSurface,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 6),
                           Icon(
                             selected
-                                ? Icons.check_circle
+                                ? Icons.check_circle_rounded
                                 : Icons.circle_outlined,
                             key: ValueKey(
                               'theme-selected-${style.name}-$selected',
                             ),
-                            size: 18,
+                            size: 19,
                             color: selected
-                                ? outer.colorScheme.primary
-                                : scheme.onSurfaceVariant,
+                                ? outer.primary
+                                : outer.outlineVariant,
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 3),
                       Text(
-                        style.description,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        style.tagline,
                         style: TextStyle(
                           fontSize: 11.5,
-                          height: 1.35,
-                          color: scheme.onSurfaceVariant,
+                          height: 1.4,
+                          color: outer.onSurfaceVariant,
                         ),
                       ),
                     ],
@@ -1707,49 +1792,85 @@ class _Cover extends StatelessWidget {
   );
 }
 
-class _Footnote extends StatelessWidget {
-  const _Footnote({required this.tokens});
-
-  final AppStyleTokens tokens;
+class _ImportPreview extends StatelessWidget {
+  const _ImportPreview({required this.outcome});
+  final ThemeImportOutcome outcome;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: tokens.isMinimal ? scheme.surface : scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(
-          tokens.isMinimal
-              ? 16
-              : tokens.isClassic
-              ? 12
-              : 4,
-        ),
-        border: tokens.isMinimal
-            ? Border.all(color: scheme.outlineVariant, width: 0.6)
-            : null,
-      ),
-      child: Row(
+    final package = outcome.package;
+    return AlertDialog(
+      title: const Text('导入主题包'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline, size: 15, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '经典主题保留老版首页、封面书架与阅读统计；档案主题提供纸面留白与档案编号；'
-              '极简主题采用素净中性灰底、纯白分组卡片与贴底极简底栏；'
-              '书斋主题以宣纸暖底、黛青点缀与温润圆角营造书房氛围。'
-              '阅读配色、明暗、OLED 与墨水屏在「外观」中单独设置。',
-              style: TextStyle(
-                fontSize: 11.5,
-                height: 1.5,
-                color: scheme.onSurfaceVariant,
+          Text(
+            package.name,
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          for (final mode in [Brightness.light, Brightness.dark])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                children: [
+                  Text(mode == Brightness.light ? '浅色' : '深色'),
+                  _Swatches(colors: package.colors(mode)),
+                ],
               ),
             ),
-          ),
+          if (outcome.ignoredCategories.isNotEmpty) ...[
+            const Text('以下项目暂不支持，导入时会忽略'),
+            for (final item in outcome.ignoredCategories) Text('· $item'),
+          ],
         ],
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('仅保存'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('保存并应用'),
+        ),
+      ],
     );
   }
+}
+
+class _Swatches extends StatelessWidget {
+  const _Swatches({required this.colors});
+  final ThemeColors colors;
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 4,
+    children: [
+      for (final color in [
+        colors.accent,
+        colors.background,
+        colors.card,
+        colors.text,
+      ])
+        DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: color,
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant,
+              width: .6,
+            ),
+          ),
+          child: const SizedBox.square(dimension: 18),
+        ),
+    ],
+  );
 }

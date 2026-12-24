@@ -506,6 +506,72 @@ void main() {
     });
   }
 
+  testWidgets(
+    'listening seconds restore text and opening alone preserves the original time',
+    (tester) async {
+      final store = _FakeReaderStore()
+        ..entry = {
+          'id': 'audio:reader-test',
+          'kind': 'audio',
+          'time': 1234,
+          'chapterId': 'chapter-1',
+          'position': 60.0,
+          'duration': 120.0,
+        };
+      await pumpReaderWidget(
+        tester,
+        _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
+      );
+      await pumpReaderAndSettle(tester);
+      final controller = tester
+          .widget<ListView>(find.byType(ListView))
+          .controller!;
+      expect(controller.offset, greaterThan(0));
+      final length = store.entry!['sourceTextLength'] as int;
+      expect(store.entry?['textOffset'], closeTo(length * 0.5, 1));
+      expect(store.entry?['time'], 1234);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(store.entry?['time'], 1234);
+    },
+  );
+
+  testWidgets(
+    'relayout retains the listening timestamp until the reader scrolls',
+    (tester) async {
+      final store = _FakeReaderStore()
+        ..entry = {
+          'id': 'audio:reader-test',
+          'kind': 'audio',
+          'time': 1234,
+          'chapterId': 'chapter-1',
+          'position': 60.0,
+          'duration': 120.0,
+        };
+      await pumpReaderWidget(
+        tester,
+        _readerApp(readerStore: store, chapterLoader: _longChapterLoader),
+      );
+      await pumpReaderAndSettle(tester);
+      final controller = tester
+          .widget<ListView>(find.byType(ListView))
+          .controller!;
+      expect(controller.offset, greaterThan(0));
+      final length = store.entry!['sourceTextLength'] as int;
+      expect(store.entry?['textOffset'], closeTo(length * 0.5, 1));
+      expect(store.entry?['time'], 1234);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(640, 650));
+      await pumpReaderAndSettle(tester);
+      expect(store.entry?['time'], 1234, reason: 'relayout without reading');
+      await tester.drag(find.byType(ListView), const Offset(0, -180));
+      await pumpReaderAndSettle(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(store.entry?['time'], greaterThan(1234));
+    },
+  );
+
   testWidgets('restoration finishes before history is saved', (tester) async {
     final store = _FakeReaderStore()
       ..entry = {

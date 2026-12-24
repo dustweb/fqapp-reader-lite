@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_locale_service.dart';
 import 'app_theme.dart';
+import 'appearance_preferences.dart';
 import 'app_theme_style.dart';
 import 'renderer_capabilities.dart';
 
@@ -54,6 +55,7 @@ Future<void> primeAppearance({
           ? sp.getBool(themeTransitionEnabledKey)!
           : true;
       AppLocaleService.instance.loadFrom(sp);
+      AppearancePreferences.instance.load(sp);
     } catch (_) {
       // 读不到就沿用初值，行为与预热前一致。
     }

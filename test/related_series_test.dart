@@ -7,11 +7,63 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/related_series.dart';
+import 'package:fqapp/services/drama_calendar.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
 import 'package:fqapp/widgets/player/related_series_sheet.dart';
 
 void main() {
+  test('explicit release schedule applies only to announced titles', () {
+    final rows = RelatedSeries.fromPayload({
+      'data': [
+        {
+          'video_data': [
+            {
+              'series_id': '2',
+              'title': '甲',
+              'content_type': 1007,
+              'schedule_publish_time': 0,
+              'expected_publish_time': 2000000000,
+            },
+            {
+              'series_id': '3',
+              'title': '乙',
+              'content_type': 1,
+              'disable_play': 1,
+              'schedule_publish_time': 2000000000,
+            },
+            {'series_id': '4', 'title': '丙', 'content_type': 1002},
+          ],
+        },
+      ],
+    }, currentSeriesId: '1');
+    expect(rows.first.scheduledAt?.millisecondsSinceEpoch, 2000000000000);
+    expect(rows.first.kind, 'manju');
+    expect(rows.skip(1).every((row) => row.scheduledAt == null), isTrue);
+  });
+
+  test('only unambiguous season ordinals change server order', () {
+    List<RelatedSeries> parse(Object? n) => RelatedSeries.fromPayload({
+      'data': [
+        {
+          'video_data': [
+            {'series_id': '33', 'title': '同名', 'season_number': 3},
+            {
+              'series_id': '22',
+              'title': '同名',
+              'season_number': n,
+              'disable_play': true,
+            },
+          ],
+        },
+      ],
+    }, currentSeriesId: '11');
+    expect(parse(2).first.id, '22');
+    expect(parse(2).first.unavailable, isTrue);
+    expect(parse(null).first.id, '33');
+    expect(parse(3).first.id, '33');
+  });
   test(
     'official plan cell preserves series IDs and excludes unrelated videos',
     () {
@@ -108,6 +160,41 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'scheduled entry asks before reserving and never starts playback',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final future = DateTime.now().add(const Duration(days: 2));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RelatedSeriesBlock(
+              seriesId: '1',
+              onSelected: (_) => fail('scheduled titles are not playable'),
+              loader: (_) async => [
+                RelatedSeries(
+                  id: '2',
+                  title: '新剧',
+                  scheduledAt: future,
+                  unavailable: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('预约上线提醒'));
+      await tester.pumpAndSettle();
+      expect(DramaCalendar.instance.entries, isEmpty);
+      await tester.tap(find.text('预约提醒'));
+      await tester.pumpAndSettle();
+      expect(DramaCalendar.instance.entries.single.remind, isTrue);
+      expect(DramaCalendar.instance.entries.single.id, '2');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('related seasons render as a two-column grid', (tester) async {
     // 官方 `catalogdialog/view/s` 的双列形态（`enableDoubleRow`）：前三项应有

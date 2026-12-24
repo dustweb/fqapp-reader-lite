@@ -1247,6 +1247,42 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('新剧日历覆盖推荐流时应释放播放器', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    SharedPreferences.setMockInitialValues({});
+
+    final seams = _Seams(failContent: false);
+    await tester.pumpWidget(
+      _scope(
+        child: MaterialApp(
+          home: seams.page(
+            directoryLoader: (id, tab) async => [
+              [Chapter(itemId: '$id-1', title: '第 1 集', volumeName: '剧集')],
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(seams.players, hasLength(1));
+    final inline = seams.players.single;
+    expect(inline.isPlaying, isTrue);
+
+    await tester.tap(find.byTooltip('新剧日历'));
+    await _flush(tester);
+    await tester.pumpAndSettle();
+    expect(find.text('新剧日历'), findsOneWidget);
+    expect(inline.isPlaying, isFalse);
+    expect(inline.disposed, isTrue);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(seams.players.last.isPlaying, isTrue);
+  });
+
   testWidgets('全屏观看 loads the series directory before playing', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

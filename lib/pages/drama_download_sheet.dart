@@ -29,6 +29,7 @@ class DramaDownloadSheet extends StatefulWidget {
     this.kind = 'video',
     this.currentIndex = 0,
     this.qualities = const [],
+    this.episodeDuration = Duration.zero,
     this.downloader,
     this.store,
     this.connectivityProbe,
@@ -46,6 +47,7 @@ class DramaDownloadSheet extends StatefulWidget {
   /// 720 结果只能下到 360（或者反过来挑到 1080），所以优先拿真实档位列表；
   /// 拿不到（还没取流过、单流）时才退回固定档位。
   final List<EpisodeVariant> qualities;
+  final Duration episodeDuration;
 
   /// 播放页当前在看第几集（0 起）。给「往后 N 集」的快捷缓存定起点，
   /// 打开面板时也直接定位到这一集所在的区间 tab。
@@ -65,6 +67,7 @@ class DramaDownloadSheet extends StatefulWidget {
     String kind = 'video',
     int currentIndex = 0,
     List<EpisodeVariant> qualities = const [],
+    Duration episodeDuration = Duration.zero,
     DramaDownloader? downloader,
     DramaDownloadStore? store,
   }) => showModalBottomSheet<void>(
@@ -87,6 +90,7 @@ class DramaDownloadSheet extends StatefulWidget {
       kind: kind,
       currentIndex: currentIndex,
       qualities: qualities,
+      episodeDuration: episodeDuration,
       downloader: downloader,
       store: store,
     ),
@@ -572,7 +576,9 @@ class _DramaDownloadSheetState extends State<DramaDownloadSheet> {
       if (quality <= 0) continue;
       actual.putIfAbsent(
         quality,
-        () => variant.name.isEmpty ? '${quality}P' : variant.name,
+        () => variant.name.isEmpty
+            ? '${quality}P'
+            : variant.downloadLabel(widget.episodeDuration),
       );
     }
     final options = actual.isEmpty

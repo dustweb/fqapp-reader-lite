@@ -22,6 +22,9 @@ class ClassicShellDock extends StatefulWidget {
     required this.overVideo,
     this.animating = false,
     this.showDrama = true,
+    this.tabs,
+    this.opacity,
+    this.bottomInset = 0,
   });
 
   final int selectedIndex;
@@ -32,6 +35,9 @@ class ClassicShellDock extends StatefulWidget {
 
   final bool animating;
   final bool showDrama;
+  final List<int>? tabs;
+  final double? opacity;
+  final double bottomInset;
 
   @override
   State<ClassicShellDock> createState() => _ClassicShellDockState();
@@ -89,8 +95,10 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     (LucideIcons.circle_user_round, '我的'),
   ];
 
-  List<(IconData, String)> get _items =>
-      widget.showDrama ? _allItems : [_allItems[0], _allItems[2], _allItems[3]];
+  List<int> get _tabs => widget.tabs ?? [0, if (widget.showDrama) 1, 2, 3];
+  List<(IconData, String)> get _items => [
+    for (final id in _tabs) _allItems[id],
+  ];
 
   /// 背景块的连续项序号（欠阻尼弹簧驱动，松手回弹带过冲）。
   final ValueNotifier<double> _selection = ValueNotifier(0);
@@ -130,7 +138,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     };
   }
 
-  double get _itemWidth => _contentWidth / _items.length;
+  double get _itemWidth => _contentWidth / _tabs.length;
 
   /// 背景块当前应处的连续项序号：拖动中跟手；弹簧活跃 / 松手定格时取
   /// [_selection].value；已落位时取精确整数（避免像素级断言失败）。
@@ -214,7 +222,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     // 选中项中心再跟手。
     final continuous = _continuousSelection();
     final min = -widget.selectedIndex * _itemWidth;
-    final max = (_items.length - 1 - widget.selectedIndex) * _itemWidth;
+    final max = (_tabs.length - 1 - widget.selectedIndex) * _itemWidth;
     _springTicker.stop();
     _springActive = false;
     _pendingVelocity = null;
@@ -229,7 +237,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     if (current == null) return;
     // 背景块不滑出内容区：连续序号 clamp 在 [0, n−1]。
     final min = -widget.selectedIndex * _itemWidth;
-    final max = (_items.length - 1 - widget.selectedIndex) * _itemWidth;
+    final max = (_tabs.length - 1 - widget.selectedIndex) * _itemWidth;
     _dragDx.value = (current + details.delta.dx).clamp(min, max);
   }
 
@@ -245,7 +253,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     if (target == widget.selectedIndex && velocity.abs() >= _flingVelocity) {
       target += velocity > 0 ? 1 : -1;
     }
-    target = target.clamp(0, _items.length - 1);
+    target = target.clamp(0, _tabs.length - 1);
     if (target != widget.selectedIndex) {
       // 切页：定格在松手的连续位置，速度留给 selectedIndex 回流时的
       // 弹簧（didUpdateWidget），与页面滑动过渡同帧启动。
@@ -315,6 +323,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final glassDark = palette.dark || widget.overVideo;
     final eink = einkModeNotifier.value;
     final oled = oledActive();
+    final allowBlur = PerformanceScope.of(context).blur;
     final surfaceColor = eink
         ? Colors.white
         : palette.custom != null && !widget.overVideo
@@ -355,7 +364,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                   builder: (context, _) {
                     final continuous = _continuousSelection().clamp(
                       0.0,
-                      (_items.length - 1).toDouble(),
+                      (_tabs.length - 1).toDouble(),
                     );
                     final center = (continuous + 0.5) * itemWidth;
                     return Positioned(
@@ -409,7 +418,9 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final bar = Container(
       key: const ValueKey('classic-dock-surface'),
       decoration: ShapeDecoration(
-        color: surfaceColor,
+        color: surfaceColor.withValues(
+          alpha: eink || !allowBlur ? 1 : widget.opacity ?? surfaceColor.a,
+        ),
         shape: RoundedSuperellipseBorder(borderRadius: borderRadius),
       ),
       foregroundDecoration: ShapeDecoration(
@@ -425,7 +436,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
       left: false,
       right: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: EdgeInsets.fromLTRB(16, 0, 16, 8 + widget.bottomInset),
         child: Center(
           // 槽位高度约束有界（Scaffold 底栏给的是 0..屏幕高）：裸 Center 会
           // 撑满高度把 dock 顶到屏幕中央；heightFactor 限定只包住 dock 高度，
@@ -460,9 +471,9 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                   borderRadius: borderRadius,
                   child:
                       eink ||
-                          (widget.showDrama && widget.selectedIndex == 1) ||
+                          _tabs[widget.selectedIndex] == 1 ||
                           oled ||
-                          !PerformanceScope.of(context).blur ||
+                          !allowBlur ||
                           usesSoftwareGpuRendering
                       ? bar
                       : BackdropFilter(

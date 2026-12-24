@@ -9,6 +9,7 @@ import 'package:fqapp/pages/sync_setup_page.dart';
 import 'package:fqapp/pages/webdav_sync_page.dart';
 import 'package:fqapp/services/sync/sync_settings_store.dart';
 import 'package:fqapp/services/sync/sync_setup_session.dart';
+import 'package:fqapp/services/sync/sync_transport.dart';
 
 import 'support/secure_key_storage_mock.dart';
 
@@ -51,6 +52,177 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Jianguoyun suggests compat without silently changing settings', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(430, 920);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _FakeSyncStore(
+      initial: {
+        'provider': 'webdav',
+        'endpoint': 'https://dav.jianguoyun.com/dav/',
+        'username': 'reader',
+        'password': 'app-code',
+        'allowInsecureTls': 'true',
+      },
+    );
+    final opened = <Map<String, String>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SyncSetupPage(
+          provider: 'webdav',
+          store: store,
+          openSession: (values) async {
+            opened.add(values);
+            return _FakeSyncSession(values);
+          },
+          login: (_) async => null,
+        ),
+      ),
+    );
+    expect(find.textContaining('第三方应用密码'), findsOneWidget);
+    expect(find.textContaining('公共网盘'), findsOneWidget);
+    expect(store.configured, isEmpty);
+    expect(opened, isEmpty);
+    await tester.tap(find.text('切换到兼容模式'));
+    await tester.pumpAndSettle();
+    expect(find.text('切换到兼容模式'), findsNothing);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    await tester.ensureVisible(find.text('登录并继续'));
+    await tester.tap(find.text('登录并继续'));
+    await tester.pumpAndSettle();
+    expect(opened.single['provider'], 'webdav-compat');
+    expect(opened.single['password'], 'app-code');
+    expect(opened.single['allowInsecureTls'], 'false');
+    expect(find.textContaining('独立的可写文件夹'), findsOneWidget);
+    await tester.tap(find.text('使用此目录'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('临时文件'), findsOneWidget);
+    expect(store.configured, isEmpty);
+    await tester.ensureVisible(find.text('保存并启用'));
+    await tester.tap(find.text('保存并启用'));
+    await tester.pumpAndSettle();
+    expect(store.configured.single['provider'], 'webdav-compat');
+    expect(
+      store.configured.single['endpoint'],
+      'https://dav.jianguoyun.com/dav/',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('WebDAV host hint follows edits and excludes lookalike domains', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SyncSetupPage(
+          provider: 'webdav',
+          store: _FakeSyncStore(),
+          openSession: (values) async => _FakeSyncSession(values),
+          login: (_) async => null,
+        ),
+      ),
+    );
+    final field = find.byKey(const ValueKey('sync-field-服务器地址'));
+    for (final host in [
+      'dav.jianguoyun.com.example.org',
+      'DAV.JIANGUOYUN.COM.',
+      'other.example',
+    ]) {
+      await tester.enterText(field, 'https://$host/dav/');
+      await tester.pumpAndSettle();
+      expect(
+        find.text('切换到兼容模式'),
+        host.startsWith('DAV.') ? findsOneWidget : findsNothing,
+      );
+    }
+  });
+
+  testWidgets('small screen shows save failure without scrolling again', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = _DeniedSyncStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SyncSetupPage(
+          provider: 'webdav-compat',
+          store: store,
+          openSession: (values) async => _FakeSyncSession(values),
+          login: (_) async => null,
+        ),
+      ),
+    );
+    for (final label in ['登录并继续', '使用此目录', '保存并启用']) {
+      final button = find.text(label);
+      if (button.hitTestable().evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          button,
+          110,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+    expect(store.configured, isEmpty);
+    expect(find.byType(SyncSetupPage), findsOneWidget);
+    final error = find.textContaining('目录不可写');
+    expect(error.hitTestable(), findsOneWidget);
+    expect(tester.getRect(error).bottom, lessThanOrEqualTo(568));
+  });
+
+  testWidgets('TLS warning can scroll to the last line on a short screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 560);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SyncSetupPage(
+          provider: 'webdav',
+          store: _FakeSyncStore(
+            initial: {
+              'provider': 'webdav',
+              'endpoint': 'https://pan.server.lan/fqapp/',
+            },
+          ),
+          openSession: (values) async => _FakeSyncSession(values),
+          login: (_) async => null,
+        ),
+      ),
+    );
+    final toggle = find.byKey(const ValueKey('sync-webdav-allow-insecure-tls'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final scroll = find.descendant(
+      of: dialog,
+      matching: find.byType(Scrollable),
+    );
+    final body = find.textContaining('不影响应用内其他网络请求');
+    expect(scroll, findsOneWidget);
+    await tester.drag(scroll, const Offset(0, -450));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(body).bottom,
+      lessThanOrEqualTo(tester.getRect(scroll).bottom + 1),
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+  });
 
   group('WebDAV skip HTTPS certificate verification UI', () {
     testWidgets(
@@ -302,6 +474,13 @@ class _FakeSyncStore extends ChangeNotifier implements SyncSettingsStore {
 
   @override
   Future<void> sync() async {}
+}
+
+class _DeniedSyncStore extends _FakeSyncStore {
+  @override
+  Future<void> configure(Map<String, String> config) async {
+    throw const SyncFailure('WebDAV 写入失败（HTTP 403），目录不可写，请选择有写入权限的独立文件夹');
+  }
 }
 
 class _FakeSyncSession implements SyncSetupSession {

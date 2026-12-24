@@ -58,9 +58,18 @@ void main() {
       tester,
     ) async {
       final windows = platform == TargetPlatform.windows;
+      var idleReleases = 0;
       if (platform == TargetPlatform.iOS) {
+        // NativePlayer.dispose awaits this method before the next decoder
+        // can start. Keep the platform reply on the widget test clock.
+        const methods = MethodChannel('fqapp/audio_session');
         const events = MethodChannel('fqapp/audio_session/events');
         final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(methods, (call) async {
+          if (call.method == 'releaseIfIdle') idleReleases++;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(methods, null));
         messenger.setMockMethodCallHandler(events, (_) async => null);
         addTearDown(() => messenger.setMockMethodCallHandler(events, null));
       }
@@ -123,6 +132,10 @@ void main() {
           if (!startNext.isCompleted &&
               session.players.length == 2 &&
               session.players.last.playWhenReady) {
+            if (platform == TargetPlatform.iOS) {
+              expect(idleReleases, greaterThan(0));
+            }
+            expect(first.calls, contains('released'));
             expect(_chrome(tester).playing, isFalse);
             startNext.complete();
           }

@@ -71,12 +71,14 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
 
   Widget _tile(_ShelfEntry entry, BookCollectionMode mode, int index) {
     final selected = _selected.contains(entry.selectionKey);
+    final unread = _tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
     final tile = mode.isGrid
         ? ShelfBookGridTile(
             key: ValueKey('shelf-grid-book-${entry.contentKey}'),
             item: entry.item,
-            badge: entry.badgeText,
-            progress: entry.readingText,
+            badge: unread ? null : entry.badgeText,
+            coverBadge: unread ? _unreadBadge(entry) : null,
+            progress: unread ? null : entry.readingText,
             meta: entry.metaText,
             cached: entry.cached,
             fanqieImported: entry.fanqieImported,

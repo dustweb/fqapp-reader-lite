@@ -42,6 +42,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
       domain = TextEditingController(),
       weiyunToken = TextEditingController(),
       folderName = TextEditingController(text: defaultSyncFolderName);
+  final _scroll = ScrollController();
   SyncSetupSession? session;
   Map<String, String>? selection;
   WebDavSyncPreview? preview;
@@ -51,7 +52,10 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
   String _tlsOrigin = '';
   int step = 0;
   String? error;
-  String get provider => widget.provider;
+  late String provider = widget.provider;
+  bool get jianguoyun =>
+      isWebDavProvider(provider) &&
+      isJianguoyunWebDav(Uri.tryParse(address.text.trim()));
   bool get cloud =>
       !isWebDavProvider(provider) && !{'ftp', 'ftps', 'smb'}.contains(provider);
   String get title => SyncProvider.byId(provider).title;
@@ -90,16 +94,13 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
   void _onAddressChanged() {
     if (!isWebDavProvider(provider)) return;
     final current = _serverAuthority(address.text);
-    // Reset TLS bypass whenever the target host/port changes so an intranet
-    // self-signed exception cannot carry over to another server.
-    if (allowInsecureTls && _tlsOrigin.isNotEmpty && current != _tlsOrigin) {
-      setState(() {
-        allowInsecureTls = false;
-        _tlsOrigin = current;
-      });
-    } else if (!allowInsecureTls) {
+    if (_tlsOrigin == current) return;
+    // A self-signed exception must not carry over to another server.
+    setState(() {
+      error = null;
+      allowInsecureTls = false;
       _tlsOrigin = current;
-    }
+    });
   }
 
   Future<void> _toggleAllowInsecureTls(bool value) async {
@@ -110,14 +111,15 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
       });
       return;
     }
-    final target = address.text.trim();
+    final target = Uri.tryParse(address.text.trim())?.host ?? '';
     final targetLine = target.isEmpty ? '' : '当前服务器：$target\n\n';
     final confirmed = await showSettingsConfirmDialog(
       context: context,
       title: '跳过 HTTPS 证书验证？',
+      scrollable: true,
       message:
           '$targetLine'
-          '仅建议在可信内网使用自签名证书时开启。\n\n'
+          '公共网盘请保持证书验证开启。跳过验证无法解决账号或目录权限问题。仅建议在可信内网使用自签名证书时开启。\n\n'
           '开启后将不再验证该 WebDAV 服务器的身份；在公共或不可信网络上，'
           'WebDAV 账号密码与同步数据可能被中间人截获或篡改。\n\n'
           '此选项仅对当前 WebDAV 服务器生效，默认关闭，不影响应用内其他网络请求。',
@@ -134,6 +136,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     address.removeListener(_onAddressChanged);
     for (final controller in [
       address,
@@ -179,6 +182,12 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
               ? failure.message
               : '操作未完成，请检查连接或重新登录',
         );
+        if (isWebDavProvider(provider)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || error == null || !_scroll.hasClients) return;
+            _scroll.jumpTo(_scroll.position.maxScrollExtent);
+          });
+        }
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -359,6 +368,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
             child: ListView(
+              controller: _scroll,
               padding: const EdgeInsets.all(16),
               children: [
                 if (step != 0 || provider != 'weiyun') ...[
@@ -379,6 +389,32 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                           ? 'smb://NAS/共享名/'
                           : '$provider://host/',
                     ),
+                    if (jianguoyun) ...[
+                      SettingsGroupCard(
+                        indent: 16,
+                        children: [
+                          SettingsRow(
+                            title: provider == 'webdav'
+                                ? '坚果云建议使用 WebDAV 兼容模式'
+                                : '坚果云 · WebDAV 兼容模式',
+                            subtitle:
+                                '请使用坚果云账号和第三方应用密码，保留 HTTPS 证书验证。所有设备需选择相同模式和目录。',
+                          ),
+                          if (provider == 'webdav')
+                            TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () => setState(() {
+                                      provider = 'webdav-compat';
+                                      allowInsecureTls = false;
+                                      error = null;
+                                    }),
+                              child: const Text('切换到兼容模式'),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     field(username, '账号'),
                     field(password, '密码', secret: true),
                     if (isWebDavProvider(provider))
@@ -387,7 +423,7 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                           SettingsRow(
                             title: '跳过 HTTPS 证书验证',
                             subtitle:
-                                '仅用于内网自签证书（本地域名 / 内网 IP），仅影响当前 WebDAV 同步。'
+                                '公共网盘请保持此开关关闭。仅用于可信内网的自签名证书。'
                                 '开启后不再验证服务器身份，在不可信网络上账号密码与同步数据可能被中间人截获。',
                             trailing: SettingsSwitch(
                               key: const ValueKey(
@@ -583,6 +619,11 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                       ),
                     const SizedBox(height: 12),
                   ],
+                  if (isWebDavProvider(provider))
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Text('保存前会写入、回读并删除一个临时文件，检查目录权限。测试文件不含个人数据。'),
+                    ),
                   if (webDavSettings != null)
                     OutlinedButton(
                       onPressed: busy ? null : previewTarget,

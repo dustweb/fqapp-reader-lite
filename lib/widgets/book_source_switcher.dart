@@ -216,7 +216,7 @@ Future<void> showBookSourceSwitcherSheet(
               ).textTheme.labelLarge?.copyWith(color: cs.primary),
             );
             final failedLabels = <String>[
-              if (pluginInitFailed) '插件书源',
+              if (pluginInitFailed) '内容源插件',
               if (legadoInitFailed) '社区书源',
             ];
 
@@ -318,7 +318,7 @@ Future<void> showBookSourceSwitcherSheet(
                                 );
                               },
                               icon: const Icon(Icons.tune, size: 17),
-                              label: const Text('插件管理'),
+                              label: const Text('内容源插件'),
                             ),
                           ],
                         ),
@@ -350,7 +350,7 @@ Future<void> showBookSourceSwitcherSheet(
                         ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
-                          child: Text('插件书源（WASM）', style: heading),
+                          child: Text('内容源插件（WASM）', style: heading),
                         ),
                         if (enabledPlugins.isNotEmpty)
                           for (final plugin in enabledPlugins)
@@ -395,7 +395,7 @@ Future<void> showBookSourceSwitcherSheet(
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 10),
                             child: Text(
-                              '暂无已启用的插件，可前往「插件管理」导入 ZIP。',
+                              '暂无已启用的插件，可前往「内容源插件」导入 ZIP。',
                               style: Theme.of(ctx).textTheme.bodySmall
                                   ?.copyWith(color: cs.onSurfaceVariant),
                               textAlign: TextAlign.center,

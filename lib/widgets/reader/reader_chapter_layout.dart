@@ -1726,6 +1726,23 @@ class ReaderChapterLayout {
         (saved?['kind'] != null && saved?['kind'] != 'book')) {
       return (textOffset: 0, scroll: 0);
     }
+    // A listening position is in seconds. Resolve its paragraph only after
+    // layout, or project its fraction onto the original text before display.
+    final fraction = saved?['listeningFraction'];
+    if (fraction is double &&
+        fraction.isFinite &&
+        fraction >= 0 &&
+        fraction <= 1) {
+      final para = saved?['listeningParagraph'];
+      final off = saved?['listeningOffset'];
+      final range = para is int && off is int && off >= 0
+          ? audioTimePointLayoutRange(this, para, off, para, off + 1)
+          : null;
+      final offset =
+          range?.start ??
+          displayOffsetForSource((fraction * sourceTextLength).floor());
+      return (textOffset: offset, scroll: scrollForTextOffset(offset));
+    }
     final rawOffset = saved?['textOffset'];
     if ((saved?['positionVersion'] == 1 || saved?['positionVersion'] == 2) &&
         rawOffset is num &&

@@ -14,11 +14,14 @@ import 'audio_quick_rows.dart';
 /// 说明这是**按书**保存的偏好。默认 0 秒（不跳）。
 class AudioSkipPointsRows extends StatelessWidget {
   final AudioSkipPoints points;
+  final ({Duration position, Duration duration, int generation}) Function()
+  readAnchor;
   final ValueChanged<AudioSkipPoints> onChanged;
 
   const AudioSkipPointsRows({
     super.key,
     required this.points,
+    required this.readAnchor,
     required this.onChanged,
   });
 
@@ -116,6 +119,8 @@ class AudioSkipPointsRows extends StatelessWidget {
     int current,
     ValueChanged<int> onPicked,
   ) async {
+    final (:position, :duration, :generation) = readAnchor();
+    final anchor = (title == '跳过片头' ? position : duration - position).inSeconds;
     var picked = await showHomeSheet<int>(
       context: context,
       title: title,
@@ -129,6 +134,27 @@ class AudioSkipPointsRows extends StatelessWidget {
               alpha: palette.eink ? 0.9 : 0.55,
             );
             final rows = <Widget>[
+              if (anchor > 0 &&
+                  anchor < duration.inSeconds &&
+                  anchor <= _maxSeconds)
+                SettingsRow(
+                  title: '记住当前位置',
+                  subtitle:
+                      '本书$anchor秒 · ${title == "跳过片头" ? "从此处开始" : "到此处结束"}',
+                  onTap: () {
+                    if (!context.mounted ||
+                        readAnchor().generation != generation) {
+                      Navigator.pop(sheetContext);
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('章节已切换，请重新选择跳点')),
+                        );
+                      }
+                      return;
+                    }
+                    Navigator.pop(sheetContext, anchor);
+                  },
+                ),
               for (final value in options)
                 SettingsRow(
                   title: value == 0 ? '关闭（不跳过）' : '$value 秒',

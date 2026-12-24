@@ -1,4 +1,27 @@
 import 'package:flutter/widgets.dart';
+import '../../../services/appearance_preferences.dart';
+
+PerformancePreferences appearanceEffects(
+  bool lite,
+  ComponentMaterial material,
+) {
+  if (lite) return const PerformancePreferences(enabled: true);
+  if (material == ComponentMaterial.liquid) {
+    return const PerformancePreferences();
+  }
+  return PerformancePreferences(
+    enabled: true,
+    effects: {
+      PerformanceEffect.motion,
+      PerformanceEffect.animatedIcons,
+      PerformanceEffect.shelf3d,
+      if (material == ComponentMaterial.frosted) ...[
+        PerformanceEffect.blur,
+        PerformanceEffect.edgeBlur,
+      ],
+    },
+  );
+}
 
 enum PerformanceEffect {
   glass('performanceGlass', '液态玻璃折射', '关闭后使用奶白色轻量底板'),
@@ -89,10 +112,12 @@ class EffectMediaQuery extends StatelessWidget {
     super.key,
     required this.disableAnimations,
     this.highContrast,
+    this.textScaler,
     required this.child,
   });
   final bool disableAnimations;
   final bool? highContrast;
+  final TextScaler? textScaler;
   final Widget child;
 
   @override
@@ -104,6 +129,7 @@ class EffectMediaQuery extends StatelessWidget {
       data: media.copyWith(
         disableAnimations: disableAnimations,
         highContrast: highContrast,
+        textScaler: textScaler,
       ),
       child: child,
     );

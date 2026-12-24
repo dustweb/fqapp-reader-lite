@@ -10,6 +10,7 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/backend_transport.dart';
 import 'package:fqapp/services/fanqie_library_import_service.dart';
 import 'package:fqapp/services/library_store.dart';
+import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 
 Map<String, dynamic> _source(String resource, dynamic data) => {
@@ -234,6 +235,7 @@ void main() {
       Hive.init(directory.path);
       await LibraryStore.instance.init();
       await ShelfStore.instance.init();
+      await ShelfGroupStore.instance.init();
     });
 
     tearDown(() async {
@@ -432,6 +434,212 @@ void main() {
         ShelfStore.instance.records().map((r) => r.item.id),
         unorderedEquals(['1', '2']),
       );
+    });
+
+    test('merge imports Fanqie folders as local shelf groups', () async {
+      final capture = FanqieLibraryCapture({
+        'parts': <String>[],
+        'sources': <Map<String, dynamic>>[
+          _source('shelf_list', {
+            'total_count': 3,
+            'book_shelf_info_all': [
+              {
+                'book_id': '101',
+                'book_type': 0,
+                'book_name': 'A',
+                'group_name': '都市高武',
+              },
+              {
+                'book_id': '102',
+                'book_type': 0,
+                'book_name': 'B',
+                'group_name': '玄幻脑洞',
+              },
+              {'book_id': '103', 'book_type': 0, 'book_name': 'C'},
+            ],
+          }),
+          _source('folder_list', {
+            'folders': [
+              {'folder_id': '9001', 'folder_name': '都市高武'},
+              {'folder_id': '9002', 'folder_name': '玄幻脑洞'},
+              {'folder_id': '9003', 'folder_name': '悬疑脑洞'},
+            ],
+            'has_more': false,
+          }),
+          {
+            ..._source('folder_detail', {
+              'folder_id': '9002',
+              'items': [
+                {'item_id': '102', 'book_type': 0, 'book_name': 'B'},
+              ],
+              'has_more': false,
+            }),
+            'folderId': '9002',
+          },
+        ],
+      });
+      final service = FanqieLibraryImportService();
+      final preview = await service.prepare(
+        capture,
+        BackendRequest(),
+        (_) {},
+        directoryLoader: (bookId) async => _chapters(bookId),
+      );
+
+      expect(preview.folderNames, ['都市高武', '玄幻脑洞', '悬疑脑洞']);
+      expect(preview.folderCount, 3);
+      expect(preview.bookFolders, {'101': '都市高武', '102': '玄幻脑洞'});
+
+      final result = await service.merge(preview);
+      expect(result.shelf, 3);
+      expect(result.history, 3);
+      expect(result.groups, 3);
+      expect(result.assignments, 2);
+
+      final groups = ShelfGroupStore.instance.groups;
+      expect(groups.values, containsAll(['都市高武', '玄幻脑洞', '悬疑脑洞']));
+      expect(
+        ShelfGroupStore.instance.nameOf(
+          ShelfGroupStore.instance.groupOfKey('book:101'),
+        ),
+        '都市高武',
+      );
+      expect(
+        ShelfGroupStore.instance.nameOf(
+          ShelfGroupStore.instance.groupOfKey('book:102'),
+        ),
+        '玄幻脑洞',
+      );
+      expect(
+        ShelfGroupStore.instance.groupOfKey('book:103'),
+        ShelfGroupStore.unfiled,
+      );
+    });
+
+    test(
+      'merge reuses same-name groups and preserves local assignments',
+      () async {
+        final localGroup = await ShelfGroupStore.instance.addGroup('都市高武');
+        final otherGroup = await ShelfGroupStore.instance.addGroup('本地分组');
+        await ShelfGroupStore.instance.assignKeys(['book:102'], otherGroup);
+
+        final capture = FanqieLibraryCapture({
+          'parts': <String>[],
+          'sources': <Map<String, dynamic>>[
+            _source('shelf_list', {
+              'total_count': 3,
+              'book_shelf_info_all': [
+                {
+                  'book_id': '101',
+                  'book_type': 0,
+                  'book_name': 'A',
+                  'group_name': '都市高武',
+                },
+                {
+                  'book_id': '102',
+                  'book_type': 0,
+                  'book_name': 'B',
+                  'group_name': '玄幻脑洞',
+                },
+                {'book_id': '103', 'book_type': 0, 'book_name': 'C'},
+              ],
+            }),
+            _source('folder_list', {
+              'folders': [
+                {'folder_id': '9001', 'folder_name': '都市高武'},
+                {'folder_id': '9002', 'folder_name': '玄幻脑洞'},
+              ],
+              'has_more': false,
+            }),
+          ],
+        });
+        final service = FanqieLibraryImportService();
+        final preview = await service.prepare(
+          capture,
+          BackendRequest(),
+          (_) {},
+          directoryLoader: (bookId) async => _chapters(bookId),
+        );
+        final result = await service.merge(preview);
+
+        expect(result.shelf, 3);
+        expect(result.groups, 2);
+        expect(result.assignments, 1);
+        expect(
+          ShelfGroupStore.instance.groups.entries
+              .where((entry) => entry.value == '都市高武')
+              .map((entry) => entry.key),
+          [localGroup],
+        );
+        expect(ShelfGroupStore.instance.groupOfKey('book:101'), localGroup);
+        expect(ShelfGroupStore.instance.groupOfKey('book:102'), otherGroup);
+        expect(
+          ShelfGroupStore.instance.groupOfKey('book:103'),
+          ShelfGroupStore.unfiled,
+        );
+      },
+    );
+
+    test('repeat imports preserve an explicit local move to unfiled', () async {
+      final store = ShelfGroupStore.instance;
+      final service = FanqieLibraryImportService();
+      final preview = await service.prepare(
+        FanqieLibraryCapture({
+          'sources': [
+            _source('shelf_list', {
+              'items': [
+                {'book_id': '1', 'book_type': 0, 'group_name': '云端'},
+              ],
+            }),
+          ],
+        }),
+        BackendRequest(),
+        (_) {},
+      );
+      expect((await service.merge(preview)).assignments, 1);
+      await store.assignKeys(['book:1'], ShelfGroupStore.unfiled);
+      await store.reload();
+      expect((await service.merge(preview)).assignments, 0);
+      await store.reload();
+      expect(store.groupOfKey('book:1'), ShelfGroupStore.unfiled);
+    });
+
+    test('incomplete shelf never writes folders', () async {
+      final capture = FanqieLibraryCapture({
+        'parts': <String>[],
+        'sources': <Map<String, dynamic>>[
+          _source('shelf_list', {
+            'total_count': 5000,
+            'book_shelf_info_all': [
+              {
+                'book_id': '101',
+                'book_type': 0,
+                'book_name': 'A',
+                'group_name': '都市高武',
+              },
+            ],
+          }),
+          _source('folder_list', {
+            'folders': [
+              {'folder_id': '9001', 'folder_name': '都市高武'},
+            ],
+            'has_more': false,
+          }),
+        ],
+      });
+      final service = FanqieLibraryImportService();
+      final preview = await service.prepare(
+        capture,
+        BackendRequest(),
+        (_) {},
+        directoryLoader: (bookId) async => _chapters(bookId),
+      );
+      expect(preview.shelfWritable, isFalse);
+      final result = await service.merge(preview);
+      expect(result.shelf, 0);
+      expect(result.groups, 0);
+      expect(result.assignments, 0);
+      expect(ShelfGroupStore.instance.groups, isEmpty);
     });
   });
 }

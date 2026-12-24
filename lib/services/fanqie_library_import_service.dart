@@ -1,14 +1,12 @@
-import 'platform_channel.dart';
-import 'dart:convert';
-
-import 'package:flutter/foundation.dart';
-
 import '../models/fanqie_library_capture.dart';
 import '../models/fanqie_library_import.dart';
 import '../models/media_item.dart';
+import '../models/shelf_identity.dart';
 import 'api_client.dart';
 import 'backend_transport.dart';
+import 'fanqie_library_capture_service.dart';
 import 'library_store.dart';
+import 'shelf_group_store.dart';
 import 'shelf_store.dart';
 
 bool _resolveChapterInVolumes(
@@ -47,6 +45,8 @@ class FanqieImportPreview {
   final bool hasShelfSource;
   final bool shelfSourceFailed;
   final FanqieShelfCoverage? shelfCoverage;
+  final List<String> folderNames;
+  final Map<String, String> bookFolders;
 
   const FanqieImportPreview(
     this.records,
@@ -57,7 +57,15 @@ class FanqieImportPreview {
     this.hasShelfSource = false,
     this.shelfSourceFailed = false,
     this.shelfCoverage,
+    this.folderNames = const [],
+    this.bookFolders = const {},
   });
+
+  bool get canMerge =>
+      records.isNotEmpty || (shelfWritable && folderNames.isNotEmpty);
+
+  int get folderCount => folderNames.length;
+  int get folderBookCount => bookFolders.length;
 
   bool get shelfWritable =>
       !shelfSourceFailed && shelfCoverage?.incomplete != true;
@@ -78,8 +86,6 @@ class FanqieImportPreview {
 }
 
 class FanqieLibraryImportService {
-  static const _files = AppMethodChannel('fqapp/library_backup');
-
   Future<FanqieImportPreview> prepare(
     FanqieLibraryCapture capture,
     BackendRequest request,
@@ -97,38 +103,12 @@ class FanqieLibraryImportService {
         parser.addSource(source);
       }
     } else {
-      var totalBytes = 0;
-      final uniqueParts = capture.parts.toSet().toList(growable: false);
-      for (var i = 0; i < uniqueParts.length; i++) {
-        final name = uniqueParts[i];
-        checkCancelled();
-        progress('正在读取备份分卷（${i + 1}/${uniqueParts.length}）');
-        final bytes = await _files.invokeMethod<Uint8List>(
-          'readFanqieCapturePart',
-          {'name': name},
-        );
-        if (bytes == null) throw const FormatException('原始分卷缺失，未导入');
-        totalBytes += bytes.length;
-        if (totalBytes > 128 * 1024 * 1024) {
-          throw const FormatException('采集分卷总量超过 128 MB，未导入');
-        }
-        final part = bytes.length < 128 * 1024
-            ? _decodePart(bytes)
-            : await compute(_decodePart, bytes);
-        checkCancelled();
-        if (part is! Map ||
-            part['format'] != 'fqapp.fanqie-library-part' ||
-            part['version'] != 1 ||
-            part['sources'] is! List) {
-          throw const FormatException('原始分卷格式不兼容，未导入');
-        }
-        for (final source in part['sources'] as List) {
-          if (source is! Map<String, dynamic>) {
-            throw const FormatException('原始响应格式不兼容，未导入');
-          }
-          parser.addSource(source);
-        }
-      }
+      await FanqieLibraryCaptureService.readParts(
+        capture.parts,
+        request,
+        progress,
+        parser.addSource,
+      );
     }
     final records = parser.records;
     if (records.length > 10000) throw const FormatException('小说超过 10000 本，未导入');
@@ -215,17 +195,45 @@ class FanqieLibraryImportService {
       hasShelfSource: parser.hasShelfSource,
       shelfSourceFailed: parser.shelfSourceFailed,
       shelfCoverage: parser.observedCoverage,
+      folderNames: parser.folderNames,
+      bookFolders: parser.bookFolders,
     );
   }
 
-  Future<({int shelf, int history})> merge(FanqieImportPreview preview) async {
+  Future<({int shelf, int history, int groups, int assignments})> merge(
+    FanqieImportPreview preview,
+  ) async {
     final shelfRecords = preview.shelfWritable
         ? preview.shelfRecords
         : const <Map<String, dynamic>>[];
     if (shelfRecords.isNotEmpty && !ShelfStore.instance.isReady) {
       throw StateError('书架尚未初始化');
     }
-    final history = await LibraryStore.instance.mergeFanqie(preview.records);
+    final folderNames = preview.shelfWritable
+        ? preview.folderNames
+        : const <String>[];
+    final assignments = <String, String>{};
+    if (preview.shelfWritable) {
+      for (final record in shelfRecords) {
+        final id = record['id'] as String;
+        final folder = preview.bookFolders[id];
+        if (folder != null) {
+          assignments[ShelfIdentity.contentKeyFor('book', id)] = folder;
+        }
+      }
+    }
+    final importsGroups = folderNames.isNotEmpty || assignments.isNotEmpty;
+    if (importsGroups && !ShelfGroupStore.instance.isReady) {
+      // 分组是可选本地数据：Hive 可用时顺手打开；打不开也不能挡住书籍和历史导入。
+      try {
+        await ShelfGroupStore.instance.init();
+      } catch (_) {
+        // Import books and history without folder organization.
+      }
+    }
+    final history = preview.records.isEmpty
+        ? 0
+        : await LibraryStore.instance.mergeFanqie(preview.records);
     final shelf = shelfRecords.isEmpty
         ? 0
         : await ShelfStore.instance.mergeFanqie([
@@ -247,8 +255,21 @@ class FanqieLibraryImportService {
                 ),
               ),
           ]);
-    return (shelf: shelf, history: history);
+    var groups = 0;
+    var assigned = 0;
+    if (importsGroups && ShelfGroupStore.instance.isReady) {
+      final result = await ShelfGroupStore.instance.importGroups(
+        names: folderNames,
+        assignments: assignments,
+      );
+      groups = result.groups;
+      assigned = result.assignments;
+    }
+    return (
+      shelf: shelf,
+      history: history,
+      groups: groups,
+      assignments: assigned,
+    );
   }
 }
-
-Object? _decodePart(Uint8List data) => jsonDecode(utf8.decode(data));

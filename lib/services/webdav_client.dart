@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show TlsException;
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -143,25 +144,127 @@ class WebDavClient {
     }
   }
 
-  Never _fail(int status) => throw WebDavException(switch (status) {
-    401 || 403 => 'WebDAV 认证失败或没有读写权限',
-    301 || 302 || 307 || 308 => 'WebDAV 地址发生重定向，请填写最终目录地址',
-    404 || 409 => 'WebDAV 目录不存在，请先在服务器创建目录',
-    507 => 'WebDAV 存储空间不足',
-    _ => 'WebDAV 请求失败（HTTP $status）',
-  });
+  Never _fail(String operation, int status) =>
+      throw WebDavException(webDavFailure(operation, status));
+
+  static bool _strong(String? tag) =>
+      tag != null &&
+      tag.length >= 2 &&
+      tag.startsWith('"') &&
+      tag.endsWith('"');
+
+  static const _weakTag = WebDavException('服务器未提供强 ETag，请选择 WebDAV 兼容模式');
+
+  /// Only run on explicit setup. Never use a sync file or a device slot.
+  Future<void> verifyAccess({required bool compatible}) async {
+    final random = Random.secure();
+    String nonce() => List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    final name = 'fqapp-probe-${nonce()}.json';
+    final uri = config.fileUri.resolve(name);
+    final payload = jsonEncode({'probe': nonce()});
+    final prior = await _request('GET', uri: uri);
+    if (prior.statusCode == 200) {
+      throw const WebDavException('测试文件已存在，未改动该文件，请重试');
+    }
+    if (prior.statusCode != 404) _fail('读取', prior.statusCode);
+
+    final http.Response created;
+    try {
+      created = await _request(
+        'PUT',
+        uri: uri,
+        bytes: Uint8List.fromList(utf8.encode(payload)),
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          if (!compatible) 'if-none-match': '*',
+        },
+      );
+      if (created.statusCode >= 500 || created.statusCode == 408) {
+        _fail('写入', created.statusCode);
+      }
+    } on WebDavException catch (error) {
+      // The server may have stored the probe before the connection dropped.
+      // Delete only if we can independently identify our exact payload.
+      try {
+        final observed = await _request('GET', uri: uri);
+        if (observed.statusCode == 200 &&
+            utf8.decode(observed.bodyBytes, allowMalformed: true) == payload) {
+          await _removeProbe(uri, compatible ? null : observed.headers['etag']);
+        } else {
+          throw const WebDavException('无法确认写入结果');
+        }
+      } on WebDavException {
+        throw WebDavException('${error.message}。请检查同步目录中是否残留 $name');
+      }
+      rethrow;
+    }
+    if (![200, 201, 204].contains(created.statusCode)) {
+      _fail('写入', created.statusCode);
+    }
+
+    // Only delete a verified payload or the exact revision we just wrote.
+    // The PUT response can lack a validator even on strong ETag servers.
+    var tag = compatible ? null : created.headers['etag'];
+    var matched = false;
+    WebDavException? verificationError;
+    try {
+      final saved = await _request('GET', uri: uri);
+      if (saved.statusCode != 200) _fail('回读测试文件', saved.statusCode);
+      matched = utf8.decode(saved.bodyBytes, allowMalformed: true) == payload;
+      if (!matched) {
+        throw const WebDavException('WebDAV 回读内容与写入不一致');
+      }
+      if (!compatible) {
+        final readTag = saved.headers['etag'];
+        if (!_strong(readTag)) throw _weakTag;
+        tag = readTag;
+      }
+    } on WebDavException catch (error) {
+      if (!matched && !_strong(tag)) {
+        throw WebDavException('${error.message}。未删除无法核实的文件，请检查 $name');
+      }
+      verificationError = error;
+    }
+    try {
+      await _removeProbe(uri, tag);
+    } on WebDavException catch (cleanup) {
+      if (verificationError == null) rethrow;
+      throw WebDavException('${verificationError.message}。${cleanup.message}');
+    }
+    if (verificationError != null) throw verificationError;
+  }
+
+  Future<void> _removeProbe(Uri uri, String? tag) async {
+    try {
+      final removed = await _request(
+        'DELETE',
+        uri: uri,
+        headers: {if (_strong(tag)) 'if-match': tag!},
+      );
+      if (![200, 204, 404].contains(removed.statusCode)) {
+        _fail('清理测试文件', removed.statusCode);
+      }
+      final check = await _request('GET', uri: uri);
+      if (check.statusCode == 200) {
+        throw const WebDavException('服务器仍保留测试文件');
+      }
+      if (check.statusCode != 404) _fail('确认清理结果', check.statusCode);
+    } on WebDavException catch (error) {
+      throw WebDavException(
+        '${error.message}。请检查同步目录中的 ${uri.pathSegments.last}',
+      );
+    }
+  }
 
   Future<WebDavRemote> read() async {
     final response = await _request('GET');
     if (response.statusCode == 404) return const WebDavRemote(null, null);
-    if (response.statusCode != 200) _fail(response.statusCode);
+    if (response.statusCode != 200) _fail('读取', response.statusCode);
     final etag = response.headers['etag'];
-    if (etag == null ||
-        etag.startsWith('W/') ||
-        !etag.startsWith('"') ||
-        !etag.endsWith('"')) {
-      throw const WebDavException('服务器未提供强 ETag，请选择 WebDAV 兼容模式');
-    }
+    if (!_strong(etag)) throw _weakTag;
     return WebDavRemote(response.bodyBytes, etag);
   }
 
@@ -188,7 +291,7 @@ class WebDavClient {
           uri: directory.replace(path: '$path/'),
         );
         if (![200, 201, 204, 405].contains(created.statusCode)) {
-          _fail(created.statusCode);
+          _fail('新建目录', created.statusCode);
         }
       }
       response = await _request(
@@ -202,7 +305,7 @@ class WebDavClient {
     }
     if (response.statusCode == 412) return false;
     if (![200, 201, 204].contains(response.statusCode)) {
-      _fail(response.statusCode);
+      _fail('写入', response.statusCode);
     }
     return true;
   }

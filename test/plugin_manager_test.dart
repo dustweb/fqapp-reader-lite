@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -148,13 +149,41 @@ void main() {
     expect(manager.usesCore(id), isFalse);
   });
 
+  testWidgets('cancelling a third-party ZIP leaves the library unchanged', (
+    tester,
+  ) async {
+    final docs = Directory.systemTemp.createTempSync('plugin-cancel-');
+    addTearDown(() => docs.deleteSync(recursive: true));
+    final zip = File(p.join(docs.path, 'example.zip'))
+      ..writeAsStringSync('1.0.0');
+    manager.documentsDirOverride = () async => docs;
+    manager.inspectZipOverride = inspect;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginManagerPage(
+          pickZipFile: ({acceptedTypeGroups = const []}) async =>
+              XFile(zip.path),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('导入 ZIP'));
+    await tester.pumpAndSettle();
+    expect(find.text('安装第三方内容源插件警告'), findsOneWidget);
+    expect(find.textContaining('signed.example.com'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(manager.plugins, isEmpty);
+    expect(Directory(p.join(docs.path, 'plugins')).existsSync(), isFalse);
+  });
+
   testWidgets(
     'empty plugin manager offers ZIP import without a repair prompt',
     (tester) async {
       await tester.pumpWidget(const MaterialApp(home: PluginManagerPage()));
       await tester.pumpAndSettle();
       expect(manager.plugins, isEmpty);
-      expect(find.text('书源插件'), findsOneWidget);
+      expect(find.text('内容源插件'), findsOneWidget);
       expect(find.text('导入 ZIP'), findsOneWidget);
       expect(find.text('恢复默认'), findsNothing);
       expect(find.text('插件商店'), findsNothing);

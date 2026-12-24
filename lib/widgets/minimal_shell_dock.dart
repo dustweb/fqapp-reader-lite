@@ -13,12 +13,18 @@ class MinimalShellDock extends StatelessWidget {
     required this.onSelected,
     required this.overVideo,
     this.showDrama = true,
+    this.tabs,
+    this.opacity,
+    this.bottomInset = 0,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelected;
   final bool overVideo;
   final bool showDrama;
+  final List<int>? tabs;
+  final double? opacity;
+  final double bottomInset;
 
   static const _barHeight = 56.0;
 
@@ -30,7 +36,9 @@ class MinimalShellDock extends StatelessWidget {
       (LucideIcons.library_big, l10n.navBookshelf),
       (LucideIcons.circle_user_round, l10n.navMine),
     ];
-    return showDrama ? all : [all[0], all[2], all[3]];
+    return [
+      for (final id in tabs ?? [0, if (showDrama) 1, 2, 3]) all[id],
+    ];
   }
 
   @override
@@ -62,33 +70,36 @@ class MinimalShellDock extends StatelessWidget {
     return DecoratedBox(
       key: const ValueKey('minimal-navigation-bar'),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: bgColor.withValues(alpha: eink ? 1 : opacity ?? bgColor.a),
         border: Border(top: BorderSide(color: borderColor, width: 0.6)),
       ),
       child: SafeArea(
         top: false,
         left: false,
         right: false,
-        child: SizedBox(
-          height: _barHeight,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: Row(
-                children: [
-                  for (final (index, item) in _itemsFor(context).indexed)
-                    Expanded(
-                      child: _MinimalDockItem(
-                        icon: item.$1,
-                        label: item.$2,
-                        selected: index == selectedIndex,
-                        selectedColor: selectedColor,
-                        unselectedColor: unselectedColor,
-                        eink: eink,
-                        onTap: () => onSelected(index),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: SizedBox(
+            height: _barHeight,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Row(
+                  children: [
+                    for (final (index, item) in _itemsFor(context).indexed)
+                      Expanded(
+                        child: _MinimalDockItem(
+                          icon: item.$1,
+                          label: item.$2,
+                          selected: index == selectedIndex,
+                          selectedColor: selectedColor,
+                          unselectedColor: unselectedColor,
+                          eink: eink,
+                          onTap: () => onSelected(index),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

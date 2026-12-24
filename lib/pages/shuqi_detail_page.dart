@@ -318,7 +318,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
       bookId: _readerId,
       title: book.name,
       cover: book.coverUrl,
-      shelfItem: book.toMediaItem(),
+      shelfItem: book.toMediaItem(catalogueSize: _chapters.length),
       chapters: _chapters,
       listenOnOpen: listen,
       startIndex: start,
@@ -348,7 +348,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
     if (book == null || toc == null || toc.chapters.isEmpty) return;
     await showBookExportFlow(
       context,
-      item: book.toMediaItem(),
+      item: book.toMediaItem(catalogueSize: _chapters.length),
       authorOverride: book.author,
       coverOverride: book.coverUrl,
       initialChapters: _chapters,
@@ -576,7 +576,9 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
               child: ValueListenableBuilder<int>(
                 valueListenable: ShelfStore.instance.listenable,
                 builder: (context, _, _) {
-                  final item = book.toMediaItem();
+                  final item = book.toMediaItem(
+                    catalogueSize: _chapters.length,
+                  );
                   final added = inShelf(item);
                   return DetailArchiveDock(
                     secondaryLabel: added ? '已加书架' : '加入书架',
@@ -599,7 +601,7 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
 
   Widget _identity(BuildContext context, ShuqiBook book) {
     final scheme = Theme.of(context).colorScheme;
-    final cover = book.coverUrl.trim();
+
     final meta = [
       book.status,
       book.wordCount,
@@ -617,14 +619,12 @@ class _ShuqiDetailPageState extends State<ShuqiDetailPage> {
           child: SizedBox(
             width: coverWidth,
             height: coverWidth * 1.4,
-            child: cover.isEmpty
-                ? ColoredBox(color: scheme.surfaceContainerHighest)
-                : Image.network(
-                    cover,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) =>
-                        ColoredBox(color: scheme.surfaceContainerHighest),
-                  ),
+            child: ShelfCoverImage(
+              item: book.toMediaItem(),
+              width: coverWidth,
+              height: coverWidth * 1.4,
+              fallback: ColoredBox(color: scheme.surfaceContainerHighest),
+            ),
           ),
         );
         final info = Column(

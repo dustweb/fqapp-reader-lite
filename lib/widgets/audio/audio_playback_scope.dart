@@ -77,11 +77,13 @@ class AudioPlaybackScope extends StatefulWidget {
     String chapterId, {
     required int? paraIndex,
     required int ordinal,
+    bool autoplay = false,
   }) => ReaderAudioBridge.jumpToParagraph(
     context,
     chapterId,
     paraIndex: paraIndex,
     ordinal: ordinal,
+    autoplay: autoplay,
   );
 
   @visibleForTesting
@@ -423,16 +425,23 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     await session?.close();
   }
 
-  Future<void> startSystemTts(
+  Future<bool> startSystemTts(
     SystemTtsBook book, {
     LegadoHttpTtsRule? httpRule,
+    SystemTtsPlayback? replacing,
   }) async {
     if (httpRule == null) requireSystemTtsSupport();
     final next = _queue.then((_) async {
-      if (!mounted || book.chapters.isEmpty) return;
+      if (!mounted || book.chapters.isEmpty) return false;
+      // Rule loading and media ownership are asynchronous. Never replace a
+      // newer session or use a position captured before the queue drained.
+      if (replacing != null && (replacing.closed || replacing != _tts)) {
+        return false;
+      }
+      final resumeAt = replacing?.enginePosition;
       await _closeCurrent();
       await _closeTts();
-      if (!mounted) return;
+      if (!mounted) return false;
       late final SystemTtsPlayback session;
       session = SystemTtsPlayback(
         book,
@@ -447,10 +456,16 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
       _tts = session;
       _recent = null;
       session.addListener(_changed);
-      session.start();
+      session.start(
+        resumeAt: resumeAt == null
+            ? null
+            : (index: resumeAt.index, offset: resumeAt.offset),
+        resumeSourceOffset: resumeAt?.sourceOffset,
+      );
       _changed();
+      return true;
     });
-    _queue = next.catchError((Object _) {});
+    _queue = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
   }
 
@@ -498,13 +513,11 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
         await LegadoHttpTtsStore.instance.load();
         final rule = LegadoHttpTtsStore.instance.selectedRule;
         if (rule == null) return false;
-        await startSystemTts(tts.book, httpRule: rule);
-        return true;
+        return startSystemTts(tts.book, httpRule: rule, replacing: tts);
       }
       if (engine == ListenEngine.system) {
         if (!supportsSystemTts) return false;
-        await startSystemTts(tts.book);
-        return true;
+        return startSystemTts(tts.book, replacing: tts);
       }
       final book = tts.book;
       final request = AudioPage(
@@ -559,9 +572,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
 
   /// 点封面：回到正在朗读的那本书的书页。
   ///
-  /// 系统朗读没有自己的播放页——朗读进度本来就挂在正文上（高亮、跟随都在
-  /// [ReaderPage] 里），所以封面把人送回书页，定位到正在读的章节，而不是
-  /// 另开一个控制页把书页盖住。
+  /// 封面仍然回到正在朗读的正文。全屏朗读从阅读菜单的更多选项单独进入。
   ///
   /// 阅读页菜单里的那颗胶囊已经站在书页上了（[onOpenBook] 传进来），此时
   /// 收起菜单就是「回到书页」，不再往上叠一层。

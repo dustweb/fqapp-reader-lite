@@ -18,10 +18,12 @@ class AudioSubtitleScroller extends StatefulWidget {
     this.fontSize = 16,
     this.startLine = 1,
     this.statusText = '',
+    this.onSeek,
     this.currentLineKey = const Key('audio-subtitle-current'),
   });
 
   final SubtitleTrack track;
+  final ValueChanged<int>? onSeek;
   final Duration position;
   final double viewportHeight;
 
@@ -233,6 +235,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
           widget.viewportHeight,
           widget.startLine,
           widget.currentLineKey,
+          widget.onSeek != null,
         );
         if (_rowsKey == key && _rows != null) return _rows!;
         _rowsKey = key;
@@ -251,7 +254,10 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
           );
         }
         return _rows = ClipRect(
-          child: ExcludeSemantics(child: Stack(children: rows)),
+          child: ExcludeSemantics(
+            excluding: widget.onSeek == null,
+            child: Stack(children: rows),
+          ),
         );
       },
     );
@@ -303,16 +309,27 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       overflow: widget.realBook ? TextOverflow.ellipsis : null,
       softWrap: widget.realBook ? false : null,
     );
+    final content = Align(
+      alignment: widget.realBook ? Alignment.centerLeft : Alignment.topLeft,
+      child: text,
+    );
+    final startMs = _lines.cues[index].startMs;
     return Positioned(
       left: 0,
       right: 0,
       top: top,
       height: _heights[index],
-      child: Align(
-        // 真人讲书在 40dp 行里垂直居中（样稿 `.ln`）。
-        alignment: widget.realBook ? Alignment.centerLeft : Alignment.topLeft,
-        child: text,
-      ),
+      child: widget.onSeek == null
+          ? content
+          : Semantics(
+              button: true,
+              selected: highlighted,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => widget.onSeek?.call(startMs),
+                child: content,
+              ),
+            ),
     );
   }
 }

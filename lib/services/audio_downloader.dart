@@ -160,6 +160,10 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         if (task.snapshot.status == AudioDownloadStatus.paused ||
             task.snapshot.status == AudioDownloadStatus.failed ||
             task.snapshot.status == AudioDownloadStatus.completed) {
+          // Rejoin this batch only once its catalogue is prepared. Keep
+          // the persisted chapter index separate from scheduling order.
+          task.prepared = false;
+          task.priority = index;
           _resumeTask(task);
         }
       }
@@ -629,7 +633,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
               _runs.containsKey(entry.key)) {
             continue;
           }
-          if (next == null || task.snapshot.index < next.snapshot.index) {
+          if (next == null || task.priority < next.priority) {
             next = task;
           }
         }
@@ -1008,7 +1012,8 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
 }
 
 class _MutableTask {
-  _MutableTask(this.snapshot, this.catalogue);
+  _MutableTask(this.snapshot, this.catalogue) : priority = snapshot.index;
+  int priority;
   AudioDownloadTask snapshot;
   final CachedAudioBook catalogue;
   int generation = 0;

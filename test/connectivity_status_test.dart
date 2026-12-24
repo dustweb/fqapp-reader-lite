@@ -7,6 +7,30 @@ import 'package:fqapp/services/connectivity_status.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  test('Wi-Fi 监听隔离异步订阅异常，过期探测结果不会恢复预加载', () async {
+    final values = <bool>[];
+    final initial = Completer<List<ConnectivityResult>>();
+    final events = StreamController<List<ConnectivityResult>>.broadcast(
+      onListen: () =>
+          scheduleMicrotask(() => throw StateError('no system bus')),
+    );
+    final stop = watchWifiOnly(
+      values.add,
+      events: events.stream,
+      probe: () => initial.future,
+    );
+    await Future<void>.delayed(Duration.zero);
+    initial.complete([ConnectivityResult.wifi]);
+    await Future<void>.delayed(Duration.zero);
+    expect(values, [false]);
+    events.add([ConnectivityResult.wifi]);
+    events.add([ConnectivityResult.mobile]);
+    await Future<void>.delayed(Duration.zero);
+    stop();
+    events.add([ConnectivityResult.wifi]);
+    await events.close();
+    expect(values, [false, true, false]);
+  });
   const channel = MethodChannel('dev.fluttercommunity.plus/connectivity');
 
   tearDown(() {

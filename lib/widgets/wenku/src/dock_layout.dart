@@ -1,4 +1,5 @@
 import '../../tablet_layout.dart';
+import '../../shell_dock_spacing.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -59,10 +60,11 @@ abstract final class DockLayout {
       return MediaQuery.paddingOf(context).bottom + 24;
     }
     final custom = Theme.of(context).extension<ThemePresentation>()?.dock;
-    if (custom != null) {
+    final gap = ShellDockSpacing.of(context);
+    if (custom != null || gap > 0) {
       return 56 +
-          (custom.floating ? 8 : 0) +
-          custom.bottomInset +
+          ((custom?.floating ?? true) ? 8 : 0) +
+          gap +
           MediaQuery.paddingOf(context).bottom +
           24;
     }

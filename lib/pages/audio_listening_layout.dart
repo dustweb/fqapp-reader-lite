@@ -20,7 +20,13 @@ extension _AudioListeningLayout on _AudioPageState {
             AudioTopBar(
               onCollapse: () => Navigator.maybePop(context),
               onMore: _showMore,
-              trailing: isMediaDesktop ? _listeningVolume(theme.ink) : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isMediaDesktop) _listeningVolume(theme.ink),
+                  _bookmarkButton(theme.ink),
+                ],
+              ),
               theme: theme,
             ),
             Expanded(
@@ -176,6 +182,7 @@ extension _AudioListeningLayout on _AudioPageState {
               else ...[
                 AudioRealSubtitle(
                   track: snapshot.track,
+                  onSeek: _subtitleSeekHandler(snapshot.track),
                   position: snapshot.position,
                   duration: snapshot.duration,
                   showExpand:
@@ -444,18 +451,20 @@ extension _AudioListeningLayout on _AudioPageState {
       active: c._inShelf,
       onTap: _toggleShelf,
     ),
-    AudioIconAction(
-      key: 'audio_download',
-      icon: real ? LucideIcons.download : LucideIcons.list_end,
-      label: '下载',
-      onTap: _showDownload,
-    ),
-    AudioIconAction(
-      key: 'audio_chapter_comment',
-      icon: LucideIcons.message_circle,
-      label: '章评',
-      onTap: _showBookReviews,
-    ),
+    if (c.request.pluginMedia == null)
+      AudioIconAction(
+        key: 'audio_download',
+        icon: real ? LucideIcons.download : LucideIcons.list_end,
+        label: '下载',
+        onTap: _showDownload,
+      ),
+    if (c.request.pluginMedia == null)
+      AudioIconAction(
+        key: 'audio_chapter_comment',
+        icon: LucideIcons.message_circle,
+        label: '章评',
+        onTap: _showBookReviews,
+      ),
     AudioIconAction(
       key: 'audio_more',
       icon: real ? LucideIcons.circle_ellipsis : LucideIcons.ellipsis,

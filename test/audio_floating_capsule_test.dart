@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/pages/tts_player_page.dart';
+import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/audio_floating_routes.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
@@ -261,7 +263,13 @@ void main() {
       (_) async => Directory.systemTemp.path,
     );
     messenger.setMockMethodCallHandler(events, (_) async => null);
-    messenger.setMockMethodCallHandler(tts, (_) async => null);
+    const speechEvents = MethodChannel('fqapp/system_tts_events');
+    messenger.setMockMethodCallHandler(speechEvents, (_) async => null);
+    messenger.setMockMethodCallHandler(
+      tts,
+      (call) async => call.method == 'initialize' ? 4000 : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(speechEvents, null));
     messenger.setMockMethodCallHandler(native, (call) async {
       if (call.method == 'create') {
         await messenger.handlePlatformMessage(
@@ -310,27 +318,60 @@ void main() {
     }))!;
     try {
       HttpOverrides.global = null;
-      await AudioPlaybackScope.startSystemTts(
-        app.navigator.currentContext!,
-        SystemTtsBook(
-          bookId: 'local:http',
-          title: 'Local book',
-          chapters: [Chapter(itemId: 'c1', title: 'Chapter', volumeName: '')],
-          startIndex: 0,
-          localOnly: true,
-          initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
-          historyStore: app.store,
-        ),
-        httpRule: LegadoHttpTtsRule(
+      final rules = LegadoHttpTtsStore.instance..resetForTest();
+      addTearDown(rules.resetForTest);
+      await rules.saveRule(
+        LegadoHttpTtsRule(
           id: 'local',
           name: 'Local TTS',
           urlRule: 'http://127.0.0.1:${server.port}/tts',
           allowLocalTarget: true,
         ),
       );
+      await AudioPlaybackScope.startSystemTts(
+        app.navigator.currentContext!,
+        SystemTtsBook(
+          bookId: 'local:http',
+          title: 'Local book',
+          chapters: [
+            Chapter(itemId: 'c1', title: '第一章', volumeName: ''),
+            Chapter(itemId: 'c2', title: '第二章', volumeName: ''),
+          ],
+          startIndex: 0,
+          localOnly: true,
+          initialContent: ChapterContent.fromPlainText('起始章节。'),
+          textLoader: (_) async => '海风吹来。灯塔亮了。',
+          historyStore: app.store,
+        ),
+      );
+      await _flush(tester);
+      await tester.tap(find.byKey(open));
+      await _flush(tester);
+      SystemTtsPlayback active() =>
+          tester.widget<TtsPlayerPage>(find.byType(TtsPlayerPage)).tts;
+      final original = active();
+      await original.openChapter(1);
+      await _flush(tester);
+      final offset = original.spokenText.indexOf('灯塔');
+      expect(offset, greaterThan(0));
+      original.seekToSentence('c2', offset);
+      await _flush(tester);
+      await tester.tap(find.text('引擎'));
+      await _flush(tester);
+      await tester.tap(find.text('切换播放引擎'));
+      await _flush(tester);
+      await tester.tap(find.byKey(const ValueKey('listen-engine-http')));
+      await _flush(tester);
       await pumpUntil(() => actions.isNotEmpty);
       expect(actions, ['play']);
       expect(ListeningSession.instance.playing, isTrue);
+      await tester.tap(find.byKey(open));
+      await _flush(tester);
+      expect(active().chapter.itemId, 'c2');
+      expect(active().spokenOffset, offset);
+      expect(active().spokenText.substring(offset), '灯塔亮了。');
+      await tester.tap(find.byTooltip('收起朗读'));
+      await _flush(tester);
       final other = NativePlayer(audioOnly: true);
       addTearDown(other.dispose);
       var interrupted = false;
@@ -341,6 +382,19 @@ void main() {
       await pause;
       expect(actions, ['play', 'dispose']);
       expect(ListeningSession.instance.playing, isFalse);
+      await ReaderAudioBridge.resumeWithEngine(
+        app.navigator.currentContext!,
+        ListenEngine.system,
+      );
+      await _flush(tester);
+      await tester.tap(find.byKey(open));
+      await _flush(tester);
+      expect(active().isHttpTts, isFalse);
+      expect(active().chapter.itemId, 'c2');
+      expect(active().spokenOffset, offset);
+      await active().openChapter(0);
+      await _flush(tester);
+      expect(active().spokenText, contains('起始章节。'));
       await AudioPlaybackScope.stopSystemTtsForBook(
         app.navigator.currentContext!,
         'local:http',
@@ -384,6 +438,11 @@ void main() {
         initialContent: ChapterContent.fromPlainText('A sentence to speak.'),
       ),
     );
+    await _flush(tester);
+    await tester.tap(find.byKey(open));
+    await _flush(tester);
+    expect(find.byTooltip('收起朗读'), findsOneWidget);
+    await tester.tap(find.byTooltip('收起朗读'));
     await _flush(tester);
     // Officially TTS is an ordinary session: no separate bottom bar.
     expect(find.byKey(toggle), findsOneWidget);

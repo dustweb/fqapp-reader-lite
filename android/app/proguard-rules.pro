@@ -79,3 +79,14 @@
 # The SMB sync connection uses NTLM on Android. SMBJ also carries an optional
 # desktop GSS/Kerberos authenticator, whose JDK classes are unavailable here.
 -dontwarn org.ietf.jgss.**
+
+# Vosk registers native methods and structures by their original names.
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+
+# JNA's optional desktop window helpers reference AWT. Vosk on Android
+# uses native speech bindings and never calls those window helpers.
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

@@ -54,11 +54,22 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
   static final instance = AppThemeStyleStore(
     missingStyle: AppThemeStyle.classic,
   );
+  static const _iconKey = 'appearance_launcher_icon';
+  String? _iconOverride;
+  String? get iconOverride => _iconOverride;
   static const storageKey = 'app_theme_style';
   static const libraryKey = 'app_theme_library_v1';
 
   List<ThemePackage> _themes = [];
   String? _selectedId;
+  String? _lastPackageId;
+  String? get lastPackageId => _lastPackageId;
+
+  static String? _rememberedPackage(Map snapshot, Set<String> ids) {
+    final id = snapshot['selectedId'] ?? snapshot['lastPackageId'];
+    return id is String && ids.contains(id) ? id : null;
+  }
+
   bool _hasLibraryState = false;
   List<ThemePackage> get themes => List.unmodifiable(_themes);
   String? get selectedId => _selectedId;
@@ -96,6 +107,10 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
             ? _missingStyle
             : AppThemeStyle.fromStorage(stored);
       }
+      final icon = prefs.get(_iconKey);
+      if (icon is String && ThemeNavigationSpec.launcherIcons.contains(icon)) {
+        _iconOverride = icon;
+      }
       final snapshot = prefs.get(libraryKey);
       if (snapshot is String) {
         try {
@@ -112,6 +127,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
                 .where((theme) => ids.add(theme.id))
                 .toList();
             _hasLibraryState = true;
+            _lastPackageId = _rememberedPackage(decoded, ids);
             if (revision == _revision && _revision == 0) {
               _selectedId = decoded['selectedId'] is String
                   ? decoded['selectedId'] as String
@@ -122,12 +138,14 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
               if (selectedPackage == null) _selectedId = null;
             }
             _ensureSelectedFontLoaded();
-            _syncSelectedLauncherIcon();
             notifyListeners();
           }
         } on FormatException {
           // A damaged optional library must not block startup or erase it.
         }
+      }
+      if (_hasLibraryState || _iconOverride != null) {
+        _syncSelectedLauncherIcon();
       }
       _loaded = true;
     } catch (_) {
@@ -151,14 +169,40 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     );
   }
 
+  String get _packageIcon =>
+      selectedPackage?.presentation(Brightness.light).navigation.launcherIcon ??
+      'default';
+
+  String get desiredLauncherIcon => _iconOverride ?? _packageIcon;
+
   void _syncSelectedLauncherIcon() {
-    final icon =
-        selectedPackage
-            ?.presentation(Brightness.light)
-            .navigation
-            .launcherIcon ??
-        'default';
-    unawaited(ThemeLauncherIconService.syncIcon(icon));
+    unawaited(ThemeLauncherIconService.syncIcon(desiredLauncherIcon));
+  }
+
+  Future<bool> setLauncherOverride(String? icon) async {
+    if (icon != null && !ThemeNavigationSpec.launcherIcons.contains(icon)) {
+      return false;
+    }
+    await load();
+    if (!_loaded ||
+        !await ThemeLauncherIconService.syncIcon(icon ?? _packageIcon)) {
+      return false;
+    }
+    try {
+      final prefs = await _preferences();
+      final saved = icon == null
+          ? await prefs.remove(_iconKey)
+          : await prefs.setString(_iconKey, icon);
+      if (saved) {
+        _iconOverride = icon;
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {
+      // Restore the previous native icon when the local write failed.
+    }
+    _syncSelectedLauncherIcon();
+    return false;
   }
 
   /// Applies immediately. A false result means this session changed, but the
@@ -184,6 +228,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     final revision = ++_revision;
     final previous = List<ThemePackage>.of(_themes);
     final selectedId = _selectedId;
+    final lastId = _lastPackageId;
     final style = value;
     _hasLibraryState = true;
     final index = _themes.indexWhere((item) => item.id == theme.id);
@@ -194,18 +239,21 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     }
     if (select) {
       _selectedId = theme.id;
+      _lastPackageId = theme.id;
       value = theme.baseStyle;
-      _ensureSelectedFontLoaded();
-      _syncSelectedLauncherIcon();
     }
+    if (_selectedId == theme.id) _ensureSelectedFontLoaded();
     notifyListeners();
     final saved = await _save();
     _editingLibrary = false;
     if (!saved && revision == _revision) {
       _themes = previous;
       _selectedId = selectedId;
+      _lastPackageId = lastId;
       value = style;
       notifyListeners();
+    } else if (saved && _selectedId == theme.id) {
+      _syncSelectedLauncherIcon();
     }
     return saved;
   }
@@ -218,6 +266,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     ++_revision;
     _hasLibraryState = true;
     _selectedId = id;
+    _lastPackageId = id;
     value = matches.first.baseStyle;
     _ensureSelectedFontLoaded();
     _syncSelectedLauncherIcon();
@@ -233,12 +282,13 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     final revision = ++_revision;
     final previous = List<ThemePackage>.of(_themes);
     final selectedId = _selectedId;
+    final lastId = _lastPackageId;
     _hasLibraryState = true;
     _themes.removeWhere((item) => item.id == id);
+    if (_lastPackageId == id) _lastPackageId = null;
     // Keep the selected package's base presentation as a safe fallback.
     if (_selectedId == id) {
       _selectedId = null;
-      _syncSelectedLauncherIcon();
     }
     notifyListeners();
     final saved = await _save();
@@ -246,7 +296,10 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     if (!saved && revision == _revision) {
       _themes = previous;
       _selectedId = selectedId;
+      _lastPackageId = lastId;
       notifyListeners();
+    } else if (saved && selectedId == id) {
+      _syncSelectedLauncherIcon();
     }
     return saved;
   }
@@ -262,6 +315,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
         : AppThemeStyle.fromStorage(stored);
     var nextThemes = <ThemePackage>[];
     String? nextSelectedId;
+    String? nextLastId;
     var hasLibrary = false;
     final snapshot = prefs.get(libraryKey);
     if (snapshot is String) {
@@ -277,6 +331,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
               .where((theme) => ids.add(theme.id))
               .toList();
           hasLibrary = true;
+          nextLastId = _rememberedPackage(decoded, ids);
           nextSelectedId = decoded['selectedId'] is String
               ? decoded['selectedId'] as String
               : null;
@@ -298,6 +353,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
     }
     _themes = nextThemes;
     _selectedId = nextSelectedId;
+    _lastPackageId = nextLastId;
     _hasLibraryState = hasLibrary;
     _loaded = true;
     final styleChanged = value != nextStyle;
@@ -316,6 +372,7 @@ class AppThemeStyleStore extends ValueNotifier<AppThemeStyle> {
             'version': 1,
             'style': style.name,
             'selectedId': _selectedId,
+            if (_lastPackageId != null) 'lastPackageId': _lastPackageId,
             'themes': _themes.map((theme) => theme.toJson()).toList(),
           })
         : null;

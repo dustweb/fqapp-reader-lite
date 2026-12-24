@@ -195,6 +195,7 @@ double shelfGridChildAspectRatio(
   BuildContext context, {
   required double availableWidth,
   int columns = ShelfTokens.gridColumns,
+  bool showInfo = true,
 }) {
   final scaler = MediaQuery.textScalerOf(context);
   final cellWidth = shelfGridCellWidth(availableWidth, columns: columns);
@@ -202,8 +203,11 @@ double shelfGridChildAspectRatio(
       cellWidth * ShelfTokens.gridCoverRatio +
       2 +
       scaler.scale(ShelfTokens.titleGrid) * ShelfTokens.titleLineHeight * 2 +
-      ShelfTokens.spaceXS +
-      scaler.scale(ShelfTokens.subtitle) * ShelfTokens.subtitleLineHeight +
+      (showInfo
+          ? ShelfTokens.spaceXS +
+                scaler.scale(ShelfTokens.subtitle) *
+                    ShelfTokens.subtitleLineHeight
+          : 0) +
       ShelfTokens.spaceXS;
   return cellWidth / cellHeight;
 }

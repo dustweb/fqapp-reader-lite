@@ -64,6 +64,8 @@ class ReaderDirectorySheet extends StatefulWidget {
     this.cachedWordCount,
     this.onResplitToc,
     this.epubNavigation = const [],
+    this.epubOutline,
+    this.currentEpubEntry,
     this.onEpubNavigationSelected,
     this.canExportOriginalTxt = false,
   });
@@ -98,6 +100,8 @@ class ReaderDirectorySheet extends StatefulWidget {
   /// Optional TXT TOC re-splitting action (provided only for local TXT books).
   final VoidCallback? onResplitToc;
   final List<ReaderEpubNavigationNode> epubNavigation;
+  final EpubChapterIndex? epubOutline;
+  final ReaderEpubNavigationNode? currentEpubEntry;
   final ValueChanged<ReaderEpubNavigationNode>? onEpubNavigationSelected;
   final bool canExportOriginalTxt;
 
@@ -148,7 +152,10 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
   bool get _dense => _catalogStyle == 'denseList' || _compactSide;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  final _chapterScroll = ScrollController();
+  final _fileScroll = ScrollController();
+  final _navigationScroll = ScrollController();
+  ScrollController get _chapterScroll =>
+      _showEpubNavigation ? _navigationScroll : _fileScroll;
   final _bookmarkScroll = ScrollController();
   final _preferences = ReaderTocPreferences.instance;
   late final TabController _tabs;
@@ -222,6 +229,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     super.initState();
     _tabs = TabController(length: 2, vsync: this)..addListener(_onTabChanged);
     _rebuildAiStatuses();
+    _showEpubNavigation = widget.epubOutline != null;
     _acceptChapters();
     _preferences.addListener(_onPreferencesChanged);
     _bookmarkStore.changes.addListener(_reloadBookmarks);
@@ -311,7 +319,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       if (bookChanged) {
         _collapsedVolumes.clear();
         _expandedEpubNodes.clear();
-        _showEpubNavigation = false;
+        _showEpubNavigation = widget.epubOutline != null;
         _titles = const {};
         _wordCounts.clear();
         unawaited(_reloadBookmarks());
@@ -320,7 +328,8 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       _rowExtent = _computeRowExtent(MediaQuery.textScalerOf(context));
       if (bookChanged || chaptersChanged) _refreshTitles();
       _positionCurrent();
-    } else if (indexChanged) {
+    } else if (indexChanged ||
+        oldWidget.currentEpubEntry != widget.currentEpubEntry) {
       _syncCurrentFromWidget();
       _positionCurrent();
     }
@@ -361,7 +370,8 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     _replacementStore.removeListener(_refreshTitles);
     widget.aiController.removeListener(_onAiChanged);
     _tabs.dispose();
-    _chapterScroll.dispose();
+    _fileScroll.dispose();
+    _navigationScroll.dispose();
     _bookmarkScroll.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
@@ -613,7 +623,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       _searchController.clear();
       _applyQuery('');
     }
-    _scheduleScroll(0);
+    _positionCurrent();
   }
 
   void _toggleEpubNavigationNode(_EpubNavigationRow row) {
@@ -660,6 +670,28 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
 
   void _positionCurrent() {
     if (_query.isNotEmpty) return;
+    if (_showEpubNavigation) {
+      final current = widget.currentEpubEntry;
+      bool expand(List<ReaderEpubNavigationNode> nodes, String parent) {
+        for (var i = 0; i < nodes.length; i++) {
+          final path = parent.isEmpty ? '$i' : '$parent/$i';
+          final node = nodes[i];
+          if (node == current) return true;
+          if (expand(node.children, path)) {
+            _expandedEpubNodes.add(path);
+            return true;
+          }
+        }
+        return false;
+      }
+
+      if (current != null) expand(widget.epubNavigation, '');
+      final row = _buildEpubNavigationRows().indexWhere(
+        (r) => r.node == current,
+      );
+      _scheduleScroll(math.max(0, row - 2) * _rowExtent);
+      return;
+    }
     final current = _currentIndex;
     if (current < 0) return;
     final source = _reverseToc ? _chapters.reversed : _chapters;
@@ -1223,7 +1255,11 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       kind: 'book',
     );
     final number = _currentIndex < 0 ? 0 : _currentIndex + 1;
-    final fraction = _chapters.isEmpty
+    final outline = _showEpubNavigation ? widget.epubOutline : null;
+    final active = widget.currentEpubEntry;
+    final fraction = outline != null && active != null
+        ? (outline.numberOf(active) + 1) / outline.count
+        : _chapters.isEmpty
         ? 0.0
         : (number / _chapters.length).clamp(0.0, 1.0);
     final horizontal = widget.embedded
@@ -1385,7 +1421,13 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     final label = bookmarkTab
         ? '${_query.isEmpty ? '共' : '找到'} ${_filteredBookmarks.length} 个书签'
         : _showEpubNavigation
-        ? '原书目录'
+        ? widget.epubOutline == null
+              ? '原书目录'
+              : _query.isNotEmpty
+              ? '找到 ${_buildEpubNavigationRows().length} 项'
+              : widget.currentEpubEntry == null
+              ? '共 ${widget.epubOutline!.count} 项'
+              : '已读 ${widget.epubOutline!.numberOf(widget.currentEpubEntry!) + 1} / ${widget.epubOutline!.count} 项'
         : _query.isNotEmpty
         ? '找到 $_chapterRowCount 章'
         : '已读 $number / ${_chapters.length} 章 · ${progress.toStringAsFixed(1)}%';
@@ -1433,7 +1475,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                     color: palette.muted,
                   ),
                   label: Text(
-                    _showEpubNavigation ? '章节目录' : '原书目录',
+                    _showEpubNavigation ? '文件目录' : '原书目录',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
@@ -1548,7 +1590,9 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
 
   Widget _epubNavigationRow(_TocPalette palette, _EpubNavigationRow row) {
     final node = row.node;
-    final current = node.chapterId != null && node.chapterId == _currentId;
+    final current = widget.epubOutline != null
+        ? node == widget.currentEpubEntry
+        : node.chapterId != null && node.chapterId == _currentId;
     final expanded = _expandedEpubNodes.contains(row.keyPath);
     final hasChildren = node.children.isNotEmpty;
     final horizontal = widget.embedded ? 12.0 : 16.0;
@@ -1607,6 +1651,17 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                   ),
                 ),
               ),
+              if (node.words != null && node.words! > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: Text(
+                    '${node.words}字',
+                    style: TextStyle(
+                      color: current ? palette.accent : palette.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
               if (hasChildren)
                 IconButton(
                   tooltip: expanded ? '折叠目录' : '展开目录',

@@ -250,6 +250,7 @@ class NativePlayer {
   final String _defaultIosMediaOwner = allocateRemoteOwner();
   late String iosMediaOwner = _defaultIosMediaOwner;
   void Function(String, int?)? iosMediaAction;
+  VoidCallback? onAudioFocusLost;
 
   void _claimIosMediaSession() {
     if (!isIOSPlatform) return;
@@ -665,7 +666,16 @@ class NativePlayer {
 
   Future<void> pauseForInterruption() => _setPlayWhenReady(false);
 
-  Future<void> _setPlayWhenReady(bool value) async {
+  /// Stop the outgoing decoder without revoking the shared iOS session's
+  /// playback intent. The listening controller owns that intent throughout
+  /// an automatic chapter transition, including while no decoder exists.
+  Future<void> pauseForHandoff() =>
+      _setPlayWhenReady(false, updateIosSession: false);
+
+  Future<void> _setPlayWhenReady(
+    bool value, {
+    bool updateIosSession = true,
+  }) async {
     if (_disposed) return;
     final generation = ++_playWhenReadyGeneration;
     final previous = _playWhenReady;
@@ -694,7 +704,9 @@ class NativePlayer {
         _desktopPlaybackTarget = this;
       }
       await _invoke(value ? 'play' : 'pause');
-      if (!_disposed && generation == _playWhenReadyGeneration) {
+      if (updateIosSession &&
+          !_disposed &&
+          generation == _playWhenReadyGeneration) {
         await IosAudioSession.setPlaying(owner: iosMediaOwner, playing: value);
       }
       if (!value && !_instances.values.any((player) => player.playWhenReady)) {
@@ -917,13 +929,14 @@ class NativePlayer {
       await _channel.invokeMethod<void>('startListenForeground', {
         if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
-        if (isLinuxDesktop || isAndroidPlatform) ...{
+        if (isLinuxDesktop || isAndroidPlatform || isIOSPlatform) ...{
           'chapterId': chapterId,
           'seekSupported': seekEnabled && _onRemoteSeek != null,
         },
         if (isAndroidPlatform && textProgressPercent != null)
           'textProgressPercent': textProgressPercent,
-        if (isAndroidPlatform) 'playWhenReady': playWhenReady ?? playing,
+        if (isAndroidPlatform || isIOSPlatform)
+          'playWhenReady': playWhenReady ?? playing,
         if (isLinuxDesktop) ...{
           'transportV2': true,
           'seeked': seeked,
@@ -942,6 +955,9 @@ class NativePlayer {
         'speed': settings?['rate'] ?? speed,
       });
     } on PlatformException catch (error) {
+      if (isAndroidPlatform) {
+        AppLog.w('media', 'Android 听书前台服务启动失败 ${error.code}');
+      }
       if (isLinuxDesktop) AppLog.w('media', 'Linux 媒体会话不可用: ${error.code}');
     } catch (_) {
       // Optional platform integration.
@@ -1162,6 +1178,8 @@ class NativePlayer {
         if (value is! bool) return;
         _playing = value;
         _playingCtrl.add(_playing);
+      case 'audioFocusLost':
+        if (!_playWhenReady) onAudioFocusLost?.call();
       case 'playWhenReady':
         final value = event['value'];
         if (value is! bool) return;

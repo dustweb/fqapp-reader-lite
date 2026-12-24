@@ -941,6 +941,9 @@ class NativePlayerPlugin internal constructor(
                     !playWhenReady && runCatching { player.playerError != null }.getOrDefault(false)
                 if (!errorTransition) instance.playWhenReadyIntent = playWhenReady
                 sendEvent(playerId, "playWhenReady", playWhenReady)
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                    sendEvent(playerId, "audioFocusLost", true)
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1629,6 +1632,19 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     return ExoPlayer.Builder(context, renderers)
         .setLooper(Looper.getMainLooper())
         .setLoadControl(loadControl)
+        .apply {
+            if (options.audioOnly) {
+                // 临时失焦由 Media3 暂停并恢复；用户暂停会撤销自动恢复。
+                setAudioAttributes(
+                    androidx.media3.common.AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                        .build(),
+                    true,
+                )
+                setWakeMode(C.WAKE_MODE_LOCAL)
+            }
+        }
         .build()
 }
 

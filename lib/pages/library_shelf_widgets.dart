@@ -1,5 +1,42 @@
 part of 'library_page.dart';
 
+/// 封面只呈现数字，读屏仍能听到单位。明确完结的作品用灰色。
+Widget? _unreadBadge(_ShelfEntry entry) {
+  final count = entry.unreadCount;
+  if (count == null || count <= 0) return null;
+  final action = switch (entry.kind) {
+    'video' || 'manju' => '未看',
+    'audio' => '未听',
+    _ => '未读',
+  };
+  return Builder(
+    builder: (context) => Container(
+      constraints: const BoxConstraints(minWidth: 22),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: HomePalette.of(context).eink
+            ? Colors.black
+            : entry.item.creationStatus == 0
+            ? const Color(0xFF62656B)
+            : const Color(0xFFD93232),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        '$count',
+        semanticsLabel: '$count${entry._unit}$action',
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          height: 1.15,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    ),
+  );
+}
+
 /// 收藏 tab 的 video/manju 类型筛选行。
 ///
 /// 类型筛选是 fqapp 专有行为（官方收藏页按类型分频道），Key 与文案保持

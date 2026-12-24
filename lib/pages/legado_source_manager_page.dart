@@ -134,13 +134,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   Future<void> _importFromUrlDialog() async {
-    final ctrl = TextEditingController();
+    var input = '';
     final url = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('网络 URL 导入 Legado 书源'),
-        content: TextField(
-          controller: ctrl,
+        content: TextFormField(
+          initialValue: input,
+          onChanged: (value) => input = value,
           autofocus: true,
           decoration: const InputDecoration(
             hintText: 'https://raw.githubusercontent.com/.../shuyuan',
@@ -153,13 +154,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            onPressed: () => Navigator.pop(ctx, input.trim()),
             child: const Text('导入'),
           ),
         ],
       ),
     );
-    ctrl.dispose();
     if (url == null || url.isEmpty || !mounted) return;
     try {
       setState(() => _statusBanner = '正在从网络拉取书源...');
@@ -294,9 +294,13 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
     for (final src in targets) {
       if (!mounted) return;
       final res = await validator(src);
-      await _store.recordCheckResult(res);
+      final applied = await _store.recordCheckResult(res, checked: src);
       if (!mounted) return;
       setState(() {
+        if (!applied) {
+          _checkTotal--;
+          return;
+        }
         _checkedCount++;
         if (!res.ok) _failedCount++;
       });
@@ -310,13 +314,14 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   }
 
   Future<void> _editGroupDialog(LegadoBookSource source) async {
-    final ctrl = TextEditingController(text: source.bookSourceGroup);
+    var input = source.bookSourceGroup;
     final updated = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('编辑分组 · ${source.bookSourceName}'),
-        content: TextField(
-          controller: ctrl,
+        content: TextFormField(
+          initialValue: input,
+          onChanged: (value) => input = value,
           autofocus: true,
           decoration: const InputDecoration(
             hintText: '多个分组用逗号分隔，例如：精选,小说',
@@ -329,13 +334,12 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
             child: const Text('取消'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            onPressed: () => Navigator.pop(ctx, input.trim()),
             child: const Text('保存'),
           ),
         ],
       ),
     );
-    ctrl.dispose();
     if (updated == null) return;
     await _store.setGroup(source.bookSourceUrl, updated);
   }

@@ -516,6 +516,38 @@ void main() {
     },
   );
 
+  test('listening resumes by paragraph with a source fraction fallback', () {
+    final layout = _layout(
+      content: ChapterContent(
+        blocks: const [
+          ChapterParagraph('第一段。', paraIndex: 3),
+          ChapterParagraph('第二段。', paraIndex: 7),
+        ],
+      ),
+    );
+    for (final paged in [true, false]) {
+      int restored(int paragraph) => layout
+          .restore(
+            {
+              'kind': 'book',
+              'chapterId': 'a',
+              'listeningFraction': 0.25,
+              'listeningParagraph': paragraph,
+              'listeningOffset': 1,
+            },
+            chapterId: 'a',
+            startAtEnd: false,
+            paged: paged,
+          )
+          .textOffset;
+      expect(restored(7), layout.blocks.last.start + 1);
+      expect(
+        restored(99),
+        layout.displayOffsetForSource(layout.sourceTextLength ~/ 4),
+      );
+    }
+  });
+
   test('legacy history migrates by ratio and ignores other chapters/media', () {
     final layout = _layout();
     final saved = <String, dynamic>{

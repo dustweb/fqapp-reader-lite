@@ -3,13 +3,28 @@
 // 作者分类的语义逐字移植自 Wenku8_Flutter (revision ebcd7f1)
 // `local_library_preferences.dart` 的 `authorName` / `authorCategory` /
 // `categoryAuthor` / `matchesCategory`。fqapp 的差异：
-// - 分组 id 由 `ShelfGroupStore` 生成，这里只做形状校验；
+// - 分组 id 的生成和形状校验由本机存储与离线转换脚本共用；
 // - 分类匹配以源限定 contentKey（`ShelfIdentity.contentKeyOf`）为准，
 //   不存在"作品数字 id"这一层。
 //
 // Mechanical substitutions: `Novel.book.id` -> contentKey; `LocalLibraryPreferences`
 // fields -> pure functions. No persistence logic lives here.
 library;
+
+import 'dart:math';
+
+abstract final class ShelfGroupLimits {
+  static const visible = 100;
+  static const assignments = 10000;
+}
+
+/// Use a fresh identity even when two independent captures have the same order.
+String newShelfGroupId(int at) {
+  final random = Random.secure();
+  return 'g${at.toRadixString(36)}-'
+      '${random.nextInt(0x100000000).toRadixString(36)}'
+      '${random.nextInt(0x100000000).toRadixString(36)}';
+}
 
 /// The three built-in categories and the author-category prefix.
 abstract final class ShelfCategory {

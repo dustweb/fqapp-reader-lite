@@ -230,6 +230,15 @@ class _SyncFolderPickerState extends State<SyncFolderPicker> {
               ],
             ),
           ),
+          if (stack.length == 1 &&
+              isWebDavProvider(widget.session.config['provider']))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(
+                '如果这里是网盘根目录，建议新建或选择独立的可写文件夹，例如「什锦铺」。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           Expanded(
             child: loading
                 ? const Center(child: CircularProgressIndicator())

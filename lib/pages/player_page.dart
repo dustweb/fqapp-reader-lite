@@ -1,6 +1,7 @@
 import '../widgets/tablet_layout.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart';
+import '../services/plugin_media.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
 
@@ -59,6 +60,8 @@ import '../widgets/player/player_split_panel.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
 
+import 'drama_calendar_page.dart';
+
 part 'player_page_overlays.dart';
 part 'player_page_preload.dart';
 part 'player_page_progress.dart';
@@ -66,6 +69,7 @@ part 'player_page_recovery.dart';
 part 'player_page_windowing.dart';
 
 class PlayerPage extends StatelessWidget {
+  final PluginMedia? pluginMedia;
   final String bookId;
   final String kind;
   final String title;
@@ -116,6 +120,7 @@ class PlayerPage extends StatelessWidget {
 
   const PlayerPage({
     super.key,
+    this.pluginMedia,
     required this.bookId,
     this.kind = 'video',
     required this.title,
@@ -143,7 +148,7 @@ class PlayerPage extends StatelessWidget {
     valueListenable: DramaFeaturePreferences.visibility,
     // 移除整个播放会话，沿用退出页面时的请求作废、进度保存与播放器释放。
     builder: (context, visible, _) => visible
-        ? _PlayerSession(this)
+        ? ScaffoldMessenger(child: _PlayerSession(this))
         : Scaffold(
             appBar: AppBar(title: const Text('短剧')),
             body: Center(child: Text(DramaFeaturePreferences.hiddenReason)),
@@ -258,6 +263,7 @@ class _PlayerPageState extends State<_PlayerSession>
   int _commentCount = 0;
   bool _externalPanelOpen = false;
   bool _switchingSeries = false;
+  int? _offeredSeason;
 
   /// 选集面板头部用的剧信息（官方 `aa8.xml:7-15`）。
   String _seriesTitle = '';
@@ -287,6 +293,7 @@ class _PlayerPageState extends State<_PlayerSession>
   @override
   void initState() {
     super.initState();
+    DramaCalendarPage.registerPlayback(context, _pauseWhileRouteOnTop);
     WidgetsBinding.instance.addObserver(this);
     PipService.instance.inPictureInPicture.addListener(
       _onPictureInPictureChanged,
@@ -355,7 +362,7 @@ class _PlayerPageState extends State<_PlayerSession>
     } else {
       unawaited(_loadVideo());
     }
-    unawaited(_loadBandExtras());
+    if (!_page.bookId.startsWith('plugin:')) unawaited(_loadBandExtras());
     unawaited(_loadHotComments());
     unawaited(_loadDanmakuPreference());
     unawaited(_loadDanmakuSettings());
@@ -429,6 +436,7 @@ class _PlayerPageState extends State<_PlayerSession>
 
   @override
   void dispose() {
+    DramaCalendarPage.unregisterPlayback(context);
     WidgetsBinding.instance.removeObserver(this);
     PipService.instance.inPictureInPicture.removeListener(
       _onPictureInPictureChanged,
@@ -701,11 +709,16 @@ class _PlayerPageState extends State<_PlayerSession>
     DecoderRetry? decoderRetry,
     String? avoidVariant,
     _DecoderRecovery? recovery,
+    EpisodeSource? alternate,
   }) async {
     if (!mounted || _switchingSeries || _page.eps.isEmpty) return;
     _serviceRetryTimer?.cancel();
     _serviceRetryTimer = null;
     _loadTrace?.finish('superseded');
+    if (_offeredSeason != null) {
+      ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
+      _offeredSeason = null;
+    }
     final generation = ++_loadGeneration;
     final index = _index;
     _decoderRecoveryTimer?.cancel();
@@ -714,6 +727,7 @@ class _PlayerPageState extends State<_PlayerSession>
     }
     _decoderRecovery = recovery;
     _decoderRetry = decoderRetry;
+    _currentSource = null;
     _restoredPlaybackRate = recovery?.rate;
     if (recovery != null) recovery.generation = generation;
     final episode = _page.eps[index];
@@ -787,6 +801,10 @@ class _PlayerPageState extends State<_PlayerSession>
         source = recovery.source;
         renditionQualityHeight = _renditionQualityHeight;
         trace.source = 'recovery';
+      } else if (alternate != null) {
+        source = alternate;
+        renditionQualityHeight = _renditionQualityHeight;
+        trace.source = 'backup';
       } else if (warmSource != null) {
         source = warmSource;
         renditionQualityHeight = warm!.renditionQualityHeight;
@@ -1249,6 +1267,7 @@ class _PlayerPageState extends State<_PlayerSession>
             _playing = false;
           });
           _syncWatchClock();
+          _offerSeason(generation, player);
           return;
         }
         if (_paging) {

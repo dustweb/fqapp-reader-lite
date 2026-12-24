@@ -75,7 +75,7 @@ void main() {
 
       expect(find.text('内置默认（番茄）'), findsOneWidget);
       expect(find.text('社区书源（Legado JSON）'), findsOneWidget);
-      expect(find.text('插件书源（WASM）'), findsOneWidget);
+      expect(find.text('内容源插件（WASM）'), findsOneWidget);
       expect(find.text('当前'), findsOneWidget);
       expect(find.text('纯搜索社区源'), findsOneWidget);
 

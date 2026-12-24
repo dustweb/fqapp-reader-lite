@@ -311,7 +311,9 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
     final edited = <String>{...widget.record.editedFields};
     if (title != orig.title) edited.add('title');
     if (author != orig.author) edited.add('author');
-    if (_pickedCoverBytes != null || _coverCleared || cover != orig.cover) {
+    if (_coverCleared || (_pickedCoverBytes == null && cover.isEmpty)) {
+      edited.remove('cover');
+    } else if (_pickedCoverBytes != null || cover != orig.cover) {
       edited.add('cover');
     }
     if (intro != orig.intro) edited.add('intro');
@@ -434,6 +436,7 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
                               )
                             : ShelfCoverImage(
                                 item: previewItem,
+                                editingCover: true,
                                 width: 64,
                                 height: 90,
                                 radius: 8,

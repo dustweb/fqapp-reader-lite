@@ -50,7 +50,7 @@ Future<EpisodeVariant?> showPlayletQualitySheet(
     isSelected: (variant) => variant.url == currentUrl,
     options: [
       for (final variant in variants)
-        PlayletOption(label: variant.name, value: variant),
+        PlayletOption(label: variant.qualityLabel, value: variant),
     ],
   ),
 );

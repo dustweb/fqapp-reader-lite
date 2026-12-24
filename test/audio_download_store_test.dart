@@ -91,6 +91,26 @@ void main() {
     expect(await store.chapter('ch1', toneId: 'toneC'), isNull);
   });
 
+  test(
+    'summary counts only the selected book and tone without changing the total',
+    () async {
+      await store.saveChapter(chapter(bytes: 100));
+      await store.saveChapter(chapter(itemId: 'ch2', bytes: 200));
+      await store.saveChapter(chapter(toneId: 'toneB', bytes: 400));
+      await store.saveChapter(
+        chapter(bookId: 'book2', itemId: 'ch3', bytes: 800),
+      );
+      final summary = await store.downloadedSummary('book1', toneId: 'toneA');
+      expect(summary.ids, {'ch1', 'ch2'});
+      expect(summary.bytes, 300);
+      expect(
+        (await store.downloadedSummary('book2', toneId: 'toneB')).bytes,
+        0,
+      );
+      expect(await store.totalBytes(), 1500);
+    },
+  );
+
   test('tone B does not read tone A key', () async {
     await store.saveChapter(chapter(toneId: 'toneA', keyHex: 'aa' * 16));
     await store.saveChapter(chapter(toneId: 'toneB', keyHex: 'bb' * 16));

@@ -70,6 +70,30 @@ void main() {
   });
 
   test(
+    'replacing a source discards stale checks including late replies',
+    () async {
+      final store = LegadoSourceStore.instance;
+      final original = LegadoBookSource.parseJsonText(sampleJsonArray).first;
+      final failed = LegadoSourceCheckResult(
+        sourceUrl: original.bookSourceUrl,
+        ok: false,
+        elapsedMs: 1,
+      );
+      await store.upsertAll([original]);
+      await store.recordCheckResult(failed, checked: original);
+      final inFlight = store.sources.single;
+      final fixed = LegadoBookSource.parseJsonText(
+        sampleJsonArray.replaceAll('社区测试源A', '修复版'),
+      ).first;
+      await store.upsertAll([fixed]);
+      expect(store.checkResultOf(original.bookSourceUrl), isNull);
+      expect(await store.disableFailedSources(), 0);
+      expect(await store.recordCheckResult(failed, checked: inFlight), isFalse);
+      expect(await store.disableFailedSources(), 0);
+      expect(store.sources.single.enabled, isTrue);
+    },
+  );
+  test(
     'LegadoBookSource parses community JSON array and preserves extra fields',
     () {
       final sources = LegadoBookSource.parseJsonText(sampleJsonArray);

@@ -1,6 +1,7 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../services/shell_layout.dart';
 import '../pages/settings_page.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
@@ -201,6 +202,7 @@ class _DesktopNavPane extends StatelessWidget {
             DesktopShellState.onSearchPage,
             DesktopShellState.onSettingsPage,
             DesktopShellState.windowsAuxiliaryRoute,
+            ShellLayoutStore.instance,
           ]),
           builder: (context, _) {
             final floating =
@@ -257,32 +259,28 @@ class _DesktopNavPane extends StatelessWidget {
                                           ),
                                           child: Column(
                                             children: [
-                                              for (
-                                                var i = 0;
-                                                i <
-                                                    DesktopAppFrame
-                                                        ._destinations
-                                                        .length;
-                                                i++
-                                              )
-                                                if (showDrama || i != 1)
-                                                  _FluentNavItem(
-                                                    key: ValueKey(
-                                                      'desktop-nav-tab-$i',
-                                                    ),
-                                                    icon: DesktopAppFrame
-                                                        ._destinations[i]
-                                                        .icon,
-                                                    label: DesktopAppFrame
-                                                        ._destinations[i]
-                                                        .label,
-                                                    selected:
-                                                        !inSettings &&
-                                                        selectedIndex == i,
-                                                    expanded: visualExpanded,
-                                                    palette: palette,
-                                                    onTap: () => onSelectTab(i),
+                                              for (final i
+                                                  in ShellLayoutStore
+                                                      .instance
+                                                      .value
+                                                      .visibleIds(showDrama))
+                                                _FluentNavItem(
+                                                  key: ValueKey(
+                                                    'desktop-nav-tab-$i',
                                                   ),
+                                                  icon: DesktopAppFrame
+                                                      ._destinations[i]
+                                                      .icon,
+                                                  label: DesktopAppFrame
+                                                      ._destinations[i]
+                                                      .label,
+                                                  selected:
+                                                      !inSettings &&
+                                                      selectedIndex == i,
+                                                  expanded: visualExpanded,
+                                                  palette: palette,
+                                                  onTap: () => onSelectTab(i),
+                                                ),
                                             ],
                                           ),
                                         ),

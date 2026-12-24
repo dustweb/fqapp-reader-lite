@@ -7,6 +7,9 @@ import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
+
+import 'support/fakes.dart' show MemoryChapterCache;
 
 /// 不触磁盘的 [ChapterCache]：读永远 miss，写只记账。
 class _FakeChapterCache implements ChapterCache {
@@ -77,6 +80,80 @@ CachedBook _book(int chapterCount) => CachedBook(
 );
 
 void main() {
+  test('预取失败时复用阅读器刚补齐的首个缺章，整批按顺序继续并固定缓存', () async {
+    final book = _book(218);
+    final cache = MemoryChapterCache();
+    String body(String id) => ChapterContent.fromPlainText(
+      '正文$id',
+      illustrationsChecked: true,
+    ).toCacheText();
+    for (final chapter in book.chapters.take(2)) {
+      await cache.write(
+        bookId: book.id,
+        chapterId: chapter.itemId,
+        title: chapter.title,
+        text: body(chapter.itemId),
+      );
+    }
+    final download = ChapterDownload(
+      cache: cache,
+      book: book,
+      loader: (chapter) async {
+        if (chapter.itemId == 'c3') {
+          // 阅读器自己的请求先完成；下载器的请求稍后超时。
+          await cache.write(
+            bookId: book.id,
+            chapterId: chapter.itemId,
+            title: chapter.title,
+            text: body('阅读器'),
+          );
+          throw TimeoutException('download');
+        }
+        return body(chapter.itemId);
+      },
+    );
+    addTearDown(download.dispose);
+
+    await download.start(startIndex: 2, count: 216, pin: true);
+
+    expect(download.value.completed, 216, reason: download.value.message);
+    expect(download.value.isCompleted, isTrue);
+    expect(cache.content[book.id], hasLength(218));
+    expect(cache.content[book.id]!['c3'], body('阅读器'));
+    expect(
+      cache.pinned[book.id],
+      orderedEquals(book.chapters.skip(2).map((c) => c.itemId)),
+    );
+  });
+
+  test('预取失败时只有章名的缓存不能冒充有效正文', () async {
+    final book = _book(2);
+    final cache = MemoryChapterCache();
+    final download = ChapterDownload(
+      cache: cache,
+      book: book,
+      loader: (chapter) async {
+        await cache.write(
+          bookId: book.id,
+          chapterId: chapter.itemId,
+          title: chapter.title,
+          text: ChapterContent.fromPlainText(
+            chapter.title,
+            illustrationsChecked: true,
+          ).toCacheText(),
+        );
+        throw TimeoutException('download');
+      },
+    );
+    addTearDown(download.dispose);
+
+    await download.start(startIndex: 0, count: 2, pin: true);
+
+    expect(download.value.completed, 0);
+    expect(download.value.errorReason, '请求超时');
+    expect(cache.pinned, isEmpty);
+  });
+
   test('双启：三章窗口并发预取，按序写盘且再次 start 被忽略', () async {
     final gates = <String, Completer<void>>{
       'c1': Completer<void>(),

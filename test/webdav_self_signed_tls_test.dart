@@ -89,6 +89,10 @@ void main() {
           ...insecureConfig,
           'webdavPreview': preview.revision,
         });
+        expect(
+          server.files.keys.where((key) => key.contains('fqapp-probe-')),
+          isEmpty,
+        );
         final savedProfile = service.config['profile']!;
         expect(service.config['allowInsecureTls'], 'true');
         expect(service.configFor('webdav')['allowInsecureTls'], 'true');
@@ -130,7 +134,15 @@ void main() {
         // strict HTTPS endpoint via http.runWithClient) must reject the
         // stale preview revision and preserve the profile once re-previewed.
         http.Client trustedRemote() => MockClient((request) async {
-          final entry = server.files[request.url.path];
+          final path = request.url.path;
+          if (path.contains('/fqapp-probe-')) {
+            if (request.method == 'PUT') {
+              server.files[path] = (bytes: request.bodyBytes, etag: '"test"');
+              return http.Response('', 201);
+            }
+            if (request.method == 'DELETE') server.files.remove(path);
+          }
+          final entry = server.files[path];
           if (request.method == 'GET') {
             return entry == null
                 ? http.Response('', 404)
@@ -178,6 +190,10 @@ void main() {
         });
         await service.sync();
         expect(service.status, '同步完成');
+        expect(
+          server.files.keys.where((key) => key.contains('fqapp-probe-')),
+          isEmpty,
+        );
         expect(
           server.files.keys.any(
             (path) =>

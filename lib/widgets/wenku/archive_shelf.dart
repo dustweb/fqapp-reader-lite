@@ -1228,7 +1228,7 @@ class _LazyArchiveCoverState extends State<_LazyArchiveCover> {
     if (_warming == key) return;
     _warming = key;
     unawaited(() async {
-      await precacheShelfCover(context, item.cover, widget.width);
+      await precacheShelfCover(context, item.cover, widget.width, item: item);
       if (!mounted || !_warm || _warming != key) return;
     }());
   }

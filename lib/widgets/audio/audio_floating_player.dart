@@ -23,6 +23,7 @@ class AudioFloatingPlayer extends StatefulWidget {
     required this.visible,
     required this.bottomInset,
     required this.onOpen,
+    this.onExpand,
     required this.onToggle,
     required this.onClose,
     this.onMore,
@@ -46,6 +47,7 @@ class AudioFloatingPlayer extends StatefulWidget {
   final bool visible;
   final double bottomInset;
   final VoidCallback onOpen;
+  final VoidCallback? onExpand;
   final VoidCallback onToggle;
   final VoidCallback onClose;
 
@@ -188,6 +190,8 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     required String label,
     required double width,
     required VoidCallback? onTap,
+    VoidCallback? onLongPress,
+    String longPressHint = '全屏朗读',
     required Widget child,
   }) => Semantics(
     key: key,
@@ -195,10 +199,13 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     button: true,
     enabled: onTap != null,
     label: label,
+    onLongPressHint: onLongPress == null ? null : longPressHint,
+    onLongPress: onLongPress,
     onTap: onTap,
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
+      onLongPress: onLongPress,
       onTap: onTap,
       child: SizedBox(
         width: width,
@@ -212,6 +219,9 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final dark = Theme.of(context).brightness == Brightness.dark;
     final eink = _eink;
     final more = widget.inReaderMenu ? widget.onMore : null;
+    // The free floating TTS cover expands the player. Inside the reader menu
+    // keep its existing shortcut to return to the book.
+    final player = widget.onExpand != null && !widget.inReaderMenu;
     // Background and cover fade linearly across the 300ms dismissal; the
     // play/close icons finish their 200ms fade earlier.
     final fade = (1 - closeProgress).clamp(0.0, 1.0);
@@ -232,10 +242,21 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
     final ink = eink
         ? Colors.black
         : const Color(0xFFF6F6F6).withValues(alpha: dark ? 0.8 : 1);
-    final controlInk = ink.withValues(alpha: ink.a * controlFade);
+    final controlInk = (player ? Colors.black87 : ink).withValues(
+      alpha: ink.a * controlFade,
+    );
     // Official skin_loading_book_cover_light: a flat grey cover, no glyph.
     final placeholder = ColoredBox(
       color: dark ? const Color(0xFF3A3A3A) : const Color(0xFFE8E8E8),
+      child: widget.onExpand == null
+          ? null
+          : Center(
+              child: Icon(
+                Icons.graphic_eq,
+                size: 22,
+                color: dark ? Colors.white : Colors.black87,
+              ),
+            ),
     );
     final cover = ClipOval(
       child: SizedBox.square(
@@ -282,9 +303,11 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
           const SizedBox(width: 4),
           _button(
             key: ValueKey("${widget.keyPrefix}-open"),
-            label: '\u6253\u5f00\u542c\u4e66\uff1a${widget.title}',
+            label: player ? '全屏朗读 ${widget.title}' : '打开听书：${widget.title}',
             width: 42,
-            onTap: widget.onOpen,
+            onTap: player ? widget.onExpand : widget.onOpen,
+            onLongPress: player ? widget.onOpen : widget.onExpand,
+            longPressHint: player ? '返回书页' : '全屏朗读',
             child: Opacity(opacity: fade, child: cover),
           ),
           SizedBox(width: more == null ? 8 : 2),
@@ -303,6 +326,16 @@ class _AudioFloatingPlayerState extends State<AudioFloatingPlayer>
               child: Stack(
                 alignment: Alignment.center,
                 children: [
+                  if (player)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(
+                          alpha: .92 * controlFade,
+                        ),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const SizedBox.square(dimension: 31),
+                    ),
                   // Official LOADING keeps the icon and swaps the ring for a
                   // rotating white sweep (`fa3/a.java:48-58`). The ring frame
                   // is not faded on close (`pn2/b0.java:288-314`).

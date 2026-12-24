@@ -3,6 +3,7 @@ import 'dart:ui' show BoxHeightStyle, TextBox;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderMouseRegion;
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/reader_underline_store.dart';
@@ -288,7 +289,10 @@ class ReaderSelectionGeometry {
   int? chapterOffsetAt(Offset global) {
     final entry = _entryAt(global);
     if (entry == null) return null;
-    final local = entry.box.globalToLocal(global);
+    return _offsetInEntry(entry, entry.box.globalToLocal(global));
+  }
+
+  int? _offsetInEntry(ReaderSelectionEntry entry, Offset local) {
     if (entry.spec.isVertical) {
       final block = entry.block;
       ReaderTextLine? nearest;
@@ -469,6 +473,36 @@ class _ReaderMouseDrag extends PanGestureRecognizer {
   ) => globalDistanceMoved.abs() > computeHitSlop(kind, gestureSettings);
 }
 
+// A non-opaque cursor layer lets the text and inline buttons underneath
+// keep their normal pointer events. Hit-test each frame so scrolling under
+// a stationary mouse updates the cursor without rebuilding the paragraph.
+class _GlyphCursor extends LeafRenderObjectWidget {
+  const _GlyphCursor(this.overText);
+  final bool Function(Offset) overText;
+
+  @override
+  _RenderGlyphCursor createRenderObject(BuildContext context) =>
+      _RenderGlyphCursor(overText);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderGlyphCursor renderObject,
+  ) {
+    renderObject.overText = overText;
+  }
+}
+
+class _RenderGlyphCursor extends RenderMouseRegion {
+  _RenderGlyphCursor(this.overText)
+    : super(cursor: SystemMouseCursors.text, opaque: false);
+
+  bool Function(Offset) overText;
+
+  @override
+  bool hitTestSelf(Offset position) => overText(position);
+}
+
 class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
   TextPainter? _painter;
   (ReaderSelectionGeometry, ReaderSelectionEntry)? _registration;
@@ -547,10 +581,21 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
   int? _glyphAt(Offset global) {
     final entry = _registration?.$2;
     if (entry == null || !entry.box.attached) return null;
-    final local = entry.box.globalToLocal(global);
+    return _localGlyphAt(entry.box.globalToLocal(global));
+  }
+
+  bool _overText(Offset local) {
+    final offset = _localGlyphAt(local);
+    final block = widget.block;
+    return offset != null && block.text[offset - block.start].trim().isNotEmpty;
+  }
+
+  int? _localGlyphAt(Offset local) {
     final block = widget.block;
     if (widget.spec.isVertical) {
-      final offset = widget.scope.geometry.chapterOffsetAt(global);
+      final entry = _registration?.$2;
+      if (entry == null || !entry.box.attached) return null;
+      final offset = widget.scope.geometry._offsetInEntry(entry, local);
       if (offset == null || offset < block.start || offset >= block.end) {
         return null;
       }
@@ -600,7 +645,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
   }
 
   Widget _mouseRegion(Widget child) => MouseRegion(
-    cursor: SystemMouseCursors.text,
+    cursor: SystemMouseCursors.basic,
     child: RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       excludeFromSemantics: true,
@@ -748,6 +793,8 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
             ),
           ),
         widget.child,
+        if (widget.scope.onMouseRange != null)
+          Positioned.fill(child: _GlyphCursor(_overText)),
       ],
     );
     // Keep the drag recognizer mounted when a visible adjacent chapter

@@ -326,6 +326,49 @@ void main() {
     expect(find.text('剧透铠甲：传奇抗压王李昊天'), findsOneWidget);
   });
 
+  testWidgets(
+    'novel tab keeps the matching author without refetching general',
+    (tester) async {
+      final calls = <int>[];
+      await tester.pumpWidget(
+        _host(
+          AppThemeStyle.classic,
+          SearchPage(
+            initialQuery: '菜鸟卫',
+            shuqiSearchLoader: (_) async => _shuqiPayload('书旗作品'),
+            searchLoader: _loader((query, {required tabType, required offset}) {
+              calls.add(tabType);
+              return [
+                SearchTab(
+                  title: tabType == 1 ? '综合' : '书籍',
+                  items: [_item('book', '普通作品')],
+                  authors: tabType == 1
+                      ? const [SearchAuthor(id: 'a', name: '菜鸟卫')]
+                      : const [],
+                  hasMore: false,
+                ),
+              ];
+            }),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(searchSegment('小说'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchAuthorTile), findsOneWidget);
+      expect(calls, [1, 3]);
+      await tester.tap(find.byKey(const Key('search-shuqi-source')));
+      await tester.pumpAndSettle();
+      expect(find.text('书旗作品'), findsOneWidget);
+      expect(find.byType(SearchAuthorTile), findsNothing);
+      expect(calls, [1, 3]);
+      await tester.tap(find.byKey(const Key('search-source-fanqie')));
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchAuthorTile), findsOneWidget);
+      expect(calls, [1, 3, 3]);
+    },
+  );
+
   testWidgets('switching style keeps the query, results and request count', (
     tester,
   ) async {
