@@ -10,6 +10,7 @@ import '../../../services/ai_reading/ai_store.dart';
 import '../../../services/chapter_text_formatter.dart';
 import '../../../services/imported_book_store.dart';
 import '../../../services/reader_chapter_order.dart';
+import '../../../services/reader_style_store.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
 import '../../../widgets/settings/settings_widgets.dart';
@@ -19,10 +20,18 @@ import 'ai_settings_widgets.dart';
 /// Feedback requires a matching chapter hash and source offsets. Book prompts
 /// instead require explicit confirmation of the currently imported book.
 class AiLocalRebindPage extends StatefulWidget {
-  const AiLocalRebindPage({super.key, this.bookId, this.title});
+  const AiLocalRebindPage({
+    super.key,
+    this.bookId,
+    this.title,
+    this.importedBookStore,
+  });
 
   final String? bookId;
   final String? title;
+
+  /// 本地导入书读取目录与正文所用的存储；测试可注入临时目录。
+  final ImportedBookStore? importedBookStore;
 
   @override
   State<AiLocalRebindPage> createState() => _AiLocalRebindPageState();
@@ -40,6 +49,9 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
   String? _error;
   String? _snapshotError;
   String? _busyBindingId;
+
+  ImportedBookStore get _importedBooks =>
+      widget.importedBookStore ?? ImportedBookStore.instance;
 
   @override
   void initState() {
@@ -81,7 +93,7 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
       final bookId = widget.bookId;
       if (bookId != null && bookId.startsWith('local_')) {
         await ReaderChapterOrder.instance.load();
-        final book = await ImportedBookStore.instance.book(bookId);
+        final book = await _importedBooks.book(bookId);
         _sourceChapters = book?.chapters ?? const [];
         chapters = ReaderChapterOrder.instance.chapters(
           bookId,
@@ -123,11 +135,18 @@ class _AiLocalRebindPageState extends State<AiLocalRebindPage> {
       _snapshot = null;
     });
     try {
-      final text = await ImportedBookStore.instance.chapterText(
+      // 阅读器以手动段落编辑为最高优先级；这里同步，避免旧导入 EPUB 的
+      // 结构化缓存或编辑后的正文被当成纯文本，算出与阅读器不同的哈希。
+      await ReaderStyleStore.instance.load();
+      final edited = ReaderStyleStore.instance.chapterContentEdit(
         bookId,
         chapter.itemId,
       );
-      final content = ChapterContent.fromPlainText(text);
+      final text =
+          edited ?? await _importedBooks.chapterText(bookId, chapter.itemId);
+      final content = ChapterContent.isStructuredCache(text)
+          ? ChapterContent.fromCacheText(text)
+          : ChapterContent.fromPlainText(text, illustrationsChecked: true);
       final snapshot = AiChapterSnapshotBuilder.fromContent(
         content,
         chapter.title,

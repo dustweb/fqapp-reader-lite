@@ -3,10 +3,10 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../services/ai_reading/ai_chapter_source.dart';
 import '../../../widgets/app_popup_menu.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
-import '../../../services/chapter_cache_store.dart';
 import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/ai_reading/ai_ui.dart';
 import '../../../widgets/home/home_design.dart';
@@ -20,6 +20,7 @@ Future<void> showAiFeedbackDetailSheet(
   BuildContext context, {
   required AiFeedbackCase feedback,
   required AiChapterSnapshot snapshot,
+  AiChapterSource? chapterSource,
   VoidCallback? onChanged,
 }) {
   final palette = HomePalette.of(context);
@@ -33,6 +34,7 @@ Future<void> showAiFeedbackDetailSheet(
     builder: (_) => AiFeedbackDetailSheet(
       feedback: feedback,
       snapshot: snapshot,
+      chapterSource: chapterSource,
       onChanged: onChanged,
     ),
   );
@@ -48,11 +50,13 @@ class AiFeedbackDetailSheet extends StatefulWidget {
     super.key,
     required this.feedback,
     required this.snapshot,
+    this.chapterSource,
     this.onChanged,
   });
 
   final AiFeedbackCase feedback;
   final AiChapterSnapshot snapshot;
+  final AiChapterSource? chapterSource;
   final VoidCallback? onChanged;
 
   @override
@@ -145,16 +149,10 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
   }
 
   Future<void> _loadChapterLabel() async {
-    CachedBook? book;
-    try {
-      await ReaderChapterOrder.instance.load();
-      final store = ChapterCacheStore.instance;
-      book = await store.savedCatalogue(_case.bookId);
-      book ??= await store.cachedBook(_case.bookId);
-    } catch (_) {
-      book = null;
-    }
-    if (book == null) return;
+    await ReaderChapterOrder.instance.load();
+    final book = await (widget.chapterSource ?? AiChapterSource.instance)
+        .catalogForBook(_case.bookId);
+    if (book == null || !mounted) return;
     final chapters = ReaderChapterOrder.instance.chapters(
       _case.bookId,
       book.chapters,
@@ -162,10 +160,10 @@ class _AiFeedbackDetailSheetState extends State<AiFeedbackDetailSheet> {
     final index = chapters.indexWhere(
       (chapter) => chapter.itemId == _case.chapterId,
     );
-    if (index < 0 || !mounted) return;
+    if (index < 0) return;
+    final title = chapters[index].title.trim();
     setState(() {
       _chapterIndex = index;
-      final title = chapters[index].title.trim();
       _chapterTitle = title.isEmpty ? null : title;
     });
   }
@@ -964,7 +962,7 @@ class _FieldRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-            Flexible(
+            Expanded(
               flex: 5,
               child: Text(
                 value,

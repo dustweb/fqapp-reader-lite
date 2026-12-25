@@ -3,13 +3,11 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../../services/ai_reading/ai_chapter_source.dart';
 import '../../../widgets/app_popup_menu.dart';
-import '../../../services/ai_reading/ai_chapter_snapshot.dart';
 import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_feedback.dart';
 import '../../../services/ai_reading/ai_models.dart';
-import '../../../services/chapter_cache_store.dart';
-import '../../../services/chapter_text_formatter.dart';
 import '../../../services/reader_chapter_order.dart';
 import '../../../widgets/home/home_chip.dart';
 import '../../../widgets/home/home_design.dart';
@@ -27,10 +25,14 @@ class AiFeedbackManagePage extends StatefulWidget {
     super.key,
     required this.bookId,
     required this.bookTitle,
+    this.chapterSource,
   });
 
   final String bookId;
   final String bookTitle;
+
+  /// 章节标题与正文来源；测试可注入本地书存储与假缓存。
+  final AiChapterSource? chapterSource;
 
   @override
   State<AiFeedbackManagePage> createState() => _AiFeedbackManagePageState();
@@ -65,6 +67,9 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
   bool _selecting = false;
   final _selected = <String>{};
   VoidCallback? _unsubscribeOrder;
+
+  AiChapterSource get _source =>
+      widget.chapterSource ?? AiChapterSource.instance;
 
   @override
   void initState() {
@@ -123,24 +128,18 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
     }
   }
 
-  /// 章节标题和顺序来自本机目录缓存；正文用来判断反馈绑定的版本是否
-  /// 仍然是当前版本。任何一步失败都只影响展示，不影响反馈本身。
+  /// 章节标题和顺序来自本机目录（本地书读私有清单）；正文用来判断反馈绑定
+  /// 的版本是否仍然是当前版本。任何一步失败都只影响展示，不影响反馈本身。
   Future<void> _loadChapters() async {
     final chapterIds = {
       for (final aggregate in _aggregates) aggregate.chapterId,
     };
     setState(() => _loadingChapters = true);
-    CachedBook? book;
-    try {
-      await ReaderChapterOrder.instance.load();
-      final store = ChapterCacheStore.instance;
-      book = await store.savedCatalogue(widget.bookId);
-      book ??= await store.cachedBook(widget.bookId);
-    } catch (_) {
-      book = null;
-    }
+    await ReaderChapterOrder.instance.load();
+    final book = await _source.catalogForBook(widget.bookId);
+    if (!mounted) return;
     if (book == null) {
-      if (mounted) setState(() => _loadingChapters = false);
+      setState(() => _loadingChapters = false);
       return;
     }
     final titles = <String, String>{};
@@ -153,19 +152,12 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
     for (final chapterId in chapterIds) {
       final title = titles[chapterId];
       if (title == null || title.isEmpty) continue;
-      try {
-        final text = await ChapterCacheStore.instance.read(
-          bookId: widget.bookId,
-          chapterId: chapterId,
-        );
-        if (text == null || text.trim().isEmpty) continue;
-        snapshots[chapterId] = AiChapterSnapshotBuilder.fromContent(
-          ChapterContent.fromCacheText(text),
-          title,
-        );
-      } catch (_) {
-        // 正文不可解析或没有缓存：卡片继续可看可归档，只是打不开详情。
-      }
+      final snapshot = await _source.snapshotForChapter(
+        bookId: widget.bookId,
+        chapterId: chapterId,
+        chapterTitle: title,
+      );
+      if (snapshot != null) snapshots[chapterId] = snapshot;
     }
     if (!mounted) return;
     final chapters = ReaderChapterOrder.instance.chapters(
@@ -228,31 +220,24 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
     return _loadingChapters ? '正在读取章节…' : '章节 $chapterId';
   }
 
-  /// 打开详情前再试一次读缓存：章节可能在进入本页之后才被重新缓存。
+  /// 打开详情前再试一次读取正文：章节可能在进入本页之后才被缓存或导入。
   Future<AiChapterSnapshot?> _snapshotFor(AiFeedbackCase feedback) async {
     final cached = _snapshots[feedback.chapterId];
     if (cached != null) return cached;
     final title = _chapterTitles[feedback.chapterId];
     if (title == null || title.isEmpty) return null;
-    try {
-      final text = await ChapterCacheStore.instance.read(
-        bookId: widget.bookId,
-        chapterId: feedback.chapterId,
-      );
-      if (text == null || text.trim().isEmpty) return null;
-      final snapshot = AiChapterSnapshotBuilder.fromContent(
-        ChapterContent.fromCacheText(text),
-        title,
-      );
-      if (mounted) {
-        setState(() {
-          _snapshots = {..._snapshots, feedback.chapterId: snapshot};
-        });
-      }
-      return snapshot;
-    } catch (_) {
-      return null;
+    final snapshot = await _source.snapshotForChapter(
+      bookId: widget.bookId,
+      chapterId: feedback.chapterId,
+      chapterTitle: title,
+    );
+    if (snapshot == null) return null;
+    if (mounted) {
+      setState(() {
+        _snapshots = {..._snapshots, feedback.chapterId: snapshot};
+      });
     }
+    return snapshot;
   }
 
   Future<void> _openDetail(AiFeedbackCase feedback) async {
@@ -260,13 +245,14 @@ class _AiFeedbackManagePageState extends State<AiFeedbackManagePage> {
         _snapshots[feedback.chapterId] ?? await _snapshotFor(feedback);
     if (!mounted) return;
     if (snapshot == null) {
-      _snack('本章正文没有缓存，无法打开详情；可用右侧菜单归档或删除。');
+      _snack('本章正文不可用，无法打开详情；可用右侧菜单归档或删除。');
       return;
     }
     await showAiFeedbackDetailSheet(
       context,
       feedback: feedback,
       snapshot: snapshot,
+      chapterSource: widget.chapterSource,
       onChanged: () => unawaited(_load(quiet: true)),
     );
   }

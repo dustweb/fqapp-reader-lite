@@ -7,6 +7,7 @@ import '../api_client.dart';
 import '../chapter_cache_store.dart';
 import '../chapter_text_formatter.dart';
 import '../reader_chapter_order.dart';
+import '../reader_style_store.dart';
 import 'ai_chapter_snapshot.dart';
 import 'ai_comment_hints.dart';
 import 'ai_controller.dart';
@@ -127,15 +128,41 @@ class AiProofreadPriorHistory {
 
 /// 读取一本书已有的校对状态，用于显示“已有 N 章命中缓存”和恢复结果列表。
 Future<AiProofreadPriorHistory> loadAiProofreadPriorHistory(
-  String bookId,
-) async {
+  String bookId, {
+  List<Chapter> chapters = const [],
+}) async {
   try {
     final controller = AiReadingController.instance;
     await controller.init();
     final statuses = await controller.chapterStatuses(bookId);
+    if (statuses.isEmpty) return const AiProofreadPriorHistory();
+    final styles = ReaderStyleStore.instance;
+    await styles.load();
+    final titles = {
+      for (final chapter in chapters) chapter.itemId: chapter.title,
+    };
     final cached = <String>{};
     final failed = <String, String?>{};
     for (final status in statuses) {
+      // Older versions could persist a status before the reader edited the
+      // paragraph. Validate just the manually edited chapters, without
+      // loading an entire book's source or chapter cache on page entry.
+      final edited = styles.chapterContentEdit(bookId, status.chapterId);
+      if (edited != null) {
+        final title = titles[status.chapterId];
+        // Without the source title we cannot prove which text was hashed.
+        if (title == null) continue;
+        try {
+          final snapshot = AiChapterSnapshotBuilder.fromContent(
+            ChapterContent.fromCacheText(edited),
+            title,
+          );
+          if (snapshot.canonicalHash != status.canonicalHash) continue;
+        } catch (_) {
+          // An invalid edit cannot safely restore a previous chapter status.
+          continue;
+        }
+      }
       if (status.state == AiChapterCheckState.checked &&
           (status.canonicalHash ?? '').isNotEmpty) {
         cached.add(status.chapterId);
@@ -222,6 +249,7 @@ class AiBookProofread extends ChangeNotifier {
     required List<Chapter> chapters,
     required this.loader,
     this.cache,
+    this.chapterContentEditLoader,
     AiProofreadRequester? requester,
     AiProofreadCommentLoader? commentLoader,
     AiProofreadCanceller? canceller,
@@ -406,7 +434,7 @@ class AiBookProofread extends ChangeNotifier {
     if (victim == null) return;
     final removed = _byBook.remove(victim);
     _lastAccess.remove(victim);
-    removed?.dispose();
+    removed?._retire();
   }
 
   /// 测试用：清空按书缓存的共享校对器，避免用例之间串状态。
@@ -418,6 +446,23 @@ class AiBookProofread extends ChangeNotifier {
     for (final runner in removed) {
       runner.dispose();
     }
+  }
+
+  /// 丢弃某本书的共享校对结果；章节正文或目录变化后使用。
+  static void resetForBook(String bookId) {
+    final existing = _byBook.remove(bookId);
+    _lastAccess.remove(bookId);
+    existing?._retire();
+  }
+
+  void _retire() {
+    if (isRetired) return;
+    if (isActive) stop();
+    _retired = true;
+    // A covered proofread page may still be listening to this shared runner.
+    // Notify it before disposing so it can bind a fresh runner on return.
+    _notify();
+    dispose();
   }
 
   final String bookId;
@@ -436,12 +481,19 @@ class AiBookProofread extends ChangeNotifier {
   Future<String> Function(Chapter chapter) loader;
   ChapterCache? cache;
 
+  /// 阅读器手动段落编辑读取入口；null 时查 [ReaderStyleStore]。
+  final Future<String?> Function(String chapterId)? chapterContentEditLoader;
+
   final AiProofreadRequester _requester;
   final AiProofreadCommentLoader _commentLoader;
   final AiProofreadCanceller _canceller;
   final AiProofreadGate _gateBlocked;
 
   bool _disposed = false;
+  bool _retired = false;
+
+  /// A replaced or evicted runner must never start another request.
+  bool get isRetired => _retired || _disposed;
   final _entries = <AiProofreadEntry>[];
   final _chapterIndex = <String, int>{};
   List<Chapter> _runTargets = const [];
@@ -450,6 +502,7 @@ class AiBookProofread extends ChangeNotifier {
   bool _trackLive = false;
   bool get trackLive => _trackLive;
   void setTrackLive(bool enabled) {
+    if (isRetired) return;
     _trackLive = enabled;
     _publishProgress();
     _notify();
@@ -586,7 +639,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 停止/暂停后是否存在可以接着校对的章节。
   bool get canContinue {
-    if (isActive) return false;
+    if (isRetired || isActive) return false;
     if (_runTargets.isNotEmpty && _runCursor >= _runTargets.length) {
       return false;
     }
@@ -597,7 +650,12 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 把已有的正式校对结果补进结果列表（应用重启后恢复展示与“继续校对”）。
   void restoreCached(Set<String> cachedChapterIds) {
-    if (isActive || _entries.isNotEmpty || cachedChapterIds.isEmpty) return;
+    if (isRetired ||
+        isActive ||
+        _entries.isNotEmpty ||
+        cachedChapterIds.isEmpty) {
+      return;
+    }
     var changed = false;
     for (final chapter in _chapters) {
       if (!cachedChapterIds.contains(chapter.itemId)) continue;
@@ -617,7 +675,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 把上次失败的章节补进结果列表，重启后仍能看见并单独重试。
   void restoreFailed(Map<String, String?> failedErrors) {
-    if (isActive || failedErrors.isEmpty) return;
+    if (isRetired || isActive || failedErrors.isEmpty) return;
     final seen = _entries.map((entry) => entry.chapterId).toSet();
     var changed = false;
     for (final chapter in _chapters) {
@@ -686,7 +744,7 @@ class AiBookProofread extends ChangeNotifier {
     int startIndex = 0,
     String? startChapterId,
   }) async {
-    if (isActive) return;
+    if (isRetired || isActive) return;
     _halted = false;
     _stopRequested = false;
     _clearPauseFields();
@@ -694,7 +752,7 @@ class AiBookProofread extends ChangeNotifier {
     _notify();
     try {
       await prepare();
-      if (_stopRequested) {
+      if (isRetired || _stopRequested) {
         _finishRun(halted: true);
         return;
       }
@@ -720,7 +778,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 继续上次被停止/暂停后剩余的章节，保留已经拿到的结果。
   Future<void> continueRun() async {
-    if (isActive) return;
+    if (isRetired || isActive) return;
     final targets = _remainingTargets();
     if (targets.isEmpty) return;
     _halted = false;
@@ -731,7 +789,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 只重试失败的章节；其它结果保持不变。
   Future<void> retryFailed() async {
-    if (isActive) return;
+    if (isRetired || isActive) return;
     final failedIds = {
       for (final entry in _entries)
         if (entry.outcome == AiProofreadOutcome.failed) entry.chapterId,
@@ -751,7 +809,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 单独重新校对一章。
   Future<void> retryOne(String chapterId) async {
-    if (isActive) return;
+    if (isRetired || isActive) return;
     Chapter? target;
     for (final chapter in _chapters) {
       if (chapter.itemId == chapterId) {
@@ -845,7 +903,7 @@ class AiBookProofread extends ChangeNotifier {
 
   Future<void> _processTargets() async {
     while (true) {
-      if (_stopRequested) {
+      if (isRetired || _stopRequested) {
         _finishRun(halted: true);
         return;
       }
@@ -904,7 +962,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 停止：立即取消当前章的正文加载或请求，不等模型返回。
   void stop() {
-    if (!isActive) return;
+    if (_disposed || !isActive) return;
     if (_phase == AiProofreadPhase.pausedBlocked) {
       _finishRun(halted: true);
       return;
@@ -925,7 +983,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 预算暂停后：只允许当前这一章超预算继续，后续章节仍会再次询问。
   void continueCurrentChapter() {
-    if (_phase != AiProofreadPhase.pausedBudget) return;
+    if (isRetired || _phase != AiProofreadPhase.pausedBudget) return;
     final pause = _pauseDecision;
     if (pause != null && !pause.isCompleted) {
       pause.complete(_PauseDecision.currentChapter);
@@ -934,7 +992,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 预算暂停后：本批次剩余章节都不再询问预算（页面会显示已忽略预算标记）。
   void continueWholeBatch() {
-    if (_phase != AiProofreadPhase.pausedBudget) return;
+    if (isRetired || _phase != AiProofreadPhase.pausedBudget) return;
     final pause = _pauseDecision;
     if (pause != null && !pause.isCompleted) {
       pause.complete(_PauseDecision.wholeBatch);
@@ -943,7 +1001,7 @@ class AiBookProofread extends ChangeNotifier {
 
   /// 运行中被关闭 AI / 撤回同意 / 停用本机后，设置恢复时继续当前批次。
   Future<bool> resumeAfterBlocked() async {
-    if (_phase != AiProofreadPhase.pausedBlocked) return false;
+    if (isRetired || _phase != AiProofreadPhase.pausedBlocked) return false;
     final blocked = _gateBlocked();
     if (blocked != null) {
       _pauseMessage = blocked;
@@ -991,9 +1049,11 @@ class AiBookProofread extends ChangeNotifier {
       }
       final ChapterContent content;
       try {
+        // 非结构化正文（本地导入 TXT/EPUB 等）按阅读器的纯文本路径解析，
+        // 保证与阅读器生成同一份 canonicalHash，已有正式缓存可直接命中。
         content = ChapterContent.isStructuredCache(text)
             ? ChapterContent.fromCacheText(text)
-            : parseChapterContent(text);
+            : ChapterContent.fromPlainText(text, illustrationsChecked: true);
       } catch (_) {
         return _EntryProofread(
           AiProofreadEntry(
@@ -1264,7 +1324,23 @@ class AiBookProofread extends ChangeNotifier {
     }
   }
 
+  Future<String?> _loadManualEdit(String chapterId) async {
+    final resolver = chapterContentEditLoader;
+    if (resolver != null) return resolver(chapterId);
+    try {
+      final styles = ReaderStyleStore.instance;
+      await styles.load();
+      return styles.chapterContentEdit(bookId, chapterId);
+    } catch (_) {
+      // 排版/编辑配置读取失败不能让整本校对失败，回退到缓存或 loader。
+      return null;
+    }
+  }
+
   Future<String> _loadText(Chapter chapter) async {
+    // 与阅读器优先级一致：手动编辑 > 章节缓存 > 现场读取正文。
+    final edited = await _loadManualEdit(chapter.itemId);
+    if (edited != null) return edited;
     final cached = await cache?.read(bookId: bookId, chapterId: chapter.itemId);
     if (cached != null && cached.isNotEmpty) return cached;
     return loader(chapter);

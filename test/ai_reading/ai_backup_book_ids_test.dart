@@ -11,10 +11,13 @@ import 'package:fqapp/pages/ai_reading/settings/ai_local_rebind_page.dart';
 import 'package:fqapp/pages/library_backup_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/ai_reading/ai_backup.dart';
+import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
+import 'package:fqapp/services/ai_reading/ai_feedback.dart';
 import 'package:fqapp/services/ai_reading/ai_models.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/ai_reading/ai_store.dart';
 import 'package:fqapp/services/ai_reading/ai_prompt_service.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 
 import '../support/secure_key_storage_mock.dart';
@@ -251,6 +254,124 @@ void main() {
     expect(settings.resolvedPrompt(imported.id).text, '保留专有名词');
     expect(settings.bookOverrides('local_previous'), isEmpty);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('EPUB structured cache feedback is matched on local page', (
+    tester,
+  ) async {
+    final store = ImportedBookStore(
+      rootDirectoryProvider: () async =>
+          Directory('${directory.path}/ui-books-epub'),
+    );
+    final book = await tester.runAsync(
+      () => store.importBytes(
+        fileName: 'structured_blocks.epub',
+        bytes: File('test/fixtures/structured_blocks.epub').readAsBytesSync(),
+      ),
+    );
+    final chapter = book!.chapters.single;
+    final stored = await tester.runAsync(
+      () => store.chapterText(book.id, chapter.itemId),
+    );
+    expect(ChapterContent.isStructuredCache(stored!), isTrue);
+    final snapshot = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent.fromCacheText(stored),
+      chapter.title,
+    );
+    final paragraphIndex = snapshot.paragraphs.indexWhere((p) => p.isNotEmpty);
+    expect(paragraphIndex, greaterThanOrEqualTo(0));
+    final paragraph = snapshot.paragraphs[paragraphIndex];
+    final sourceText = paragraph.length > 6
+        ? paragraph.substring(0, 6)
+        : paragraph;
+    final start = snapshot.paragraphStarts[paragraphIndex];
+    final now = DateTime(2026, 12, 22);
+    final feedback = AiFeedbackCase(
+      feedbackId: 'epub-feedback',
+      bookId: 'local_previous',
+      chapterId: 'old-chapter',
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      anchor: AiSourceAnchor(
+        sourceStart: start,
+        sourceEnd: start + sourceText.length,
+        paragraphIndex: paragraphIndex,
+        sourceText: sourceText,
+      ),
+      kind: AiFeedbackKind.missedChange,
+      assertion: const AiFeedbackAssertion(type: 'manual_review'),
+      comment: '',
+      caseRevision: 1,
+      history: const [],
+      status: AiFeedbackStatus.active,
+      protectionEnabled: false,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final aggregate = AiFeedbackAggregate(
+      bookId: 'local_previous',
+      chapterId: 'old-chapter',
+      canonicalVersion: snapshot.canonicalVersion,
+      canonicalHash: snapshot.canonicalHash,
+      aggregateRevision: 1,
+      cases: [feedback],
+      protections: const [],
+      updatedAt: now,
+    );
+    expect(
+      AiFeedbackService.aggregateFitsSnapshot(aggregate, snapshot),
+      isTrue,
+    );
+    await tester.runAsync(
+      () => AiStore.instance.putPending(
+        AiPendingBinding(
+          id: 'pending-epub',
+          sourceBookId: 'local_previous',
+          sourceChapterId: 'old-chapter',
+          title: chapter.title,
+          canonicalHash: snapshot.canonicalHash,
+          canonicalVersion: snapshot.canonicalVersion,
+          aggregate: aggregate,
+          createdAt: now,
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light),
+        home: AiLocalRebindPage(
+          bookId: book.id,
+          title: book.title,
+          importedBookStore: store,
+        ),
+      ),
+    );
+    Future<void> waitFor(Finder finder) async {
+      for (var i = 0; i < 200 && finder.evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      expect(finder, findsOneWidget);
+    }
+
+    await waitFor(find.text('绑定'));
+    expect(find.text('不匹配'), findsNothing);
+    await tester.tap(find.text('绑定'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认绑定'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('绑定'), findsOneWidget);
+    expect(
+      await tester.runAsync(() => AiStore.instance.pendingBindings()),
+      hasLength(1),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
   });
 
   testWidgets('export labels explain assets from books outside the shelf', (
