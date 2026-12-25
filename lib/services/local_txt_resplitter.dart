@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import '../models/txt_toc_rule.dart';
+import 'ai_reading/ai_book_proofread.dart';
+import 'ai_reading/ai_controller.dart';
 import 'imported_book_store.dart';
 import 'library_store.dart';
 import 'reader_bookmark_store.dart';
@@ -120,6 +122,20 @@ class LocalTxtResplitter {
           'chapterContentEdits': const <String, String>{},
         });
       }
+    } catch (_) {}
+
+    // 重切复用 `bookId:chapter:i`，旧 AI 校对状态和共享结果必须一起失效，
+    // 否则全本校对恢复旧的“已校过（缓存）/失败”后会跳过新正文。
+    // Fence old status writes before signalling the old runner to stop.
+    final clearStatuses = AiReadingController.instance.clearBookChapterStatuses(
+      bookId,
+      notify: false,
+    );
+    try {
+      AiBookProofread.resetForBook(bookId);
+    } catch (_) {}
+    try {
+      await clearStatuses;
     } catch (_) {}
 
     // Update shelf chapter count without touching addedAt.

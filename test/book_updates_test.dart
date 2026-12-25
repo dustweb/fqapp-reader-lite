@@ -826,10 +826,19 @@ void main() {
         ),
       );
       await pumpReaderAndSettle(tester);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await pumpReaderAndSettle(tester);
+      // The fallback awaits real Hive metadata writes before rebuilding the
+      // shelf. A settled frame plus a fixed delay does not prove that the
+      // update sweep has finished, especially with concurrent CI shards.
+      final updating = Stopwatch()..start();
+      do {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+      } while (updating.elapsed < const Duration(seconds: 15) &&
+          (find.text('更新').evaluate().isEmpty ||
+              ShelfStore.instance.recordOf(refreshedBook)?.item.cover !=
+                  freshCover));
 
       expect(batchCalls, 1);
       expect(singleIds, containsAll([refreshedBook.id, editedBook.id]));

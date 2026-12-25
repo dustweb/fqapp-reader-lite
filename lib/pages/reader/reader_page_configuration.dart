@@ -915,6 +915,9 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       timelineChecked: true,
       blockTypesChecked: original.blockTypesChecked,
     ).toCacheText();
+    final wasChangingChapter = _changingChapter;
+    _changingChapter = true;
+    _replacementCancellation?.cancel();
     try {
       final book = ReaderStyleStore.instance.book(widget.bookId);
       final edits = Map<String, dynamic>.from(
@@ -931,12 +934,29 @@ extension _ReaderPageConfiguration on _ReaderPageState {
         ifAbsent: () => 1,
       );
       _rememberChapter(chapterId, edited);
+      // 编辑后的正文哈希已变化：丢弃该章旧校对状态与共享校对结果，
+      // 避免全本校对按 chapterId 恢复“已校过（缓存）”并跳过新正文。
+      // Advance the chapter generation before stopping the old runner so
+      // its cancellation/terminal callbacks cannot repopulate this status.
+      final clearStatus = AiReadingController.instance.clearChapterStatus(
+        widget.bookId,
+        chapterId,
+        notify: false,
+      );
+      try {
+        AiBookProofread.resetForBook(widget.bookId);
+      } catch (_) {}
+      try {
+        await clearStatus;
+      } catch (_) {}
       if (!mounted || _chapter.itemId != chapterId) return;
       await AudioPlaybackScope.stopSystemTtsForBook(context, widget.bookId);
       if (!mounted || _chapter.itemId != chapterId) return;
       await _load();
     } catch (e) {
       if (mounted) _showMessage('正文保存失败：$e');
+    } finally {
+      _changingChapter = wasChangingChapter;
     }
   }
 }

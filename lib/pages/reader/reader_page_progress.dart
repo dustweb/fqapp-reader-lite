@@ -679,24 +679,31 @@ extension _ReaderPageProgress on _ReaderPageState {
     required Chapter chapter,
     required double progress,
   }) async {
+    final controller = AiReadingController.instance;
+    final statusGeneration = controller.chapterStatusGeneration(
+      widget.bookId,
+      chapter.itemId,
+    );
     try {
       final loaded = await _chapterText(chapter);
       if (!mounted ||
           _index != sourceIndex ||
           !_routeCurrent ||
+          _changingChapter ||
           orderRevision != _chapterOrderRevision) {
         return;
       }
       final content = ChapterContent.fromCacheText(loaded.text);
       // 预取的结果要和用户自己点校对时一致，所以同样带上读者留言；评论改
       // 成惰性加载，只有真正要发模型请求（未命中正式缓存等）时才拉取。
-      await AiReadingController.instance.maybePrefetch(
+      await controller.maybePrefetch(
         bookId: widget.bookId,
         nextChapterId: chapter.itemId,
         nextChapterTitle: chapter.title,
         nextContent: content,
         nextChapterVersion: chapter.version,
         chapterProgress: progress,
+        statusGeneration: statusGeneration,
         commentsLoader: () => _chapterReaderComments(
           itemId: chapter.itemId,
           version: chapter.version,
