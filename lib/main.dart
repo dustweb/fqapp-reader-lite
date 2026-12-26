@@ -62,6 +62,7 @@ import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
 import 'services/audio_preferences.dart';
 import 'services/drama_feature_preferences.dart';
+import 'services/drama_mute_preferences.dart';
 import 'services/drama_orientation.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
@@ -428,6 +429,7 @@ Future<void> _loadLocalData() async {
   await StartupFailure.run(StartupStage.sharedPreferences, () {
     // Apply the saved visibility before any shell pages mount.
     DramaFeaturePreferences.instance.load(sp);
+    DramaMutePreferences.instance.loadFrom(sp);
     DramaOrientation.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden
     // entry fallback resolves cleanly on the very first shell frame.
@@ -1015,8 +1017,8 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
 
   /// 页面滑动过渡动画：dock 点击 / 拖动松手 / 页面回调统一经 [_selectTab]
   /// 驱动。页面用 Stack + Transform.translate 按动画值平移（与 PageView
-  /// 的滑动观感一致），但挂载时机完全可控——首次访问的目标页先在静止帧
-  /// 挂载完，再启动滑动，页面构建不会冻住滑动中的 dock 高亮。
+  /// 的滑动观感一致）。首次访问通常先在静止帧挂载，再启动滑动；
+  /// 短剧首帧直接显示，避免在屏外启动视频流。
   late final AnimationController _pageMotion = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 260),
@@ -1108,23 +1110,37 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     _dockAutoHide.reveal();
     if (index != _index) {
       FrameStats.mark('shell tab $index');
+      final firstDrama =
+          index == ShellTab.drama.id && !_visitedTabs.contains(index);
+      if (firstDrama) {
+        AppLog.i(
+          'drama-tab',
+          '首次切入 from=$_index pending=$_premount '
+              'syncBusy=${MultiDeviceSyncService.instance.busy}',
+        );
+      }
       // 先广播可见性：页面据此暂停/恢复播放器与定时器，不靠 TickerMode 翻转
       // 触发整页重建。
       shellVisibleTab.value = index;
       // 任何实际切换都使待执行的预挂载回调失效，防止过期回调覆盖新选择。
       final generation = ++_premountGeneration;
-      if (_visitedTabs.contains(index) ||
+      if (firstDrama ||
+          _visitedTabs.contains(index) ||
           einkModeNotifier.value ||
           MediaQuery.disableAnimationsOf(context)) {
-        // 已访问过 / eink / 减弱动态效果：目标页已挂载（或不需要动画），
-        // 直接切换，不走预挂载帧。
+        // 首次进入短剧时，让底栏、可见页与播放器在同一帧选中目标。
+        // 即使同步期间导航配置刷新，也无需等待预挂载回调提交选择。
         final from = _currentPage();
         setState(() {
           _index = index;
           _premount = null;
           _visitedTabs.add(index);
         });
-        _startPageMotion(from, index);
+        if (firstDrama) {
+          _snapToSelectedTab();
+        } else {
+          _startPageMotion(from);
+        }
         return;
       }
       // 首次访问：先在静止帧把目标页挂载完（不 Offstage 但 Transform
@@ -1142,7 +1158,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
           _index = index;
           _premount = null;
         });
-        _startPageMotion(from, index);
+        _startPageMotion(from);
       });
       return;
     }
@@ -1156,13 +1172,17 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     _homeScroll.jumpTo(_homeScroll.position.minScrollExtent);
   }
 
+  void _snapToSelectedTab() {
+    _pageFrom = _tabs.indexOf(_index).toDouble();
+    _pageMotion.value = 1;
+  }
+
   /// 启动页面滑动：与 dock 高亮的弹簧滑动同帧开始、同起同终。
   /// [from] 必须在 setState 改变 [_index] 之前捕获（否则起点=终点，
   /// 动画无效）。eink / 系统减弱动态效果不做动画，直接落位。
-  void _startPageMotion(double from, int index) {
+  void _startPageMotion(double from) {
     if (einkModeNotifier.value || MediaQuery.disableAnimationsOf(context)) {
-      _pageMotion.value = 1;
-      _pageFrom = _tabs.indexOf(index).toDouble();
+      _snapToSelectedTab();
       return;
     }
     _pageFrom = from;
@@ -1322,6 +1342,14 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
     final tabs = ShellLayoutStore.instance.value.visibleIds(
       DramaFeaturePreferences.visible,
     );
+    if (_index == ShellTab.drama.id ||
+        tabs.contains(ShellTab.drama.id) != _tabs.contains(ShellTab.drama.id)) {
+      AppLog.i(
+        'drama-tab',
+        '导航刷新 selected=$_index visible=${tabs.contains(ShellTab.drama.id)} '
+            'syncBusy=${MultiDeviceSyncService.instance.busy}',
+      );
+    }
     _dockAutoHide.reveal();
     // Preserve the existing home fallback for the global drama/e-ink
     // switch. A user hiding a destination in Layout goes to the shelf.
@@ -1347,8 +1375,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
         _visitedTabs.remove(1);
         _tabCache.remove(1);
       }
-      _pageFrom = _tabs.indexOf(_index).toDouble();
-      _pageMotion.value = 1;
+      _snapToSelectedTab();
       shellVisibleTab.value = isWindowsDesktop ? desktopTab.value : _index;
     });
   }

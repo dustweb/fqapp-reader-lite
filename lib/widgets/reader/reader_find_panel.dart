@@ -3,9 +3,11 @@ import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/desktop_platform.dart' show isMediaDesktop;
 import '../../services/reader_preferences.dart';
 import '../../services/reader_search_options.dart';
 import '../../services/reader_search_isolate.dart';
@@ -148,6 +150,7 @@ class ReaderFindPanel extends StatefulWidget {
     required this.preset,
     this.autofocus = false,
     this.initialQuery = '',
+    this.previousSelection,
     this.initialOptions = const ReaderSearchOptions(),
     this.preferredParagraph,
     this.preferredOffset,
@@ -157,6 +160,7 @@ class ReaderFindPanel extends StatefulWidget {
   final List<ReaderFindParagraph> paragraphs;
   final ReaderThemePreset preset;
   final bool autofocus;
+  final ReaderFindPanelSelection? previousSelection;
   final ReaderSearchOptions initialOptions;
 
   /// 来自校对报告的定位目标：结果列表优先展示该段、离 [preferredOffset]
@@ -170,6 +174,24 @@ class ReaderFindPanel extends StatefulWidget {
   /// 预填的查找词。重复与冗余报告用它把用户带到重复的那一句。
   final String initialQuery;
 
+  /// The field and the reader use the same desktop shortcuts. Leave key
+  /// repeats, platform shortcuts and input method confirmation alone.
+  static int? navigationStep(KeyEvent event) {
+    if (!isMediaDesktop || event is! KeyDownEvent) return null;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return null;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed) {
+      return null;
+    }
+    return keyboard.isShiftPressed ? -1 : 1;
+  }
+
   /// Both debounce and explicit submission must wait for the IME to commit.
   static bool isComposing(TextEditingValue value) =>
       value.composing.isValid && !value.composing.isCollapsed;
@@ -180,6 +202,8 @@ class ReaderFindPanel extends StatefulWidget {
 
 class _ReaderFindPanelState extends State<ReaderFindPanel> {
   final _query = TextEditingController();
+  late final _queryFocus = FocusNode(onKeyEvent: _onFieldKey);
+  int? _pendingStep;
   final _scroll = ScrollController();
   late final _anchor = ReaderPanelScrollAnchor(_scroll);
   Timer? _debounce;
@@ -244,6 +268,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
   }
 
   void _edited() {
+    _pendingStep = null;
     _cancellation?.cancel();
     _debounce?.cancel();
     _generation++;
@@ -287,14 +312,19 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
         _searching = false;
       });
       if (_scroll.hasClients) _scroll.jumpTo(0);
+      final step = _pendingStep;
+      _pendingStep = null;
+      if (step != null && _queryFocus.hasPrimaryFocus) _openMatch(step);
     } on FormatException catch (error) {
       if (!mounted || generation != _generation) return;
+      _pendingStep = null;
       setState(() {
         _searchError = error.message;
         _searching = false;
       });
     } catch (_) {
       if (!mounted || generation != _generation) return;
+      _pendingStep = null;
       setState(() {
         _failed = true;
         _searching = false;
@@ -327,6 +357,78 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
     ], truncated: result.truncated);
   }
 
+  KeyEventResult _onFieldKey(FocusNode node, KeyEvent event) {
+    final step = ReaderFindPanel.navigationStep(event);
+    if (step == null || ReaderFindPanel.isComposing(_query.value)) {
+      return KeyEventResult.ignored;
+    }
+    if (_searching || _failed) {
+      // Reuse a running search. Edits cancel both the search and the jump.
+      _pendingStep = step;
+      if (_failed || _debounce?.isActive == true) unawaited(_search());
+    } else {
+      _openMatch(step);
+    }
+    return KeyEventResult.handled;
+  }
+
+  // Reopening the panel can reorder preferred matches. Locate the previous
+  // hit by its display range, rather than reusing an index in the new list.
+  int get _currentIndex {
+    final previous = widget.previousSelection;
+    if (previous == null ||
+        previous.query != _query.text.trim() ||
+        previous.options != _options ||
+        widget.preferredParagraph != null) {
+      return -1;
+    }
+    final hit = previous.matches[previous.selectedIndex];
+    return _result.matches.indexWhere(
+      (m) => m.start == hit.start && m.end == hit.end,
+    );
+  }
+
+  void _openMatch(int step) {
+    final total = _result.matches.length;
+    if (total == 0 || ModalRoute.isCurrentOf(context) == false) return;
+    final current = _currentIndex;
+    final index = current < 0
+        ? (step > 0 ? 0 : total - 1)
+        : (current + step) % total;
+    Navigator.pop(context, _selectionFor(index));
+  }
+
+  Widget _searchOptions() {
+    final options = ReaderSearchOptionControls(
+      value: _options,
+      onChanged: (value) {
+        _options = value;
+        _edited();
+      },
+    );
+    if (!isMediaDesktop) return options;
+    final enabled = !_searching && _result.matches.isNotEmpty;
+    return Row(
+      children: [
+        Expanded(child: options),
+        IconButton(
+          key: const ValueKey('reader-find-previous'),
+          tooltip: '上一个匹配项（Shift + Enter）',
+          visualDensity: VisualDensity.compact,
+          onPressed: enabled ? () => _openMatch(-1) : null,
+          icon: const Icon(Icons.keyboard_arrow_up, size: 18),
+        ),
+        IconButton(
+          key: const ValueKey('reader-find-next'),
+          tooltip: '下一个匹配项（Enter）',
+          visualDensity: VisualDensity.compact,
+          onPressed: enabled ? () => _openMatch(1) : null,
+          icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+        ),
+      ],
+    );
+  }
+
   String get _status {
     if (ReaderFindPanel.isComposing(_query.value)) return '完成输入后查找';
     if (_searchError != null) return '正则表达式无效：$_searchError';
@@ -336,6 +438,8 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
     if (_query.text.trim().length > 120) return '查找文字请控制在 120 字以内';
     if (_result.matches.isEmpty) return '本章没有匹配文字';
     if (_result.truncated) return '显示前 500 处匹配，请缩短查找范围';
+    final index = _currentIndex;
+    if (index >= 0) return '第 ${index + 1} / ${_result.matches.length} 处匹配';
     return '${_result.matches.length} 处匹配';
   }
 
@@ -346,6 +450,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
     _debounce?.cancel();
     _anchor.cancel();
     _scroll.removeListener(_scheduleAnchorCapture);
+    _queryFocus.dispose();
     _query.dispose();
     _scroll.dispose();
     super.dispose();
@@ -383,15 +488,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: ReaderSearchOptionControls(
-              value: _options,
-              onChanged: (value) {
-                setState(() {
-                  _options = value;
-                });
-                _edited();
-              },
-            ),
+            child: _searchOptions(),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 16, 6),
@@ -464,6 +561,7 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
         valueListenable: _query,
         builder: (context, value, _) => TextField(
           key: const ValueKey('reader-find-field'),
+          focusNode: _queryFocus,
           controller: _query,
           autofocus: true,
           textInputAction: TextInputAction.search,
@@ -622,20 +720,13 @@ class _ReaderFindPanelState extends State<ReaderFindPanel> {
               children: [
                 AppSearchField(
                   inputKey: const ValueKey('reader-find-field'),
+                  focusNode: _queryFocus,
                   controller: _query,
                   hint: '查找当前章节文字',
                   autofocus: widget.autofocus,
                   onSubmitted: (_) => _search(),
                 ),
-                ReaderSearchOptionControls(
-                  value: _options,
-                  onChanged: (value) {
-                    setState(() {
-                      _options = value;
-                    });
-                    _edited();
-                  },
-                ),
+                _searchOptions(),
                 const SizedBox(height: 12),
                 Text(
                   _status,

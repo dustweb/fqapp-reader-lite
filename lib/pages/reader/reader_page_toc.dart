@@ -227,6 +227,7 @@ extension _ReaderToc on _ReaderPageState {
     );
     if (!mounted || choice == null) return;
     _changingChapter = true;
+    _replacementCancellation?.cancel();
     try {
       _stopAutoTurn();
       _pauseListenFollow();
@@ -248,6 +249,7 @@ extension _ReaderToc on _ReaderPageState {
         currentTextOffset: currentSourceOffset,
         readerStore: _readerStore,
         bookmarkStore: _bookmarkStore,
+        underlineStore: widget.underlineStore,
       );
       if (!mounted) return;
       final order = ReaderChapterOrder.instance;

@@ -26,6 +26,7 @@ import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
+import '../services/app_log.dart';
 import 'drama_calendar_page.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_channel_preferences.dart';
@@ -769,6 +770,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 这里对齐为"只加载选中频道的流"。
       if (mounted && !(isWindowsDesktop && _windowsOrbit)) {
         final channel = _current;
+        AppLog.i(
+          'drama-tab',
+          '短剧页首帧 visibleTab=${shellVisibleTab.value} channel=${channel.tabIndex}',
+        );
         if (_isPluginMode) {
           if (channel.isFeed) {
             unawaited(_loadPluginFeed(channel));

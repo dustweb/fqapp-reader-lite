@@ -63,9 +63,74 @@ class AiReadingController extends ChangeNotifier {
   final _status = <String, AiChapterRunStatus>{};
   final _inflight = <String, Future<AiTaskResult?>>{};
   final _cancels = <String, Completer<void>>{};
-  final _forcedRefreshQueued = <String>{};
+  final _forcedRefreshQueued = <String, Object>{};
   final _progress = <String, ValueNotifier<AiStreamProgress?>>{};
   final _statusRecorded = <String>{};
+  // The same chapter ID can name different content after a manual edit or
+  // TXT re-split. Keep in-flight work scoped to the content generation,
+  // independently of the content-hash-keyed formal cache.
+  final _bookStatusGenerations = <String, int>{};
+  final _chapterStatusGenerations = <String, int>{};
+  Future<void> _statusMutationTail = Future<void>.value();
+
+  (int, int) _statusGeneration(String bookId, String chapterId) => (
+    _bookStatusGenerations[bookId] ?? 0,
+    _chapterStatusGenerations[_chapterKey(bookId, chapterId)] ?? 0,
+  );
+
+  /// Capture before asynchronous chapter preparation so work holding old
+  /// content cannot adopt a newer generation merely by entering viewFor late.
+  (int, int) chapterStatusGeneration(String bookId, String chapterId) =>
+      _statusGeneration(bookId, chapterId);
+
+  bool _isStatusCurrent(
+    String bookId,
+    String chapterId,
+    (int, int) generation,
+  ) => _statusGeneration(bookId, chapterId) == generation;
+
+  // Serialize status-index writes with invalidation. An already started write
+  // finishes before deletion; a fresh generation's write follows deletion.
+  // A failed mutation must not block subsequent mutations.
+  Future<void> _mutateStatus(Future<void> Function() mutate) {
+    final next = _statusMutationTail.then((_) => mutate());
+    _statusMutationTail = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return next;
+  }
+
+  Future<void> _putChapterStatus(
+    AiChapterCheckStatus status,
+    (int, int) generation,
+  ) => _mutateStatus(() async {
+    if (_isStatusCurrent(status.bookId, status.chapterId, generation)) {
+      await _store.putChapterStatus(status);
+    }
+  });
+
+  void _forgetStatusWhere(bool Function(String key) matches) {
+    // Detach first so a new request for the same chapter cannot join the
+    // cancelled request. Its finally block uses identity checks.
+    _inflight.removeWhere((key, _) => matches(key));
+    _forcedRefreshQueued.removeWhere((key, _) => matches(key));
+    final cancelled = [
+      for (final key in _cancels.keys.where(matches).toList())
+        _cancels.remove(key)!,
+    ];
+    for (final cancel in cancelled) {
+      if (!cancel.isCompleted) cancel.complete();
+    }
+    _status.removeWhere((key, _) => matches(key));
+    _knownDisplays.removeWhere((key, _) => matches(key));
+    // A silent invalidation happens while the reader is swapping content.
+    // Do not synchronously wake old chapter observers in that window; the
+    // next request resets its progress notifier on start.
+    // The idle status hides obsolete progress; never notify progress
+    // listeners as part of invalidation.
+  }
+
   final _knownDisplays =
       <String, ({String bookId, String hash, int revision})>{};
 
@@ -186,10 +251,15 @@ class AiReadingController extends ChangeNotifier {
     TextReplacementEngine? replacementEngine,
     TextReplacementContext? replacementContext,
     TextReplacementTarget replacementTarget = TextReplacementTarget.content,
+    (int, int)? statusGeneration,
+    // Pure audio projection may compose older queued content after the
+    // reader updates it. Apply hash-keyed results without indexing that view.
+    bool recordStatus = true,
   }) async {
     // Reading never waits for AI storage. The app boot and settings pages
     // start [init]; before it finishes, compose with defaults and re-render
     // when the store notifies.
+    final generation = statusGeneration ?? _statusGeneration(bookId, chapterId);
     final snapshot = AiChapterSnapshotBuilder.fromContent(
       content,
       chapterTitle,
@@ -225,31 +295,33 @@ class AiReadingController extends ChangeNotifier {
       );
     } while (!startedReady && _initialized);
     final formal = composition.formal;
-    if (formal != null) {
+    final current = _isStatusCurrent(bookId, chapterId, generation);
+    if (formal != null && current && recordStatus) {
       final recorded = '$bookId\u0000$chapterId\u0000${formal.canonicalHash}';
       if (_statusRecorded.add(recorded)) {
         unawaited(
-          _store
-              .putChapterStatus(
-                AiChapterCheckStatus(
-                  bookId: bookId,
-                  chapterId: chapterId,
-                  chapterVersion: '',
-                  state: AiChapterCheckState.checked,
-                  canonicalHash: formal.canonicalHash,
-                  updatedAt: DateTime.now(),
-                ),
-              )
-              .catchError((_) {}),
+          _putChapterStatus(
+            AiChapterCheckStatus(
+              bookId: bookId,
+              chapterId: chapterId,
+              chapterVersion: '',
+              state: AiChapterCheckState.checked,
+              canonicalHash: formal.canonicalHash,
+              updatedAt: DateTime.now(),
+            ),
+            generation,
+          ).catchError((_) {}),
         );
       }
     }
-    _recordDisplay(
-      bookId,
-      chapterId,
-      snapshot.canonicalHash,
-      composition.displayRevision,
-    );
+    if (current && recordStatus) {
+      _recordDisplay(
+        bookId,
+        chapterId,
+        snapshot.canonicalHash,
+        composition.displayRevision,
+      );
+    }
     final status = statusFor(bookId, chapterId);
     final label = _statusLabel(
       effective: effective,
@@ -264,7 +336,7 @@ class AiReadingController extends ChangeNotifier {
       composition: composition,
       mode: config.effectiveMode,
       status: label,
-      aiEnabled: effective.enabled,
+      aiEnabled: effective.enabled && current,
       consent:
           _settings.device.hasCloudConsent && !_settings.device.deviceDisabled,
       lastError: status.error ?? composition.error,
@@ -336,8 +408,11 @@ class AiReadingController extends ChangeNotifier {
     Future<void>? cancelTrigger,
   }) async {
     if (!_initialized) return null;
+    final generation = _statusGeneration(bookId, chapterId);
     await init();
-    if (!isReady) return null;
+    if (!isReady || !_isStatusCurrent(bookId, chapterId, generation)) {
+      return null;
+    }
     // Ask once for the notification permission used by the foreground
     // service. Denial only hides the system stop action; it must not block the
     // request itself.
@@ -353,14 +428,22 @@ class AiReadingController extends ChangeNotifier {
     final key = _chapterKey(bookId, chapterId);
     final existing = _inflight[key];
     if (existing != null) {
-      if (!forceRefresh || !_forcedRefreshQueued.add(key)) return existing;
+      if (!forceRefresh || _forcedRefreshQueued.containsKey(key)) {
+        final result = await existing;
+        return _isStatusCurrent(bookId, chapterId, generation) ? result : null;
+      }
+      final queued = Object();
+      _forcedRefreshQueued[key] = queued;
       try {
         await existing;
       } catch (_) {
         // A failed in-flight task must not swallow the explicit refresh.
       } finally {
-        _forcedRefreshQueued.remove(key);
+        if (identical(_forcedRefreshQueued[key], queued)) {
+          _forcedRefreshQueued.remove(key);
+        }
       }
+      if (!_isStatusCurrent(bookId, chapterId, generation)) return null;
       return requestChapter(
         bookId: bookId,
         chapterId: chapterId,
@@ -381,6 +464,7 @@ class AiReadingController extends ChangeNotifier {
       chapterTitle: chapterTitle,
       content: content,
       snapshot: snapshot,
+      generation: generation,
       chapterVersion: chapterVersion,
       forceRefresh: forceRefresh,
       automatic: automatic,
@@ -391,7 +475,8 @@ class AiReadingController extends ChangeNotifier {
     );
     _inflight[key] = future;
     try {
-      return await future;
+      final result = await future;
+      return _isStatusCurrent(bookId, chapterId, generation) ? result : null;
     } finally {
       if (identical(_inflight[key], future)) _inflight.remove(key);
     }
@@ -403,6 +488,7 @@ class AiReadingController extends ChangeNotifier {
     required String chapterTitle,
     required ChapterContent content,
     required AiChapterSnapshot snapshot,
+    required (int, int) generation,
     required String? chapterVersion,
     required bool forceRefresh,
     required bool automatic,
@@ -417,22 +503,12 @@ class AiReadingController extends ChangeNotifier {
     if (!_settings.device.hasCloudConsent || _settings.device.deviceDisabled) {
       return null;
     }
+    bool current() => _isStatusCurrent(bookId, chapterId, generation);
+    if (!current()) return null;
     _status[key] = AiChapterRunStatus.running();
-    await _store.putChapterStatus(
-      AiChapterCheckStatus(
-        bookId: bookId,
-        chapterId: chapterId,
-        chapterVersion: chapterVersion ?? '',
-        state: AiChapterCheckState.running,
-        canonicalHash: snapshot.canonicalHash,
-        updatedAt: DateTime.now(),
-      ),
-    );
-    final progress = progressFor(bookId, chapterId);
-    progress.value = null;
-    notifyListeners();
     final cancellation = Completer<void>();
     _cancels[key] = cancellation;
+    final progress = progressFor(bookId, chapterId);
     final externalCancel = cancelTrigger?.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
@@ -441,6 +517,21 @@ class AiReadingController extends ChangeNotifier {
         ? cancellation.future
         : Future.any<void>([cancellation.future, externalCancel]);
     try {
+      await _putChapterStatus(
+        AiChapterCheckStatus(
+          bookId: bookId,
+          chapterId: chapterId,
+          chapterVersion: chapterVersion ?? '',
+          state: AiChapterCheckState.running,
+          canonicalHash: snapshot.canonicalHash,
+          updatedAt: DateTime.now(),
+        ),
+        generation,
+      );
+      if (!current()) return null;
+      progress.value = null;
+      notifyListeners();
+      if (!current()) return null;
       final result = await _coordinator.runFormal(
         bookId: bookId,
         chapterId: chapterId,
@@ -454,19 +545,22 @@ class AiReadingController extends ChangeNotifier {
         commentsLoader: commentsLoader,
         cancelTrigger: abortSignal,
         onState: (state) {
-          final current = _status[key];
-          if (current == null) return;
-          _status[key] = current.copyWith(running: true, state: state);
+          if (!current()) return;
+          final status = _status[key];
+          if (status == null) return;
+          _status[key] = status.copyWith(running: true, state: state);
           notifyListeners();
         },
         onProgress: (value) {
-          progress.value = value;
+          if (current()) progress.value = value;
         },
         onNotice: (message) {
+          if (!current()) return;
           progress.value = (progress.value ?? const AiStreamProgress())
               .copyWith(notice: message);
         },
       );
+      if (!current()) return null;
       _status[key] = AiChapterRunStatus(
         running: false,
         success: result.ok,
@@ -480,7 +574,7 @@ class AiReadingController extends ChangeNotifier {
             ? AiRunState.cancelled
             : AiRunState.failed,
       );
-      await _store.putChapterStatus(
+      await _putChapterStatus(
         AiChapterCheckStatus(
           bookId: bookId,
           chapterId: chapterId,
@@ -492,12 +586,15 @@ class AiReadingController extends ChangeNotifier {
           errorCode: result.errorCodes.isEmpty ? null : result.errorCodes.first,
           updatedAt: DateTime.now(),
         ),
+        generation,
       );
+      if (!current()) return null;
       _invalidateDisplays(bookId: bookId, hash: result.snapshot.canonicalHash);
       revision++;
       notifyListeners();
       return result;
     } catch (error) {
+      if (!current()) return null;
       _status[key] = AiChapterRunStatus(
         running: false,
         success: false,
@@ -505,7 +602,7 @@ class AiReadingController extends ChangeNotifier {
         state: AiRunState.failed,
       );
       try {
-        await _store.putChapterStatus(
+        await _putChapterStatus(
           AiChapterCheckStatus(
             bookId: bookId,
             chapterId: chapterId,
@@ -515,8 +612,10 @@ class AiReadingController extends ChangeNotifier {
             errorCode: 'EXCEPTION',
             updatedAt: DateTime.now(),
           ),
+          generation,
         );
       } catch (_) {}
+      if (!current()) return null;
       revision++;
       notifyListeners();
       return null;
@@ -591,7 +690,72 @@ class AiReadingController extends ChangeNotifier {
 
   Future<List<AiChapterCheckStatus>> chapterStatuses(String bookId) async {
     if (!_initialized) return const [];
-    return _store.chapterStatuses(bookId);
+    // A concurrent invalidation may have queued another operation while
+    // this read was waiting. Never restore from a superseded status index.
+    while (true) {
+      final tail = _statusMutationTail;
+      await tail;
+      if (!identical(tail, _statusMutationTail)) continue;
+      final statuses = await _store.chapterStatuses(bookId);
+      if (identical(tail, _statusMutationTail)) return statuses;
+    }
+  }
+
+  /// 清理某本书的全部章节校对状态（持久化状态 + 进程内状态）。
+  ///
+  /// 本地 TXT 重切目录会复用 `bookId:chapter:i`；旧状态不清理会让全本校对
+  /// 按 chapterId 恢复“已校过（缓存）/失败”并跳过新正文。[notify] 默认广播；
+  /// 重切流程传 false，避免阅读器在旧正文尚未替换时响应通知并把旧状态写回。
+  Future<void> clearBookChapterStatuses(
+    String bookId, {
+    bool notify = true,
+  }) async {
+    cancelPrefetch();
+    _bookStatusGenerations.update(
+      bookId,
+      (value) => value + 1,
+      ifAbsent: () => 1,
+    );
+    final prefix = '$bookId\u0000';
+    _forgetStatusWhere((key) => key.startsWith(prefix));
+    _statusRecorded.removeWhere((key) => key.startsWith(prefix));
+    revision++;
+    try {
+      await _mutateStatus(() async {
+        await _store.init();
+        await _store.clearChapterStatuses(bookId);
+      });
+    } finally {
+      if (notify) notifyListeners();
+    }
+  }
+
+  /// 清理单章校对状态；阅读器手动编辑正文后调用，避免旧“已校过（缓存）”
+  /// 状态让全本校对跳过编辑后的新正文。
+  Future<void> clearChapterStatus(
+    String bookId,
+    String chapterId, {
+    bool notify = true,
+  }) async {
+    final key = _chapterKey(bookId, chapterId);
+    _chapterStatusGenerations.update(
+      key,
+      (value) => value + 1,
+      ifAbsent: () => 1,
+    );
+    _forgetStatusWhere((candidate) => candidate == key);
+    _statusRecorded.removeWhere(
+      (candidate) => candidate.startsWith('$key\u0000'),
+    );
+    revision++;
+    try {
+      await _mutateStatus(() async {
+        await _store.init();
+        await _store.clearChapterStatus(bookId, chapterId);
+      });
+    } finally {
+      if (notify) notifyListeners();
+    }
   }
 
   /// Stops the request for one chapter. The in-flight HTTP call is aborted;
@@ -620,12 +784,17 @@ class AiReadingController extends ChangeNotifier {
     List<AiReaderComment>? comments,
     // 读者留言的惰性加载器：只有全部门禁与正式缓存检查都通过后才会调用。
     Future<List<AiReaderComment>> Function()? commentsLoader,
+    (int, int)? statusGeneration,
   }) async {
     if (!_initialized) return;
     final epoch = _prefetchEpoch;
+    final generation =
+        statusGeneration ?? _statusGeneration(bookId, nextChapterId);
+    bool current() =>
+        epoch == _prefetchEpoch &&
+        _isStatusCurrent(bookId, nextChapterId, generation);
     await init();
-    if (!isReady) return;
-    if (epoch != _prefetchEpoch) return;
+    if (!isReady || !current()) return;
     final effective = _settings.resolve(bookId);
     if (!effective.enabled || !effective.prefetchEnabled) return;
     if (effective.displayMode != AiDisplayMode.aiOptimized) return;
@@ -646,9 +815,9 @@ class AiReadingController extends ChangeNotifier {
       return;
     }
     final cached = await _store.formal(bookId, snapshot.canonicalHash);
-    if (epoch != _prefetchEpoch) return;
+    if (!current()) return;
     if (cached != null) {
-      await _store.putChapterStatus(
+      await _putChapterStatus(
         AiChapterCheckStatus(
           bookId: bookId,
           chapterId: nextChapterId,
@@ -657,7 +826,9 @@ class AiReadingController extends ChangeNotifier {
           canonicalHash: snapshot.canonicalHash,
           updatedAt: DateTime.now(),
         ),
+        generation,
       );
+      if (!current()) return;
       _status[_chapterKey(bookId, nextChapterId)] = AiChapterRunStatus(
         running: false,
         success: true,

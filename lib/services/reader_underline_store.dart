@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
+
+import 'reader_mark_migration.dart';
 
 /// One locally saved 划线: a paragraph the reader marked, kept on the device.
 @immutable
@@ -451,6 +454,31 @@ class ReaderUnderlineStore {
     out.sort((a, b) => a.start.compareTo(b.start));
     return out;
   }, onUnavailable: const []);
+
+  Future<void> remapBook(
+    String bookId, {
+    required Directory backup,
+    required ReaderUnderline Function(ReaderUnderline) paragraph,
+    required ReaderRangeUnderline Function(ReaderRangeUnderline) selection,
+    required Future<void> Function() commit,
+  }) => _serialize(
+    (box) async {
+      await remapBookMarks(box, bookId, backup, (raw) {
+        final mark = ReaderUnderline.fromMap(raw);
+        if (mark != null) {
+          final updated = paragraph(mark);
+          return (updated.key, updated.toMap());
+        }
+        final range = ReaderRangeUnderline.fromMap(raw);
+        if (range == null) throw const FormatException('划线记录无法读取');
+        final updated = selection(range);
+        return (updated.key, updated.toMap());
+      }, commit);
+      changes.value++;
+    },
+    onUnavailable: null,
+    failWhenUnavailable: true,
+  );
 
   Future<void> replaceAllForRollback({
     required Iterable<ReaderUnderline> paragraphs,

@@ -11,6 +11,7 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
+import 'package:fqapp/services/drama_mute_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
@@ -24,6 +25,7 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    DramaMutePreferences.instance.resetForTest();
     AudioPreferences.instance.resetForTest();
     PlayerLayoutPreferences.mode.value = PlayerLayoutMode.immersive;
     themeModeNotifier.value = ThemeMode.light;
@@ -90,11 +92,36 @@ void main() {
     matching: find.text(label),
   );
 
+  test('启动时同步恢复短剧静音，异常值允许重读，用户操作优先', () async {
+    const key = 'drama_mute_when_cold_start';
+    final mute = DramaMutePreferences.instance;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(key, true);
+    mute.loadFrom(prefs);
+    expect(mute.muteWhenColdStart.value, isTrue);
+
+    mute.resetForTest();
+    await prefs.setString(key, 'invalid');
+    await mute.load();
+    expect(mute.muteWhenColdStart.value, isFalse);
+    await prefs.setBool(key, true);
+    final loading = mute.load();
+    expect(mute.load(), same(loading));
+    await loading;
+    expect(mute.muteWhenColdStart.value, isTrue);
+
+    mute.resetForTest();
+    await Future.wait([mute.load(), mute.set(false)]);
+    expect(mute.muteWhenColdStart.value, isFalse);
+    expect(prefs.getBool(key), isFalse);
+  });
+
   for (final style in AppThemeStyle.values) {
-    testWidgets('Android ${style.name} 短剧设置移除两个自动小窗入口', (tester) async {
+    testWidgets('Android ${style.name} 短剧设置恢复默认静音并移除两个自动小窗入口', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       SharedPreferences.setMockInitialValues({
+        'drama_mute_when_cold_start': true,
         'player_floating_window_enabled': true,
         'player_picture_in_picture_auto_enter': true,
       });
@@ -119,6 +146,10 @@ void main() {
       );
 
       expect(find.text('开启应用时默认静音'), findsOneWidget);
+      final muteRow = tester
+          .widgetList<SettingsToggleRow>(find.byType(SettingsToggleRow))
+          .singleWhere((row) => row.title == '开启应用时默认静音');
+      expect(muteRow.value, isTrue);
       expect(find.text('视频解码器'), findsOneWidget);
       expect(find.text('离开应用时自动进入小窗'), findsNothing);
       expect(find.text('切后台悬浮窗播放'), findsNothing);

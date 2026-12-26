@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +16,7 @@ import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_coordinator.dart';
 import 'package:fqapp/services/ai_reading/ai_reader_comments.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/imported_book_store.dart';
 
 Chapter _chapter(String id) =>
     Chapter(itemId: id, title: '标题 $id', volumeName: '正文', version: 'v-$id');
@@ -86,6 +89,31 @@ class _Harness {
   final _FakeRequester requester;
 }
 
+Future<(ImportedBookStore, ImportedBook, Directory)> _importLocalBook() async {
+  final directory = await Directory.systemTemp.createTemp(
+    'fqapp-proofread-local-',
+  );
+  final store = ImportedBookStore(rootDirectoryProvider: () async => directory);
+  final book = await store.importBytes(
+    fileName: '本地校对.txt',
+    bytes: Uint8List.fromList(
+      utf8.encode('第一章 开始\n本地正文第一段。\n\n第二章 继续\n本地正文第二段。'),
+    ),
+  );
+  return (store, book, directory);
+}
+
+/// 页面准备阶段要读本地文件，widget 测试的假时钟需要让出真实 I/O 时间。
+Future<void> _pumpUntilFound(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 200 && finder.evaluate().isEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -132,6 +160,7 @@ void main() {
       bookId: 'book-1',
       chapters: list,
       loader: loader ?? (chapter) async => '正文 ${chapter.itemId}',
+      chapterContentEditLoader: (_) async => null,
       requester: requester.call,
       commentLoader:
           ({required bookId, required chapter, required content}) async =>
@@ -603,6 +632,74 @@ void main() {
     expect(harness.runner.phase, AiProofreadPhase.idle);
   });
 
+  testWidgets('本地导入书从私有清单读取目录，不请求远端目录', (tester) async {
+    AiBookProofread.resetShared();
+    addTearDown(AiBookProofread.resetShared);
+    final imported = (await tester.runAsync(_importLocalBook))!;
+    final (store, book, directory) = imported;
+    addTearDown(() async {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AiBookProofreadPage(
+          bookId: book.id,
+          title: book.title,
+          importedBookStore: store,
+          aiReadyOverride: true,
+          priorLoader: (_) async => const AiProofreadPriorHistory(),
+        ),
+      ),
+    );
+
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('ai_proofread_summary')),
+    );
+
+    expect(find.byKey(const ValueKey('ai_proofread_error')), findsNothing);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('ai_proofread_summary')))
+          .data,
+      contains('共 2 章'),
+    );
+    expect(find.text(book.title), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('本地书籍缺失时提示本地文件问题而非联网提示', (tester) async {
+    final directory = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('fqapp-proofread-missing-'),
+    ))!;
+    addTearDown(() async {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+    final store = ImportedBookStore(
+      rootDirectoryProvider: () async => directory,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AiBookProofreadPage(
+          bookId: 'local_1_ab',
+          title: '已删除的本地书',
+          importedBookStore: store,
+          aiReadyOverride: true,
+          priorLoader: (_) async => const AiProofreadPriorHistory(),
+        ),
+      ),
+    );
+
+    await _pumpUntilFound(
+      tester,
+      find.byKey(const ValueKey('ai_proofread_error')),
+    );
+
+    expect(find.text('本地书籍不存在或已损坏，请重新导入后重试'), findsOneWidget);
+    expect(find.text('目录读取失败，请联网后重试'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('运行中停止后底部出现继续校对', (tester) async {
     final c2Started = Completer<void>();
     final c2Result = Completer<AiTaskResult?>();
@@ -764,6 +861,7 @@ void main() {
       bookId: 'book-1',
       chapters: chapters,
       loader: (chapter) async => '正文 ${chapter.itemId}',
+      chapterContentEditLoader: (_) async => null,
       requester: requester.call,
       commentLoader:
           ({required bookId, required chapter, required content}) async =>
