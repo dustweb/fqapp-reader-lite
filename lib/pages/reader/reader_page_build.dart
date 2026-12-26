@@ -261,6 +261,18 @@ extension _ReaderPageBuild on _ReaderPageState {
         null) {
       return KeyEventResult.ignored;
     }
+    if (node.hasPrimaryFocus &&
+        _canFindInChapter &&
+        !_readerPanelOpen &&
+        !_ideasSheetOpen &&
+        _searchHighlight != null &&
+        (_chapterFindSession?.matches.length ?? 0) > 1) {
+      final step = ReaderFindPanel.navigationStep(event);
+      if (step != null) {
+        unawaited(_moveSearchResult(step));
+        return KeyEventResult.handled;
+      }
+    }
     if (_desktopFontKey(key, keyboard)) return KeyEventResult.handled;
     if (_handleMouseSelectionKey(event)) return KeyEventResult.handled;
     if (_desktopImmersive &&
@@ -1100,6 +1112,8 @@ extension _ReaderPageBuild on _ReaderPageState {
   Widget _buildReaderSurface(BuildContext context) {
     final preset = _effectivePreset;
     final desktop = isMediaDesktop && !DesktopPlatform.isMiniWindow;
+    final desktopChapterSearch = desktop && _chapterFindSession != null;
+    final searchBarInset = desktopChapterSearch ? 3.0 : (desktop ? 8.0 : 58.0);
     // One decision per build, from the live scope, never from the animated
     // theme tokens. Archive keeps the Wenku8/glass chrome untouched.
     final classic = AppUiScope.isClassic(context);
@@ -1324,12 +1338,13 @@ extension _ReaderPageBuild on _ReaderPageState {
                       ),
                     if (_searchHighlight != null || _bookFindSession != null)
                       Positioned(
-                        top: windowPadding.top + (desktop ? 8 : 58),
+                        top: windowPadding.top + searchBarInset,
                         left: 12,
                         right: 12,
                         child: SafeArea(
                           bottom: false,
                           child: ReaderSearchSessionBar(
+                            desktopChapter: desktopChapterSearch,
                             query:
                                 _chapterFindSession?.query ??
                                 _bookFindSession?.query ??

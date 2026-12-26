@@ -18,6 +18,8 @@ import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/library_cached_view.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/shuqi_detail_page.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/book_open_preferences.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -478,6 +480,28 @@ void main() {
       expect(find.byKey(const Key('shelf-view-list')), findsOneWidget);
     });
 
+    Future<void> tapShelfAction(WidgetTester tester, String key) async {
+      // Hive 先更新内存，写入完成后 ShelfStore 才通知。点击和等待均使用真实时钟。
+      await tester.runAsync(() async {
+        final changes = ShelfStore.instance.listenable;
+        final written = Completer<void>();
+        void onChanged() {
+          if (!written.isCompleted) written.complete();
+        }
+
+        changes.addListener(onChanged);
+        try {
+          await tester.tap(find.byKey(Key(key)));
+          await written.future.timeout(const Duration(seconds: 5));
+        } finally {
+          changes.removeListener(onChanged);
+        }
+      });
+      // 只推进提示的进出场动画，不消耗撤销窗口。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
     testWidgets('编辑态可以全选并移出书架', (tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('a', title: '甲书'));
@@ -499,30 +523,18 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(find.text('已选择 2 本'), findsOneWidget);
 
-      // 页面发起的 Hive 写必须在真实异步区里起步：真实文件 I/O 只在真实事件
-      // 循环上推进，而 testWidgets 的测试体在 fake async 区里，写完成后的延续
-      // 不会续跑 —— 那会把 store 的串行写队列卡住，并把后面的用例一起拖死。
-      //
-      // 「移出书架」不再弹确认对话框（可逆操作勿扰：直接执行 + SnackBar
-      // 撤销），所以这里没有确认步骤。
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await _settlePageWrite(
-        tester,
-        () => ShelfStore.instance.records().isEmpty,
-      );
+      await tapShelfAction(tester, 'shelf-remove-action');
 
       expect(ShelfStore.instance.records(), isEmpty);
       expect(find.text('书架暂无书籍'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('移出书架免确认，撤销按原加入时间恢复', (tester) async {
+    Future<DateTime> removeBook(WidgetTester tester) async {
       await tester.runAsync(() async {
         await ShelfStore.instance.add(_item('a', title: '甲书'));
       });
+      final addedAt = ShelfStore.instance.records().single.addedAt;
       await pumpReaderWidget(tester, _app());
       await pumpReaderAndSettle(tester);
 
@@ -531,56 +543,103 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(find.text('已选择 1 本'), findsOneWidget);
 
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      // SnackBar 入场只用短 pump 推进：pumpAndSettle 会快进 4s 计时把撤销条冲掉。
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tapShelfAction(tester, 'shelf-remove-action');
       expect(ShelfStore.instance.records(), isEmpty);
-      final undo = find.byKey(const Key('shelf-undo-button'));
-      expect(undo, findsOneWidget);
+      expect(find.byKey(const Key('shelf-undo-button')), findsOneWidget);
+      return addedAt;
+    }
 
-      await tester.runAsync(() async {
-        await tester.tap(undo);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      for (var i = 0; i < 50 && ShelfStore.instance.records().isEmpty; i++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
+    testWidgets('移出书架免确认，撤销按原加入时间恢复', (tester) async {
+      final addedAt = await removeBook(tester);
+      await tapShelfAction(tester, 'shelf-undo-button');
+      // 撤销在真实异步区触发，等退出动画的完成回调也执行后再卸载页面。
+      await pumpReaderAndSettle(tester);
+      expect(find.byType(SnackBar), findsNothing);
       expect(ShelfStore.instance.records().map((record) => record.item.id), [
         'a',
       ]);
+      expect(ShelfStore.instance.records().single.addedAt, addedAt);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets('移出书架的撤销条到时自动消失（issue #211）', (tester) async {
-      await tester.runAsync(() async {
-        await ShelfStore.instance.add(_item('a', title: '甲书'));
-      });
-      await pumpReaderWidget(tester, _app());
-      await pumpReaderAndSettle(tester);
-
-      await tester.longPress(find.byKey(const ValueKey('shelf-book-book:a')));
-      await pumpReaderAndSettle(tester);
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byKey(const Key('shelf-undo-button')), findsOneWidget);
-
+      await removeBook(tester);
+      expect(
+        tester.widget<SnackBar>(find.byType(SnackBar)).duration,
+        const Duration(seconds: 4),
+      );
       await tester.pump(const Duration(seconds: 4));
       await pumpReaderAndSettle(tester);
       expect(find.byKey(const Key('shelf-undo-button')), findsNothing);
       expect(find.textContaining('已移出'), findsNothing);
       expect(ShelfStore.instance.records(), isEmpty);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('移出书架开启无障碍导航时延长撤销时间，10 秒后提示自动消失', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(accessibleNavigation: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await removeBook(tester);
+      expect(
+        tester.widget<SnackBar>(find.byType(SnackBar)).duration,
+        const Duration(seconds: 10),
+      );
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byKey(const Key('shelf-undo-button')), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 6));
+      await pumpReaderAndSettle(tester);
+      expect(find.byKey(const Key('shelf-undo-button')), findsNothing);
+      expect(find.textContaining('已移出'), findsNothing);
+      expect(ShelfStore.instance.records(), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('移出书架后可以立即关闭提示，不会撤销移除', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await removeBook(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.byIcon(Icons.close),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(ShelfStore.instance.records(), isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('经典深色主题移出书架后关闭按钮与提示文字同色', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(
+        () => ShelfStore.instance.add(_item('a', title: '甲书')),
+      );
+      final theme = AppTheme.createTheme(
+        Brightness.dark,
+        style: AppThemeStyle.classic,
+      );
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(theme: theme, home: const LibraryPage()),
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.longPress(find.byKey(const ValueKey('shelf-grid-book:a')));
+      await pumpReaderAndSettle(tester);
+      await tapShelfAction(tester, 'shelf-remove-action');
+
+      final closeButton = tester.widget<IconButton>(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(closeButton.color, theme.snackBarTheme.contentTextStyle!.color);
     });
 
     testWidgets('书架 tab 收全部条目并用类型筛选区分，收藏 tab 只放短剧/漫剧', (tester) async {
@@ -660,12 +719,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       expect(find.text('已选择 1 部'), findsOneWidget);
 
-      await tester.runAsync(() async {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tapShelfAction(tester, 'shelf-remove-action');
       // 短剧已移出，书还在架上。
       expect(ShelfStore.instance.records().map((record) => record.item.id), [
         'plain-book',

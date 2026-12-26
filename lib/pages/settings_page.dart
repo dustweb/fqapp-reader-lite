@@ -104,6 +104,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
+    unawaited(DramaMutePreferences.instance.load());
     unawaited(AudioToneCatalog.instance.load());
     unawaited(ClassicShelfHeaderPreferences.instance.load());
     if (isWindowsDesktop) DesktopShellState.enterSettings();

@@ -522,6 +522,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
               initialOptions ??
               _chapterFindSession?.options ??
               _readerSearchOptions,
+          previousSelection: isMediaDesktop ? _chapterFindSession : null,
           preferredParagraph: preferredParagraph,
           preferredOffset: preferredOffset,
         ),

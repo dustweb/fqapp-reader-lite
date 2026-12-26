@@ -497,6 +497,7 @@ class AppTheme {
             ? const Color(0xFF2C2C30)
             : const Color(0xFF2C2825),
         contentTextStyle: const TextStyle(fontSize: 13, color: Colors.white),
+        closeIconColor: Colors.white,
       ),
     );
   }

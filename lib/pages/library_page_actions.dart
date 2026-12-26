@@ -1132,8 +1132,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   /// 书架 / 收藏 tab 的「移出书架」：只把条目移出本地收藏库，阅读
   /// 历史保留；本地导入书的文件也保留，保证从历史记录仍能打开（#778）。
   ///
-  /// 决策：可逆操作勿扰——移出书架有 4s 撤销窗口，直接执行，不再弹确认
-  /// 对话框（原对话框的「阅读记录会保留」说明挪进 SnackBar 语义里）。
+  /// 直接移出，在提示中说明阅读记录会保留，并提供限时撤销。
   Future<void> _removeFromShelf() async {
     final fromCollection = _tab == 2;
     final selected = [
@@ -1197,10 +1196,12 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         content: Text(
           '已移出 ${selected.length} ${fromCollection ? '部' : '本'}，阅读记录会保留',
         ),
-        duration: const Duration(seconds: 4),
-        // 带 action 的 SnackBar 默认 persist，duration 不生效，撤销条会挂在根
-        // messenger 上跨页常驻（#211）；读屏时仍保留，好让用户够得到撤销。
-        persist: MediaQuery.accessibleNavigationOf(context),
+        // 带操作的提示默认常驻（#211）。读屏时延长撤销时间，到时仍自动收起。
+        duration: MediaQuery.accessibleNavigationOf(context)
+            ? const Duration(seconds: 10)
+            : const Duration(seconds: 4),
+        persist: false,
+        showCloseIcon: true,
         action: SnackBarAction(
           key: const Key('shelf-undo-button'),
           label: '撤销',

@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
+
+import 'reader_mark_migration.dart';
 
 /// A local reading location, independent of underlines and shelf membership.
 @immutable
@@ -170,6 +173,21 @@ class ReaderBookmarkStore {
         await box.put(record.key, record.toMap());
         changes.value++;
       });
+
+  Future<void> remapBook(
+    String bookId,
+    Directory backup,
+    ReaderBookmark Function(ReaderBookmark) move,
+    Future<void> Function() commit,
+  ) => _serialize((box) async {
+    await remapBookMarks(box, bookId, backup, (raw) {
+      final mark = ReaderBookmark.fromMap(raw);
+      if (mark == null) throw const FormatException('书签记录无法读取');
+      final updated = move(mark);
+      return (updated.key, updated.toMap());
+    }, commit);
+    changes.value++;
+  });
 
   Future<void> replaceAllForRollback(Iterable<ReaderBookmark> records) =>
       _serialize((box) async {

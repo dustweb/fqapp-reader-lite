@@ -8,11 +8,14 @@
 //   MaterialApp + 手动 attach，覆盖不到壳层里「attach(context) 这一行」）；
 // - body 冒泡的竖直拖动必须真的把 dock 收起来（滑出可视区），而不是只在
 //   语义层改个状态。
+import 'dart:async';
+
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/main.dart';
 import 'package:fqapp/models/homepage_page.dart';
@@ -21,6 +24,8 @@ import 'package:fqapp/pages/drama_page.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/shell_layout.dart';
+import 'package:fqapp/services/shell_visibility.dart';
 import 'package:fqapp/services/startup_preferences.dart';
 import 'package:fqapp/widgets/dock_auto_hide.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
@@ -51,6 +56,66 @@ void main() {
         },
     searchLoader: (query, {int page = 1}) async => const [],
   );
+
+  for (final reload in [false, true]) {
+    testWidgets('首次点击短剧首帧就显示内容区，设置刷新=$reload', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(StartupPreferences.instance.resetForTest);
+      addTearDown(resetShellVisibility);
+      addTearDown(() => dramaLightPageNotifier.value = false);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      SharedPreferences.setMockInitialValues({
+        ShellLayoutStore.key: const ShellLayout(
+          order: [
+            ShellTab.home,
+            ShellTab.shelf,
+            ShellTab.drama,
+            ShellTab.profile,
+          ],
+        ).encode(),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      StartupPreferences.instance.load(prefs);
+      final feed = Completer<HomepagePage>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(() => notifier()),
+            dramaProvider.overrideWith(
+              () => HomeNotifier(
+                initialTabIndex: dramaTabIndex,
+                homepageLoader:
+                    ({int tabType = 2, int offset = 0, String? sessionId}) =>
+                        feed.future,
+              ),
+            ),
+          ],
+          child: MaterialApp(home: RootShell(backendStarter: () async {})),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final dock = find.byType(ShellDock);
+      await tester.tap(find.descendant(of: dock, matching: find.text('短剧')));
+      // 模拟点击与下一帧之间，自动同步回填设置并重新加载本地导航布局。
+      if (reload) StartupPreferences.instance.load(prefs);
+      expect(shellVisibleTab.value, ShellTab.drama.id);
+      await tester.pump();
+      expect(tester.widget<ShellDock>(dock).selectedIndex, ShellTab.drama.id);
+      expect(shellVisibleTab.value, ShellTab.drama.id);
+      expect(find.byType(HomePage), findsNothing);
+      expect(tester.getTopLeft(find.byType(DramaPage)).dx, 0);
+
+      // 视频流尚未返回时仍可切走，旧回调不能改回短剧页。
+      tester.widget<ShellDock>(dock).onSelected(ShellTab.home.id);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(HomePage), findsOneWidget);
+      expect(shellVisibleTab.value, ShellTab.home.id);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('从短剧启动后开启墨水屏会卸载视频流并首次挂载首页', (tester) async {
     StartupPreferences.instance.defaultPage.value = StartupPage.drama;

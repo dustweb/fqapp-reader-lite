@@ -841,6 +841,125 @@ void main() {
   });
 
   group('章内查找', () {
+    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+      testWidgets('章内查找桌面按钮按当前匹配位置前后翻找 ${style.name}', (tester) async {
+        final store = await _style(style);
+        final launched = await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          const ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 40, text: '😀 中文内容中文')],
+            preset: ReaderThemePreset.light,
+            autofocus: true,
+          ),
+          size: const Size(330, 580),
+          textScale: 1.3,
+        );
+        final field = find.byKey(const ValueKey('reader-find-field'));
+        final previous = find.byKey(const ValueKey('reader-find-previous'));
+        final next = find.byKey(const ValueKey('reader-find-next'));
+        expect(tester.widget<IconButton>(previous).onPressed, isNull);
+        await tester.enterText(field, '中文');
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pumpAndSettle();
+        expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+        final backwards = style == AppThemeStyle.classic;
+        await tester.tap(backwards ? previous : next);
+        await tester.pumpAndSettle();
+        final session = launched.value!;
+        expect(session.selectedIndex, backwards ? 1 : 0);
+        expect(
+          session.matches[session.selectedIndex].start,
+          backwards ? 47 : 43,
+        );
+        expect(tester.takeException(), isNull);
+      }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+    }
+
+    testWidgets('章内查找不接管输入法选字、组合快捷键或无匹配的回车', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      final launched = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 10, text: '中文内容')],
+          preset: ReaderThemePreset.light,
+          autofocus: true,
+        ),
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final controller = tester.widget<TextField>(field).controller!;
+      controller.value = const TextEditingValue(
+        text: '中文',
+        composing: TextRange(start: 0, end: 2),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('完成输入后查找'), findsOneWidget);
+      await tester.enterText(field, '找不到');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('本章没有匹配文字'), findsOneWidget);
+
+      final regex = find.byKey(const ValueKey('reader-search-regex'));
+      await tester.tap(regex);
+      await tester.enterText(field, '[');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('正则表达式无效'), findsOneWidget);
+      await tester.tap(regex);
+      await tester.enterText(field, '中文');
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump();
+      for (final key in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.altLeft,
+      ]) {
+        await tester.sendKeyDownEvent(key);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(key);
+      }
+      await tester.pumpAndSettle();
+      expect(launched.closed, isFalse);
+      expect(find.text('1 处匹配'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(launched.value!.selectedIndex, 0);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+    testWidgets('章内查找改词后取消旧的回车跳转', (tester) async {
+      final store = await _style(AppThemeStyle.classic);
+      final launched = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 10, text: '山水之间')],
+          preset: ReaderThemePreset.light,
+        ),
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      await tester.enterText(field, '山');
+      final input = tester.widget<TextField>(field);
+      // The first search has started, but its Future has not resolved yet.
+      final focus = input.focusNode!;
+      focus.onKeyEvent!(
+        focus,
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.enter,
+          logicalKey: LogicalKeyboardKey.enter,
+          timeStamp: Duration.zero,
+        ),
+      );
+      input.controller!.text = '水';
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pumpAndSettle();
+      expect(launched.closed, isFalse);
+      expect(find.text('1 处匹配'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(launched.value!.matches.single.start, 11);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
     testWidgets(
       'classic result list keeps UTF-16 offsets and returns a match',
       (tester) async {

@@ -880,6 +880,7 @@ class ImportedBookStore {
     required String bookId,
     required String normalizedSource,
     required TxtSplitOutcome split,
+    Future<void> Function(ImportedBook, Directory backup)? migrate,
   }) async {
     final existing = await book(bookId);
     if (existing == null || existing.format != 'txt') {
@@ -972,17 +973,26 @@ class ImportedBookStore {
       await bookDir.rename(backupDir.path);
       try {
         await staging.rename(bookDir.path);
+        _chapterManifests.remove(bookId);
+        try {
+          await migrate?.call(updated, backupDir);
+        } catch (_) {
+          await bookDir.rename(staging.path);
+          rethrow;
+        }
       } catch (_) {
         // Roll back directory swap on failure.
+        _chapterManifests.remove(bookId);
         if (await backupDir.exists() && !await bookDir.exists()) {
           await backupDir.rename(bookDir.path);
         }
         rethrow;
       }
-      if (await backupDir.exists()) {
+      try {
         await backupDir.delete(recursive: true);
+      } on FileSystemException {
+        // Cleanup failure after commit must not leave the reader on the old TOC.
       }
-      _chapterManifests.remove(bookId);
       return updated;
     } catch (_) {
       if (await staging.exists()) await staging.delete(recursive: true);

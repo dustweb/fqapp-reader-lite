@@ -51,6 +51,11 @@ extension _ReaderJoinedContent on _ReaderPageState {
     bool Function()? isCancelled,
   }) async {
     final chapter = _chapters[index];
+    final controller = AiReadingController.instance;
+    final statusGeneration = controller.chapterStatusGeneration(
+      widget.bookId,
+      chapter.itemId,
+    );
     while (true) {
       void ensureActive() {
         if (!mounted) throw StateError('Reader disposed');
@@ -91,7 +96,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
                 rules: storedSnapshot.rules,
                 revision: storedSnapshot.revision,
               );
-        final view = await AiReadingController.instance.viewFor(
+        final view = await controller.viewFor(
           bookId: widget.bookId,
           chapterId: chapter.itemId,
           chapterTitle: chapter.title,
@@ -102,6 +107,7 @@ extension _ReaderJoinedContent on _ReaderPageState {
           previewSourceEnd: index == _index ? _aiPreviewSourceEnd : null,
           replacementEngine: widget.replacementEngine,
           replacementContext: _replacementContext,
+          statusGeneration: statusGeneration,
         );
         ensureActive();
         final replacement = ReaderContentConfig.transformReplacement(
