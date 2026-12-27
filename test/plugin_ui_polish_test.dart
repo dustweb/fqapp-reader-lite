@@ -79,8 +79,13 @@ void main() {
   }
 
   testWidgets('插件书源预热迟到不能覆盖下拉刷新的内存和磁盘缓存', (tester) async {
+    // Resetting preferences does not reset the process-wide feed cache.
+    final warmupPlugin = InstalledPlugin.fromJson({
+      ...officialPlugin.toJson(),
+      'id': 'org.fqapp.test.novel_warmup',
+    });
     final key =
-        'fq_plugin_home_cache_v1_${officialPlugin.id}_${officialPlugin.version}_novel';
+        'fq_plugin_home_cache_v1_${warmupPlugin.id}_${warmupPlugin.version}_novel';
     SharedPreferences.setMockInitialValues({
       key: jsonEncode([example.toJson()]),
     });
@@ -93,7 +98,7 @@ void main() {
     final page = MaterialApp(
       home: Scaffold(
         body: PluginSourceHomeBody(
-          plugin: officialPlugin,
+          plugin: warmupPlugin,
           initialChannelId: 'novel',
           cacheWithLoader: true,
           loader: (_, _) async {
@@ -146,6 +151,7 @@ void main() {
     expect(prefs.containsKey(key), isTrue);
     await tester.tap(find.text('小说'));
     await tester.pumpAndSettle();
+    expect(novel, 1);
     unawaited(
       tester.state<RefreshIndicatorState>(find.byType(RefreshIndicator)).show(),
     );
