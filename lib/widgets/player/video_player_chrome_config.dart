@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../models/audio_extra.dart' show RelatedWork;
 import '../../models/playlet_comment.dart';
+import '../../models/video_fit.dart';
 import '../../services/episode_source_cache.dart';
 import '../../services/player_load_diagnostics.dart';
 import 'playlet_danmaku_settings.dart';
@@ -81,8 +82,8 @@ class PlayerCommunityChromeBinding {
 @immutable
 class PlayerPanelChromeBinding {
   const PlayerPanelChromeBinding({
-    this.fillScreen = false,
-    this.onFillScreenChanged,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     this.defaultMute = true,
     this.onDefaultMuteChanged,
     this.qualityVariants = const [],
@@ -95,8 +96,8 @@ class PlayerPanelChromeBinding {
     this.loadSample,
   });
 
-  final bool fillScreen;
-  final ValueChanged<bool>? onFillScreenChanged;
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
   final List<EpisodeVariant> qualityVariants;

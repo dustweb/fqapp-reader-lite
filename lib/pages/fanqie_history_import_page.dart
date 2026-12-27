@@ -21,9 +21,11 @@ import '../models/fanqie_library_capture.dart';
 import '../services/backend_transport.dart';
 import '../services/fanqie_history_import_service.dart';
 import '../services/fanqie_library_capture_service.dart';
+import '../services/app_style_tokens.dart';
 import '../services/app_theme_style.dart';
 import '../services/fanqie_library_import_service.dart';
 import '../services/linux_platform.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/data_transfer_widgets.dart';
 import '../widgets/home/home_design.dart';
@@ -139,9 +141,9 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
             unawaited(
               Scrollable.ensureVisible(
                 target,
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 220),
+                duration: AppMotion.enabled(context)
+                    ? const Duration(milliseconds: 220)
+                    : Duration.zero,
                 alignment: .1,
               ),
             );
@@ -355,6 +357,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
     final parsed = _libraryPreview;
     final capture = _capture;
     final enabled = !_busy && !_loadingLatest;
+    final motion = AppMotion.enabled(context);
     final muted = TextStyle(
       fontSize: 13,
       height: 1.7,
@@ -375,7 +378,7 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
           title: '书架和进度，一起带回来',
           subtitle: isLinuxDesktop
               ? 'Linux 仅支持导入已保存的番茄历史 JSON，预览后合并到本机浏览历史。'
-              : '仅将账号书架小说导入本机书架，全部小说加入浏览历史。',
+              : '官方网页登录仅用于读取。书架小说加入本机书架，全部小说加入浏览历史。',
         ),
       ),
       const SizedBox(height: 24),
@@ -394,10 +397,10 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
           if (!isLinuxDesktop)
             SettingsActionRow(
               key: const ValueKey('fanqie-collect'),
-              icon: CupertinoIcons.globe,
-              classicIcon: LucideIcons.globe,
+              icon: CupertinoIcons.lock_shield,
+              classicIcon: LucideIcons.shield_check,
               title: '从番茄账号读取',
-              subtitle: '打开官方页面登录，保留本机登录状态',
+              subtitle: '在官方网页登录，登录状态保存在本机',
               enabled: enabled,
               onPressed: _collect,
             ),
@@ -413,31 +416,39 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
         ],
       ),
       if (_loadingLatest)
-        const Padding(
-          padding: EdgeInsets.only(top: 20),
-          child: LinearProgressIndicator(minHeight: 2),
+        Padding(
+          padding: const EdgeInsets.only(top: 20),
+          child: motion
+              ? const LinearProgressIndicator(minHeight: 2)
+              : AppText('正在读取本机记录…', style: muted),
         ),
       if (!classic && _busy) ...[
         const SizedBox(height: 20),
-        ContentPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Semantics(
-                liveRegion: true,
-                child: AppText(
-                  _captureProgress ?? '正在处理，请稍候…',
-                  style: muted.copyWith(fontSize: 13),
+        FlowBorder(
+          active: _request != null,
+          radius: AppStyleTokens.of(context).panelRadius,
+          child: ContentPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  liveRegion: true,
+                  child: AppText(
+                    _captureProgress ?? '正在处理，请稍候…',
+                    style: muted.copyWith(fontSize: 13),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
-              const LinearProgressIndicator(minHeight: 2),
-              if (_request != null)
-                GlassTextButton(
-                  onPressed: _cancelRead,
-                  child: const AppText('取消读取'),
-                ),
-            ],
+                if (motion) ...[
+                  const SizedBox(height: 10),
+                  const LinearProgressIndicator(minHeight: 2),
+                ],
+                if (_request != null)
+                  GlassTextButton(
+                    onPressed: _cancelRead,
+                    child: const AppText('取消读取'),
+                  ),
+              ],
+            ),
           ),
         ),
       ],
@@ -622,8 +633,10 @@ class _FanqieHistoryImportPageState extends State<FanqieHistoryImportPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_busy) ...[
-              const LinearProgressIndicator(),
-              const SizedBox(height: 10),
+              if (AppMotion.enabled(context)) ...[
+                const LinearProgressIndicator(),
+                const SizedBox(height: 10),
+              ],
               Semantics(
                 liveRegion: true,
                 child: Text(

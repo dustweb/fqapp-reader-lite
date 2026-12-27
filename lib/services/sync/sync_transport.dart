@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:xml/xml.dart';
 import '../platform_channel.dart';
@@ -205,6 +206,22 @@ class NativeSyncTransport implements SyncTransport {
 class SyncExchange {
   SyncExchange(this.transport);
   final SyncTransport transport;
+  static const _backgroundDecodeBytes = 64 * 1024;
+
+  static SyncSlot? _decodeSlot(Uint8List bytes, String name) {
+    try {
+      return SyncSlot.decode(bytes, name);
+    } catch (_) {
+      // An incomplete slot is recoverable if the other slot is valid.
+      return null;
+    }
+  }
+
+  // Keep JSON parsing and checksum work off the UI isolate for large slots.
+  // Capture only the bytes and filename, never the transport or prior slots.
+  static Future<SyncSlot?> _decodeLargeSlot(Uint8List bytes, String name) =>
+      Isolate.run(() => _decodeSlot(bytes, name));
+
   Future<Map<String, SyncSlot>> readAll({bool prepare = true}) async {
     if (prepare) await transport.prepare();
     final names = (await transport.list())
@@ -220,11 +237,13 @@ class SyncExchange {
         failed.add(actor);
         continue;
       }
-      try {
-        final slot = SyncSlot.decode(bytes, name);
-        if ((slots[actor]?.sequence ?? 0) < slot.sequence) slots[actor] = slot;
-      } catch (_) {
+      final slot = bytes.length < _backgroundDecodeBytes
+          ? _decodeSlot(bytes, name)
+          : await _decodeLargeSlot(bytes, name);
+      if (slot == null) {
         failed.add(actor);
+      } else if ((slots[actor]?.sequence ?? 0) < slot.sequence) {
+        slots[actor] = slot;
       }
     }
     if (failed.any((actor) => !slots.containsKey(actor))) {

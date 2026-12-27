@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/category_front.dart';
 import '../services/api_client.dart';
 import '../services/plugin_manager.dart';
+import '../widgets/home/home_feed_states.dart';
 import 'search_page.dart';
 
 const _genres = ['全部', '都市', '逆袭', '古装', '悬疑', '甜宠'];
@@ -52,16 +53,17 @@ class _DramaDiscoverPageState extends State<DramaDiscoverPage> {
               }
               final front = snapshot.data;
               if (front == null || front.isEmpty) {
-                return Center(
-                  child: TextButton(
-                    onPressed: () {
-                      final retry = _load();
-                      setState(() {
-                        _data = retry;
-                      });
-                    },
-                    child: const Text('题材加载失败，点击重试'),
-                  ),
+                return HomeStateView(
+                  icon: Icons.refresh_rounded,
+                  title: '题材加载失败',
+                  actionLabel: '点击重试',
+                  scrollable: true,
+                  onAction: () {
+                    final retry = _load();
+                    setState(() {
+                      _data = retry;
+                    });
+                  },
                 );
               }
               final dimensions = {
@@ -76,7 +78,14 @@ class _DramaDiscoverPageState extends State<DramaDiscoverPage> {
                   )
                   .take(20)
                   .toList();
-              if (tiles.isEmpty) return const Center(child: Text('暂无匹配题材'));
+              if (tiles.isEmpty) {
+                return const HomeStateView(
+                  icon: Icons.movie_filter_outlined,
+                  title: '暂无匹配题材',
+                  message: '试试其他题材，或切回「全部」。',
+                  scrollable: true,
+                );
+              }
               return ListView.builder(
                 itemCount: tiles.length,
                 itemBuilder: (context, index) {
@@ -196,7 +205,20 @@ class _PluginDiscoverPageState extends State<PluginDiscoverPage> {
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                ? Center(child: Text('加载失败：$_error'))
+                ? HomeStateView(
+                    icon: Icons.refresh_rounded,
+                    title: '题材加载失败',
+                    message: _error,
+                    actionLabel: '重试',
+                    scrollable: true,
+                    onAction: _load,
+                  )
+                : _result == null || _result!.items.isEmpty
+                ? const HomeStateView(
+                    icon: Icons.auto_stories_outlined,
+                    title: '暂无匹配题材',
+                    scrollable: true,
+                  )
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
                     itemCount: _result?.items.length ?? 0,

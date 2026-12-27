@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../services/app_theme.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
+import '../services/reader_content_config.dart';
 import '../services/reader_device.dart';
 import '../services/reader_preferences.dart';
 import '../services/reader_style_store.dart';
@@ -44,6 +45,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   bool _saveFailed = false;
   String? _fontFamily;
   int _fontGeneration = 0;
+  int _commentBubbleSize = 16;
 
   @override
   void initState() {
@@ -60,6 +62,11 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       } catch (_) {
         // Preset store relies on path_provider; keep SharedPreferences fallback.
       }
+      await ReaderContentConfig.load();
+      final commentBubbleSize = ReaderContentConfig.global
+          .number('paragraphCommentIcon.size', 16)
+          .clamp(8, 48)
+          .round();
       String? fontFamily;
       if (value.fontPath.isNotEmpty) {
         try {
@@ -73,6 +80,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       setState(() {
         _value = value;
         _fontFamily = fontFamily;
+        _commentBubbleSize = commentBubbleSize;
         _loadFailed = false;
       });
       await _startDevice();
@@ -82,6 +90,25 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       if (mounted) setState(() => _loading = false);
     }
   }
+
+  Future<void> _setCommentBubbleSize(int size) async {
+    final next = size.clamp(8, 48);
+    if (next == _commentBubbleSize) return;
+    setState(() => _commentBubbleSize = next);
+    try {
+      await ReaderContentConfig.saveGlobal({'paragraphCommentIcon.size': next});
+    } catch (_) {
+      if (mounted) {
+        setState(() => _commentBubbleSize = _lastCommentBubbleSize);
+        _showMessage('段评图标大小保存失败');
+      }
+    }
+  }
+
+  int get _lastCommentBubbleSize => ReaderContentConfig.global
+      .number('paragraphCommentIcon.size', 16)
+      .clamp(8, 48)
+      .round();
 
   Future<void> _startDevice() async {
     if (!_appActive) return;
@@ -807,6 +834,15 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 (enabled) => _apply(
                   (value) => value.copyWith(showParagraphBubbles: enabled),
                 ),
+              ),
+              _sliderRow(
+                label: '段评图标大小',
+                value: _commentBubbleSize.toDouble(),
+                min: 8,
+                max: 48,
+                divisions: 40,
+                format: (value) => value.round().toString(),
+                onChanged: (value) => _setCommentBubbleSize(value.round()),
               ),
               _choiceRow(
                 label: '段评头像与图片',

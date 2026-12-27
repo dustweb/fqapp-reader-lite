@@ -26,6 +26,7 @@ import 'package:fqapp/widgets/detail/detail_states.dart';
 
 import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
+import 'support/temp_dir.dart';
 
 Finder _key(String key) => find.byKey(Key(key));
 
@@ -145,7 +146,7 @@ void main() {
     WholeBookDownload.resetForTest();
     await Hive.close();
 
-    if (dir.existsSync()) await dir.delete(recursive: true);
+    await deleteTempDir(dir);
   });
   for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
     testWidgets('$style shelf uses loaded catalogue and completion status', (
@@ -356,6 +357,24 @@ void main() {
       );
     },
   );
+
+  testWidgets('书旗整本下载保留空章后的正文，重新打开下载面板提示缺章', (tester) async {
+    final cache = MemoryChapterCache();
+    await _mount(
+      tester,
+      _page(
+        cache: cache,
+        loader: (c) async => c.itemId == 'c1' ? '' : '正文 ${c.itemId}',
+      ),
+    );
+    await _tap(tester, 'detail_action_下载');
+    await tester.tap(find.text('整本下载'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'detail_download_confirm_submit');
+    expect(cache.pinned['shuqi:42'], {'c0', 'c2'});
+    await _tap(tester, 'detail_action_下载');
+    expect(find.text('有章节正文为空，点击管理 · 2/3 章'), findsOneWidget);
+  });
 
   testWidgets('structured Shuqi downloads keep paragraph ids and timing', (
     tester,

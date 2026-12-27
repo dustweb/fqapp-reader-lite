@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/app_localizations.dart';
 import '../services/shell_layout.dart';
 import '../services/theme_package.dart';
+import 'dock_liquid_mark.dart';
 
 /// Package-owned bottom navigation. Opacity affects the plate, never labels.
 class ThemePackageDock extends StatelessWidget {
@@ -88,42 +89,55 @@ class ThemePackageDock extends StatelessWidget {
               clipBehavior: Clip.antiAlias,
               child: SizedBox(
                 height: 56,
-                child: Row(
-                  children: [
-                    for (final (index, item) in items.indexed)
-                      Expanded(
-                        child: Semantics(
-                          selected: selected == index,
-                          button: true,
-                          child: InkWell(
-                            onTap: () => onSelected(ids[index]),
-                            child: Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _buildNavIcon(
-                                    slot: item.$1,
-                                    fallback: item.$2,
-                                    color: selected == index ? accent : text,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    item.$3,
-                                    style: TextStyle(
-                                      fontSize: 11,
+                child: DockLiquidMark(
+                  count: items.length,
+                  position: selected.toDouble(),
+                  color: accent,
+                  child: Row(
+                    children: [
+                      for (final (index, item) in items.indexed)
+                        Expanded(
+                          child: Semantics(
+                            selected: selected == index,
+                            button: true,
+                            child: InkWell(
+                              onTap: () => onSelected(ids[index]),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _buildNavIcon(
+                                      slot: item.$1,
+                                      fallback: item.$2,
                                       color: selected == index ? accent : text,
-                                      fontWeight: selected == index
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 3),
+                                    MediaQuery.withClampedTextScaling(
+                                      maxScaleFactor: 1.3,
+                                      child: Text(
+                                        item.$3,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          height: 1.15,
+                                          color: selected == index
+                                              ? accent
+                                              : text,
+                                          fontWeight: selected == index
+                                              ? FontWeight.w700
+                                              : FontWeight.w400,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

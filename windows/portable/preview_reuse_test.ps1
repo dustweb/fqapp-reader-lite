@@ -26,9 +26,13 @@ function gh {
             }
             $mock.release | ConvertTo-Json -Depth 6
         }
+        'api */releases/10' { $mock.backup | ConvertTo-Json -Depth 6 }
         'api --method DELETE */releases/assets/3 --silent' {
+            if ($mock.uploads.Count -ne 1 -or $mock.release.id -eq 10) { throw 'Cannot remove approval before publication' }
+            $mock.claimed = $true
             if ($mock.case -eq 'withdraw at deletion') { $global:LASTEXITCODE = 1 }
-            $mock.release.assets = @($mock.release.assets | Where-Object name -ne $feedName)
+            $mock.backup.assets = @($mock.backup.assets | Where-Object name -ne $feedName)
+            if ($mock.case -eq 'ZIP changed after claim') { $mock.release.assets[1] = New-Asset 31 $archiveName "$fixtureRoot/release2/$archiveName" }
         }
         'api */git/ref/tags/preview' { @{object=@{sha=$env:SHA}} | ConvertTo-Json }
         'release download preview *' {
@@ -56,6 +60,8 @@ function gh {
 }
 function Invoke-RestMethod($Uri, $InFile, $Method, $Headers, $MaximumRedirection, $ContentType) {
     $name = Split-Path $InFile -Leaf
+    if ($mock.case -eq 'zip timeout' -and $name -eq $archiveName) { throw 'ZIP upload timeout' }
+    if ($mock.case -eq 'feed timeout' -and $name -eq $feedName) { throw 'Feed upload timeout' }
     if ($Method -cne 'Post' -or $Uri -cne "https://uploads.github.com/repos/ch6vip/novel-sound/releases/20/assets?name=$name") {
         throw 'Unexpected upload'
     }
@@ -113,6 +119,12 @@ function Test-Refresh($Case, $Expected, [switch]$Manual) {
     }
     try {
         & "$root/preview_reuse.ps1" save '1.0.207' $dir
+        $mock.backup = @{id=10;draft=$true;prerelease=$true;tag_name='fqapp-rollback-20-test';assets=$mock.release.assets}
+        if ($Case -eq 'source ZIP withdrawn') {
+            $mock.backup.assets = @($mock.backup.assets | Where-Object name -ne $archiveName)
+        }
+        if ($Case -eq 'source approval replaced') { $mock.backup.assets[2].id++ }
+        if ($Case -eq 'wrong journal') { $mock.backup.tag_name = 'fqapp-rollback-21-test' }
         $mock.release.id = 20
         $mock.release.assets = @($primary)
         if (Test-Path "$dir/verified.json") {
@@ -126,7 +138,9 @@ function Test-Refresh($Case, $Expected, [switch]$Manual) {
     }
     $wanted = ''
     if ($Expected -eq 'both') { $wanted = "$archiveName,$feedName" }
-    if ($Expected -eq 'manual' -or $Case -in 'release replaced','zip replaced') { $wanted = $archiveName }
+    if ($Expected -eq 'manual' -or $Case -in 'release replaced','zip replaced','withdraw at deletion','feed timeout','ZIP changed after claim') { $wanted = $archiveName }
+    if ($Case -eq 'zip timeout' -and $mock.claimed) { throw 'ZIP failure consumed approval' }
+    if ($Case -eq 'feed timeout' -and !$mock.claimed) { throw 'Feed attempted without approval' }
     if (($mock.uploads -join ',') -cne $wanted) { throw "Unexpected assets for $Case" }
     $changed = Test-Path "$dir/new-windows.sha256"
     if ($changed -ne ($Case -in 'wrong normal','new version') -or
@@ -137,7 +151,7 @@ function Test-Refresh($Case, $Expected, [switch]$Manual) {
     Write-Host "PASS preview reuse: $Case"
 }
 
-$names = 'GITHUB_REPOSITORY','WINDOWS_SHA','SHA','RELEASE_TAG','GH_TOKEN'
+$names = 'GITHUB_REPOSITORY','WINDOWS_SHA','SHA','RELEASE_TAG','GH_TOKEN','PREVIOUS_RELEASE_ID','REPLACEMENT_ID'
 $original = @{}
 foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 Push-Location $root
@@ -145,6 +159,12 @@ try {
     $env:GITHUB_REPOSITORY = 'ch6vip/novel-sound'
     $env:SHA = '9'*40 # mixed platform release, not the Windows commit
     $env:GH_TOKEN = ''
+    $env:PREVIOUS_RELEASE_ID = '10'
+    $env:REPLACEMENT_ID = '20'
+    Test-Refresh 'source ZIP withdrawn' 'Source preview changed'
+    Test-Refresh 'source approval replaced' 'Source preview changed'
+    Test-Refresh 'wrong journal' 'Source preview changed'
+    Test-Refresh 'ZIP changed after claim' 'New preview no longer matches'
     Test-Refresh 'approved' 'both'
     Test-Refresh 'revoked' 'manual' -Manual
     Test-Refresh 'expired' 'cannot be matched' -Manual
@@ -154,6 +174,8 @@ try {
     Test-Refresh 'bad slot' 'Bad slot signature'
     Test-Refresh 'withdraw during check' 'changed during verification'
     Test-Refresh 'withdraw at deletion' 'Approval was withdrawn'
+    Test-Refresh 'zip timeout' 'ZIP upload timeout'
+    Test-Refresh 'feed timeout' 'Feed upload timeout'
     Test-Refresh 'formal' 'Invalid preview target'
     Test-Refresh 'different commit' 'Wrong slot build'
     Test-Refresh 'wrong normal' 'none'

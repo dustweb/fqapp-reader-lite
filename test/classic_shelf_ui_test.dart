@@ -25,6 +25,7 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/bookshelf_card.dart';
+import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/tab_swipe_area.dart';
 import 'package:fqapp/widgets/home/home_chip.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
@@ -566,6 +567,148 @@ void main() {
       );
     });
 
+    for (final (layout, mode, cardType, phone, wide, short) in [
+      (BookshelfLayout.grid, 'grid', BookshelfGridCard, 3, 8, 7),
+      (BookshelfLayout.doubleColumn, 'double', BookshelfDoubleCard, 2, 5, 3),
+    ]) {
+      testWidgets('经典历史 $mode 跟随窗口重排，书名和进度避开底栏', (tester) async {
+        tester.view
+          ..devicePixelRatio = 1
+          ..physicalSize = const Size(400, 900)
+          ..viewPadding = const FakeViewPadding(top: 24, bottom: 24)
+          ..padding = const FakeViewPadding(top: 24, bottom: 24);
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+        await tester.runAsync(() async {
+          await ClassicShelfLayout.instance.setLayout(layout);
+          for (var i = 0; i < 100; i++) {
+            await LibraryStore.instance.addHistory({
+              'id': 'history-$i',
+              'title': '历史条目$i',
+              'kind': 'book',
+              'episode': i,
+              'chapterCount': 120,
+              'time': 1750000000000 - i,
+            });
+          }
+        });
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            theme: ThemeData(extensions: const [AppStyleTokens.classic()]),
+            home: Scaffold(
+              extendBody: true,
+              body: LibraryPage(cacheStore: MemoryChapterCache()),
+              bottomNavigationBar: ClassicShellDock(
+                selectedIndex: 2,
+                onSelected: (_) {},
+                overVideo: false,
+              ),
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        await tester.tap(find.text('浏览历史'));
+        await pumpReaderAndSettle(tester);
+
+        final grid = find.byKey(PageStorageKey('classic-shelf-$mode-1'));
+        final cards = find.descendant(
+          of: grid,
+          matching: find.byType(cardType),
+        );
+        final history = find.text('浏览历史');
+        final underline = find.byKey(const Key('classic-tab-underline'));
+        final dock = find.byType(ClassicShellDock);
+        final shelf = find.descendant(
+          of: find.byKey(const Key('library-tabs')),
+          matching: find.text('书架'),
+        );
+        double tabGap() =>
+            tester.getTopLeft(history).dx - tester.getTopRight(shelf).dx;
+        final phoneGap = tabGap();
+        final position = Scrollable.of(tester.element(cards.first)).position;
+        final phoneDelegate =
+            tester.widget<GridView>(grid).gridDelegate
+                as SliverGridDelegateWithFixedCrossAxisCount;
+        final stride =
+            phoneDelegate.mainAxisExtent! + phoneDelegate.mainAxisSpacing;
+        position.jumpTo(stride * 8);
+        await pumpReaderAndSettle(tester);
+        // A row change can move the anchored book away from the left edge.
+        final book = find.ancestor(
+          of: find.text('历史条目${phone * 8}'),
+          matching: find.byType(cardType),
+        );
+        for (final size in [const Size(1080, 608), const Size(400, 900)]) {
+          tester.view.physicalSize = size;
+          await pumpReaderAndSettle(tester);
+          expect(
+            tester.getTopLeft(book).dy,
+            closeTo(tester.getTopLeft(grid).dy + ShelfTokens.spaceXS, .5),
+          );
+        }
+        position.jumpTo(0);
+        await pumpReaderAndSettle(tester);
+
+        for (final (size, count, scale) in [
+          (const Size(1080, 608), wide, 1.0),
+          (const Size(1080, 608), wide, 2.0),
+          (const Size(800, 390), short, 1.0),
+          (const Size(800, 390), layout == BookshelfLayout.grid ? 7 : 2, 2.0),
+          (const Size(390, 480), phone, 1.0),
+          (const Size(390, 479), phone, 1.0),
+          (const Size(400, 479), phone, 1.0),
+          (const Size(400, 900), phone, 1.0),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          await pumpReaderAndSettle(tester);
+          final delegate =
+              tester.widget<GridView>(grid).gridDelegate
+                  as SliverGridDelegateWithFixedCrossAxisCount;
+          expect(delegate.crossAxisCount, count, reason: '$size');
+          expect(
+            tester.getBottomLeft(cards.first).dy,
+            lessThan(tester.getTopLeft(dock).dy),
+          );
+          expect(
+            tester.getCenter(underline).dx,
+            closeTo(tester.getCenter(history).dx, 2),
+          );
+          expect(
+            tabGap(),
+            size.width >= 600 ? greaterThan(phoneGap) : equals(phoneGap),
+          );
+          if (layout == BookshelfLayout.grid && size.width >= 600) {
+            final card = tester.widget<BookshelfGridCard>(cards.first);
+            final title = tester.getRect(find.text(card.item.title));
+            final info = tester.getRect(find.text(card.infoText!));
+            expect(info.top - title.bottom, closeTo(ShelfTokens.spaceXS, .1));
+            expect(
+              info.bottom,
+              lessThanOrEqualTo(tester.getBottomLeft(cards.first).dy),
+            );
+          }
+          if (layout == BookshelfLayout.doubleColumn) {
+            expect(
+              tester.widget<BookshelfDoubleCard>(cards.first).horizontal,
+              size.width == 800,
+            );
+          }
+          expect(ClassicShelfLayout.instance.value, layout);
+          expect(tester.takeException(), isNull);
+        }
+
+        position.jumpTo(position.maxScrollExtent);
+        await pumpReaderAndSettle(tester);
+        expect(
+          tester.getBottomLeft(cards.last).dy,
+          closeTo(tester.getTopLeft(dock).dy - 16, 1),
+        );
+      });
+    }
+
     testWidgets(
       'old header, three-column cards, progress and no archive chrome',
       (tester) async {
@@ -841,6 +984,10 @@ void main() {
         await pumpReaderAndSettle(tester);
         expect(find.text('已选择 1 本'), findsOneWidget);
         expect(tester.widget<BookshelfGridCard>(second).selected, isFalse);
+        final editingGrid = tester.widget<GridView>(
+          find.ancestor(of: first, matching: find.byType(GridView)).first,
+        );
+        expect((editingGrid.padding! as EdgeInsets).bottom, 16);
         expect(
           find.byKey(const Key('shelf-move-category-action')),
           findsOneWidget,
@@ -914,6 +1061,7 @@ void main() {
       await pumpReaderAndSettle(tester);
       for (final name in [
         'importBook',
+        'updateFanqie',
         'cachedBooks',
         'filter',
         'categories',

@@ -29,6 +29,55 @@ import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.Executors
 
+private const val MAX_EPUB_BYTES = 128L * 1024 * 1024
+private val epubExportDirectory = Regex("epub-export-[A-Za-z0-9_-]+")
+
+// Android 7 has no java.nio.file and its canonicalFile already follows links.
+// The Windows JVM reports SDK_INT 0 and needs toRealPath for reparse points.
+private fun resolvedEpubFile(file: File): File =
+    if (Build.VERSION.SDK_INT in 1..25) file.canonicalFile else realEpubFile(file)
+
+@Suppress("NewApi")
+private fun realEpubFile(file: File): File = file.toPath().toRealPath().toFile()
+
+// Validate the source before creating a Downloads row or SAF document. Keep the
+// input open while picking the output stream so a later lookup cannot switch files.
+internal fun <T> withEpubExport(
+    cacheDir: File,
+    fileName: String,
+    arguments: Map<*, *>,
+    save: ((OutputStream) -> Unit) -> T,
+): T? {
+    if (!fileName.endsWith(".epub", ignoreCase = true)) return null
+    if ("bytes" in arguments) {
+        val bytes = arguments["bytes"] as? ByteArray ?: return null
+        if ("sourcePath" in arguments || "size" in arguments || bytes.size.toLong() !in 1L..MAX_EPUB_BYTES) return null
+        return save { it.write(bytes) }
+    }
+    val expected = when (val size = arguments["size"]) {
+        is Int -> size.toLong()
+        is Long -> size
+        else -> return null
+    }
+    if (expected !in 1L..MAX_EPUB_BYTES) return null
+    val input = File(arguments["sourcePath"] as? String ?: return null)
+    val folder = input.parentFile ?: return null
+    if (folder.parentFile != cacheDir || !epubExportDirectory.matches(folder.name) || input.name != "book.epub") {
+        return null
+    }
+    if (!input.isFile) return null
+    val source = resolvedEpubFile(input)
+    if (source != resolvedEpubFile(cacheDir).resolve(folder.name).resolve("book.epub")) return null
+    return source.inputStream().use { stream ->
+        if (stream.channel.size() != expected) return null
+        save { output ->
+            if (stream.channel.size() != expected || stream.copyTo(output, 128 * 1024) != expected) {
+                throw IOException("EPUB 临时文件已变更")
+            }
+        }
+    }
+}
+
 /**
  * 平台导出通道（`fqapp/downloads`）：把文本、EPUB 和已缓存媒体 写入系统「下载」目录
  * 或用户通过 SAF 选择的自定义导出目录，并提供目录选择与文件打开能力。
@@ -109,14 +158,16 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             "pickExportDirectory" -> pickExportDirectory(ctx, result)
             "releaseExportDirectory" -> {
                 val rawUri = call.argument<String>("uri")?.trim().orEmpty()
-                if (rawUri.isNotEmpty()) {
-                    runCatching {
-                        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        ctx.contentResolver.releasePersistableUriPermission(Uri.parse(rawUri), flags)
-                    }
+                if (rawUri.isEmpty()) {
+                    result.success(null)
+                    return
                 }
-                result.success(null)
+                io.execute {
+                    runCatching {
+                        LocalBookGrants.get(ctx).releaseExport(Uri.parse(rawUri))
+                    }.onFailure { Log.w("DownloadsPlugin", "Could not release export directory", it) }
+                    main.post { result.success(null) }
+                }
             }
             "openFile" -> openFile(ctx, call, result)
             "saveMediaFile" -> {
@@ -206,20 +257,22 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
             }
             "saveBytes" -> {
                 val fileName = sanitize(call.argument<String>("fileName").orEmpty(), "book.epub")
-                val bytes = call.argument<ByteArray>("bytes")
-                if (!fileName.endsWith(".epub", ignoreCase = true) || bytes == null || bytes.isEmpty()) {
-                    result.error("invalid_argument", "EPUB 文件名或内容无效", null)
-                    return
-                }
+                val arguments = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
                 val directoryUri = call.argument<String>("directoryUri")?.trim()?.takeIf { it.isNotEmpty() }
                 io.execute {
                     var errorCode = "write_failed"
                     var errorMessage = "无法写入系统下载目录"
                     val answer = try {
-                        if (directoryUri != null) {
-                            saveToSafTree(ctx, Uri.parse(directoryUri), fileName, "application/epub+zip") { it.write(bytes) }
-                        } else {
-                            save(ctx, fileName, "application/epub+zip") { it.write(bytes) }
+                        withEpubExport(ctx.cacheDir, fileName, arguments) { write ->
+                            if (directoryUri != null) {
+                                saveToSafTree(ctx, Uri.parse(directoryUri), fileName, "application/epub+zip", write = write)
+                            } else {
+                                save(ctx, fileName, "application/epub+zip", write = write)
+                            }
+                        } ?: run {
+                            errorCode = "invalid_argument"
+                            errorMessage = "EPUB 文件名或内容无效"
+                            null
                         }
                     } catch (error: DirectoryUnavailableException) {
                         errorCode = "directory_unavailable"
@@ -408,18 +461,20 @@ class DownloadsPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHa
                     write(it)
                     it.flush()
                 }
-                resolver.update(
+                val published = resolver.update(
                     uri,
                     ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
                     null,
                     null,
                 )
+                if (published == 0) throw IOException("无法发布下载文件")
             } catch (error: Exception) {
                 // A half-written pending row would show up as a broken file.
                 runCatching { resolver.delete(uri, null, null) }
                 throw error
             }
-            val stored = displayName(resolver, uri) ?: fileName
+            // A display name lookup can fail after the download is already visible.
+            val stored = queryOpenableDisplayName(resolver, uri) ?: fileName
             val downloads = Environment.getExternalStoragePublicDirectory(
                 relative,
             )

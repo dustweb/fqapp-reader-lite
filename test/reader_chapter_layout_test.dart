@@ -5,12 +5,228 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_epub_projection.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final markup in [
+    '<p>第一章<br/>正文。</p>',
+    '第一章<p>正文。</p>',
+    '<div>第一章<p>正文。</p></div>',
+  ]) {
+    test('EPUB 共享容器的章名可单独设置样式 $markup', () {
+      final projection = ReaderEpubProjection.build(
+        html: '<html><body>$markup</body></html>',
+        sectionPath: 'ch1.xhtml',
+        layout: _layout(title: '第1章', content: parseChapterContent(markup)),
+      );
+      final prose = projection.nodes.singleWhere((n) => n['text'] == '正文。');
+      expect(prose['element'], isNot(projection.title['element']));
+      expect(projection.nodes.where((n) => n['text'] == '第1章'), hasLength(1));
+      expect(projection.nodes.any((n) => n['text'] == '第一章'), isFalse);
+    });
+  }
+
+  test('隐藏异体标题后，场景插图的保存与读取沿用旧非图片段序', () {
+    final layout = _layout(
+      title: '第1章',
+      content: ChapterContent(
+        blocks: const [
+          ChapterImage(url: 'cover'),
+          ChapterParagraph('第一章'),
+          ChapterParagraph('甲'),
+          ChapterParagraph('乙'),
+        ],
+      ),
+      inlineImages: const {
+        1: [ChapterImage(url: 'a', alt: '甲图')],
+        2: [ChapterImage(url: 'b', alt: '乙图')],
+      },
+    );
+    expect(
+      layout.blocks.map((b) => b.illustration?.alt ?? b.text),
+      containsAllInOrder(['甲', '甲图', '乙', '乙图']),
+    );
+    for (final (text, index) in [('甲', 1), ('乙', 2)]) {
+      final block = layout.blocks.singleWhere((b) => b.text == text);
+      expect(layout.sceneIndexForDisplay(block.start), index);
+      expect(layout.storedIndexForDisplay(block.start), index + 1);
+    }
+  });
+
+  for (final remove in [true, false]) {
+    test('段评序号跳过同名首段且保留后续同名段（移除重复标题 $remove）', () {
+      const prefs = ReaderPreferences();
+      const title = '第21章 圣洞';
+      final layout = ReaderChapterLayout(
+        title: title,
+        content: ChapterContent.fromPlainText('第二十一章 圣洞\n甲\n乙\n$title'),
+        spec: ReaderLayoutSpec(
+          viewport: const Size(350, 640),
+          textScaler: TextScaler.noScaling,
+          preferences: prefs.copyWith(
+            style: prefs.style.update({'_removeSameTitle': remove}),
+          ),
+          fontFamily: null,
+        ),
+        ordinalParagraphIdeas: true,
+        paragraphBubbles: const {0: 17, 1: 2},
+        bubbleBuilder: (_, _, _) => const SizedBox(width: 24, height: 16),
+      );
+      expect(
+        layout.blocks.map((b) => (b.text, b.commentParaIndex, b.bubbleCount)),
+        [
+          (title, null, null),
+          if (!remove) ('第二十一章 圣洞', null, null),
+          ('甲', 0, 17),
+          ('乙', 1, 2),
+          (title, 2, null),
+        ],
+      );
+      expect(layout.blocks.singleWhere((b) => b.textId == -2).text, '甲');
+      expect(layout.blocks.every((block) => block.paraIndex == null), isTrue);
+    });
+  }
+
+  test('隐藏异体标题不改变旧划线和正文偏移，精确匹配仍沿用原编号', () {
+    const title = '第21章 圣洞';
+    for (final heading in ['第二十一章 圣洞', '第 21 章 圣洞']) {
+      final variant = heading.startsWith('第二');
+      final id = variant ? -2 : -1;
+      final start = title.length + 1 + (variant ? heading.length + 1 : 0);
+      final layout = _layout(
+        title: title,
+        content: ChapterContent.fromPlainText('$heading\n甲\n乙'),
+        underlinedParagraphs: {id},
+      );
+      expect(layout.blocks.map((b) => b.text), [title, '甲', '乙']);
+      final marked = layout.blocks.singleWhere((block) => block.underlined);
+      expect(marked.textId, id);
+      expect(marked.text, '甲');
+      expect(layout.sourceIndexForDisplay(marked.start), 1);
+      expect(layout.sourceOffsetForDisplay(marked.start), start);
+      expect(layout.displayOffsetForSource(start), marked.start);
+      expect(layout.sourceTextInRange(start, start + 1), '甲');
+      expect(layout.legacyOffsetForText(marked.start), start);
+      expect(layout.offsetFromLegacyText(start), marked.start);
+    }
+  });
+
+  test('封面和图注之后的异体标题只为后续正文保留编号和偏移', () {
+    const title = '第21章';
+    const heading = '第二十一章';
+    final content = ChapterContent(
+      blocks: const [
+        ChapterImage(url: 'https://example.test/cover'),
+        ChapterParagraph('图注', isImageCaption: true),
+        ChapterParagraph(heading),
+        ChapterParagraph('甲'),
+        ChapterParagraph('乙', paraIndex: 42),
+      ],
+    );
+    final layout = _layout(title: title, content: content);
+    final caption = layout.blocks.singleWhere((b) => b.text == '图注');
+    final first = layout.blocks.singleWhere((b) => b.text == '甲');
+    expect(caption.textId, -2);
+    expect(first.textId, -4);
+    expect(layout.blocks.last.textId, 42);
+    expect(
+      layout.sourceOffsetForDisplay(caption.start),
+      '$title\n\uFFFC\n'.length,
+    );
+    expect(
+      layout.sourceOffsetForDisplay(first.start),
+      '$title\n\uFFFC\n图注\n$heading\n'.length,
+    );
+    final snapshot = AiChapterSnapshotBuilder.fromContent(content, title);
+    final location = layout.snapshotLocationForDisplayOffset(
+      first.start,
+      snapshot,
+    );
+    expect(snapshot.paragraphs[location!.paragraph], '甲');
+  });
+
+  test('only a unique source image id may bind a discussion', () {
+    const a = ChapterImage(url: 'https://images.test/a', ideaIndex: 20000);
+    const b = ChapterImage(url: 'https://images.test/b', ideaIndex: 20001);
+    const c = ChapterImage(url: 'https://images.test/c', ideaIndex: 20002);
+    final calls = <int>[];
+    final layout = ReaderChapterLayout(
+      title: '标题',
+      spec: _layout().spec,
+      content: ChapterContent(
+        blocks: const [
+          ChapterParagraph('正文', paraIndex: 20000),
+          a,
+          b,
+          b,
+          c,
+          ChapterImage(url: 'https://images.test/inline'),
+        ],
+      ),
+      inlineImages: const {
+        0: [c],
+      },
+      paragraphBubbles: const {20000: 4, 20001: 9, 20002: 6},
+      bubbleBuilder: (id, count, variant) {
+        calls.add(id);
+        return Text('$count');
+      },
+    );
+    expect(calls, [20000, 20002]);
+    final pictures = layout.blocks.where((b) => b.isImage);
+    expect(
+      pictures.where((b) => b.imageBubble != null).single.illustration,
+      same(c),
+    );
+    expect(
+      pictures.every((b) => b.paraIndex == null && b.textId == null),
+      isTrue,
+    );
+  });
+
+  test('tall picture keeps its bubble on one page and preserves offsets', () {
+    final content = ChapterContent(
+      blocks: const [
+        ChapterImage(
+          url: 'https://images.test/a',
+          width: 30,
+          height: 500,
+          ideaIndex: 20000,
+        ),
+        ChapterParagraph('下一段', paraIndex: 7),
+      ],
+    );
+    final original = _layout(content: content);
+    final layout = ReaderChapterLayout(
+      title: '第一章 山间来信',
+      content: content,
+      spec: original.spec,
+      paragraphBubbles: const {20000: 17},
+      bubbleBuilder: (id, count, variant) => Text('$count'),
+    );
+    final dark = _layout(
+      content: content,
+      preferences: const ReaderPreferences(
+        fontSize: 18,
+        titleSize: 20,
+        themePreset: ReaderThemePreset.dark,
+      ),
+    ).spec;
+    expect(original.blocks[1].imageBubble, isNull);
+    for (final value in [layout, layout.withVisualSpec(dark)]) {
+      final image = value.blocks[1];
+      expect(image.imageBubble, isNotNull);
+      expect(image.height, value.spec.pageHeight);
+      expect(image.lines, hasLength(1));
+      expect(value.blocks.last.start, original.blocks.last.start);
+      expect(value.blocks.last.paraIndex, 7);
+    }
+  });
 
   test('display selection maps to the AI snapshot without the title shift', () {
     final content = ChapterContent(
@@ -665,6 +881,7 @@ ReaderChapterLayout _layout({
   ),
   ChapterContent? content,
   TextReplacementResult? replacement,
+  Map<int, List<ChapterImage>> inlineImages = const {},
   Set<int> underlinedParagraphs = const {},
   Map<int, Color> paragraphUnderlineColors = const {},
   Color? defaultParagraphUnderlineColor,
@@ -687,6 +904,7 @@ ReaderChapterLayout _layout({
         ].map(ChapterParagraph.new).toList(),
       ),
   replacement: replacement,
+  inlineImages: inlineImages,
   underlinedParagraphs: underlinedParagraphs,
   paragraphUnderlineColors: paragraphUnderlineColors,
   defaultParagraphUnderlineColor: defaultParagraphUnderlineColor,

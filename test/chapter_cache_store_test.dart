@@ -122,6 +122,134 @@ void main() {
     expect(reads, 1);
   });
 
+  test(
+    'verified book start reads only the selected body in reading order',
+    () async {
+      var unrelatedReads = 0;
+      Hive.registerAdapter(
+        _BodyMarkerAdapter(() => unrelatedReads++),
+        override: true,
+      );
+      final store = ChapterCacheStore();
+      await store.saveBook(_downloadBook(4));
+      await _write(store, 'a', '1', '第二章正文');
+      await _write(store, 'a', '3', '第四章正文');
+      await _write(store, 'other', '1', '不同书的同名章节');
+      final books = await store.verifiedBooks();
+      final ids = books
+          .singleWhere((b) => b.book.id == 'a')
+          .verifiedChapterIds!;
+      await Hive.close();
+
+      // Decoding either the other book or a non-start body trips the marker.
+      final bodies = await Hive.openBox<dynamic>('chapter_cache_v1');
+      for (final key in ['chapter:["other","1"]', 'chapter:["a","3"]']) {
+        await bodies.put(key, {
+          ...bodies.get(key) as Map,
+          'marker': _BodyMarker(),
+        });
+      }
+      await Hive.close();
+      unrelatedReads = 0;
+      final reopened = ChapterCacheStore();
+      final first = await reopened.verifiedBookStart(
+        'a',
+        expectedIds: ids,
+        reversed: false,
+      );
+      expect(first!.book.id, 'a');
+      expect(first.index, 1);
+      expect(unrelatedReads, 0);
+      final last = await reopened.verifiedBookStart(
+        'a',
+        expectedIds: ids,
+        reversed: true,
+      );
+      expect(last!.index, 3);
+      expect(unrelatedReads, 1);
+    },
+  );
+
+  test(
+    'verified book start rejects stale IDs, lost bodies and concurrent clears',
+    () async {
+      final store = ChapterCacheStore();
+      await store.saveBook(_downloadBook(3));
+      await _write(store, 'a', '1', '原来的章节');
+      final ids = (await store.verifiedBooks()).single.verifiedChapterIds!;
+      Future<({CachedBook book, int index})?> start() =>
+          store.verifiedBookStart('a', expectedIds: ids, reversed: false);
+      expect(
+        await store.verifiedBookStart('a', expectedIds: {'2'}, reversed: false),
+        isNull,
+      );
+      final data = Hive.lazyBox<dynamic>('chapter_cache_v1');
+      const key = 'chapter:["a","1"]';
+      final raw = await data.get(key) as Map;
+      await data.put(key, {...raw, 'bookId': 'other'});
+      expect(await start(), isNull);
+      await data.put(key, {...raw, 'text': '  '});
+      expect(await start(), isNull);
+      await data.delete(key);
+      expect(await start(), isNull);
+      await data.put(key, raw);
+      expect((await start())!.index, 1);
+
+      final opening = start();
+      final clearing = store.clear(bookId: 'a');
+      expect(await opening, isNull);
+      await clearing;
+      expect(await start(), isNull);
+    },
+  );
+
+  test(
+    'a deleted body box invalidates the start from a previously verified list',
+    () async {
+      final store = ChapterCacheStore();
+      await store.saveBook(_book('a'));
+      await _write(store, 'a', 'same', '正文');
+      final ids = (await store.verifiedBooks()).single.verifiedChapterIds!;
+      await Hive.close();
+      await Hive.deleteBoxFromDisk('chapter_cache_v1');
+      expect(
+        await store.verifiedBookStart('a', expectedIds: ids, reversed: false),
+        isNull,
+      );
+      expect(await store.verifiedBooks(), isEmpty);
+    },
+  );
+
+  test(
+    'verified book start follows a refreshed directory and detects downloads from a second store',
+    () async {
+      final store = ChapterCacheStore();
+      final writer = ChapterCacheStore();
+      final book = _downloadBook(3);
+      await store.saveBook(book);
+      await _write(store, 'a', '1', '第二章正文');
+      await _write(store, 'a', '2', '第三章正文');
+      final ids = (await store.verifiedBooks()).single.verifiedChapterIds!;
+      Future<({CachedBook book, int index})?> start() =>
+          store.verifiedBookStart('a', expectedIds: ids, reversed: false);
+      await writer.saveBook(
+        CachedBook(
+          id: 'a',
+          title: '更新的目录',
+          chapters: book.chapters.reversed.toList(),
+        ),
+      );
+      final current = await start();
+      expect(current!.book.title, '更新的目录');
+      expect(current.book.chapters[current.index].itemId, '2');
+      await writer.saveBook(_downloadBook(2));
+      expect(await start(), isNull);
+      await writer.saveBook(book);
+      await _write(writer, 'a', '0', '补下载的第一章');
+      expect(await start(), isNull);
+    },
+  );
+
   test('shelf scan skips invalid and catalogue-only entries', () async {
     final seed = await Hive.openBox<dynamic>('chapter_cache_catalog_v1');
     for (final id in ['book', 'empty', 'invalid']) {
@@ -748,6 +876,55 @@ void main() {
     await _write(store, 'a', '5', 'cccc');
     expect(await store.cachedChapterIds('a'), {'4', '5'});
     expect((await store.stats()).byteCount, 6);
+  });
+
+  test('批量写入跨过连续空章，补下载仅保存已恢复的缺章', () async {
+    final store = ChapterCacheStore();
+    final requests = <String>[];
+    final empty = {'0', '1', '6', '7', '8', '29'};
+    final download = ChapterDownload(
+      cache: store,
+      book: _downloadBook(30),
+      loader: (c) async {
+        requests.add(c.itemId);
+        return empty.contains(c.itemId) ? '' : _body(c);
+      },
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 30, pin: true);
+    expect(download.value.completed, 24);
+    expect(
+      download.value.missingTextChapters.map((c) => c.itemId),
+      orderedEquals(empty),
+    );
+    expect(await store.cachedChapterIds('a'), hasLength(24));
+    requests.clear();
+    final gaps = Set.of(empty);
+    empty.retainAll({'7'});
+    await download.retry();
+    expect(requests, unorderedEquals(gaps));
+    expect(download.value.completed, 29);
+    expect(download.value.missingTextChapters.single.itemId, '7');
+    expect(await store.cachedChapterIds('a'), hasLength(29));
+    empty.clear();
+    await download.retry();
+    expect(download.value.isCompleted, isTrue);
+    expect(download.value.fraction, 1);
+    expect(await store.cachedChapterIds('a'), hasLength(30));
+  });
+
+  test('预取命中的缓存被淘汰，重新请求为空时也能继续', () async {
+    final store = _EvictedStore();
+    final download = ChapterDownload(
+      cache: store,
+      book: _downloadBook(3),
+      loader: (c) async => c.itemId == '1' ? '' : _body(c),
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 3, pin: true);
+    expect(download.value.incomplete, isTrue);
+    expect(download.value.missingTextChapters.single.itemId, '1');
+    expect(await store.cachedChapterIds('a'), {'0', '2'});
   });
 
   test('evicted hits share the three network slots with prefetch', () async {

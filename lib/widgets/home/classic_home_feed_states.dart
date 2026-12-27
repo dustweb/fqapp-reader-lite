@@ -79,7 +79,7 @@ class ClassicHomeFeedError extends StatelessWidget {
             icon: const Icon(LucideIcons.rotate_ccw, size: 16),
             label: const Text('重试'),
             style: FilledButton.styleFrom(
-              foregroundColor: Colors.white,
+              foregroundColor: palette.onAccent,
               backgroundColor: HomePalette.accentStrongOf(context),
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 15),
               shape: RoundedRectangleBorder(

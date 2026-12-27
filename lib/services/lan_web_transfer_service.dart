@@ -963,17 +963,163 @@ const _managementPage = r'''<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>局域网传书</title>
 <style>
-:root{color-scheme:light dark;font:16px system-ui,sans-serif;--accent:#b44539;--line:#85858555;--panel:#88888812}*{box-sizing:border-box}body{margin:0 auto;padding:24px 18px 56px;max-width:760px;line-height:1.55}h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.1rem;margin:0 0 12px}p{margin:8px 0;color:color-mix(in srgb,currentColor 76%,transparent)}.panel{border:1px solid var(--line);border-radius:18px;background:var(--panel);padding:18px;margin:16px 0}label{display:block;font-weight:650;margin:12px 0 6px}input,button{font:inherit;border-radius:10px;padding:10px 12px}input[type=password],input[type=file]{width:100%;border:1px solid var(--line);background:transparent}button{border:0;background:var(--accent);color:#fff;font-weight:650;cursor:pointer;margin:8px 8px 0 0}button.secondary{background:transparent;color:inherit;border:1px solid var(--line)}button:disabled{opacity:.55;cursor:default}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.status{min-height:1.5em;color:var(--accent);font-weight:600}.book{border-top:1px solid var(--line);padding:10px 0}.muted{font-size:.9rem;opacity:.76}.preview{border:1px dashed var(--line);border-radius:12px;padding:14px;margin-top:12px}.danger{color:#b33}ul{padding-left:22px}
+:root {
+  color-scheme:light dark;
+  --paper:#f6f4ef; --card:#fffefa; --ink:#282724; --muted:#706b62;
+  --accent:#b53e26; --button:#fff; --line:#ded9cf; --wash:#f0ece3;
+  --sky:#f2eadc; --hill:#e1d0b5; --ridge:#cabb9e; --book:#345751;
+  font:100%/1.6 system-ui,"Microsoft YaHei",sans-serif;
+}
+@media(prefers-color-scheme:dark) {
+  :root {
+    --paper:#181917; --card:#232522; --ink:#f6f1e9; --muted:#bebbb2;
+    --accent:#ff9b80; --button:#351407; --line:#41433d; --wash:#31342f;
+    --sky:#2b3434; --hill:#384744; --ridge:#475a53; --book:#203937;
+  }
+}
+* { box-sizing:border-box }
+/* Reserve the bottom row for feedback so it never covers a focused control. */
+body {
+  display:grid; grid-template:minmax(0,1fr) auto / minmax(0,1fr);
+  height:100vh; height:100dvh; margin:0;
+  background:var(--paper); color:var(--ink); overflow-wrap:anywhere;
+}
+#transfer { --gutter:clamp(16px,4vw,44px); overflow:auto; padding:0 var(--gutter) 24px }
+#transfer > * { max-width:calc(60rem - 2 * var(--gutter)); margin-inline:auto }
+header,.row,.brand { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header { justify-content:space-between; padding:22px 0; border-bottom:1px solid var(--line) }
+.brand { font-size:1.18rem; font-weight:750; letter-spacing:.08em; gap:10px }
+.brand svg { color:var(--accent) }
+h1,h2,p { margin:0 }
+h1 { font-size:clamp(1.65rem,4vw,2rem); line-height:1.35; letter-spacing:.015em }
+h2 { font-size:1.18rem }
+p,.muted { color:var(--muted); font-size:.9rem }
+p { margin-top:8px }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:20px; padding:clamp(18px,4vw,34px); min-width:0 }
+#pairPanel { max-width:39rem; margin:clamp(26px,7vh,78px) auto 0; overflow:hidden; padding:0; box-shadow:0 14px 40px #38260608 }
+.art { width:100%; display:block; background:var(--sky) }
+.content { padding:clamp(20px,4vw,38px) }
+label { display:block; font-size:.94rem; font-weight:650; margin:22px 0 8px }
+input,button { font:inherit; font-size:1rem; border-radius:12px; padding:11px 16px; max-width:100%; min-width:0 }
+input { background:var(--paper); color:var(--ink); border:1px solid var(--line); flex:1 1 14rem }
+input::placeholder { color:var(--muted) }
+input[type=file] { width:100%; padding:14px; border-style:dashed; background:var(--paper); margin-bottom:12px }
+button,input::file-selector-button { cursor:pointer; background:var(--accent); border:0; color:var(--button); font-weight:650 }
+button { min-height:48px; padding-inline:20px }
+button.secondary,input::file-selector-button { background:var(--wash); color:var(--ink) }
+input::file-selector-button { padding:8px; margin-right:10px; border-radius:8px }
+button:disabled { opacity:.55; cursor:default }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+#connect { flex:1 1 7rem }
+.hint { display:flex; align-items:flex-start; gap:8px; font-size:.84rem; margin-top:18px }
+.hint svg { flex:none; margin-top:2px }
+#app:not([hidden]) { display:grid; gap:20px; margin:24px auto; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start }
+#app .row { justify-content:space-between }
+#app footer { grid-column:1/-1 }
+#books { margin-top:18px; max-height:52vh; overflow:auto }
+.book { border-top:1px solid var(--line); padding:14px 0 14px 18px; position:relative }
+.book::before { content:""; background:var(--accent); width:4px; border-radius:4px; position:absolute; inset:20px auto 20px 0 }
+.preview { background:var(--wash); padding:16px; margin-top:18px; border-radius:14px }
+.preview button { margin:12px 8px 0 0 }
+.preview .secondary { background:var(--card) }
+.status { margin:0 }
+.status:not(:empty) {
+  width:fit-content; max-width:min(56rem,100% - 32px);
+  max-height:25vh; max-height:25dvh; overflow:auto;
+  margin:8px auto; padding:clamp(3px,1.5vh,10px) 18px;
+  text-align:center; border-radius:18px; color:var(--paper); background:var(--ink);
+}
+@media(max-width:46rem) {
+  #app:not([hidden]) { grid-template-columns:minmax(0,1fr) }
+  #pairPanel { margin-top:22px }
+  header { padding:16px 0 }
+  #books { max-height:36vh }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .panel,.preview,.status:not(:empty) { animation:lift .32s cubic-bezier(.18,.8,.26,1) both }
+  button { transition:transform .24s cubic-bezier(.24,1.7,.45,1),filter .18s }
+  button:hover:enabled { filter:brightness(1.1) }
+  button:active:enabled { transform:scale(.97,.94) }
+  .pages { transform-origin:50% 80%; animation:unfold .64s cubic-bezier(.25,.85,.34,1.09) both }
+  @keyframes lift { from { opacity:.15; transform:translateY(8px) } }
+  @keyframes unfold { from { transform:translateY(8px) scale(.95,.75) } }
+}
 </style></head>
 <body>
-<h1>局域网传书</h1><p>本页面仅用于管理本机 TXT / EPUB 导入。上传文件会先预览，确认后才写入本机书架。</p>
-<section class="panel" id="pairPanel"><h2>连接本机</h2><label for="pairToken">在本机设置页显示的短期配对 token</label><input id="pairToken" type="password" autocomplete="off" spellcheck="false"><div class="row"><button id="connect">连接</button></div><p class="muted">配对 token 和会话都将在短时间后失效。连接只接受本机显示的地址和同一网络范围内的设备。</p></section>
-<main id="app" hidden><section class="panel"><div class="row" style="justify-content:space-between"><h2>本机书架</h2><button class="secondary" id="refresh">刷新</button></div><div id="books"></div></section>
-<section class="panel"><h2>上传 TXT / EPUB</h2><label for="file">选择文件（最大 32 MB）</label><input id="file" type="file" accept=".txt,.epub,text/plain,application/epub+zip"><div class="row"><button id="upload">上传并预览</button></div><div id="preview"></div></section>
-<section class="panel"><button class="secondary" id="disconnect">断开此会话</button><span class="muted" id="sessionInfo"></span></section></main>
-<p class="status" id="message" role="status" aria-live="polite"></p>
+<div id="transfer">
+<header>
+  <div class="brand">
+    <svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2.6" aria-hidden="true">
+      <path d="M3 5h5v22H3zM12 9h5v18h-5zM20 6l5-1 4 21-5 1z"/>
+    </svg>什锦铺
+  </div>
+  <span class="muted">局域网传书</span>
+</header>
+<form class="panel" id="pairPanel" onsubmit="return false">
+  <svg class="art" aria-hidden="true" viewBox="0 0 640 176">
+    <circle cx="386" cy="81" r="52" fill="#ec8254"/>
+    <path d="M0 87Q70 49 161 94T371 105Q497 39 640 95V176H0Z" fill="var(--hill)"/>
+    <path d="M0 131Q84 84 212 132T410 117Q511 77 640 127V176H0Z" fill="var(--ridge)"/>
+    <path d="M0 162Q81 116 220 150T479 141Q554 109 640 148V176H0Z" fill="var(--book)" opacity=".88"/>
+    <g stroke="var(--ink)" stroke-width="1.6" fill="none" stroke-linecap="round">
+      <path d="M197 51q8-1 12 5 4-8 12-8M236 31q7 0 10 4 4-6 9-6M472 70q7-2 12 4 2-7 10-8"/>
+    </g>
+    <g class="pages" stroke-linejoin="round">
+      <path d="M175 126l101-12 44 24 51-24 96 12-12 14-124 15q-11 11-22 0l-124-15z" fill="#bf492e" stroke="#592e23" stroke-width="2"/>
+      <g id="leaf" stroke="#865234" stroke-width="1.5">
+        <path d="M320 149q-42-11-127-14l9-43q68-1 118 36Z" fill="#f5d7ac"/>
+        <path d="M320 145q-39-21-120-23l13-48q60-1 107 50Z" fill="#fff6de"/>
+        <path d="M320 145q-24-27-90-38l7-52q52 9 83 58Z" fill="#fffaf1"/>
+        <path d="M253 76q30 8 50 29M252 86q25 6 42 21" stroke="#d1ab7b" fill="none"/>
+      </g>
+      <use href="#leaf" transform="translate(640 0) scale(-1 1)"/>
+      <path d="M327 130q15-49 57-70l-9 26 8 4q-31 10-56 40" fill="#da5837"/>
+    </g>
+  </svg>
+  <div class="content">
+    <h1>连接书架</h1>
+    <p>在什锦铺的「局域网传书」页面复制配对码，粘贴到这里。</p>
+    <label for="pairToken">配对码</label>
+    <div class="row">
+      <input id="pairToken" type="password" placeholder="输入本机显示的配对码" autocomplete="off" spellcheck="false">
+      <button id="connect" type="submit">连接书架</button>
+    </div>
+    <p class="hint">
+      <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true">
+        <path d="M3 9q9-8 18 0M6 13q6-6 12 0M9 17q3-3 6 0"/><circle cx="12" cy="20" r="1"/>
+      </svg>
+      请在同一可信网络中使用。配对码 2 分钟内有效，连接后可预览并导入 TXT 或 EPUB 图书。
+    </p>
+  </div>
+</form>
+<main id="app" hidden>
+  <section class="panel">
+    <h2>上传图书</h2>
+    <p>支持 TXT 和 EPUB，单个文件最大 32 MB。预览确认后才会加入书架。</p>
+    <label for="file">选择文件</label>
+    <input id="file" type="file" accept=".txt,.epub,text/plain,application/epub+zip">
+    <button id="upload">上传并预览</button>
+    <div id="preview"></div>
+  </section>
+  <section class="panel">
+    <div class="row"><h2>本机书架</h2><button class="secondary" id="refresh">刷新</button></div>
+    <div id="books"></div>
+  </section>
+  <footer class="row">
+    <span class="muted" id="sessionInfo"></span>
+    <button class="secondary" id="disconnect">断开此会话</button>
+  </footer>
+</main>
+</div>
+<p class="status" id="message" role="status" aria-live="polite" aria-atomic="true"></p>
 <script>
-(()=>{const $=id=>document.getElementById(id),message=$('message');let session=null,previewId=null;const say=text=>{message.textContent=text};const saved=()=>{try{return JSON.parse(sessionStorage.getItem('lan-session')||'null')}catch(_){return null}};const api=async(path,options={})=>{const headers=new Headers(options.headers||{});if(session){headers.set('Authorization','Bearer '+session.token);headers.set('X-CSRF-Token',session.csrfToken)}const response=await fetch(path,{...options,headers,cache:'no-store',credentials:'omit',redirect:'error'});let body={};try{body=await response.json()}catch(_){}if(!response.ok)throw new Error(body.error||('请求失败（'+response.status+'）'));return body};const unlock=async token=>{const result=await api('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});session={token:result.token,csrfToken:result.csrfToken,expiresAt:result.expiresAt};sessionStorage.setItem('lan-session',JSON.stringify(session));$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(result.expiresAt).toLocaleTimeString();await refreshBooks()};const refreshBooks=async()=>{const data=await api('/api/books');const root=$('books');root.replaceChildren();if(!data.books.length){root.textContent='书架中还没有本机导入书籍。';return}for(const book of data.books){const row=document.createElement('div');row.className='book';const title=document.createElement('strong');title.textContent=book.title;const meta=document.createElement('div');meta.className='muted';meta.textContent=(book.author||'作者未知')+' · '+book.format.toUpperCase();row.append(title,meta);root.append(row)}};$('connect').onclick=async()=>{try{say('正在连接…');await unlock($('pairToken').value.trim());say('连接成功')}catch(error){say(error.message)}};$('refresh').onclick=async()=>{try{await refreshBooks();say('书架已刷新')}catch(error){say(error.message)}};$('upload').onclick=async()=>{const file=$('file').files[0];if(!file){say('请先选择 TXT 或 EPUB 文件');return}if(file.size>32*1024*1024){say('文件超过 32 MB 上限');return}try{say('正在安全上传并生成预览…');const url='/api/uploads/preview?filename='+encodeURIComponent(file.name);const result=await api(url,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file});previewId=result.id;const box=document.createElement('div');box.className='preview';const text=document.createElement('p');text.textContent='书名：'+result.title+'；作者：'+(result.author||'未知')+'；格式：'+result.format.toUpperCase()+'；章节：'+result.chapterCount+'；大小：'+result.size+' 字节。';const confirm=document.createElement('button');confirm.textContent='确认导入并加入本机书架';confirm.onclick=async()=>{confirm.disabled=true;try{const imported=await api('/api/uploads/'+encodeURIComponent(previewId)+'/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});previewId=null;$('preview').replaceChildren();await refreshBooks();say('已导入《'+imported.title+'》并加入本机书架')}catch(error){confirm.disabled=false;say(error.message)}};const cancel=document.createElement('button');cancel.className='secondary';cancel.textContent='取消';cancel.onclick=async()=>{try{await api('/api/uploads/'+encodeURIComponent(previewId),{method:'DELETE'});previewId=null;$('preview').replaceChildren();say('已取消，暂存文件已删除')}catch(error){say(error.message)}};box.append(text,confirm,cancel);$('preview').replaceChildren(box);say('预览已就绪，请核对后确认导入。')}catch(error){say(error.message)}};$('disconnect').onclick=async()=>{try{await api('/api/session/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(_){}session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;$('pairToken').value='';$('preview').replaceChildren();say('会话已断开')};const existing=saved();if(existing&&new Date(existing.expiresAt)>new Date()){session=existing;$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(existing.expiresAt).toLocaleTimeString();refreshBooks().catch(error=>{session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;say(error.message)})}else if(existing)sessionStorage.removeItem('lan-session')})();
+(()=>{const $=id=>document.getElementById(id),message=$('message');let session=null,previewId=null;
+const say=text=>{
+  message.textContent=text;
+  message.tabIndex=0;
+  message.scrollTop=0;
+};
+const saved=()=>{try{return JSON.parse(sessionStorage.getItem('lan-session')||'null')}catch(_){return null}};const api=async(path,options={})=>{const headers=new Headers(options.headers||{});if(session){headers.set('Authorization','Bearer '+session.token);headers.set('X-CSRF-Token',session.csrfToken)}const response=await fetch(path,{...options,headers,cache:'no-store',credentials:'omit',redirect:'error'});let body={};try{body=await response.json()}catch(_){}if(!response.ok)throw new Error(body.error||('请求失败（'+response.status+'）'));return body};const unlock=async token=>{const result=await api('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});session={token:result.token,csrfToken:result.csrfToken,expiresAt:result.expiresAt};sessionStorage.setItem('lan-session',JSON.stringify(session));$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(result.expiresAt).toLocaleTimeString();await refreshBooks()};const refreshBooks=async()=>{const data=await api('/api/books');const root=$('books');root.replaceChildren();if(!data.books.length){root.textContent='书架中还没有本机导入书籍。';return}for(const book of data.books){const row=document.createElement('div');row.className='book';const title=document.createElement('strong');title.textContent=book.title;const meta=document.createElement('div');meta.className='muted';meta.textContent=(book.author||'作者未知')+' · '+book.format.toUpperCase();row.append(title,meta);root.append(row)}};$('connect').onclick=async()=>{try{say('正在连接…');await unlock($('pairToken').value.trim());say('连接成功')}catch(error){say(error.message)}};$('refresh').onclick=async()=>{try{await refreshBooks();say('书架已刷新')}catch(error){say(error.message)}};$('upload').onclick=async()=>{const file=$('file').files[0];if(!file){say('请先选择 TXT 或 EPUB 文件');return}if(file.size>32*1024*1024){say('文件超过 32 MB 上限');return}try{say('正在安全上传并生成预览…');const url='/api/uploads/preview?filename='+encodeURIComponent(file.name);const result=await api(url,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file});previewId=result.id;const box=document.createElement('div');box.className='preview';const text=document.createElement('p');text.textContent='书名：'+result.title+'；作者：'+(result.author||'未知')+'；格式：'+result.format.toUpperCase()+'；章节：'+result.chapterCount+'；大小：'+result.size+' 字节。';const confirm=document.createElement('button');confirm.textContent='确认导入并加入本机书架';confirm.onclick=async()=>{confirm.disabled=true;try{const imported=await api('/api/uploads/'+encodeURIComponent(previewId)+'/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});previewId=null;$('preview').replaceChildren();await refreshBooks();say('已导入《'+imported.title+'》并加入本机书架')}catch(error){confirm.disabled=false;say(error.message)}};const cancel=document.createElement('button');cancel.className='secondary';cancel.textContent='取消';cancel.onclick=async()=>{try{await api('/api/uploads/'+encodeURIComponent(previewId),{method:'DELETE'});previewId=null;$('preview').replaceChildren();say('已取消，暂存文件已删除')}catch(error){say(error.message)}};box.append(text,confirm,cancel);$('preview').replaceChildren(box);say('预览已就绪，请核对后确认导入。')}catch(error){say(error.message)}};$('disconnect').onclick=async()=>{try{await api('/api/session/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch(_){}session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;$('pairToken').value='';$('preview').replaceChildren();say('会话已断开')};const existing=saved();if(existing&&new Date(existing.expiresAt)>new Date()){session=existing;$('pairPanel').hidden=true;$('app').hidden=false;$('sessionInfo').textContent='会话到期：'+new Date(existing.expiresAt).toLocaleTimeString();refreshBooks().catch(error=>{session=null;sessionStorage.removeItem('lan-session');$('app').hidden=true;$('pairPanel').hidden=false;say(error.message)})}else if(existing)sessionStorage.removeItem('lan-session')})();
 </script></body></html>''';
 
 String _networkAddress(InternetAddress address, int prefixLength) {

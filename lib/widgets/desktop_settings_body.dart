@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../pages/settings_category_page.dart';
 import 'home/home_design.dart';
 import 'settings/settings_home_list.dart';
+import 'settings/settings_widgets.dart';
+import 'tablet_layout.dart';
 
 class DesktopSettingsBody extends StatefulWidget {
   const DesktopSettingsBody({
@@ -25,7 +27,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   TextEditingController get _search => widget.search ?? _localSearch;
   int _selected = 0;
   String? _highlightedTitle;
-  int _navigation = 0;
+  var _navigator = GlobalKey<NavigatorState>();
 
   @override
   void didUpdateWidget(DesktopSettingsBody oldWidget) {
@@ -34,6 +36,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     final index = widget.categories.indexWhere(
       (item) => item.stableId == selectedId,
     );
+    if (index < 0) _navigator = GlobalKey<NavigatorState>();
     _selected = index < 0 ? 0 : index;
   }
 
@@ -42,7 +45,7 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
     setState(() {
       _selected = widget.categories.indexOf(category);
       _highlightedTitle = itemTitle;
-      _navigation++;
+      _navigator = GlobalKey<NavigatorState>();
     });
     _search.clear();
     _searchChanged('');
@@ -51,6 +54,41 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   void _searchChanged(String value) {
     setState(() {});
     widget.onSearchChanged?.call(value);
+  }
+
+  Widget _categoryView(BuildContext context, SettingsCategory category) {
+    final page =
+        category.pageBuilder?.call(context) ??
+        SettingsCategoryPage(
+          title: category.title,
+          code: settingsCategoryCode(category.stableId),
+          items: category.items,
+          sections: category.sections,
+          itemsBuilder: category.itemsBuilder,
+          sectionsBuilder: category.sectionsBuilder,
+          bannerBuilder: category.bannerBuilder,
+          highlightedTitle: _highlightedTitle,
+        );
+    final palette = HomePalette.of(context);
+    final material = isMaterialSettings(palette);
+    // Constrain the heading and the list together, leaving subsequent routes
+    // and their overlays free to use the full pane.
+    return ColoredBox(
+      color: palette.canvas,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: !material
+                ? double.infinity
+                : TabletLayout.activeOf(context)
+                ? 780
+                : 840,
+          ),
+          child: page,
+        ),
+      ),
+    );
   }
 
   @override
@@ -63,9 +101,14 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final category = widget.categories[_selected];
+    final searching = _search.text.isNotEmpty;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final railWidth = constraints.maxWidth >= 960 ? 264.0 : 232.0;
+        final railWidth = isMaterialSettings(palette)
+            ? (constraints.maxWidth * .24).clamp(260.0, 288.0)
+            : constraints.maxWidth >= 960
+            ? 264.0
+            : 232.0;
         return Row(
           children: [
             SizedBox(
@@ -103,22 +146,17 @@ class _DesktopSettingsBodyState extends State<DesktopSettingsBody> {
             Expanded(
               child: ColoredBox(
                 color: palette.canvas,
-                child: KeyedSubtree(
-                  key: ValueKey('${category.stableId}-$_navigation'),
+                child: NavigatorPopHandler<Object?>(
+                  key: ObjectKey(_navigator),
+                  // 搜索时由外层先清空搜索。编辑器可通过 PopScope 确认放弃修改。
+                  enabled: !searching,
+                  onPopWithResult: (_) {
+                    if (!searching) _navigator.currentState?.maybePop();
+                  },
                   child: Navigator(
+                    key: _navigator,
                     onGenerateRoute: (_) => MaterialPageRoute<void>(
-                      builder:
-                          category.pageBuilder ??
-                          (_) => SettingsCategoryPage(
-                            title: category.title,
-                            code: settingsCategoryCode(category.stableId),
-                            items: category.items,
-                            sections: category.sections,
-                            itemsBuilder: category.itemsBuilder,
-                            sectionsBuilder: category.sectionsBuilder,
-                            bannerBuilder: category.bannerBuilder,
-                            highlightedTitle: _highlightedTitle,
-                          ),
+                      builder: (context) => _categoryView(context, category),
                     ),
                   ),
                 ),

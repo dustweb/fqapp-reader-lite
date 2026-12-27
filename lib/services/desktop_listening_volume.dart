@@ -17,15 +17,20 @@ abstract final class DesktopListeningVolume {
   static Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getDouble(key);
+    if (_saved != null) return;
     if (saved != null && saved.isFinite && saved > 0 && saved <= 1) {
       _saved = saved;
-      _level.value = saved;
+      if (_level.value != 0) _level.value = saved;
     }
   }
 
-  static bool get hasSelection => _saved != null || _level.value == 0;
+  static bool get hasSavedLevel => _saved != null;
+  static bool get hasSelection => hasSavedLevel || _level.value == 0;
 
-  static double unmute() => _saved ?? .5;
+  // Unmuting an engine with a local default must not save that level for mpv.
+  static void restore() => _level.value = _saved ?? 1;
+
+  static double unmute({double initial = 1}) => _saved ?? initial;
 
   static void select(double value) {
     if (!value.isFinite) return;

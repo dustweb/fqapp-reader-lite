@@ -947,6 +947,78 @@ void main() {
     expect(offsets, [0, 10, 10, 20]);
   });
 
+  for (final audio in [false, true]) {
+    test('推荐失败保留旧书，合法空响应仍可清空（可降级到听书=$audio）', () async {
+      var calls = 0;
+      final provider = NotifierProvider<HomeNotifier, HomeState>(
+        () => HomeNotifier(
+          usesLocalTabs: true,
+          homepageLoader:
+              ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                if (tabType == 2 && ++calls == 2) {
+                  throw const ApiException('offline');
+                }
+                return HomepagePage(
+                  items: [if (tabType == 2 && calls == 1) _item('old')],
+                  nextOffset: null,
+                  sessionId: null,
+                );
+              },
+          searchLoader: (query, {int page = 1}) async => [
+            if (audio && calls == 2 && query == '听书')
+              SearchTab(
+                title: '听书',
+                items: [_item('audio', kind: 'audio')],
+              ),
+          ],
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(provider.notifier);
+      await notifier.load();
+      await notifier.load(manualRefresh: true);
+      expect(container.read(provider).error, isNotNull);
+      expect(container.read(provider).items.single.id, 'old');
+      await notifier.retryLoadMore();
+      expect(container.read(provider).error, isNull);
+      expect(container.read(provider).items, isEmpty);
+    });
+  }
+  test('下拉失败保留当前列表，重试成功用新首页整体替换', () async {
+    final gate = Completer<HomepagePage>();
+    var calls = 0;
+    final provider = NotifierProvider<HomeNotifier, HomeState>(
+      () => HomeNotifier(
+        initialTabIndex: 1,
+        homepageLoader:
+            ({int tabType = 2, int offset = 0, String? sessionId}) async {
+              if (++calls == 2) return gate.future;
+              return HomepagePage(
+                items: [_item('book-$calls')],
+                nextOffset: 10,
+                sessionId: null,
+              );
+            },
+        searchLoader: (query, {int page = 1}) async => [],
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+    await notifier.load();
+    final refresh = notifier.load(manualRefresh: true);
+    expect(container.read(provider).items.single.id, 'book-1');
+    await Future<void>.delayed(Duration.zero);
+    gate.completeError(StateError('offline'));
+    await refresh;
+    expect(container.read(provider).error, isNotNull);
+    expect(container.read(provider).items.single.id, 'book-1');
+    await notifier.retryLoadMore();
+    expect(container.read(provider).items.single.id, 'book-3');
+    expect(container.read(provider).error, isNull);
+  });
+
   for (final cached in [false, true]) {
     test('首屏失败保留错误并从首页重试（快照=$cached），刷新重新开始', () async {
       HomeFeedCache.hiveReady = cached;
@@ -1261,6 +1333,22 @@ void main() {
     await _flushMicrotasks();
     expect(container.read(provider).items.single.id, 'fresh-book');
     expect(container.read(provider).items.single.kind, 'book');
+
+    // 旧分类下拉后立刻切走。迟到的新首页也不能覆盖已恢复的视频列表。
+    final pull = notifier.load(manualRefresh: true);
+    expect(container.read(provider).items.single.id, 'fresh-book');
+    notifier.selectTab(2);
+    expect(requests[2], hasLength(3));
+    requests[2]!.last.complete(
+      HomepagePage(
+        items: [_item('late-refresh')],
+        nextOffset: null,
+        sessionId: null,
+      ),
+    );
+    await pull;
+    expect(container.read(provider).tabIndex, 2);
+    expect(container.read(provider).items.single.id, 'video');
   });
 
   test('the home feed keeps the upstream corner badge', () async {

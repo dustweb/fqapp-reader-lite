@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import 'home/home_design.dart';
+import 'app_motion.dart';
 
 /// Shared surfaces for local backups and upstream imports.
 ///
@@ -121,34 +122,41 @@ class DataTransferNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final color = error ? palette.ink : palette.accentText;
+    final color = error && !palette.eink
+        ? Theme.of(context).colorScheme.error
+        : palette.accentText;
     return Semantics(
       liveRegion: true,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: error ? color.withValues(alpha: .4) : palette.line,
+      child: FlowBorder(
+        active: !error,
+        color: color,
+        radius: 14,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: error ? color.withValues(alpha: .4) : palette.line,
+            ),
           ),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              error ? LucideIcons.circle_alert : LucideIcons.circle_check,
-              color: color,
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                style: TextStyle(color: palette.ink, height: 1.6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                error ? LucideIcons.circle_alert : LucideIcons.circle_check,
+                color: color,
+                size: 20,
               ),
-            ),
-          ],
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(color: palette.ink, height: 1.6),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -167,15 +175,20 @@ class DataTransferAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    return FilledButton(
-      style: FilledButton.styleFrom(
-        backgroundColor: palette.accentText,
-        foregroundColor: Colors.white,
-        minimumSize: const Size.fromHeight(50),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+    return JellyPress(
+      enabled: onPressed != null,
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          backgroundColor: palette.accentText,
+          foregroundColor: palette.onAccent,
+          minimumSize: const Size.fromHeight(50),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        onPressed: onPressed,
+        child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
       ),
-      onPressed: onPressed,
-      child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600)),
     );
   }
 }

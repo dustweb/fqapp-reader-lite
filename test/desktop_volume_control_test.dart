@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
+import 'package:fqapp/widgets/desktop_volume_control.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
@@ -84,6 +85,123 @@ void main() {
     expect(slider.hitTestable(), findsOneWidget);
     return mouse;
   }
+
+  for (final restore in [false, true]) {
+    testWidgets(
+      'upgrade hint only changes volume on confirmation (restore=$restore)',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          PlayerPanelPreferences.volumeLevelKey: .5,
+        });
+        await PlayerPanelPreferences.loadVolumeLevel();
+        final player = await mount(tester, short: true);
+        expect(player.calls, isNot(contains('volume:1.0')));
+        expect(PlayerPanelPreferences.playbackVolume, .5);
+        expect(find.text('保留 50%').hitTestable(), findsOneWidget);
+        expect(find.text('恢复到 100%').hitTestable(), findsOneWidget);
+        await tester.tap(find.text(restore ? '恢复到 100%' : '保留 50%'));
+        await tester.pumpAndSettle();
+        expect(find.text('恢复到 100%'), findsNothing);
+        if (restore) {
+          expect(player.calls.last, 'volume:1.0');
+        } else {
+          expect(player.calls, isNot(contains('volume:1.0')));
+        }
+        await tester.pump(const Duration(milliseconds: 500));
+        PlayerPanelPreferences.resetVolumeForTesting();
+        await PlayerPanelPreferences.loadVolumeLevel();
+        expect(PlayerPanelPreferences.playbackVolume, restore ? 1 : .5);
+        expect(PlayerPanelPreferences.needsVolumeHint, isFalse);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
+
+  testWidgets(
+    'upgraded half volume waits for audible video and expires safely',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        PlayerPanelPreferences.volumeLevelKey: .5,
+      });
+      await PlayerPanelPreferences.loadVolumeLevel();
+      await tester.binding.setSurfaceSize(const Size(300, 169));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(PlayerPanelPreferences.resetVolumeForTesting);
+      final changes = <double>[];
+      Widget control({required bool playing, required double value}) =>
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomLeft,
+                child: DesktopVolumeControl(
+                  value: value,
+                  videoPlaying: playing,
+                  unmute: () => .5,
+                  onChanged: changes.add,
+                ),
+              ),
+            ),
+          );
+      final restore = find.text('恢复到 100%');
+      await tester.pumpWidget(control(playing: false, value: .5));
+      await tester.pumpAndSettle();
+      expect(restore, findsNothing);
+      await tester.pumpWidget(control(playing: true, value: 0));
+      await tester.pumpAndSettle();
+      expect(restore, findsNothing);
+      await tester.pumpWidget(control(playing: true, value: .5));
+      await tester.pumpAndSettle();
+      expect(restore.hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(seconds: 13));
+      await tester.pumpAndSettle();
+      expect(restore, findsNothing);
+      expect(changes, isEmpty);
+      expect(PlayerPanelPreferences.needsVolumeHint, isFalse);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets('manual volume change supersedes upgrade hint', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      PlayerPanelPreferences.volumeLevelKey: .5,
+    });
+    await PlayerPanelPreferences.loadVolumeLevel();
+    final player = await mount(tester, short: true);
+    expect(find.text('恢复到 100%'), findsOneWidget);
+    await hover(tester);
+    expect(find.text('恢复到 100%'), findsNothing);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: tester.getCenter(button),
+        scrollDelta: const Offset(0, 10),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(player.calls.last, 'volume:0.45');
+    expect(PlayerPanelPreferences.needsVolumeHint, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+    'first desktop unmute restores 100% without pinning future playback to half',
+    (tester) async {
+      final player = await mount(tester, short: true);
+      await tester.tap(button);
+      await tester.pump();
+      expect(player.calls.last, 'volume:0.0');
+      await tester.tap(button);
+      await tester.pump();
+      expect(player.calls.last, 'volume:1.0');
+      await tester.pump(const Duration(milliseconds: 450));
+      PlayerPanelPreferences.resetVolumeForTesting();
+      await PlayerPanelPreferences.loadVolumeLevel();
+      expect(PlayerPanelPreferences.playbackVolume, 1);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.linux,
+    }),
+  );
 
   testWidgets('macOS low setting survives controls auto-hide', (tester) async {
     final player = await mount(tester, short: true);

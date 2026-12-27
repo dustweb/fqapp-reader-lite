@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/widgets/player/expressive_player_option.dart';
 
 import 'package:fqapp/services/episode_source_cache.dart';
 import 'package:fqapp/widgets/player/playlet_option_sheet.dart';
@@ -12,10 +15,17 @@ import 'package:fqapp/widgets/player/playlet_option_sheet.dart';
 void main() {
   Future<void> mount(
     WidgetTester tester,
-    Future<Object?> Function(BuildContext) open,
-  ) async {
+    Future<Object?> Function(BuildContext) open, {
+    bool expressive = false,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: expressive
+            ? AppTheme.createTheme(
+                Brightness.dark,
+                style: AppThemeStyle.expressive,
+              )
+            : null,
         home: Scaffold(
           body: Builder(
             builder: (context) => Center(
@@ -31,6 +41,31 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'Expressive options highlight the current speed and return the chosen rate',
+    (t) async {
+      double? selected;
+      await mount(
+        t,
+        (context) async =>
+            selected = await showPlayletRateSheet(context, rate: 1),
+        expressive: true,
+      );
+      expect(
+        t
+            .widget<ExpressivePlayerOption>(
+              find.byKey(const ValueKey('player-rate-sheet-1')),
+            )
+            .selected,
+        isTrue,
+      );
+      await t.tap(find.text('1.5x'));
+      await t.pumpAndSettle();
+      expect(selected, 1.5);
+      expect(find.byType(ExpressivePlayerOption), findsNothing);
+    },
+  );
 
   testWidgets('the rate sheet lists the official playrates', (tester) async {
     await mount(tester, (context) => showPlayletRateSheet(context, rate: 1));

@@ -30,6 +30,9 @@ void main() {
   });
 
   group('warm next episode', () {
+    // Android 短剧走 Media3 预加载，其他平台仍保留原有的临近片尾预热。
+    final legacy = TargetPlatformVariant.only(TargetPlatform.linux);
+
     testWidgets('is built near the end and taken over on completion', (
       tester,
     ) async {
@@ -60,7 +63,7 @@ void main() {
       expect(warm.disposed, isFalse);
       expect(warm.calls, contains('play'));
       expect(find.text('播放失败'), findsNothing);
-    });
+    }, variant: legacy);
 
     testWidgets('a warm player that fails is dropped and the switch reloads', (
       tester,
@@ -85,7 +88,7 @@ void main() {
       expect(third.calls, contains('play'));
       // 预热用过的地址作废了，切过去重新取。
       expect(session.requests, ['1', '2', '2']);
-    });
+    }, variant: legacy);
 
     testWidgets('a quality switch drops the warm player', (tester) async {
       final session = _Session(episodeCount: 3, variants: true);
@@ -104,7 +107,7 @@ void main() {
       chrome.onQualitySelected!(chrome.qualityVariants.last);
       await _flush(tester);
       expect(warm.disposed, isTrue);
-    });
+    }, variant: legacy);
   });
 
   group('silent retry', () {

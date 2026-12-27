@@ -10,30 +10,36 @@ Widget? _unreadBadge(_ShelfEntry entry) {
     _ => '未读',
   };
   return Builder(
-    builder: (context) => Container(
-      constraints: const BoxConstraints(minWidth: 22),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-      decoration: BoxDecoration(
-        color: HomePalette.of(context).eink
-            ? Colors.black
-            : entry.item.creationStatus == 0
-            ? const Color(0xFF62656B)
-            : const Color(0xFFD93232),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        '$count',
-        semanticsLabel: '$count${entry._unit}$action',
-        textAlign: TextAlign.center,
-        maxLines: 1,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          height: 1.15,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    ),
+    builder: (context) => expressiveControls(context)
+        ? ExpressiveStatus(
+            count: count,
+            description: '$count${entry._unit}$action',
+            muted: entry.item.creationStatus == 0,
+          )
+        : Container(
+            constraints: const BoxConstraints(minWidth: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+            decoration: BoxDecoration(
+              color: HomePalette.of(context).eink
+                  ? Colors.black
+                  : entry.item.creationStatus == 0
+                  ? const Color(0xFF62656B)
+                  : const Color(0xFFD93232),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              '$count',
+              semanticsLabel: '$count${entry._unit}$action',
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                height: 1.15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
   );
 }
 
@@ -96,30 +102,33 @@ class _ShelfBottomAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final foreground = onTap == null ? color.withValues(alpha: .35) : color;
     return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(ShelfTokens.radiusButton),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 24, color: foreground),
-              const SizedBox(height: 3),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    height: 1.2,
-                    color: foreground,
+      child: JellyPress(
+        enabled: onTap != null,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(ShelfTokens.radiusButton),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 24, color: foreground),
+                const SizedBox(height: 3),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      height: 1.2,
+                      color: foreground,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

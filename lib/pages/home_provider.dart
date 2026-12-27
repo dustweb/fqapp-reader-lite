@@ -623,7 +623,9 @@ class HomeNotifier extends Notifier<HomeState> {
     if (identityOf(tabIndex).kind == 'ugc') return;
     FrameStats.mark('load start tab=$tabIndex');
     final generation = ++_generation;
-    final feed = _feedFor(tabIndex)..reset();
+    final feed = _feedFor(tabIndex);
+    // 下拉时保留完整列表、区块和游标，等新首页成功且仍属于当前分类再替换。
+    if (!manualRefresh) feed.reset();
     // Only a feed with an actual playable surface reports the card the user was
     // watching. Other feeds, including video-kind grids, replace page one.
     final canResume = _supportsVideoResume(tabIndex);
@@ -698,7 +700,7 @@ class HomeNotifier extends Notifier<HomeState> {
     try {
       final fetched = await ApiClient.instance.withCancellation(
         request,
-        () => _loadInitial(tabIndex),
+        () => _loadInitial(tabIndex, refreshing: manualRefresh ? state : null),
       );
       if (!ref.mounted ||
           generation != _generation ||
@@ -707,6 +709,7 @@ class HomeNotifier extends Notifier<HomeState> {
         // must not change the state now owned by a newer load of this feed.
         return;
       }
+      if (manualRefresh) feed.reset();
       final resume = feed.resumedVid != null;
       feed.stale = false;
       FrameStats.mark('load apply tab=$tabIndex');
@@ -944,10 +947,13 @@ class HomeNotifier extends Notifier<HomeState> {
     _scheduleSave(tabIndex);
   }
 
-  Future<_FetchedFeed> _loadInitial(int tabIndex) async {
+  Future<_FetchedFeed> _loadInitial(
+    int tabIndex, {
+    HomeState? refreshing,
+  }) async {
     final identity = identityOf(tabIndex);
     final name = identity.name;
-    if (name == '全部') return _loadAllInitial();
+    if (name == '全部') return _loadAllInitial(refreshing);
 
     final kind = identity.kind;
     if (kind == 'audio') return _loadAudioInitial(identity.tabType);
@@ -1106,8 +1112,15 @@ class HomeNotifier extends Notifier<HomeState> {
   /// The interleave survives as a degraded path only: when the recommendation
   /// stream fails outright, mixing the other sources keeps the tab usable
   /// instead of blanking it.
-  Future<_FetchedFeed> _loadAllInitial() async {
+  Future<_FetchedFeed> _loadAllInitial(HomeState? refreshing) async {
     final recommendation = await _attempt(_loadInitial(1));
+    // 推荐页只展示书籍。已有书时，不能用不可见的其他媒介替换失败的结果。
+    if (recommendation.error != null &&
+        refreshing != null &&
+        (refreshing.cells.isNotEmpty ||
+            refreshing.items.any((item) => item.kind == 'book'))) {
+      throw recommendation.error!;
+    }
     final page = recommendation.value;
     if (page != null && (page.items.isNotEmpty || page.cells.isNotEmpty)) {
       return _FetchedFeed(
@@ -1122,7 +1135,17 @@ class HomeNotifier extends Notifier<HomeState> {
         hasMore: page.items.isNotEmpty || page.nextOffset != null,
       );
     }
-    return _loadAllInterleaved(recommendation);
+    final fallback = await _loadAllInterleaved(recommendation);
+    // 首次降级允许成功的空页。下拉已有混排列表时，推荐失败且兜底也
+    // 没有内容或后续游标，则保留原来的卡片供重试。
+    if (recommendation.error != null &&
+        refreshing != null &&
+        refreshing.items.isNotEmpty &&
+        fallback.items.isEmpty &&
+        !fallback.searchCanAdvance) {
+      throw recommendation.error!;
+    }
+    return fallback;
   }
 
   /// Degraded path for [loadAll]: the recommendation stream is unavailable, so
@@ -1217,13 +1240,16 @@ class HomeNotifier extends Notifier<HomeState> {
     final groups = <List<MediaItem>>[...nonAudioGroups, audioItems];
     final recommendationPage = recommendation.value;
     final items = _interleave(groups);
-    // 翻页时推荐源失败、其余兜底源也没产出，不能当成一页空「成功」——否则
-    // loadMore 的成功状态会让流尾把加载失败谎报成「已显示全部内容」。
+    final searchCanAdvance =
+        (manjuGroup?.searchCanAdvance ?? false) ||
+        mangaProgress.hasCursor ||
+        audioProgress.hasCursor;
+    // 翻页失败不能显示为「已到底」，让流尾保留重试入口。
     if (!initial &&
         items.isEmpty &&
-        recommendationPage == null &&
-        !audioProgress.hasCursor) {
-      throw recommendation.error ?? StateError('翻页失败');
+        recommendation.error != null &&
+        !searchCanAdvance) {
+      throw recommendation.error!;
     }
     final novelPage = recommendationPage?.searchPage ?? (initial ? 0 : null);
     return _FetchedFeed(
@@ -1242,10 +1268,7 @@ class HomeNotifier extends Notifier<HomeState> {
         if (mangaProgress.nextOffset != null) '漫画': mangaProgress.nextOffset!,
         if (audioProgress.nextOffset != null) '听书': audioProgress.nextOffset!,
       },
-      searchCanAdvance:
-          (manjuGroup?.searchCanAdvance ?? false) ||
-          mangaProgress.hasCursor ||
-          audioProgress.hasCursor,
+      searchCanAdvance: searchCanAdvance,
       manjuSearchExhausted:
           (previous?.manjuSearchExhausted ?? false) ||
           (manjuGroup?.searchExhausted ?? false),

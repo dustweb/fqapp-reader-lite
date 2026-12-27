@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
+import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/widgets/player/playlet_comment_panel.dart';
 import 'package:fqapp/services/player_style_config.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
@@ -557,7 +558,7 @@ void main() {
           home: _chrome(
             player,
             lockEnabled: true,
-            fillScreen: true,
+            videoFit: VideoFit.fillFrame,
             showSeekHint: true,
           ),
         ),
@@ -695,7 +696,7 @@ Widget _chrome(
   bool lockEnabled = false,
   bool reverse = false,
   bool blocked = false,
-  bool fillScreen = false,
+  VideoFit videoFit = VideoFit.adaptive,
   bool showSeekHint = false,
   bool newStyle = true,
   bool padStyle = false,
@@ -722,7 +723,7 @@ Widget _chrome(
     shortSeries: true,
     landscapeLockEnabled: lockEnabled,
     interactionBlocked: blocked,
-    fillScreen: fillScreen,
+    videoFit: videoFit,
     showSeekHint: showSeekHint,
     newPlayerBottomStyle: newStyle,
     padNewBottomStyle: padStyle,

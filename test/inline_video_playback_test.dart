@@ -1,7 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:fqapp/services/drama_preloader.dart';
+import 'package:fqapp/services/drama_cache_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/playback_issue.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -35,6 +40,137 @@ void main() {
     QualityMemory.clearForTesting();
   });
   tearDown(QualityMemory.clearForTesting);
+
+  test('推荐流在移动网络下从续播点预取，暂停后晚回的目录不会继续请求', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    addTearDown(() => DramaPreloader.network.value = null);
+    final prefs = DramaCachePreferences.instance..resetForTest();
+    await prefs.setPreloadWifiOnly(false);
+    await prefs.load();
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('fqapp/native_player');
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      return null;
+    });
+    final lateDirectory = Completer<List<List<Chapter>>>();
+    final loading = Completer<void>();
+    final requests = <String>[];
+    final history = MemoryReaderStore();
+    final session = InlineVideoPlayback(
+      directoryLoader: (id, tab) async {
+        if (id == 'C') {
+          loading.complete();
+          return lateDirectory.future;
+        }
+        return [
+          [Chapter(itemId: 'ep$id', title: '第1集', volumeName: '')],
+        ];
+      },
+      contentLoader: (itemId, tab) async {
+        requests.add(itemId);
+        return {'video_url': 'https://example.invalid/$itemId.mp4'};
+      },
+      playerFactory: () => ControlledNativePlayer(),
+      historyStore: history,
+    );
+    await session.activate(_series('A'));
+    history.entry = {'episodeId': 'epB', 'position': 12, 'duration': 30};
+    session.prepareUpcoming([_series('B'), _series('C'), _series('D')]);
+    await loading.future.timeout(const Duration(seconds: 5));
+    final media = calls.singleWhere((c) => c.method == 'preloadDrama');
+    expect(media.arguments['itemId'], 'epB');
+    expect(media.arguments['startPositionMs'], 12000);
+    await session.pause();
+    lateDirectory.complete([
+      [Chapter(itemId: 'epC', title: '第1集', volumeName: '')],
+    ]);
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, ['epA', 'epB']);
+    expect(
+      calls
+          .lastWhere((c) => c.method == 'retainDramaPreloads')
+          .arguments['keep'],
+      isEmpty,
+    );
+    await session.dispose();
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    prefs.resetForTest();
+  });
+
+  test('分页补入的卡片会预加载，同剧自动连播保留后续媒体', () async {
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    addTearDown(() => DramaPreloader.network.value = null);
+    final prefs = DramaCachePreferences.instance..resetForTest();
+    await prefs.setPreloadWifiOnly(false);
+    addTearDown(prefs.resetForTest);
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('fqapp/native_player');
+    final ready = Completer<void>();
+    addTearDown(
+      () => binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      calls.add(call);
+      if (call.method == 'preloadDrama' &&
+          call.arguments['offset'] == 2 &&
+          !ready.isCompleted) {
+        ready.complete();
+      }
+      return null;
+    });
+    final players = <ControlledNativePlayer>[];
+    final session = InlineVideoPlayback(
+      directoryLoader: (id, _) async => [
+        [
+          for (final i in [1, 2])
+            Chapter(itemId: '$id-$i', title: '第$i集', volumeName: ''),
+        ],
+      ],
+      contentLoader: (id, _) async => {
+        'video_url': 'https://example.invalid/$id.mp4',
+      },
+      playerFactory: () {
+        final player = ControlledNativePlayer();
+        players.add(player);
+        return player;
+      },
+      historyStore: MemoryReaderStore(),
+    );
+    addTearDown(session.dispose);
+    await session.activate(_series('A'));
+    session.prepareUpcoming(const []);
+    expect(calls, isEmpty);
+    session.prepareUpcoming([_series('B'), _series('C')]);
+    await ready.future.timeout(const Duration(seconds: 5));
+    expect(
+      calls
+          .where((c) => c.method == 'preloadDrama')
+          .map((c) => c.arguments['series']),
+      ['B', 'C'],
+    );
+    session.prepareUpcoming([_series('B'), _series('C')]);
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, hasLength(2));
+    players.single.emitCompleted();
+    await Future<void>.delayed(Duration.zero);
+    expect(session.activeEpisodeIndex, 1);
+    final retained = calls.lastWhere((c) => c.method == 'retainDramaPreloads');
+    expect(retained.arguments['keep'], containsAll(['B', 'C']));
+  });
 
   for (final unknown in [false, true]) {
     test(
@@ -82,6 +218,44 @@ void main() {
   }
 
   test(
+    'Windows inline logs automatic switches but not retries or series changes',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final before = AppLog.instance.entries.length;
+      final session = InlineVideoPlayback(
+        directoryLoader: (id, tab) async => [
+          [
+            for (var i = 1; i <= 2; i++)
+              Chapter(itemId: '$id-$i', title: '第 $i 集', volumeName: ''),
+          ],
+        ],
+        contentLoader: (itemId, tab) async => {
+          'video_url': 'https://example.invalid/$itemId.mp4',
+        },
+        playerFactory: () => ControlledNativePlayer(),
+        historyStore: MemoryReaderStore(),
+      );
+      addTearDown(session.dispose);
+      await session.activate(_series('private'));
+      await session.activate(_series('private'), startEpisodeIndex: 0);
+      await session.activate(
+        _series('private'),
+        startEpisodeIndex: 1,
+        autoAdvance: true,
+      );
+      await session.activate(_series('other'), startEpisodeIndex: 0);
+      expect(
+        AppLog.instance.entries
+            .skip(before)
+            .where((entry) => entry.tag == 'drama-inline')
+            .map((entry) => entry.message),
+        ['episode switch from=1 to=2 automatic=true'],
+      );
+    },
+  );
+
+  test(
     'desktop inline volume and mute are applied before the next episode plays',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
@@ -111,6 +285,9 @@ void main() {
       );
       addTearDown(session.dispose);
       await session.activate(_series('a'));
+      await session.toggleMute();
+      await session.toggleMute();
+      expect(players.last.calls.last, 'volume:1.0');
       await session.setVolume(.42);
       await session.activate(_series('a'), startEpisodeIndex: 1);
       expect(players.last.calls, containsAllInOrder(['volume:0.42', 'play']));
@@ -127,6 +304,39 @@ void main() {
       expect(players.last.calls.last, 'volume:0.03');
     },
   );
+
+  test('desktop detaches the parked speaker during a slow switch', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final pending = Completer<void>();
+    final session = InlineVideoPlayback(
+      directoryLoader: (id, tab) async {
+        if (id == 'b') await pending.future;
+        return [
+          [Chapter(itemId: '$id-1', title: '第一集', volumeName: '')],
+        ];
+      },
+      sources: EpisodeSourceCache(
+        loader: (id, {required bool prefetch}) async =>
+            EpisodeSource('https://example.invalid/$id.mp4'),
+      ),
+      playerFactory: ControlledNativePlayer.new,
+      historyStore: MemoryReaderStore(),
+    );
+    addTearDown(session.dispose);
+    await session.activate(_series('a'));
+    final a = session.player!;
+    expect(session.textureId.value, isNotNull);
+    final switching = session.activate(_series('b'));
+    expect(session.player, isNull);
+    expect(session.textureId.value, isNull);
+    pending.complete();
+    await switching;
+    expect(session.player, isNot(same(a)));
+    await session.activate(_series('a'));
+    expect(session.player, same(a));
+    expect(session.textureId.value, a.textureId);
+  });
 
   test(
     'Windows mpv decoder failure swaps once before the first frame',

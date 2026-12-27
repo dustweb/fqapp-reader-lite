@@ -1,8 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/services/reader_content_config.dart';
+import 'package:fqapp/services/appearance_preferences.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
@@ -12,6 +16,36 @@ import 'package:fqapp/widgets/reader/settings/reader_more_settings_sheet.dart';
 import 'package:fqapp/widgets/reader/settings/reader_settings_widgets.dart';
 
 void main() {
+  testWidgets('Expressive reader panel follows a new seed when reopened', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = AppearancePreferences.instance;
+    final previous = prefs.expressiveSeed;
+    addTearDown(() => prefs.setExpressiveSeed(previous));
+    Future<Color?> surface(Color seed) async {
+      await prefs.setExpressiveSeed(seed);
+      await _pumpForm(
+        tester,
+        style: AppThemeStyle.expressive,
+        initial: const ReaderPreferences(themePreset: ReaderThemePreset.light),
+      );
+      final panel = tester.widget<AnimatedContainer>(
+        find.byKey(const ValueKey('reader-panel-surface')),
+      );
+      final background = (panel.decoration! as BoxDecoration).color;
+      expect(
+        background,
+        AppTheme.expressiveScheme(Brightness.light).surfaceContainer,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      return background;
+    }
+
+    final first = await surface(const Color(0xff0044ff));
+    expect(await surface(const Color(0xffdd5500)), isNot(first));
+  });
+
   for (final (style, canvas, surface, radius) in const [
     (AppThemeStyle.archive, Color(0xFFF4F3EF), Color(0xFFFDFCFA), 4.0),
     (AppThemeStyle.classic, Color(0xFFF6F6F6), Colors.white, 16.0),
@@ -237,6 +271,50 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'Expressive font size ignores cancelled taps and vertical scroll',
+    (tester) async {
+      final changes = <ReaderPreferences>[];
+      await _pumpForm(
+        tester,
+        style: AppThemeStyle.expressive,
+        onChanged: changes.add,
+      );
+      final track = find.byKey(const ValueKey('reader-font-size'));
+      expect(tester.widget(track), isA<ReaderExpressiveSlider>());
+      final point = tester.getCenter(track) + const Offset(28, 0);
+      final press = await tester.startGesture(point);
+      await tester.pump(const Duration(milliseconds: 150));
+      await press.cancel();
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+
+      final scroll = await tester.startGesture(point);
+      await tester.pump(const Duration(milliseconds: 150));
+      await scroll.moveBy(const Offset(0, -30));
+      await scroll.moveBy(const Offset(0, -30));
+      await scroll.up();
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+
+      await tester.ensureVisible(track);
+      await tester.pumpAndSettle();
+      final drag = await tester.startGesture(tester.getCenter(track));
+      await drag.moveBy(const Offset(22, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        changes.last.fontSize,
+        greaterThan(ReaderPreferences.defaultFontSize),
+      );
+      final preview = changes.last.fontSize;
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(changes.last.fontSize, preview);
+    },
+  );
+
   testWidgets('drag previews and changed options reach preference callbacks', (
     tester,
   ) async {
@@ -323,6 +401,29 @@ void main() {
     expect(title.format(title.max), '+20 pt');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('段评图标大小滑块可调整并保存', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var contentChanged = 0;
+    await _pumpForm(tester, onContentChanged: () => contentChanged++);
+    final sliderFinder = find.byWidgetPredicate(
+      (widget) =>
+          widget is ReaderValueSlider &&
+          widget.sliderKey == const ValueKey('reader-paragraph-bubble-size'),
+    );
+    expect(sliderFinder, findsOneWidget);
+    final slider = tester.widget<ReaderValueSlider>(sliderFinder);
+    expect(slider.min, 8);
+    expect(slider.max, 48);
+    slider.onCommitted?.call(28);
+    await tester.pump();
+    await tester.pump();
+    expect(
+      ReaderContentConfig.global.number('paragraphCommentIcon.size', 16),
+      28,
+    );
+    expect(contentChanged, greaterThan(0));
+  });
 }
 
 Finder _slider(String label) => find.byWidgetPredicate(
@@ -336,6 +437,7 @@ Future<void> _pumpForm(
   ReaderPreferences initial = const ReaderPreferences(),
   AppThemeStyle style = AppThemeStyle.classic,
   ValueChanged<ReaderPreferences>? onChanged,
+  VoidCallback? onContentChanged,
   bool embeddedListening = false,
   Widget? sheetOverride,
 }) async {
@@ -350,6 +452,7 @@ Future<void> _pumpForm(
       ReaderMoreSettingsSheet(
         initialValue: initial,
         onChanged: onChanged ?? (_) {},
+        onContentChanged: onContentChanged,
         embedded: embeddedListening,
         category: embeddedListening
             ? ReaderBehaviorCategory.listening
@@ -367,7 +470,7 @@ Future<void> _pumpForm(
         child: MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(scale),
-            disableAnimations: true,
+            disableAnimations: style != AppThemeStyle.expressive,
           ),
           child: child!,
         ),

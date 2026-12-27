@@ -15,8 +15,10 @@ import '../services/audio_preferences.dart';
 import '../services/episode_source_cache.dart';
 import '../services/native_player.dart';
 import '../services/player_preferences.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/listen_progress_bar.dart';
+import '../widgets/shelf/book_binding.dart';
 
 /// 听书模式页（官方 `jm3.d0.y()` 的 `ShortSeriesLaunchArgs.setIsListenMode`
 /// 语义）：独立于视频播放页的音频页——封面、剧名/集名、进度条、上一集/
@@ -467,103 +469,144 @@ class _ListenModePageState extends State<ListenModePage>
           ),
         ),
         body: SafeArea(
-          child: Column(
-            children: [
-              Expanded(
-                child: Center(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    // 系列海报全应用都是竖版：信息流卡与官方详情页封面
-                    // 都是 5/7。这里给出明确框，而不是只给宽度——只给宽度时
-                    // 高度由图片自身撑，受限时 BoxFit.cover 会裁掉海报；失败
-                    // 占位也从正方形改成同一比例（issue #85）。
-                    child: SizedBox(
-                      width: 220,
-                      height: 308,
-                      child: Image.network(
-                        ApiClient.instance.absoluteUrl(widget.coverUrl),
-                        key: const ValueKey('listen-cover'),
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const SizedBox.expand(),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: CustomScrollView(
+            slivers: [
+              SliverFillRemaining(
+                hasScrollBody: false,
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      '${widget.episodes.isNotEmpty && widget.episodes[_index].hasKnownIndex ? '第 ${_index + 1} 集' : '当前视频'} · ${_episodeTitle(_index)}',
-                      key: const ValueKey('listen-episode-title'),
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: colors.foreground,
+                    Expanded(
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: MediaQuery.sizeOf(context).height * .52,
+                            maxWidth: 220,
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            // 系列海报全应用都是竖版：信息流卡与官方详情页封面
+                            // 都是 5/7。这里给出明确框，而不是只给宽度——只给宽度时
+                            // 高度由图片自身撑，受限时 BoxFit.cover 会裁掉海报；失败
+                            // 占位也从正方形改成同一比例（issue #85）。
+                            child: AspectRatio(
+                              aspectRatio: 5 / 7,
+                              child: Image.network(
+                                ApiClient.instance.absoluteUrl(widget.coverUrl),
+                                key: const ValueKey('listen-cover'),
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, _, _) => ColoredBox(
+                                  color: BookBinding.stock,
+                                  child: CustomPaint(
+                                    painter: BookBinding(
+                                      MediaItem(
+                                        id: '',
+                                        title: widget.seriesTitle,
+                                        author: '',
+                                        cover: '',
+                                        badge: '',
+                                        ep: '',
+                                        kind: 'video',
+                                      ),
+                                      monochrome: HomePalette.of(context).eink,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    ListenProgressBar(
-                      position: _position,
-                      duration: _duration,
-                      onSeek: _seekTo,
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        IconButton(
-                          key: const ValueKey('listen-prev'),
-                          onPressed: _index > 0
-                              ? () => unawaited(_step(-1))
-                              : null,
-                          icon: const Icon(LucideIcons.skip_back, size: 40),
-                          color: colors.foreground,
-                          disabledColor: colors.disabled,
-                        ),
-                        const SizedBox(width: 24),
-                        IconButton(
-                          key: const ValueKey('listen-play'),
-                          onPressed: player == null
-                              ? null
-                              : () => unawaited(_togglePlay()),
-                          icon: Icon(
-                            playing
-                                ? LucideIcons.circle_pause
-                                : LucideIcons.circle_play,
-                            size: 64,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '${widget.episodes.isNotEmpty && widget.episodes[_index].hasKnownIndex ? '第 ${_index + 1} 集' : '当前视频'} · ${_episodeTitle(_index)}',
+                            key: const ValueKey('listen-episode-title'),
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: colors.foreground,
+                            ),
                           ),
-                          color: colors.accent,
-                        ),
-                        const SizedBox(width: 24),
-                        IconButton(
-                          key: const ValueKey('listen-next'),
-                          onPressed: _index < widget.episodes.length - 1
-                              ? () => unawaited(_step(1))
-                              : null,
-                          icon: const Icon(LucideIcons.skip_forward, size: 40),
-                          color: colors.foreground,
-                          disabledColor: colors.disabled,
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          ListenProgressBar(
+                            position: _position,
+                            duration: _duration,
+                            onSeek: _seekTo,
+                            foreground: colors.foreground,
+                            accent: colors.accent,
+                          ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              IconButton(
+                                key: const ValueKey('listen-prev'),
+                                onPressed: _index > 0
+                                    ? () => unawaited(_step(-1))
+                                    : null,
+                                icon: const Icon(
+                                  LucideIcons.skip_back,
+                                  size: 40,
+                                ),
+                                color: colors.foreground,
+                                disabledColor: colors.disabled,
+                              ),
+                              const Flexible(child: SizedBox(width: 24)),
+                              JellyPress(
+                                enabled: player != null,
+                                child: IconButton(
+                                  key: const ValueKey('listen-play'),
+                                  onPressed: player == null
+                                      ? null
+                                      : () => unawaited(_togglePlay()),
+                                  icon: Icon(
+                                    playing
+                                        ? LucideIcons.circle_pause
+                                        : LucideIcons.circle_play,
+                                    size: 64,
+                                  ),
+                                  color: colors.accent,
+                                ),
+                              ),
+                              const Flexible(child: SizedBox(width: 24)),
+                              IconButton(
+                                key: const ValueKey('listen-next'),
+                                onPressed: _index < widget.episodes.length - 1
+                                    ? () => unawaited(_step(1))
+                                    : null,
+                                icon: const Icon(
+                                  LucideIcons.skip_forward,
+                                  size: 40,
+                                ),
+                                color: colors.foreground,
+                                disabledColor: colors.disabled,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final rate in _rates)
+                                _ratePill(context, rate),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      children: [
-                        for (final rate in _rates) _ratePill(context, rate),
-                      ],
-                    ),
+                    const SizedBox(height: 24),
                   ],
                 ),
               ),
-              const SizedBox(height: 24),
             ],
           ),
         ),
@@ -602,27 +645,41 @@ class _ListenModePageState extends State<ListenModePage>
         : (selected ? const Color(0xFFFA6725) : const Color(0x14FFFFFF));
     final foreground = eink
         ? (selected ? palette.canvas : palette.ink)
-        : (selected ? Colors.white : const Color(0x99FFFFFF));
-    return InkWell(
-      key: ValueKey('listen-rate-$rate'),
-      onTap: () async {
-        await _player?.setRate(rate);
-        await PlayerPreferences.savePlaybackRate(rate);
-        if (mounted) setState(() => _rate = rate);
-        // 倍速是系统进度条外推的乘数，改了就得同步一次。
-        unawaited(_startForeground());
-      },
-      borderRadius: BorderRadius.circular(14),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(14),
-          border: eink && !selected ? Border.all(color: palette.line) : null,
-        ),
-        child: Text(
-          '${rate == rate.roundToDouble() ? rate.toInt() : rate}x',
-          style: TextStyle(fontSize: 12, color: foreground),
+        : (selected ? const Color(0xFF20160F) : const Color(0xB3FFFFFF));
+    return Semantics(
+      selected: selected,
+      button: true,
+      inMutuallyExclusiveGroup: true,
+      child: InkWell(
+        key: ValueKey('listen-rate-$rate'),
+        onTap: () async {
+          await _player?.setRate(rate);
+          await PlayerPreferences.savePlaybackRate(rate);
+          if (mounted) setState(() => _rate = rate);
+          // 倍速是系统进度条外推的乘数，改了就得同步一次。
+          unawaited(_startForeground());
+        },
+        borderRadius: BorderRadius.circular(14),
+        child: AnimatedContainer(
+          duration: AppMotion.enabled(context)
+              ? const Duration(milliseconds: 160)
+              : Duration.zero,
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(14),
+            border: eink && !selected ? Border.all(color: palette.line) : null,
+          ),
+          child: Text(
+            '${rate == rate.roundToDouble() ? rate.toInt() : rate}x',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: foreground,
+            ),
+          ),
         ),
       ),
     );

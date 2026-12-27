@@ -192,6 +192,22 @@ extension _AudioListeningLayout on _AudioPageState {
                       _AudioPageState._expandedTextId(snapshot).isNotEmpty,
                   onExpand: () => _expandTranscript(snapshot),
                 ),
+                if (c.subtitlesEstimated &&
+                    c._subtitles is! RecognizedTranscript)
+                  Positioned(
+                    right: 16,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        color: AudioPageThemeScope.of(context).canvas,
+                        child: Text(
+                          '估算字幕',
+                          key: const Key('audio-estimated-badge'),
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (hasStatus)
                   Positioned(
                     top: 0,
@@ -239,26 +255,23 @@ extension _AudioListeningLayout on _AudioPageState {
 
   Widget _listeningSeekRow() => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 20),
-    child: ValueListenableBuilder<Duration>(
-      valueListenable: c._position,
-      builder: (context, position, _) => ValueListenableBuilder<double?>(
-        valueListenable: c._seekPreview,
-        builder: (context, seekPreview, _) => AudioTimeSeekRow(
-          position: position,
-          duration: c._duration,
-          preview: seekPreview,
-          enabled: c._ready,
-          onChanged: c._previewSeek,
-          onChangeEnd: (value) =>
-              c._seekTo(Duration(milliseconds: value.round())),
-          onBack15: c._ready
-              ? () => c._seekTo(c._position.value - const Duration(seconds: 15))
-              : null,
-          onForward15: c._ready
-              ? () => c._seekTo(c._position.value + const Duration(seconds: 15))
-              : null,
-          real: true,
-        ),
+    child: _seekProgress(
+      (position, seekPreview) => AudioTimeSeekRow(
+        position: position,
+        duration: c._duration,
+        preview: seekPreview,
+        playing: _wavePlaying,
+        enabled: c._ready,
+        onChanged: c._previewSeek,
+        onChangeEnd: (value) =>
+            c._seekTo(Duration(milliseconds: value.round())),
+        onBack15: c._ready
+            ? () => c._seekTo(c._position.value - const Duration(seconds: 15))
+            : null,
+        onForward15: c._ready
+            ? () => c._seekTo(c._position.value + const Duration(seconds: 15))
+            : null,
+        real: true,
       ),
     ),
   );

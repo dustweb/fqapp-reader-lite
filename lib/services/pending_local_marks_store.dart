@@ -1,22 +1,91 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
 import '../models/reader_marks_backup.dart';
+import 'chapter_text_formatter.dart';
 import 'imported_book_store.dart';
 import 'reader_bookmark_store.dart';
+import 'reader_style_store.dart';
 import 'reader_underline_store.dart';
 
-/// Restored bookmarks and underlines for a locally imported book whose random
-/// `local_*` id does not yet exist on this device. Held out of the live stores
-/// until the user explicitly binds them to an imported local book.
+// The layout always has a heading. A matching body paragraph may additionally
+// be visible on just one device, changing both block and character coordinates.
+class _ChapterBinding {
+  const _ChapterBinding(this.id, {this.start = 0, this.delta = 0});
+
+  final String id;
+  final int start;
+  final int delta;
+
+  int? offset(int value, [int? end]) {
+    if (delta == 0) return value;
+    if (value < start) return end != null && end > start ? null : value;
+    return value + delta < start ? null : value + delta;
+  }
+
+  int? block(int index) {
+    final shifted = index + delta.sign;
+    return shifted < 0 ? null : shifted;
+  }
+
+  static Future<_ChapterBinding?> match(
+    ImportedBook book,
+    int index,
+    LocalChapterFingerprint ref,
+    bool removeTitle,
+  ) async {
+    final id = book.chapters[index].itemId;
+    if (ref.removeSameTitle == removeTitle) return _ChapterBinding(id);
+    final file = File(
+      '${book.directory}${Platform.pathSeparator}${book.chapterFiles[index]}',
+    );
+    try {
+      final text =
+          ReaderStyleStore.instance.chapterContentEdit(book.id, id) ??
+          await file.readAsString();
+      if (sha256.convert(utf8.encode(text)).toString() != ref.textSha256) {
+        return null;
+      }
+      final content = ChapterContent.fromCacheText(text);
+      final body = content.withoutLeadingTitle(ref.title);
+      if (body.blocks.length == content.blocks.length) {
+        return _ChapterBinding(id);
+      }
+      // Unknown layout or a heading behind images needs manual confirmation.
+      if (ref.removeSameTitle == null ||
+          (body.blocks.isNotEmpty &&
+              identical(body.blocks.first, content.blocks.first))) {
+        return null;
+      }
+      final width = content.blocks.first.readerText.length + 1;
+      return _ChapterBinding(
+        id,
+        start: ref.title.length + 1,
+        delta: removeTitle ? -width : width,
+      );
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+}
+
+/// Restored marks waiting for a local book or a matching chapter revision.
 @immutable
-class PendingLocalBookMarks {
+class PendingLocalBookMarks extends LocalBookMarksInfo {
   PendingLocalBookMarks({
-    required this.sourceBookId,
-    required this.title,
-    this.author = '',
-    this.format = '',
-    this.chapterCount = 0,
+    required super.sourceBookId,
+    required super.title,
+    super.author,
+    super.format,
+    super.chapterCount,
+    super.chapterFingerprints,
+    super.legacyChapterCounts,
     required Iterable<ReaderBookmark> bookmarks,
     required Iterable<ReaderUnderline> paragraphs,
     required Iterable<ReaderRangeUnderline> selections,
@@ -25,11 +94,6 @@ class PendingLocalBookMarks {
        paragraphs = List.unmodifiable(paragraphs),
        selections = List.unmodifiable(selections);
 
-  final String sourceBookId;
-  final String title;
-  final String author;
-  final String format;
-  final int chapterCount;
   final List<ReaderBookmark> bookmarks;
   final List<ReaderUnderline> paragraphs;
   final List<ReaderRangeUnderline> selections;
@@ -38,16 +102,17 @@ class PendingLocalBookMarks {
   int get underlineCount => paragraphs.length + selections.length;
   int get totalMarks => bookmarks.length + underlineCount;
   bool get isEmpty => totalMarks == 0;
+  Set<String> get _chapterIds => {
+    for (final item in bookmarks) item.chapterId,
+    for (final item in paragraphs) item.chapterId,
+    for (final item in selections) item.chapterId,
+  };
 
   String get displayTitle =>
       title.trim().isNotEmpty ? title.trim() : sourceBookId;
 
   Map<String, dynamic> toMap() => {
-    'sourceBookId': sourceBookId,
-    'title': title,
-    'author': author,
-    'format': format,
-    'chapterCount': chapterCount,
+    ...toJson(),
     'bookmarks': bookmarks.map((item) => item.toMap()).toList(),
     'paragraphs': paragraphs.map((item) => item.toMap()).toList(),
     'selections': selections.map((item) => item.toMap()).toList(),
@@ -56,21 +121,9 @@ class PendingLocalBookMarks {
 
   static PendingLocalBookMarks? fromMap(dynamic raw) {
     if (raw is! Map) return null;
-    final sourceBookId = raw['sourceBookId'];
-    final title = raw['title'];
-    final author = raw['author'] ?? '';
-    final format = raw['format'] ?? '';
-    final chapterCount = raw['chapterCount'] ?? 0;
+    final info = LocalBookMarksInfo.fromJson(raw);
     final savedAt = raw['savedAt'] ?? 0;
-    if (sourceBookId is! String ||
-        !sourceBookId.startsWith('local_') ||
-        title is! String ||
-        author is! String ||
-        format is! String ||
-        chapterCount is! int ||
-        chapterCount < 0 ||
-        savedAt is! int ||
-        savedAt < 0) {
+    if (info == null || savedAt is! int || savedAt < 0) {
       return null;
     }
     try {
@@ -81,11 +134,13 @@ class PendingLocalBookMarks {
       });
       if (marks.isEmpty) return null;
       return PendingLocalBookMarks(
-        sourceBookId: sourceBookId,
-        title: title,
-        author: author,
-        format: format,
-        chapterCount: chapterCount,
+        sourceBookId: info.sourceBookId,
+        title: info.title,
+        author: info.author,
+        format: info.format,
+        chapterCount: info.chapterCount,
+        chapterFingerprints: info.chapterFingerprints,
+        legacyChapterCounts: info.legacyChapterCounts,
         bookmarks: marks.bookmarks,
         paragraphs: marks.paragraphs,
         selections: marks.selections,
@@ -106,6 +161,135 @@ class PendingLocalBookMarks {
     if (wanted.isEmpty || candidate.title.trim() != wanted) return false;
     return pending.chapterCount == 0 ||
         candidate.chapters.length == pending.chapterCount;
+  }
+
+  /// As in the reader, a private paragraph edit takes precedence over the
+  /// imported chapter. Its offsets cannot be applied to the unedited copy.
+  static Future<Map<LocalChapterFingerprint, String>> _uniqueChapters(
+    ImportedBook book,
+    Set<(String, String)> headings,
+  ) async {
+    final styles = ReaderStyleStore.instance;
+    await styles.load();
+    final removeTitle = styles.book(book.id).flag('removeSameTitle', true);
+    final matches = <LocalChapterFingerprint, String?>{};
+    for (var i = 0; i < book.chapters.length; i++) {
+      final chapter = book.chapters[i];
+      if (!headings.contains((chapter.volumeName, chapter.title))) continue;
+      final file = File(
+        '${book.directory}${Platform.pathSeparator}${book.chapterFiles[i]}',
+      );
+      try {
+        final edit = styles.chapterContentEdit(book.id, chapter.itemId);
+        final digest = edit == null
+            ? await sha256.bind(file.openRead()).first
+            : sha256.convert(utf8.encode(edit));
+        final fingerprint = (
+          title: chapter.title,
+          volumeName: chapter.volumeName,
+          textSha256: digest.toString(),
+          removeSameTitle: removeTitle,
+        );
+        matches[fingerprint] = matches.containsKey(fingerprint)
+            ? null
+            : chapter.itemId;
+      } on FileSystemException {
+        // A missing namesake could also be a duplicate. Leave it unbound.
+        headings.remove((chapter.volumeName, chapter.title));
+      }
+    }
+    return {
+      for (final entry in matches.entries)
+        if (entry.value != null &&
+            headings.contains((entry.key.volumeName, entry.key.title)))
+          entry.key: entry.value!,
+    };
+  }
+
+  static Future<Map<String, LocalChapterFingerprint>> fingerprintsFor(
+    ImportedBook book,
+    Set<String> chapterIds,
+  ) async {
+    final unique = await _uniqueChapters(book, {
+      for (final chapter in book.chapters)
+        if (chapterIds.contains(chapter.itemId))
+          (chapter.volumeName, chapter.title),
+    });
+    return {
+      for (final entry in unique.entries)
+        if (chapterIds.contains(entry.value)) entry.value: entry.key,
+    };
+  }
+
+  Future<Map<String, _ChapterBinding>> _bindingsFor(ImportedBook target) async {
+    final fingerprints = chapterFingerprints;
+    final result = <String, _ChapterBinding>{};
+    if (fingerprints != null) {
+      final targetIds = await _uniqueChapters(target, {
+        for (final ref in fingerprints.values) (ref.volumeName, ref.title),
+      });
+      final removeTitle = ReaderStyleStore.instance
+          .book(target.id)
+          .flag('removeSameTitle', true);
+      LocalChapterFingerprint atTarget(LocalChapterFingerprint ref) => (
+        title: ref.title,
+        volumeName: ref.volumeName,
+        textSha256: ref.textSha256,
+        removeSameTitle: removeTitle,
+      );
+      // A merge may introduce two source IDs with identical content, even
+      // when only one source displays the duplicate title.
+      final seen = <LocalChapterFingerprint>{};
+      for (final ref in fingerprints.values) {
+        final key = atTarget(ref);
+        if (!seen.add(key)) targetIds.remove(key);
+      }
+      final positions = {
+        for (var i = 0; i < target.chapters.length; i++)
+          target.chapters[i].itemId: i,
+      };
+      for (final entry in fingerprints.entries) {
+        final index = positions[targetIds[atTarget(entry.value)]];
+        if (index == null) continue;
+        final binding = await _ChapterBinding.match(
+          target,
+          index,
+          entry.value,
+          removeTitle,
+        );
+        if (binding != null) result[entry.key] = binding;
+      }
+      if (legacyChapterCounts.isEmpty) return result;
+    }
+    // Pre-refresh backups only have positional IDs. Never apply them to a
+    // different-length catalogue or infer a position from a revision ID.
+    final matched = result.values.map((binding) => binding.id).toSet();
+    final chapters = {
+      for (final chapter in target.chapters)
+        if (!matched.contains(chapter.itemId))
+          rebindChapterId(chapter.itemId, target.id, sourceBookId): chapter,
+    };
+    // Legacy bookmarks include the chapter heading. A mismatching heading
+    // rules out the same-numbered chapter for its underlines as well.
+    for (final mark in bookmarks) {
+      if (mark.title.isNotEmpty &&
+          chapters[mark.chapterId]?.title != mark.title) {
+        chapters.remove(mark.chapterId);
+      }
+    }
+    for (final entry in chapters.entries) {
+      final count = fingerprints == null
+          ? chapterCount
+          : legacyChapterCounts[entry.key];
+      if (count == null ||
+          (sourceBookId != target.id &&
+              count > 0 &&
+              count != target.chapters.length)) {
+        continue;
+      }
+      result[entry.key] = _ChapterBinding(entry.value.itemId);
+    }
+    return result;
   }
 
   /// Rewrites `oldBookId:chapter:<n>` chapter ids produced by
@@ -190,7 +374,7 @@ class PendingLocalMarksStore {
         for (final incoming in groups) {
           if (incoming.isEmpty) continue;
           final existing = PendingLocalBookMarks.fromMap(
-            box!.get(incoming.sourceBookId),
+            entries[incoming.sourceBookId] ?? box!.get(incoming.sourceBookId),
           );
           final merged = existing == null
               ? incoming
@@ -214,66 +398,49 @@ class PendingLocalMarksStore {
     changes.value++;
   });
 
-  /// Rebinds the pending marks of [sourceBookId] to [target], rewriting both
-  /// `bookId` and `chapterId` prefixes and checking that target chapters exist.
-  Future<({int bookmarks, int underlines, int skipped})> rebindToLocalBook(
-    String sourceBookId,
-    ImportedBook target, {
-    ReaderBookmarkStore? bookmarkStore,
-    ReaderUnderlineStore? underlineStore,
-  }) async {
-    final pending = await _serialize(
-      (box) async => PendingLocalBookMarks.fromMap(box?.get(sourceBookId)),
-    );
-    if (pending == null) {
-      throw StateError('找不到该本地书的待绑定记录');
-    }
-    final validChapterIds = {
-      for (final chapter in target.chapters) chapter.itemId,
-    };
+  /// Both same-device restore and manual rebinding verify the current copy.
+  static Future<({ReaderMarksBackup matched, PendingLocalBookMarks remaining})>
+  resolveChapters(PendingLocalBookMarks pending, ImportedBook target) async {
+    final bindings = await pending._bindingsFor(target);
     final reboundBookmarks = <ReaderBookmark>[];
     final reboundParagraphs = <ReaderUnderline>[];
     final reboundSelections = <ReaderRangeUnderline>[];
-    var skipped = 0;
+    final keptBookmarks = <ReaderBookmark>[];
+    final keptParagraphs = <ReaderUnderline>[];
+    final keptSelections = <ReaderRangeUnderline>[];
 
     for (final mark in pending.bookmarks) {
-      final chapterId = PendingLocalBookMarks.rebindChapterId(
-        mark.chapterId,
-        pending.sourceBookId,
-        target.id,
-      );
-      if (!validChapterIds.contains(chapterId)) {
-        skipped++;
+      final binding = bindings[mark.chapterId];
+      final offset = binding?.offset(mark.sourceOffset);
+      if (binding == null || offset == null) {
+        keptBookmarks.add(mark);
         continue;
       }
       reboundBookmarks.add(
         ReaderBookmark(
           bookId: target.id,
-          chapterId: chapterId,
+          chapterId: binding.id,
           title: mark.title,
           text: mark.text,
           note: mark.note,
-          sourceOffset: mark.sourceOffset,
+          sourceOffset: offset,
           createdAt: mark.createdAt,
         ),
       );
     }
     for (final mark in pending.paragraphs) {
-      final chapterId = PendingLocalBookMarks.rebindChapterId(
-        mark.chapterId,
-        pending.sourceBookId,
-        target.id,
-      );
-      if (!validChapterIds.contains(chapterId)) {
-        skipped++;
+      final binding = bindings[mark.chapterId];
+      final block = binding?.block(mark.blockIndex);
+      if (binding == null || block == null) {
+        keptParagraphs.add(mark);
         continue;
       }
       reboundParagraphs.add(
         ReaderUnderline(
           bookId: target.id,
-          chapterId: chapterId,
+          chapterId: binding.id,
           paraIndex: mark.paraIndex,
-          blockIndex: mark.blockIndex,
+          blockIndex: block,
           text: mark.text,
           createdAt: mark.createdAt,
           color: mark.color,
@@ -282,21 +449,18 @@ class PendingLocalMarksStore {
       );
     }
     for (final mark in pending.selections) {
-      final chapterId = PendingLocalBookMarks.rebindChapterId(
-        mark.chapterId,
-        pending.sourceBookId,
-        target.id,
-      );
-      if (!validChapterIds.contains(chapterId)) {
-        skipped++;
+      final binding = bindings[mark.chapterId];
+      final start = binding?.offset(mark.start, mark.end);
+      if (binding == null || start == null) {
+        keptSelections.add(mark);
         continue;
       }
       reboundSelections.add(
         ReaderRangeUnderline(
           bookId: target.id,
-          chapterId: chapterId,
-          start: mark.start,
-          end: mark.end,
+          chapterId: binding.id,
+          start: start,
+          end: start + mark.end - mark.start,
           text: mark.text,
           createdAt: mark.createdAt,
           color: mark.color,
@@ -305,12 +469,62 @@ class PendingLocalMarksStore {
       );
     }
 
-    if (reboundBookmarks.isEmpty &&
-        reboundParagraphs.isEmpty &&
-        reboundSelections.isEmpty) {
+    final unmatched = {
+      for (final mark in keptBookmarks) mark.chapterId,
+      for (final mark in keptParagraphs) mark.chapterId,
+      for (final mark in keptSelections) mark.chapterId,
+    };
+    final fingerprints = pending.chapterFingerprints;
+    return (
+      matched: ReaderMarksBackup(
+        bookmarks: reboundBookmarks,
+        paragraphs: reboundParagraphs,
+        selections: reboundSelections,
+      ),
+      remaining: PendingLocalBookMarks(
+        sourceBookId: pending.sourceBookId,
+        title: pending.title,
+        author: pending.author,
+        format: pending.format,
+        chapterCount: pending.chapterCount,
+        legacyChapterCounts: {
+          for (final entry in pending.legacyChapterCounts.entries)
+            if (unmatched.contains(entry.key)) entry.key: entry.value,
+        },
+        chapterFingerprints: fingerprints == null
+            ? null
+            : {
+                for (final entry in fingerprints.entries)
+                  if (unmatched.contains(entry.key)) entry.key: entry.value,
+              },
+        bookmarks: keptBookmarks,
+        paragraphs: keptParagraphs,
+        selections: keptSelections,
+        savedAt: pending.savedAt,
+      ),
+    );
+  }
+
+  /// Keep the whole read/merge/write in the queue so another restore cannot
+  /// append marks between reading and updating this pending group.
+  Future<({int bookmarks, int underlines, int skipped})> rebindToLocalBook(
+    String sourceBookId,
+    ImportedBook target, {
+    ReaderBookmarkStore? bookmarkStore,
+    ReaderUnderlineStore? underlineStore,
+  }) => _serialize((box) async {
+    final pending = PendingLocalBookMarks.fromMap(box?.get(sourceBookId));
+    if (pending == null) {
+      throw StateError('找不到该本地书的待绑定记录');
+    }
+    final (:matched, :remaining) = await resolveChapters(pending, target);
+    if (matched.isEmpty) {
       throw StateError('目标本地书章节与待绑定标记不匹配，请确认选择了同一本书');
     }
 
+    final reboundBookmarks = matched.bookmarks;
+    final reboundParagraphs = matched.paragraphs;
+    final reboundSelections = matched.selections;
     final bookmarks = bookmarkStore ?? ReaderBookmarkStore.instance;
     final underlines = underlineStore ?? ReaderUnderlineStore.instance;
     if (reboundBookmarks.isNotEmpty) {
@@ -330,13 +544,18 @@ class PendingLocalMarksStore {
         reboundParagraphs.isEmpty && reboundSelections.isEmpty
         ? 0
         : await underlines.mergeBackup(reboundParagraphs, reboundSelections);
-    await delete(sourceBookId);
+    if (remaining.isEmpty) {
+      await box!.delete(sourceBookId);
+    } else {
+      await box!.put(sourceBookId, remaining.toMap());
+    }
+    changes.value++;
     return (
       bookmarks: mergedBookmarks,
       underlines: mergedUnderlines,
-      skipped: skipped,
+      skipped: remaining.totalMarks,
     );
-  }
+  });
 
   static PendingLocalBookMarks _mergeGroup(
     PendingLocalBookMarks existing,
@@ -354,6 +573,12 @@ class PendingLocalMarksStore {
       for (final item in existing.selections) item.key: item,
       for (final item in incoming.selections) item.key: item,
     };
+    final chapters = LocalBookMarksInfo.mergeChapters(
+      incoming,
+      existing,
+      chapterIds: incoming._chapterIds,
+      otherIds: existing._chapterIds,
+    );
     return PendingLocalBookMarks(
       sourceBookId: existing.sourceBookId,
       title: incoming.title.trim().isNotEmpty ? incoming.title : existing.title,
@@ -366,6 +591,8 @@ class PendingLocalMarksStore {
       chapterCount: incoming.chapterCount > 0
           ? incoming.chapterCount
           : existing.chapterCount,
+      chapterFingerprints: chapters.fingerprints,
+      legacyChapterCounts: chapters.legacyChapterCounts,
       bookmarks: bookmarks.values,
       paragraphs: paragraphs.values,
       selections: selections.values,

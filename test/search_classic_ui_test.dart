@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/rendering.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESearchBar, M3ESegmentedButton, M3EButtonGroup;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,6 +49,57 @@ void main() {
   tearDown(() {
     PluginManager.instance.resetForTest();
     LegadoSourceStore.instance.resetForTest();
+  });
+
+  testWidgets('Expressive search uses the existing query and filter pipeline', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _host(
+        AppThemeStyle.expressive,
+        SearchPage(
+          initialQuery: '海',
+          searchLoader: _loader(
+            (query, {required tabType, required offset}) => [
+              SearchTab(
+                title: '综合',
+                items: [
+                  _item('a', '高分', score: 9.4),
+                  _item('b', '普通', score: 7.1),
+                ],
+                hasMore: false,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(M3ESearchBar), findsOneWidget);
+    expect(find.byType(M3ESegmentedButton<bool>), findsOneWidget);
+    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    await tester.tap(find.byKey(const Key('search-filter-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('8 分及以上').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byType(M3EButtonGroup), findsNWidgets(3));
+    expect(find.byType(HomeMediaCard), findsOneWidget);
+    await tester.tap(find.byKey(const Key('search-filter-reset')));
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    final input = find.descendant(
+      of: find.byType(M3ESearchBar),
+      matching: find.byType(EditableText),
+    );
+    await tester.tap(input);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, '山海');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(tester.widget<EditableText>(input).controller.text, '山海');
+    expect(find.byType(HomeMediaCard), findsNWidgets(2));
   });
 
   testWidgets('classic search renders the old chrome and list/grid', (

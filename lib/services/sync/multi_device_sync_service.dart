@@ -1207,7 +1207,10 @@ class MultiDeviceSyncService extends ChangeNotifier
               !desired.sameDomain(_baseline, 'ga|')) &&
           ShelfGroupStore.instance.isReady) {
         if (backup.groups.isNotEmpty) {
-          await ShelfGroupStore.instance.mergeBackup(backup.groups);
+          await ShelfGroupStore.instance.mergeSynced(
+            backup.groups,
+            baselineGroups: _baseline.groupRecords,
+          );
         }
         _baseline.replaceDomain(desired, 'gp|');
         _baseline.replaceDomain(desired, 'ga|');

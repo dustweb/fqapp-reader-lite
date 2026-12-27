@@ -596,6 +596,11 @@ class FanqieLibraryImport {
 
   Set<String> get shelfIds => Set<String>.unmodifiable(_shelfIds);
 
+  Iterable<String> missingTitles(Iterable<String> ids) =>
+      ids.where((id) => _books[id]?['title'] == '');
+
+  Map<String, dynamic> shelfRecord(String id) => Map.unmodifiable(_books[id]!);
+
   /// 番茄书架里有名字的分组（含空分组）。文件夹接口返回的顺序优先，
   /// 仅出现在书架条目 group_name 的分组按首次出现追加。
   List<String> get folderNames => List<String>.unmodifiable([

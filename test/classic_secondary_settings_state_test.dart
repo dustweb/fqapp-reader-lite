@@ -646,14 +646,24 @@ void main() {
     tester.view.reset();
   });
 
-  testWidgets('1280 桌面宽度下经典关于页布局正常', (tester) async {
+  testWidgets('1280 宽度下 Android 经典关于页分组显示应用信息和更新设置', (tester) async {
     final store = await pumpStyled(
       tester,
       const AboutPage(),
       size: const Size(1280, 900),
     );
-    expect(find.byType(SettingsGroupCard), findsOneWidget);
-    expect(find.text(AppBuildInfo.label), findsOneWidget);
+    final cards = find.byType(SettingsGroupCard);
+    expect(cards, findsNWidgets(2));
+    expect(
+      find.descendant(of: cards.first, matching: find.text(AppBuildInfo.label)),
+      findsOneWidget,
+    );
+    for (final label in ['检查更新', '启动时检查更新', '接收预览版']) {
+      expect(
+        find.descendant(of: cards.last, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
     expect(find.text('支持作者'), findsOneWidget);
     store.value = AppThemeStyle.archive;
     await tester.pumpAndSettle();

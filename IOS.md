@@ -6,8 +6,8 @@ iOS 核心以静态库随仓分发，App 版本为 `1.0.207+213`。三份原始 
 
 | 组件 | 版本 | 备注 |
 |---|---|---|
-| macOS | GitHub `macos-15` runner 或本地 Mac | Windows 不执行 Apple 编译 |
-| Xcode | CI 26.2 | `/Applications/Xcode_26.2.app/Contents/Developer`，与 macOS CI 一致 |
+| 真机 IPA 默认构建 | GitHub `ubuntu-24.04-arm` | 通过 iDroid 在 guest 中运行 Xcode 27.3 和 macOS ARM64 版 Flutter |
+| 模拟器与真机备用构建 | GitHub `macos-15` | Xcode 26.2，`/Applications/Xcode_26.2.app/Contents/Developer` |
 | Flutter | **3.50.0** | 与 `pubspec.lock`、Android / Windows / Linux CI 保持一致 |
 | CocoaPods | 1.17.0 | `brew install cocoapods`（系统 Ruby 太旧，别用 gem 装） |
 | 预编译 iOS 核心 | `1.0.207+213` 三份 `.a` | 真机 ARM64；模拟器 ARM64 / x86_64；最低 iOS 15.0 |
@@ -28,7 +28,11 @@ bash scripts/build_ios.sh
 
 ## 没有 Mac 或 iPhone 时
 
-`.github/workflows/ios.yml` 在 PR、master 相关改动、手动触发或发布流程调用时使用 `macos-15` 构建，分别上传 `novel-sound-ios-unsigned`（未签名真机 Release IPA 与 SHA256）和 `novel-sound-ios-simulator-app`（模拟器 Debug App）。预览和正式发布仅选用通过校验的 IPA。
+在 GitHub Actions 的 **iOS unsigned IPA**（`ios.yml`）中选择 **Run workflow**。默认的 `ipa_builder=idroid` 使用 Linux ARM64 构建未签名真机 Release IPA。需要改用 macOS 时，手动选择 `ipa_builder=macos`。两条路线都上传 `novel-sound-ios-unsigned`，内含 IPA 和 SHA256，保留 14 天。
+
+相关 PR 和 master 推送、发布流程调用均默认使用 iDroid。PR 还会并行在 macOS 上构建模拟器 Debug App。手动运行时可勾选 `build_simulator` 生成 `novel-sound-ios-simulator-app`。预览和正式发布不等待模拟器，仍按指定提交和版本校验 IPA。
+
+单独运行 `ios-idroid.yml` 可只验证 Linux 构建，独立产物名为 `novel-sound-ios-unsigned-idroid`，保留 7 天。
 
 CI 不安装或启动 App。构建成功不代表搜索、播放、登录、分享或 TTS 交互已验收；锁屏后台音频、来电和蓝牙中断仍需真机验证。原生媒体快照接口仅编译进 Debug，正式 Release 包不包含。
 
@@ -81,4 +85,4 @@ BUNDLE_ID=com.fqapp.fqapp IPA=dist/fqapp-1.0.207+213-ios-unsigned.ipa ./your-sig
 ## 与 Android 构建的关系
 
 当前仓库统一使用 Flutter 3.50.0 / Dart 3.14.0；Android、Windows 和 Linux CI 使用同一工具链。
-iOS 通过独立 macOS runner 作业产出 artifact；不改变 Android 或桌面发布流程。
+iOS 通过独立的工作流产出 IPA，不改变 Android 或桌面发布流程。

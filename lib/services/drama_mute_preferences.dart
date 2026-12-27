@@ -23,15 +23,28 @@ class DramaMutePreferences {
   final ValueNotifier<bool> muteWhenColdStart = ValueNotifier<bool>(false);
 
   bool _loaded = false;
+  Future<void>? _loading;
 
-  Future<void> load() async {
+  /// 启动时直接使用已有的偏好缓存，首次打开设置时就能显示保存值。
+  void loadFrom(SharedPreferences preferences) {
     if (_loaded) return;
+    final saved = preferences.get(_key);
+    if (saved != null && saved is! bool) return;
     _loaded = true;
+    muteWhenColdStart.value = saved == true;
+  }
+
+  /// 独立打开设置或播放器时共用一次读取，失败后允许下次重试。
+  Future<void> load() {
+    if (_loaded) return Future<void>.value();
+    return _loading ??= _load().whenComplete(() => _loading = null);
+  }
+
+  Future<void> _load() async {
     try {
-      final sp = await SharedPreferences.getInstance();
-      muteWhenColdStart.value = sp.getBool(_key) ?? false;
+      loadFrom(await SharedPreferences.getInstance());
     } catch (_) {
-      // A broken optional preference reads as the official default (unmuted).
+      // 可选偏好不可用时保留当前会话值。
     }
   }
 
@@ -42,10 +55,13 @@ class DramaMutePreferences {
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
+    _loading = null;
     muteWhenColdStart.value = false;
   }
 
   Future<void> set(bool value) async {
+    // 用户操作优先，尚未返回的读取不能再覆盖新值。
+    _loaded = true;
     muteWhenColdStart.value = value;
     try {
       final sp = await SharedPreferences.getInstance();

@@ -83,6 +83,11 @@ class _MemoryAudioStore implements AudioDownloadStore {
   Future<int> totalBytes() async => 0;
 }
 
+class _StreamingPlayer extends FakeNativePlayer {
+  @override
+  int? get transcriptPlayerId => 73;
+}
+
 void main() {
   test('离线字幕识别仅在打包了 Vosk 的 Android 架构上可用', () {
     expect(OfflineTranscript.isSupported(abi: Abi.androidArm), isFalse);
@@ -151,7 +156,9 @@ void main() {
           itemId: itemId,
           url: 'https://cdn.invalid/$itemId.m4a',
           toneId: toneId ?? 'toneA',
-          keyHex: 'ffeeddccbbaa99887766554433221100',
+          keyHex: player is _StreamingPlayer
+              ? ''
+              : 'ffeeddccbbaa99887766554433221100',
         );
       },
       playerFactory: () => player,
@@ -173,6 +180,21 @@ void main() {
     fail('Audio player did not receive a source');
   }
 
+  // Verifying the cached file is real I/O even inside a fake-clock test.
+  Future<void> waitForFileCheck(
+    WidgetTester tester,
+    bool Function() ready,
+  ) async {
+    for (var i = 0; i < 80 && !ready(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(ready(), isTrue);
+    await tester.pumpAndSettle();
+  }
+
   const channel = MethodChannel('fqapp/offline_transcript');
   const words =
       '[[90,"第一张"],[1560,"今天"],[2040,"的"],[2160,"天气"],[2670,"很好"],[4020,"我们"],[4500,"一起去"],[5160,"公园"],[5580,"散步"]]';
@@ -180,6 +202,8 @@ void main() {
   test('按本地模型的逐词时间戳分行并丢弃逆序和无效片段', () {
     final track = RecognizedTranscript.parse(words);
     expect(track.cues.map((c) => c.startMs), [90, 1560, 4020]);
+    expect(track.cueAt(const Duration(seconds: 70)), isNull);
+    expect(track.endMsAt(2), 7080);
     expect(track.cueAt(const Duration(seconds: 3))?.text, '今天的天气很好');
     expect(
       RecognizedTranscript.parse(
@@ -249,7 +273,7 @@ void main() {
         ),
       );
       await waitForPlayback(tester, player);
-      await tester.pumpAndSettle();
+      await waitForFileCheck(tester, () => calls.contains('recognize'));
       expect(calls, contains('recognize'));
       await tester.tap(find.byTooltip('暂停'));
       await tester.pumpAndSettle();
@@ -257,6 +281,149 @@ void main() {
       pending.complete(words);
       await tester.pumpAndSettle();
       expect(ListeningSession.instance.subtitles?.isNotEmpty, isNot(true));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('边听边识别只订阅当前播放器，暂停丢弃过期结果，继续播放后恢复', (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <MethodCall>[];
+    final pending = <Completer<String>>[];
+    await OfflineTranscript().setAutomatic(true);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      requests.add(call);
+      if (call.method == 'installed') return true;
+      if (call.method == 'listen') {
+        final response = Completer<String>();
+        pending.add(response);
+        return response.future;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final player = _StreamingPlayer();
+    await tester.pumpWidget(
+      app(
+        player: player,
+        loads: [],
+        subtitleLoader: (_, _) async => SubtitleTrack.empty,
+      ),
+    );
+    await waitForPlayback(tester, player);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    final args =
+        requests.singleWhere((r) => r.method == 'listen').arguments as Map;
+    expect(args['playerId'], 73);
+    expect(args.containsKey('url'), isFalse);
+    expect(args.containsKey('path'), isFalse);
+    expect(args.containsKey('keyHex'), isFalse);
+    Future<void> partial(String id, String data) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(
+          MethodCall('partial', {'id': id, 'data': data}),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    await partial(args['id'] as String, words);
+    expect(ListeningSession.instance.subtitles?.cues.last.text, '我们一起去公园散步');
+    await tester.tap(find.byTooltip('暂停'));
+    await tester.pumpAndSettle();
+    expect(requests.last.method, 'cancel');
+    await partial(args['id'] as String, '[[1,"已取消"]]');
+    pending.first.complete('[[1,"过期"]]');
+    await tester.pump();
+    expect(ListeningSession.instance.subtitles?.cues.last.text, '我们一起去公园散步');
+    await tester.tap(find.byTooltip('播放'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(pending, hasLength(2));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(requests.last.method, 'cancel');
+    pending.last.complete(words);
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+    'Model installation should outlive late official subtitle response',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final requests = <MethodCall>[];
+      final model = Completer<void>();
+      final official = Completer<SubtitleTrack>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        requests.add(call);
+        if (call.method == 'installed') return false;
+        if (call.method == 'install') await model.future;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final player = _StreamingPlayer();
+      await tester.pumpWidget(
+        app(
+          player: player,
+          loads: [],
+          subtitleLoader: (_, _) => official.future,
+        ),
+      );
+      await waitForPlayback(tester, player);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('离线识别字幕'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('离线识别字幕'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('下载中文模型'));
+      await tester.pumpAndSettle();
+      expect(requests.map((r) => r.method), contains('install'));
+      official.complete(
+        const SubtitleTrack([SubtitleCue(startMs: 0, text: '官方字幕')]),
+      );
+      await tester.pumpAndSettle();
+
+      model.complete();
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(requests.map((r) => r.method), isNot(contains('cancel')));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  for (final stale in ['missing', 'truncated']) {
+    testWidgets('失效的下载记录不阻止在线识别 $stale', (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      final record = downloaded(keyHex: '', withFile: false);
+      if (stale == 'truncated') File(record.filePath).writeAsBytesSync([1]);
+      await store.saveChapter(record);
+      await OfflineTranscript().setAutomatic(true);
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'installed') return true;
+        if (call.method == 'listen') return words;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final player = _StreamingPlayer();
+      await tester.pumpWidget(
+        app(
+          player: player,
+          loads: [],
+          subtitleLoader: (_, _) async => SubtitleTrack.empty,
+        ),
+      );
+      await waitForPlayback(tester, player);
+      await waitForFileCheck(tester, () => calls.contains('listen'));
+      expect(calls, contains('listen'));
+      expect(calls, isNot(contains('recognize')));
+      expect(calls, isNot(contains('cached')));
       await tester.pumpWidget(const SizedBox.shrink());
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
@@ -287,6 +454,12 @@ void main() {
       );
       await waitForPlayback(tester, player);
       await tester.pumpAndSettle();
+      if (mode != 'official') {
+        await waitForFileCheck(
+          tester,
+          () => calls.contains(mode == 'automatic' ? 'recognize' : 'cached'),
+        );
+      }
       if (mode == 'manual') {
         expect(calls, isNot(contains('recognize')));
         await tester.tap(find.byTooltip('更多'));
@@ -294,7 +467,10 @@ void main() {
         await tester.ensureVisible(find.text('离线识别字幕'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('离线识别字幕'));
-        await tester.pumpAndSettle();
+        await waitForFileCheck(
+          tester,
+          () => find.text('识别本章').evaluate().isNotEmpty,
+        );
         await tester.tap(find.text('识别本章'));
         await tester.pumpAndSettle();
         expect(find.text('已生成 3 行字幕'), findsOneWidget);
@@ -457,7 +633,7 @@ void main() {
       );
       expect(requests, ['1:0']);
       expect(players.last.calls, contains(startsWith('create:file://')));
-      expect(players.last.calls, contains('seek:37'));
+      expect(players.last.position, const Duration(seconds: 37));
       expect(
         AudioPlaybackScope.jumpToChapter(
           context,
@@ -494,7 +670,7 @@ void main() {
       ),
     );
     expect(requests, isEmpty);
-    expect(players.single.calls, contains('seek:25'));
+    expect(players.single.position, const Duration(seconds: 25));
     expect(
       AudioPlaybackScope.seekActive(context, const Duration(seconds: 53)),
       isTrue,

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'logging/log_codec.dart';
 import 'logging/log_file_store.dart';
 import 'logging/log_models.dart';
+import 'logging/windows_log_session.dart';
 
 export 'logging/log_codec.dart' show formatLogLines;
 export 'logging/log_file_store.dart' show FileLogWriter;
@@ -41,6 +42,19 @@ class AppLog with WidgetsBindingObserver {
   int _capacity = defaultCapacity;
   LogLevel _minLevel = LogLevel.debug;
   final LogFileStore _files = LogFileStore();
+  WindowsLogSession? _windowsSession;
+  Future<void>? _persistenceReady;
+  bool _pendingExitNotice = false;
+
+  int get previousWindowsEntryCount =>
+      _windowsSession == null ? 0 : _history.length;
+
+  Future<bool> takeWindowsExitNotice() async {
+    await _persistenceReady;
+    if (!_pendingExitNotice) return false;
+    _pendingExitNotice = false;
+    return true;
+  }
 
   DebugPrintCallback? _previousDebugPrint;
   FlutterExceptionHandler? _previousOnError;
@@ -186,7 +200,7 @@ class AppLog with WidgetsBindingObserver {
       // 捕获层脱敏：消息/错误/堆栈在进缓冲与落盘前统一过一遍
       // [sanitizeLogText]，一行日志里的 URL capability、Bearer、
       // Cookie 与敏感键值不会落进内存、文件或导出。
-      message: sanitizeLogText(_compose(message, error, stack)),
+      message: LogCodec.sanitizeMessage(tag, _compose(message, error, stack)),
     );
     _entries.add(entry);
     if (_entries.length > _capacity) _entries.removeAt(0);
@@ -221,18 +235,23 @@ class AppLog with WidgetsBindingObserver {
   Future<void> startPersistence({
     Directory? directory,
     Duration flushInterval = const Duration(seconds: 5),
-  }) => _files.start(
+    bool trackWindowsSession = false,
+  }) => _persistenceReady = _files.start(
     resolveDirectory: () async {
-      if (directory != null) return directory;
-      try {
-        final support = await getApplicationSupportDirectory();
-        return Directory('${support.path}/$logDirName');
-      } catch (_) {
-        return null;
+      final dir =
+          directory ??
+          Directory(
+            '${(await getApplicationSupportDirectory()).path}/$logDirName',
+          );
+      if (trackWindowsSession) {
+        _windowsSession ??= await WindowsLogSession.open(dir, _capacity);
       }
+      return dir;
     },
     bufferedEntries: () => List<LogEntry>.of(_entries),
-    onHistory: (entries) {
+    onHistory: (history) {
+      final session = _windowsSession;
+      final entries = session?.takeHistory() ?? history;
       _history
         ..clear()
         ..addAll(
@@ -242,6 +261,10 @@ class AppLog with WidgetsBindingObserver {
         );
       // A viewer can already be mounted while persistence starts asynchronously.
       if (entries.isNotEmpty) revision.value++;
+      if (session?.interrupted == true) {
+        _pendingExitNotice = true;
+        AppLog.w('windows-exit', '上次未正常退出，已恢复 ${_history.length} 条应用日志');
+      }
     },
     flushInterval: flushInterval,
   );
@@ -256,6 +279,20 @@ class AppLog with WidgetsBindingObserver {
   /// Drains the serialized write/flush queue before assertions or shutdown.
   Future<void> flush() => _files.flush();
 
+  /// Called after desktop player cleanup, including portable-update exits.
+  Future<void> closePersistence() async {
+    await _files.close();
+    final session = _windowsSession;
+    _windowsSession = null;
+    _pendingExitNotice = false;
+    _persistenceReady = null;
+    try {
+      await session?.close(cleanExit: true);
+    } on FileSystemException {
+      // Logging must never prevent the window from closing.
+    }
+  }
+
   // ── 导出与分享 ─────────────────────────────────────────────────────────
 
   /// 导出为纯文本（可用作剪贴板/分享正文）。覆盖上次会话回读 + 本次会话。
@@ -265,7 +302,7 @@ class AppLog with WidgetsBindingObserver {
   @visibleForTesting
   Future<void> resetForTest() async {
     uninstall();
-    await _files.close();
+    await closePersistence();
     _history.clear();
     _exitHistory.clear();
     _entries.clear();

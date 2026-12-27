@@ -209,29 +209,38 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     return taskId(itemId, toneId);
   }
 
-  void pause(String itemId, {String toneId = ''}) =>
-      _pauseTask(_tasks[_keyOf(itemId, toneId)]);
-
-  void _pauseTask(_MutableTask? task, {String? reason}) {
-    if (task == null ||
-        (task.snapshot.status != AudioDownloadStatus.waiting &&
-            task.snapshot.status != AudioDownloadStatus.downloading)) {
-      return;
-    }
-    final run = _runs[taskId(task.snapshot.itemId, task.snapshot.toneId)];
-    if (run != null && identical(run.task, task) && !run.pause()) return;
-    task.snapshot = task.snapshot.copyWith(
-      status: AudioDownloadStatus.paused,
-      error: reason,
-    );
+  void pause(String itemId, {String toneId = ''}) {
+    if (!_pauseTask(_tasks[_keyOf(itemId, toneId)])) return;
     _publish();
     unawaited(_pump());
   }
 
-  void pauseAll({String? reason}) {
-    for (final task in _tasks.values.toList()) {
-      _pauseTask(task, reason: reason);
+  bool _pauseTask(_MutableTask? task, {String? reason}) {
+    if (task == null ||
+        (task.snapshot.status != AudioDownloadStatus.waiting &&
+            task.snapshot.status != AudioDownloadStatus.downloading)) {
+      return false;
     }
+    final run = _runs[taskId(task.snapshot.itemId, task.snapshot.toneId)];
+    if (run != null && identical(run.task, task) && !run.pause()) return false;
+    task.snapshot = task.snapshot.copyWith(
+      status: AudioDownloadStatus.paused,
+      error: reason,
+    );
+    return true;
+  }
+
+  // Pause the whole selection before scheduling, so a waiting task cannot
+  // start while the rest of its group is still being paused.
+  void pauseAll({String? reason, bool Function(AudioDownloadTask)? where}) {
+    var changed = false;
+    for (final task in _tasks.values.toList(growable: false)) {
+      if (where != null && !where(task.snapshot)) continue;
+      if (_pauseTask(task, reason: reason)) changed = true;
+    }
+    if (!changed) return;
+    _publish();
+    unawaited(_pump());
   }
 
   void resume(String itemId, {String toneId = ''}) {
@@ -254,10 +263,13 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     }
   }
 
-  void resumeAll() {
+  void resumeAll({bool Function(AudioDownloadTask)? where}) {
+    var changed = false;
     for (final task in _tasks.values) {
+      if (where != null && !where(task.snapshot)) continue;
       if (task.snapshot.status == AudioDownloadStatus.paused ||
           task.snapshot.status == AudioDownloadStatus.failed) {
+        changed = true;
         _resumeTask(task);
         unawaited(
           _prepareForResume(
@@ -270,6 +282,7 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
         );
       }
     }
+    if (!changed) return;
     _publish();
     unawaited(_pump());
   }

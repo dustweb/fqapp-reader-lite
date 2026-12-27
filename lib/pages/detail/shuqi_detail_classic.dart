@@ -177,8 +177,9 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 840),
-        child: RefreshIndicator(
-          onRefresh: _load,
+        child: AppRefreshIndicator(
+          loading: _tocLoading,
+          onRefresh: _pullRefresh,
           child: CustomScrollView(
             key: const Key('shuqi-detail-scroll'),
             controller: _scroll,
@@ -464,7 +465,7 @@ extension _ShuqiDetailClassic on _ShuqiDetailPageState {
               const SizedBox(height: 12),
               OutlinedButton(
                 key: const Key('shuqi-toc-retry'),
-                onPressed: () => unawaited(_loadToc()),
+                onPressed: _retryToc,
                 style: detailOutlineButtonStyle(
                   palette,
                   minimumSize: const Size(110, 40),

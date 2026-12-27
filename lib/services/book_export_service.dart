@@ -320,6 +320,7 @@ class BookExportCatalog {
     required this.chapterLoader,
     this.sourceResources = const {},
     this.sourceResourcesLoader,
+    this.localArchiveLoader,
     this.localCoverBytes,
     this.localCoverExtension,
     this.localCoverLoader,
@@ -338,6 +339,7 @@ class BookExportCatalog {
   chapterLoader;
   final Map<String, Uint8List> sourceResources;
   final Future<Map<String, Uint8List>> Function()? sourceResourcesLoader;
+  final EpubArchiveLoader? localArchiveLoader;
   final Uint8List? localCoverBytes;
   final String? localCoverExtension;
   final Future<BookExportCover?> Function()? localCoverLoader;
@@ -413,10 +415,13 @@ class BookExportSourceResolver {
       }
       if (legadoBook != null && legadoSource != null) {
         try {
-          final toc = await LegadoBookService.instance.toc(
-            legadoSource,
-            legadoBook,
-          );
+          final service = LegadoBookService.instance;
+          if (legadoSource.needsBookInitialization) {
+            legadoBook = await service.bookInfo(legadoSource, legadoBook);
+          }
+          final toc = refreshDirectory
+              ? await service.refreshToc(legadoSource, legadoBook)
+              : await service.toc(legadoSource, legadoBook);
           legadoChapterMap = {for (final c in toc) c.chapterId: c};
           chapters ??= [
             for (final c in toc)
@@ -619,10 +624,6 @@ class BookExportSourceResolver {
     final resolvedAuthor = author.isNotEmpty ? author : book.author.trim();
     final resolvedCover = cover.isNotEmpty ? cover : (book.coverPath ?? '');
     final isEpubSource = book.format.toLowerCase() == 'epub';
-    Future<ImportedBookEpubSource?>? epubSourceFuture;
-    Future<ImportedBookEpubSource?> loadEpubSource() {
-      return epubSourceFuture ??= loadImportedBookEpubSource(store, item.id);
-    }
 
     return BookExportCatalog(
       readerId: book.id,
@@ -633,15 +634,9 @@ class BookExportSourceResolver {
       cachedChapterIds: {for (final c in chapters) c.itemId},
       isLocal: true,
       offlineFallback: false,
-      sourceResourcesLoader: isEpubSource
-          ? () async => (await loadEpubSource())?.resources ?? const {}
-          : null,
-      localCoverLoader: isEpubSource
-          ? () async {
-              final raw = (await loadEpubSource())?.coverBytes;
-              if (raw == null || raw.isEmpty) return null;
-              return _normalizeEpubCoverBytes(raw);
-            }
+      localArchiveLoader: isEpubSource ? book.openEpubArchive : null,
+      localCoverLoader: isEpubSource && book.coverPath != null
+          ? () => loadBookExportCoverBytes(book.coverPath)
           : null,
       chapterLoader: (chapter, request) async {
         if (request.isCancelled) {
@@ -709,7 +704,11 @@ class _CapturingByteTxtSink extends CapturingTxtSink implements ByteTxtSink {
 /// Wraps an [EpubSink] so we retain the saved EPUB bytes (up to 32 MiB) for
 /// optional in-app opening right after export completes.
 class CapturingEpubSink implements EpubSink {
-  CapturingEpubSink(this.inner);
+  CapturingEpubSink._(this.inner);
+
+  factory CapturingEpubSink(EpubSink inner) => inner is FileEpubSink
+      ? _CapturingFileEpubSink(inner)
+      : CapturingEpubSink._(inner);
 
   static const _maxCapturedBytes = 32 * 1024 * 1024;
   final EpubSink inner;
@@ -722,10 +721,34 @@ class CapturingEpubSink implements EpubSink {
     required Uint8List bytes,
   }) async {
     lastFileName = fileName;
-    if (bytes.length <= _maxCapturedBytes) {
-      lastBytes = bytes;
+    lastBytes = null;
+    final target = await inner.saveEpub(fileName: fileName, bytes: bytes);
+    if (bytes.length <= _maxCapturedBytes) lastBytes = bytes;
+    return target;
+  }
+}
+
+class _CapturingFileEpubSink extends CapturingEpubSink implements FileEpubSink {
+  _CapturingFileEpubSink(this._fileSink) : super._(_fileSink);
+
+  final FileEpubSink _fileSink;
+
+  @override
+  Future<ExportTarget> saveEpubFile({
+    required String fileName,
+    required File file,
+  }) async {
+    lastFileName = fileName;
+    lastBytes = null;
+    final target = await _fileSink.saveEpubFile(fileName: fileName, file: file);
+    try {
+      if (await file.length() <= CapturingEpubSink._maxCapturedBytes) {
+        lastBytes = await file.readAsBytes();
+      }
+    } on FileSystemException {
+      // The destination is already saved. Only the optional preview is lost.
     }
-    return inner.saveEpub(fileName: fileName, bytes: bytes);
+    return target;
   }
 }
 
@@ -1153,6 +1176,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
         directoryLoader: (_) async => chapters,
         chapterLoader: (chapter) => catalog.chapterLoader(chapter, request),
         sourceResources: sourceResources,
+        localArchiveLoader: catalog.localArchiveLoader,
         coverBytes: coverBytes,
         coverExtension: coverExtension,
         imageLoader: catalog.imageLoader,

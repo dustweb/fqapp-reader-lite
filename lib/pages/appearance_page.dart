@@ -11,6 +11,7 @@ import '../services/renderer_capabilities.dart';
 import '../services/theme_launcher_icon.dart';
 import '../widgets/liquid_theme_reveal.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/expressive/expressive_button_group.dart';
 import '../widgets/settings/settings_presentation.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'theme_editor_page.dart';
@@ -203,6 +204,12 @@ class _AppearancePageState extends State<AppearancePage> {
     }
   }
 
+  Future<void> _chooseSeed() async {
+    final next = await pickExpressiveSeed(context, AppTheme.expressiveSeed);
+    if (!mounted || next == null || next == AppTheme.expressiveSeed) return;
+    await _run(() => prefs.setExpressiveSeed(next));
+  }
+
   Future<void> _icon() async {
     if (_supportsIcons != true) {
       _error('当前设备不支持切换桌面图标');
@@ -224,7 +231,10 @@ class _AppearancePageState extends State<AppearancePage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) =>
+      SettingsSurfaceTheme(child: Builder(builder: _buildContent));
+
+  Widget _buildContent(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
       store,
       ThemeLauncherIconService.activeIcon,
@@ -311,6 +321,59 @@ class _AppearancePageState extends State<AppearancePage> {
                         subtitle: '切换到跟随系统以恢复彩色外观',
                         onTap: () => _display(ThemeMode.system),
                       ),
+                    if (builtIn &&
+                        !ink &&
+                        store.value == AppThemeStyle.expressive &&
+                        prefs.systemAccent != null)
+                      SettingsRow(
+                        icon: Icons.color_lens_rounded,
+                        title: '系统动态取色',
+                        subtitle: prefs.expressiveSeed == null
+                            ? '关闭后使用品牌色'
+                            : '关闭后使用自选主题色',
+                        trailing: SettingsSwitch(
+                          semanticLabel: '系统动态取色',
+                          value: prefs.useSystemColor,
+                          onChanged: (v) =>
+                              _run(() => prefs.setUseSystemColor(v)),
+                        ),
+                        onTap: () => _run(
+                          () => prefs.setUseSystemColor(!prefs.useSystemColor),
+                        ),
+                      ),
+                    if (builtIn &&
+                        !ink &&
+                        store.value == AppThemeStyle.expressive &&
+                        !prefs.hasSystemColor)
+                      SettingsRow(
+                        key: const ValueKey('expressive-seed'),
+                        title: '主题色',
+                        icon: Icons.palette_rounded,
+                        subtitle: prefs.expressiveSeed == null
+                            ? '使用品牌色'
+                            : '根据所选颜色生成浅色和深色配色',
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (prefs.expressiveSeed != null)
+                              IconButton(
+                                tooltip: '恢复品牌色',
+                                icon: const Icon(Icons.restore_rounded),
+                                onPressed: () =>
+                                    _run(() => prefs.setExpressiveSeed(null)),
+                              ),
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppTheme.expressiveSeed,
+                                border: Border.all(color: palette.line),
+                              ),
+                              child: const SizedBox.square(dimension: 28),
+                            ),
+                          ],
+                        ),
+                        onTap: _chooseSeed,
+                      ),
                     if (builtIn)
                       for (final style in AppThemeStyle.values)
                         SettingsRow(
@@ -322,6 +385,8 @@ class _AppearancePageState extends State<AppearancePage> {
                             AppThemeStyle.minimal =>
                               LucideIcons.panels_top_left,
                             AppThemeStyle.study => LucideIcons.book_open,
+                            AppThemeStyle.expressive =>
+                              Icons.auto_awesome_rounded,
                           },
                           trailing: Semantics(
                             selected: store.value == style,
@@ -437,12 +502,14 @@ class _AppearancePageState extends State<AppearancePage> {
                                     height: 30,
                                   ),
                                 ),
-                                const SizedBox(width: 6),
-                                Icon(
-                                  LucideIcons.chevron_right,
-                                  size: 18,
-                                  color: palette.muted,
-                                ),
+                                if (!isMaterialSettings(palette)) ...[
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    LucideIcons.chevron_right,
+                                    size: 18,
+                                    color: palette.muted,
+                                  ),
+                                ],
                               ],
                             )
                           : null,
@@ -536,6 +603,7 @@ class _Segments<T> extends StatelessWidget {
     final accent = p.custom == null && !p.isStudy && !p.dark
         ? p.accentText
         : scheme.primary;
+    final expressive = p.isExpressive && !p.eink;
     final radius = p.isArchive ? 4.0 : 12.0;
     final big = MediaQuery.textScalerOf(context).scale(15) > 20;
     Widget button(T option, IconData icon, String label) {
@@ -611,21 +679,36 @@ class _Segments<T> extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 9),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: p.canvas,
-              borderRadius: BorderRadius.circular(radius),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(3),
-              child: Row(
-                children: [
-                  for (final option in options.entries)
-                    button(option.key, option.value.$1, option.value.$2),
-                ],
+          if (expressive && !big)
+            ExpressiveButtonGroup(
+              background: p.canvas,
+              segments: [
+                for (final option in options.entries)
+                  ExpressiveSegment(
+                    key: ValueKey('appearance-${option.key}'),
+                    label: option.value.$2,
+                    icon: option.value.$1,
+                    selected: value == option.key,
+                    onTap: () => onSelect(option.key),
+                  ),
+              ],
+            )
+          else
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: p.canvas,
+                borderRadius: BorderRadius.circular(radius),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(3),
+                child: Row(
+                  children: [
+                    for (final option in options.entries)
+                      button(option.key, option.value.$1, option.value.$2),
+                  ],
+                ),
               ),
             ),
-          ),
         ],
       ),
     );

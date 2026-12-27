@@ -9,6 +9,9 @@ import '../services/frame_stats.dart';
 import '../services/renderer_capabilities.dart';
 import '../services/theme_package.dart';
 import 'classic_shell_dock.dart';
+import 'app_ui/app_ui_scope.dart';
+import 'expressive/expressive_navigation.dart';
+import 'home/home_design.dart';
 import 'minimal_shell_dock.dart';
 import 'theme_package_dock.dart';
 import 'wenku/src/easy_glass.dart';
@@ -92,8 +95,9 @@ class ShellDock extends StatelessWidget {
     final presentation = Theme.of(context).extension<ThemePresentation>();
     final tokens = AppStyleTokens.of(context);
     final configured = presentation?.dock;
-    final floating =
-        layout.floating ?? configured?.floating ?? !tokens.isMinimal;
+    final expressive = AppUiScope.isExpressive(context);
+    final docked = expressive || tokens.isMinimal;
+    final floating = layout.floating ?? configured?.floating ?? !docked;
     final opaque =
         !PerformanceScope.of(context).blur ||
         MediaQuery.highContrastOf(context) ||
@@ -102,8 +106,7 @@ class ShellDock extends StatelessWidget {
     // Keep each built-in dock's native gestures whenever its shape supports
     // the requested appearance. A custom package owns its nav icons.
     if (!einkModeNotifier.value &&
-        (presentation != null ||
-            (layout.customDock && floating == tokens.isMinimal))) {
+        (presentation != null || (layout.customDock && floating == docked))) {
       return ThemePackageDock(
         layout: layout,
         spec: ThemeDockSpec(
@@ -112,7 +115,7 @@ class ShellDock extends StatelessWidget {
               ? 1
               : layout.opacity ??
                     configured?.opacity ??
-                    (tokens.isMinimal
+                    (docked
                         ? 1.0
                         : Theme.of(context).brightness == Brightness.dark
                         ? .72
@@ -125,6 +128,76 @@ class ShellDock extends StatelessWidget {
         onSelected: onSelected,
         showDrama: showDrama,
         overVideo: overVideo,
+      );
+    }
+    if (expressive) {
+      final palette = HomePalette.of(context);
+      final l10n = AppLocalizations.of(context);
+      final scheme = Theme.of(context).colorScheme;
+      final video = overVideo && !palette.eink;
+      final surface = video ? Colors.black : palette.canvas;
+      final labels = [
+        l10n.navHome,
+        l10n.navDrama,
+        l10n.navBookshelf,
+        l10n.navMine,
+      ];
+      const icons = [
+        (Icons.home_outlined, Icons.home_rounded),
+        (Icons.movie_outlined, Icons.movie_rounded),
+        (Icons.auto_stories_outlined, Icons.auto_stories_rounded),
+        (Icons.person_outline_rounded, Icons.person_rounded),
+      ];
+      final selectedInk = palette.eink
+          ? Colors.white
+          : scheme.onSecondaryContainer;
+      final unselectedInk = video ? Colors.white70 : palette.muted;
+      return ColoredBox(
+        color: surface.withValues(
+          alpha: opaque || palette.eink ? 1 : layout.opacity ?? 1,
+        ),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: layout.bottomInset ?? 0),
+          child: ExpressiveNavigation(
+            tabs: _tabs,
+            selectedIndex: _displayIndex,
+            color: palette.eink ? Colors.black : scheme.secondaryContainer,
+            child: NavigationBar(
+              key: const ValueKey('expressive-navigation-bar'),
+              height: 68,
+              backgroundColor: Colors.transparent,
+              elevation: 0,
+              surfaceTintColor: Colors.transparent,
+              animationDuration:
+                  palette.eink || MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 320),
+              indicatorColor: Colors.transparent,
+              indicatorShape: const StadiumBorder(),
+              labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                final selected = states.contains(WidgetState.selected);
+                return TextStyle(
+                  fontSize: 12,
+                  height: 16 / 12,
+                  color: selected
+                      ? (video ? Colors.white : palette.ink)
+                      : unselectedInk,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                );
+              }),
+              selectedIndex: _displayIndex,
+              onDestinationSelected: _selectDisplayIndex,
+              destinations: [
+                for (final id in _tabs)
+                  NavigationDestination(
+                    icon: Icon(icons[id].$1, color: unselectedInk),
+                    selectedIcon: Icon(icons[id].$2, color: selectedInk),
+                    label: labels[id],
+                  ),
+              ],
+            ),
+          ),
+        ),
       );
     }
     if (tokens.isMinimal) {

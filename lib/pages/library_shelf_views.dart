@@ -10,7 +10,8 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
     // Register a theme dependency on the page even when collection slivers
     // reuse their cached row delegates; style changes must refresh padding.
     final style = AppStyleTokens.of(context);
-    final entries = _visibleEntries;
+    final content = _contentForTab(_tab);
+    final entries = content.cells;
     final mode = _effectiveMode;
     final view = ShelfViewStore.instance.state;
     // 首屏条目沿用上游的入场序列：数据/筛选批次变化时播一次，滚动重建与
@@ -24,9 +25,12 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
         mode: mode,
         density: view.density,
         itemCount: entries.length,
-        regionToolbar: _toolbar(entries.length),
-        carousel: mode.hasShelf ? _carousel(entries) : null,
-        itemBuilder: (context, index) => _tile(entries[index], mode, index),
+        regionToolbar: _toolbar(content.bookCount),
+        carousel: mode.hasShelf ? _carousel(content.books) : null,
+        itemBuilder: (context, index) => switch (entries[index]) {
+          _ShelfFolder folder => _folderTile(folder, grid: mode.isGrid),
+          _ShelfEntry book => _tile(book, mode, index),
+        },
         emptyBuilder: (context) => _emptyState(context),
         padding: EdgeInsets.fromLTRB(
           style.pageGutter,
@@ -37,11 +41,16 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
         maxContentWidth: isWindowsDesktop || TabletLayout.activeOf(context)
             ? (mode == BookCollectionMode.list ? 1080.0 : 1680.0)
             : null,
-        storageKey: PageStorageKey('shelf-$_tab'),
+        storageKey: PageStorageKey(_folderScrollKey('shelf-$_tab', _tab)),
         onGridViewport: (viewport) => _gridViewport = viewport,
       ),
     );
   }
+
+  String _folderScrollKey(String key, int tab) =>
+      tab == 0 && ShelfViewStore.instance.state.showFolders
+      ? '$key-folders-${_categoryForTab(tab)}'
+      : key;
 
   /// 立体书架头部：条目顺序与下方列表一致（followCollection 恒 true），
   /// 只取 `BookShelfPreferences.featuredCount` 本。
@@ -68,6 +77,22 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
       selected: _selected,
     );
   }
+
+  Widget _folderTile(_ShelfFolder folder, {required bool grid}) => _FolderTile(
+    key: ValueKey('shelf-folder-${folder.id}'),
+    folder: folder,
+    grid: grid,
+    onOpen: _editing ? null : () => _selectCategory(folder.id),
+    onPin: _editing
+        ? null
+        : () => _persist(
+            () => ShelfGroupStore.instance.setPinned(
+              folder.id,
+              folder.pinnedAt == null,
+            ),
+            message: '文件夹置顶设置保存失败，请重试',
+          ),
+  );
 
   Widget _tile(_ShelfEntry entry, BookCollectionMode mode, int index) {
     final selected = _selected.contains(entry.selectionKey);
@@ -119,7 +144,14 @@ mixin _LibraryShelfViews on _LibraryShelfChrome {
   /// 筛选给文案 + 「找短剧」入口。
   Widget _emptyState(BuildContext context) {
     if (_tab == 0) {
-      if (_shelf.isEmpty) {
+      if (_insideFolder &&
+          !_hasShelfSearch &&
+          _shelfKindFilter == null &&
+          ShelfViewStore.instance.state.filter == ShelfReadingFilter.all &&
+          ShelfViewStore.instance.state.source == ShelfSourceFilter.all) {
+        return const ShelfEmptyHint(text: '文件夹暂无书籍');
+      }
+      if (_shelf.isEmpty && !_insideFolder) {
         return ShelfEmptyState(
           onBrowse: widget.onBrowse,
           onCachedBooks: _openCachedBooks,

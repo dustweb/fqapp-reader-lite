@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/book_comment.dart';
+import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -37,6 +39,115 @@ void main() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
   });
+
+  for (final (mode, version, desktop) in [
+    ('paged', '1', false),
+    ('scroll', '1', false),
+    ('paged', '1', true),
+    ('paged', '2', false),
+  ]) {
+    testWidgets(
+      '$mode version $version desktop $desktop: picture, caption and prose have separate discussions',
+      (tester) async {
+        if (desktop) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        await tester.binding.setSurfaceSize(
+          desktop ? const Size(1180, 1024) : const Size(420, 840),
+        );
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        _setReaderPrefs({
+          'reader_page_mode': mode,
+          'reader_column_mode': 'single',
+          'reader_show_paragraph_bubbles': true,
+        });
+        final opened = <(String, int)>[];
+        final source = parseChapterContent(
+          '<p idx="23">前文</p>'
+          '<div data-fanqie-type="image"><p class="picture" group-id="2">'
+          '<img src="https://images.test/a" width="600" height="320"/></p>'
+          '<p class="pictureDesc" group-id="2" idx="24">图注</p></div>'
+          '<p idx="25">后文</p>',
+        );
+        await pumpReaderWidget(
+          tester,
+          MaterialApp(
+            theme: AppTheme.createTheme(Brightness.light),
+            home: ReaderPage(
+              bookId: _bookId,
+              title: _bookTitle,
+              chapters: [
+                Chapter(
+                  itemId: 'first',
+                  title: '第一章',
+                  volumeName: '正文',
+                  version: version,
+                ),
+              ],
+              startIndex: 0,
+              readerStore: MemoryReaderStore(),
+              chapterCache: MemoryChapterCache(),
+              chapterLoader: (_) async => source.toCacheText(),
+              readerDevice: _Device(),
+              imageProviderFactory: _providerFor(portrait),
+              ideasLoader: (_) async => const ChapterIdeas(
+                itemVersion: '1',
+                paragraphs: [
+                  ParagraphIdeas(paraIndex: 23, count: 49),
+                  ParagraphIdeas(paraIndex: 24, count: 18),
+                  ParagraphIdeas(paraIndex: 25, count: 16),
+                  ParagraphIdeas(paraIndex: 20000, count: 2),
+                ],
+              ),
+              commentResolver: (chapter, paragraph, _) async {
+                opened.add((chapter, paragraph.paraIndex));
+                return const BookCommentPage(
+                  comments: [BookComment(id: 'a', text: '插图讨论')],
+                  totalCount: 1,
+                );
+              },
+            ),
+          ),
+        );
+        await pumpReaderAndSettle(tester);
+        final image = find.byType(ReaderIllustration).hitTestable();
+        Finder bubble(int count) =>
+            find.byKey(ValueKey('reader-para-bubble-$count')).hitTestable();
+        for (final count in [49, 18, 16]) {
+          expect(bubble(count), findsOneWidget);
+        }
+        if (version != '1') {
+          expect(bubble(2), findsNothing);
+          await _leave(tester);
+          return;
+        }
+        expect(bubble(2), findsOneWidget);
+        expect(
+          tester.getBottomLeft(image).dy,
+          lessThanOrEqualTo(tester.getTopLeft(bubble(2)).dy),
+        );
+        await tester.tap(image);
+        await pumpReaderAndSettle(tester);
+        expect(
+          find.byKey(const Key('reader-illustration-viewer')),
+          findsOneWidget,
+        );
+        expect(opened, isEmpty);
+        await tester.tap(find.byTooltip('关闭插图'));
+        await pumpReaderAndSettle(tester);
+        await tester.tap(bubble(2));
+        await pumpReaderAndSettle(tester);
+        expect(opened, [('first', 20000)]);
+        expect(find.text('插图讨论'), findsOneWidget);
+        expect(
+          find.byKey(const Key('reader-illustration-viewer')),
+          findsNothing,
+        );
+        await _leave(tester);
+      },
+    );
+  }
 
   testWidgets('desktop illustration opens without dismissing the directory', (
     tester,

@@ -31,6 +31,42 @@ class _DesktopTestBinding extends AutomatedTestWidgetsFlutterBinding {
   }
 }
 
+class _DenyStageCleanup extends Fake implements Directory {
+  _DenyStageCleanup(this.directory);
+  final Directory directory;
+
+  @override
+  String get path => directory.path;
+
+  @override
+  Future<bool> exists() => directory.exists();
+
+  @override
+  Future<Directory> createTemp([String? prefix]) async =>
+      _DenyStageCleanup(await directory.createTemp(prefix));
+
+  @override
+  Future<Directory> delete({bool recursive = false}) async =>
+      throw PathAccessException(path, const OSError('Permission denied', 13));
+}
+
+class _SingleFileGrant implements Directory {
+  _SingleFileGrant(this.path);
+
+  @override
+  final String path;
+  bool denied = false;
+
+  @override
+  Future<Directory> createTemp([String? prefix]) async {
+    denied = true;
+    throw PathAccessException(path, const OSError('Permission denied', 13));
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   final binding = _DesktopTestBinding();
   // The shared file writer's initial Future must outlive widget fake clocks.
@@ -41,6 +77,7 @@ void main() {
     var samples = 0;
     final diagnostics = WindowsAudioDiagnostics(
       id: 314,
+      boostEnabled: () => true,
       readProperty: (key) async => switch (key) {
         'volume' => '50',
         'aid' => '2',
@@ -66,6 +103,7 @@ void main() {
     expect(text, contains('windows-audio'));
     expect(text, contains('id=314 reason=volume requested=80.0'));
     expect(text, contains('volume=50 mute=no aid=2'));
+    expect(text, contains('boostDb=6'));
     expect(text, contains('sessionGain=0.25 peak=0.125'));
     diagnostics.schedule('seek');
     diagnostics.cancel();
@@ -1241,6 +1279,244 @@ void main() {
       {'path': file.path, 'public': true},
     );
     expect(await file.readAsString(), 'new log');
+  });
+
+  group('staged EPUB export', () {
+    late Directory stage;
+    late Directory directory;
+    late File source;
+    final bytes = Uint8List.fromList(
+      List.generate(256 * 1024 + 7, (i) => i % 251),
+    );
+    const selector = MethodChannel('plugins.flutter.io/file_selector');
+    const iosFiles = MethodChannel('fqapp/ios_files');
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      stage = await Directory.systemTemp.createTemp('epub-export-');
+      directory = await Directory('${stage.path}/saved').create();
+      source = await File('${stage.path}/book.epub').writeAsBytes(bytes);
+    });
+
+    tearDown(() async {
+      debugDefaultTargetPlatformOverride = null;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(selector, null);
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(iosFiles, null);
+      await stage.delete(recursive: true);
+    });
+
+    Future<dynamic> save([Map<String, Object?> changes = const {}]) =>
+        DesktopPlatform.instance.invoke('fqapp/downloads', 'saveBytes', {
+          'fileName': '渡口.epub',
+          'sourcePath': source.path,
+          'size': bytes.length,
+          'directoryUri': directory.path,
+          ...changes,
+        });
+
+    Matcher errorCode(String code) =>
+        throwsA(isA<PlatformException>().having((e) => e.code, 'code', code));
+
+    test(
+      'copies to a custom directory and preserves byte exports and names',
+      () async {
+        final legacy = await DesktopPlatform.instance.invoke(
+          'fqapp/downloads',
+          'saveBytes',
+          {
+            'fileName': '渡口.epub',
+            'bytes': Uint8List.fromList([1, 2, 3]),
+            'directoryUri': directory.path,
+          },
+        );
+        final result = await save();
+        final file = File(result['path'] as String);
+        expect(file.path, endsWith('渡口_1.epub'));
+        expect(result['uri'], file.path);
+        expect(result['public'], isTrue);
+        expect(await file.readAsBytes(), bytes);
+        expect(await File(legacy['path'] as String).readAsBytes(), [1, 2, 3]);
+        expect(await source.readAsBytes(), bytes);
+        await expectLater(
+          save({'directoryUri': file.path}),
+          errorCode('directory_unavailable'),
+        );
+        expect(directory.listSync(), hasLength(2));
+      },
+    );
+
+    test(
+      'rejects mixed, damaged and non-staged sources before saving',
+      () async {
+        final nested = await Directory(
+          '${stage.path}/epub-export-other',
+        ).create();
+        final outside = await source.copy('${nested.path}/book.epub');
+        final renamed = await source.copy('${stage.path}/other.epub');
+        for (final change in <Map<String, Object?>>[
+          {'bytes': bytes},
+          {'size': 0},
+          {'size': bytes.length + 1},
+          {'size': bytes.length.toString()},
+          {'size': 128 * 1024 * 1024 + 1},
+          {'sourcePath': null},
+          {'sourcePath': outside.path},
+          {'sourcePath': renamed.path},
+          {'sourcePath': '${stage.path}/saved/../book.epub'},
+          {'fileName': '渡口.txt'},
+        ]) {
+          await expectLater(save(change), errorCode('invalid_argument'));
+        }
+        await source.delete();
+        await expectLater(save(), errorCode('invalid_argument'));
+        if (!Platform.isWindows) {
+          await Link(source.path).create(outside.path);
+          await expectLater(save(), errorCode('invalid_argument'));
+        }
+        expect(directory.listSync(), isEmpty);
+      },
+    );
+
+    test('concurrent direct exports publish two complete files', () async {
+      final saved = await Future.wait([save(), save()]);
+      final paths = saved.map((result) => result['path'] as String).toSet();
+      expect(paths, hasLength(2));
+      for (final path in paths) {
+        expect(await File(path).readAsBytes(), bytes);
+      }
+      expect(
+        directory.listSync().map((item) => item.path),
+        unorderedEquals(paths),
+      );
+    });
+
+    test('a locked staging directory cannot undo a completed save', () async {
+      final outer = Zone.current;
+      final result = await IOOverrides.runZoned(
+        () => save(),
+        createDirectory: (path) => path == directory.path
+            ? _DenyStageCleanup(directory)
+            : outer.run(() => Directory(path)),
+      );
+      expect(await File(result['path'] as String).readAsBytes(), bytes);
+      final leftover = directory.listSync().whereType<Directory>().single;
+      expect(leftover.path, contains('.epub-save-'));
+      expect(leftover.listSync(), isEmpty);
+    });
+
+    test(
+      'Save As handles approval, cancellation and a failed replacement',
+      () async {
+        final existing = await File(
+          '${directory.path}/approved.epub',
+        ).writeAsString('before');
+        String? choice;
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(selector, (
+          call,
+        ) async {
+          expect(call.method, 'getSavePath');
+          return choice;
+        });
+        await expectLater(save({'directoryUri': null}), errorCode('cancelled'));
+        expect(await existing.readAsString(), 'before');
+        choice = existing.path;
+        final result = await save({'directoryUri': null});
+        expect(result, {'path': existing.path, 'public': true});
+        expect(await existing.readAsBytes(), bytes);
+        choice = directory.path;
+        await expectLater(
+          save({'directoryUri': null}),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(directory.listSync(), hasLength(1));
+        expect(stage.listSync(), hasLength(2));
+        expect(await source.readAsBytes(), bytes);
+      },
+    );
+
+    test(
+      'Linux copies to the opened file and cleans up an interrupted new save',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final picked = File('${directory.path}/picked.epub');
+        final changed = File('${directory.path}/changed.epub');
+        var select = picked;
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(selector, (
+          _,
+        ) async {
+          if (select == changed) await source.writeAsBytes([1, 2]);
+          return select.path;
+        });
+        await save({'directoryUri': null});
+        expect(await picked.readAsBytes(), bytes);
+        await expectLater(save({'directoryUri': null}), errorCode('not_ready'));
+        expect(await picked.readAsBytes(), bytes);
+        select = changed;
+        await expectLater(
+          save({'directoryUri': null}),
+          errorCode('file_changed'),
+        );
+        expect(await changed.exists(), isFalse);
+      },
+      skip: !Platform.isLinux,
+    );
+
+    test(
+      'macOS falls back to Save As and honors a single-file grant',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+        final file = File('${directory.path}/picked.epub');
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          selector,
+          (_) async => file.path,
+        );
+        final grant = _SingleFileGrant(file.parent.path);
+        final outer = Zone.current;
+        await IOOverrides.runZoned(
+          () => save({'directoryUri': source.path}),
+          createDirectory: (path) =>
+              path == grant.path ? grant : outer.run(() => Directory(path)),
+        );
+        expect(grant.denied, isTrue);
+        expect(await file.readAsBytes(), bytes);
+      },
+    );
+
+    test(
+      'iOS shares a private copy and cleans up cancelled and failed shares',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        late File copy;
+        var attempt = 0;
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(iosFiles, (
+          call,
+        ) async {
+          expect(call.method, 'shareMediaFiles');
+          copy = File((call.arguments as List).single as String);
+          expect(copy.path, endsWith('渡口.epub'));
+          expect(
+            copy.parent.uri.pathSegments.where((s) => s.isNotEmpty).last,
+            startsWith('media-export-'),
+          );
+          expect(await copy.readAsBytes(), bytes);
+          return switch (++attempt) {
+            1 => null,
+            2 => throw PlatformException(code: 'SHARE'),
+            _ => copy.path,
+          };
+        });
+        await expectLater(save(), errorCode('cancelled'));
+        expect(await copy.parent.exists(), isFalse);
+        await expectLater(save(), errorCode('SHARE'));
+        expect(await copy.parent.exists(), isFalse);
+        final result = await save();
+        addTearDown(() => copy.parent.delete(recursive: true));
+        expect(result, {'path': copy.path, 'public': false});
+        await source.delete();
+        expect(await copy.readAsBytes(), bytes);
+        expect(directory.listSync(), isEmpty);
+      },
+    );
   });
 
   test('platform adapters preserve typed bytes and errors', () async {

@@ -14,13 +14,15 @@ enum AppThemeStyle {
   classic,
   archive,
   minimal,
-  study;
+  study,
+  expressive;
 
   String get label => switch (this) {
     classic => '经典主题',
     archive => '档案主题',
     minimal => '极简主题',
     study => '书斋主题',
+    expressive => 'Material 3 Expressive',
   };
 
   String get description => switch (this) {
@@ -28,6 +30,7 @@ enum AppThemeStyle {
     archive => '纸张底色 · 档案编号 · 留白排版',
     minimal => '中性底色 · 分组卡片 · 克制留白',
     study => '宣纸暖底 · 黛青点缀 · 温润圆角',
+    expressive => '动态色彩 · 连体分组 · 弹性形变',
   };
 
   static AppThemeStyle fromStorage(Object? value) => switch (value) {
@@ -35,6 +38,7 @@ enum AppThemeStyle {
     'archive' => archive,
     'minimal' => minimal,
     'study' => study,
+    'expressive' => expressive,
     _ => archive,
   };
 }

@@ -10,10 +10,12 @@ class DesktopListeningVolumeButton extends StatelessWidget {
     super.key,
     required this.apply,
     this.color,
+    this.initialVolume = 1,
   });
 
   final Future<void> Function() apply;
   final Color? color;
+  final double initialVolume;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<double>(
@@ -21,8 +23,16 @@ class DesktopListeningVolumeButton extends StatelessWidget {
     builder: (_, level, _) => DesktopVolumeControl(
       autofocus: true,
       color: color,
-      value: level,
-      unmute: DesktopListeningVolume.unmute,
+      value: DesktopListeningVolume.hasSelection ? level : initialVolume,
+      unmute: () => DesktopListeningVolume.unmute(
+        initial: initialVolume > 0 ? initialVolume : .5,
+      ),
+      onRestore: initialVolume <= 0
+          ? null
+          : () {
+              DesktopListeningVolume.restore();
+              unawaited(apply());
+            },
       onChanged: (value) {
         DesktopListeningVolume.select(value);
         unawaited(apply());

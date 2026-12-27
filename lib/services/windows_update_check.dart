@@ -4,16 +4,9 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'app_build_info.dart';
+import 'app_update_models.dart';
 
-enum UpdateStatus {
-  available,
-  current,
-  behind,
-  unverified,
-  unsupported,
-  rateLimited,
-  unavailable,
-}
+export 'app_update_models.dart' show UpdateStatus;
 
 typedef WindowsUpdateResult = ({UpdateStatus status, String? target});
 

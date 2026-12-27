@@ -132,11 +132,38 @@ extension _AudioCapsule on _AudioPlaybackScopeState {
     if (identical(_openingAudio, session)) return;
     _openingAudio = session;
     final request = session.request;
+    Route<void> route(WidgetBuilder builder) {
+      // Platform transitions own the Cupertino edge swipe and Android predictive back.
+      final platform = Theme.of(navigator.context).platform;
+      if ((platform != TargetPlatform.windows &&
+              platform != TargetPlatform.linux) ||
+          !expressiveControls(navigator.context)) {
+        return MaterialPageRoute<void>(builder: builder);
+      }
+      return PageRouteBuilder<void>(
+        pageBuilder: (context, _, _) => builder(context),
+        transitionDuration: const Duration(milliseconds: 360),
+        transitionsBuilder: (context, animation, _, child) {
+          final curved = animation.drive(
+            CurveTween(curve: Curves.easeOutCubic),
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              alignment: Alignment.bottomCenter,
+              scale: Tween<double>(begin: .84, end: 1).animate(curved),
+              child: child,
+            ),
+          );
+        },
+      );
+    }
+
     unawaited(
       navigator
           .push<void>(
-            MaterialPageRoute<void>(
-              builder: (_) => AudioPage(
+            route(
+              (_) => AudioPage(
                 bookId: session._bookId,
                 title: session._title,
                 cover: session._cover,

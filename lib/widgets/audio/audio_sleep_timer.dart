@@ -1,5 +1,7 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+import '../expressive/expressive_choices.dart';
 
 import '../../services/audio_playback_choice.dart';
 import '../home/home_design.dart';
@@ -100,22 +102,22 @@ class AudioSleepTimerOptions extends StatelessWidget {
           const SizedBox(height: 10),
           LayoutBuilder(
             builder: (context, constraints) {
-              final options = [
+              final options = <ChoiceAction>[
                 for (final n in values)
-                  option(
-                    label(n),
-                    count == n,
-                    () => Navigator.pop(
+                  (
+                    label: label(n),
+                    selected: count == n,
+                    onTap: () => Navigator.pop(
                       context,
                       chapters
                           ? SleepTimerChoice.chapters(n)
                           : SleepTimerChoice.minutes(n),
                     ),
                   ),
-                option(
-                  custom ? label(count) : (chapters ? '自定义章数' : '自定义时长'),
-                  custom,
-                  () async {
+                (
+                  label: custom ? label(count) : (chapters ? '自定义章数' : '自定义时长'),
+                  selected: custom,
+                  onTap: () async {
                     final choice = await showCustomSleepTimer(
                       context,
                       chapters: chapters,
@@ -125,9 +127,15 @@ class AudioSleepTimerOptions extends StatelessWidget {
                       Navigator.pop(context, choice);
                     }
                   },
-                  edit: true,
                 ),
               ];
+              if (useExpressiveControls(context, palette) &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 17) {
+                return ExpressiveChoices(
+                  label: chapters ? '按章节' : '按时长',
+                  options: options,
+                );
+              }
               final width = constraints.maxWidth;
               final single =
                   width < MediaQuery.textScalerOf(context).scale(138) * 2 + 10;
@@ -135,10 +143,15 @@ class AudioSleepTimerOptions extends StatelessWidget {
                 spacing: 10,
                 runSpacing: 8,
                 children: [
-                  for (final item in options)
+                  for (final (i, item) in options.indexed)
                     SizedBox(
                       width: single ? width : (width - 10) / 2,
-                      child: item,
+                      child: option(
+                        item.label,
+                        item.selected,
+                        item.onTap,
+                        edit: i == options.length - 1,
+                      ),
                     ),
                 ],
               );

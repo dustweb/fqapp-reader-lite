@@ -645,6 +645,7 @@ class _Device extends ReaderDevice {
     bool enabled, {
     bool showStatusBar = false,
     bool showNavigationBar = false,
+    bool avoidCutout = false,
   }) async {
     immersive.add(enabled);
   }

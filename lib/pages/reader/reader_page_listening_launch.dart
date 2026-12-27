@@ -14,20 +14,35 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
       (widget.localOnly ||
           AudioPreferences.instance.listenEngine.value == ListenEngine.system);
 
+  // Audio skips duplicate headings even when the reader shows them.
+  int _listeningTextId(ChapterBody body, int index, ChapterParagraph block) {
+    final remove =
+        _chapterLayout?.spec.preferences.style.flag('_removeSameTitle', true) ??
+        true;
+    return paragraphUnderlineId(
+      paraIndex: block.paraIndex,
+      blockIndex: remove ? body.storedIndex(index) : body.sourceIndex(index),
+    );
+  }
+
   int _ttsOffsetForParagraph(int? textId) {
-    if (textId == null) return 0;
-    final body = _replacement?.bodyBlocks(_chapter.title);
-    if (body == null) return 0;
+    final replacement = _replacement;
+    if (textId == null || replacement == null) return 0;
+    final body = replacement.source.readingBody(_chapter.title);
     var offset = 0;
-    for (var i = 0; i < body.length; i++) {
-      final block = body[i];
+    for (final (i, original) in body.blocks.indexed) {
+      if (original is! ChapterParagraph) continue;
+      final block = replacement.content.blocks[body.sourceIndex(i)];
       if (block is! ChapterParagraph) continue;
-      if (paragraphUnderlineId(paraIndex: block.paraIndex, blockIndex: i) ==
-          textId) {
+      if (_listeningTextId(body, i, original) == textId) {
         // Starting at the chapter's first body paragraph keeps offset 0 so
         // narration opens with the chapter title, like smart audio does.
         if (offset == 0) return 0;
-        return offset + systemTtsTitlePrefixLength(_chapter.title, body);
+        return offset +
+            systemTtsTitlePrefixLength(
+              _chapter.title,
+              replacement.bodyBlocks(_chapter.title),
+            );
       }
       offset += block.text.length + 1;
     }
@@ -159,6 +174,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         ),
         initialContent: content,
         outline: _epubOutline,
+        verifyEpubChapter: _epubDocument?.verifyChapter,
         initialSourceOffset: textId == null ? _currentEpubEntry?.start : null,
         replacementSnapshot: effectiveSnapshot,
         replacementStore: _replacementStore,
@@ -174,6 +190,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
             temporaryOriginal: _aiTemporaryOriginal,
             replacementContext: bookContext,
             replacementTarget: TextReplacementTarget.tts,
+            recordStatus: false,
           );
           return view.composition.replacement;
         },
@@ -450,33 +467,17 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
   /// the player needs to resolve it from `/timepoints` when the chapter body
   /// carries no `<span start_time>` of its own.
   ///
-  /// [textId] is [ReaderContentBlock.textId]: the upstream `idx` when present,
-  /// otherwise the paragraph's ordinal. The ordinal fallback is resolved
-  /// against the exact block order the reader laid out — the leading title
-  /// stripped, the synthetic title block occupying index 0, image blocks
-  /// counted — so a chapter without ids still maps. Walking the raw block
-  /// list instead desynced from the layout by one (title) plus however many
-  /// images precede a paragraph, and 从本段听 landed on the previous paragraph.
-  ///
   /// [startMs] comes from the chapter's own timeline (`<span start_time>`).
   /// [paraIndex] (the upstream `<p idx>` id) and [ordinal] (position among the
   /// body paragraphs, title stripped, zero-based) feed the player's
   /// `/timepoints` lookup — plain-text chapters carry no `idx` at all, and the
   /// ordinal covers the two title-numbering conventions in one try each.
   ({int? startMs, int? paraIndex, int ordinal}) _paragraphAnchor(int textId) {
-    final body = _chapterContent.withoutLeadingTitle(_chapter.title);
-    // Block 0 is the layout's synthetic title, so the first body element sits
-    // at layout index 1 and its fallback id is -(1 + 0) — the same maths
-    // ReaderChapterLayout uses for textId.
-    var layoutIndex = 1;
+    final body = _chapterContent.readingBody(_chapter.title);
     var ordinal = 0;
-    for (final element in body.blocks) {
+    for (final (i, element) in body.blocks.indexed) {
       if (element is ChapterParagraph) {
-        if (paragraphUnderlineId(
-              paraIndex: element.paraIndex,
-              blockIndex: layoutIndex - 1,
-            ) ==
-            textId) {
+        if (_listeningTextId(body, i, element) == textId) {
           return (
             startMs: element.startMs,
             paraIndex: element.paraIndex,
@@ -485,7 +486,6 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         }
         ordinal++;
       }
-      layoutIndex++;
     }
     return (startMs: null, paraIndex: null, ordinal: -1);
   }

@@ -71,7 +71,62 @@ void main() {
     );
     expect(content.images.first.aspectRatio, 2 / 3);
     expect(content.images.last.height, 2103);
+    expect(content.images.map((image) => image.ideaIndex), [20000, null]);
     expect(content.legacyText, '正文前半段。\n女主人设\n正文后半段。');
+  });
+
+  test(
+    'picture ids follow source order, independent of caption and group ids',
+    () {
+      final chapter = parseChapterContent(
+        '<p idx="23">前文</p>'
+        '<div data-fanqie-type="image"><p class="picture" group-id="2">'
+        '<img src="https://images.test/a"/></p>'
+        '<p class="pictureDesc" group-id="2" idx="24">图注</p></div>'
+        '<p idx="25">后文</p><img src="https://images.test/inline"/>'
+        '<div data-fanqie-type="image"><p class="picture" group-id="1">'
+        '<img src="https://images.test/a"/></p></div>',
+      );
+      for (final value in [
+        chapter,
+        ChapterContent.fromCacheText(chapter.toCacheText()),
+      ]) {
+        expect(value.images.map((im) => im.ideaIndex), [20000, null, 20001]);
+        expect(
+          value.blocks.whereType<ChapterParagraph>().map((p) => p.paraIndex),
+          [23, 24, 25],
+        );
+        expect(value.paragraphIdsChecked, isTrue);
+      }
+      final old = ChapterContent.fromCacheText(
+        chapter.toCacheText().replaceAll(
+          RegExp(r'"ideaIndex":(\d+|null),'),
+          '',
+        ),
+      );
+      expect(old.images, hasLength(3));
+      expect(old.images.every((im) => im.ideaIndex == null), isTrue);
+      expect(old.paragraphIdsChecked, isFalse);
+      expect(old.timelineChecked, isTrue);
+      expect(
+        ChapterContent.fromCacheText(old.toCacheText()).paragraphIdsChecked,
+        isFalse,
+      );
+    },
+  );
+
+  test('broken and ambiguous picture groups do not shift later ids', () {
+    const source =
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="javascript:void(0)" alt="缺图"/></p></div>'
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="https://images.test/b"/><img src="https://images.test/c"/></p></div>'
+        '<div data-fanqie-type="image"><p class="picture">'
+        '<img src="https://images.test/d"/></p></div>';
+    final chapter = parseChapterContent(source);
+    expect(chapter.images.map((im) => im.ideaIndex), [null, null, 20002]);
+    final epub = parseChapterContent(source, imageUrlResolver: (url) => url);
+    expect(epub.images.every((im) => im.ideaIndex == null), isTrue);
   });
 
   test(
@@ -196,6 +251,63 @@ void main() {
     },
   );
 
+  test('与章名相似的对白仍是正文', () {
+    final content = ChapterContent.fromPlainText('“再见！”');
+    expect(content.withoutLeadingTitle('再见').isEmpty, isFalse);
+  });
+
+  test('逐位中文章号不能只比较最后一位', () {
+    final content = ChapterContent.fromPlainText('第二〇二五章');
+    expect(content.withoutLeadingTitle('第5章').isEmpty, isFalse);
+    expect(chapterTitlesMatch('第二〇二五章', '第2025章'), isTrue);
+    expect(chapterTitlesMatch('第二零二五章', '第２０２５章'), isTrue);
+    expect(chapterTitlesMatch('第2.5章', '第25章'), isFalse);
+    expect(chapterTitlesMatch('第1章 1.5倍', '第1章 15倍'), isFalse);
+    expect(chapterTitlesMatch('第1卷 第1-2章', '第1卷 第12章'), isFalse);
+  });
+
+  test(
+    'leading chapter title variants fold Arabic/Chinese ordinals and punctuation',
+    () {
+      for (final variant in [
+        '第二十一章 圣洞（上）',
+        '第二十一章圣洞(上)',
+        '第 21 章 圣洞（上）',
+        '第021章：圣洞(上)',
+        '第一百零一章 圣洞（上）',
+      ]) {
+        final expectedTitle = variant.startsWith('第一百零一')
+            ? '第101章 圣洞（上）'
+            : '第21章 圣洞（上）';
+        expect(
+          chapterTitlesMatch(expectedTitle, variant),
+          isTrue,
+          reason: '$expectedTitle should match $variant',
+        );
+        final content = parseChapterContent(
+          '<h1>$variant</h1><p>正文</p>',
+        ).withoutLeadingTitle(expectedTitle);
+        expect(_sequence(content), ['正文'], reason: variant);
+        expect(
+          splitChapterParagraphs('$variant\n正文', chapterTitle: expectedTitle),
+          ['正文'],
+          reason: variant,
+        );
+      }
+      expect(chapterTitlesMatch('第1章', '第11章'), isFalse);
+      expect(chapterTitlesMatch('第21章 圣洞', '第22章 圣洞'), isFalse);
+      expect(chapterTitlesMatch('', '第一章'), isFalse);
+    },
+  );
+
+  test('Only the leading title is removed with an ordinal/script variant', () {
+    final content = parseChapterContent(
+      '<img src="https://images.test/a"/>'
+      '<h2>第二十一章 圣洞（上）</h2><p>正文</p><p>第21章 圣洞（上）</p>',
+    ).withoutLeadingTitle('第21章 圣洞（上）');
+    expect(_sequence(content), ['image', '正文', '第21章 圣洞（上）']);
+  });
+
   test(
     'truncated or unsupported structured caches fail instead of showing JSON',
     () {
@@ -271,6 +383,165 @@ void main() {
       expect(content.illustrationsChecked, isTrue);
     },
   );
+
+  group('reader chapter fallback', () {
+    const title = '版权信息页';
+    late List<String> paths;
+    setUp(() => paths = []);
+
+    http.Response illustrated(String html) => _json({
+      'code': 0,
+      'data': {'content_decrypted': true, 'content': html},
+    });
+
+    ApiClient client(http.Response first, http.Response second) => ApiClient(
+      baseUrl: 'http://backend.test',
+      client: MockClient((request) async {
+        paths.add(request.url.path);
+        return request.url.path.endsWith('/novel') ? first : second;
+      }),
+    );
+    final titleOnly = illustrated('<p>版 权 信 息 页</p>');
+
+    test(
+      'title-only HTML retries once, keeping legacy content refreshable',
+      () async {
+        final api = client(
+          titleOnly,
+          _json({
+            'code': 0,
+            'data': {'content': '<p>版权信息页</p><p>出版社</p>'},
+          }),
+        );
+        final result = await api.chapterContent('id', chapterTitle: title);
+        expect(paths, ['/api/v1/chapters/id/novel', '/api/v1/chapters/id']);
+        expect(_sequence(result.withoutLeadingTitle(title)), ['出版社']);
+        expect(result.illustrationsChecked, isFalse);
+      },
+    );
+
+    for (final body in ['', '<p>版权信息页</p>']) {
+      test('empty or title-only on both routes is skippable ($body)', () async {
+        final api = client(
+          illustrated(body),
+          _json({
+            'data': {'text': body},
+          }),
+        );
+        await expectLater(
+          api.chapterContent('id', chapterTitle: title),
+          throwsA(isA<EmptyChapterException>()),
+        );
+        expect(paths, hasLength(2));
+      });
+    }
+
+    for (final entry in {
+      '<p>版权信息页</p><p>出版信息</p>': '出版信息',
+      '<p>序言</p>': '序言',
+      '<img src="https://images.test/cover.jpg">': 'image',
+      '<p>版权信息页</p><img src="https://images.test/cover.jpg">': 'image',
+    }.entries) {
+      test('keeps real content ${entry.key}', () async {
+        final api = client(illustrated(entry.key), _json({}));
+        final result = await api.chapterContent('id', chapterTitle: title);
+        expect(_sequence(result.withoutLeadingTitle(title)), [entry.value]);
+        expect(paths, hasLength(1));
+      });
+    }
+
+    for (final code in [401, 403, 429, 1301008]) {
+      test('refusals never request plain text ($code)', () async {
+        final api = client(
+          _json({'code': code}, status: code == 403 ? 403 : 200),
+          _json({
+            'data': {'content': '正文'},
+          }),
+        );
+        await expectLater(
+          api.chapterContent('id', chapterTitle: title),
+          throwsA(
+            isA<ApiException>().having(
+              (e) => e.statusCode ?? e.upstreamCode,
+              'code',
+              code,
+            ),
+          ),
+        );
+        expect(paths, hasLength(1));
+      });
+    }
+
+    for (final refusal in [
+      {'success': false, 'error': '无阅读权限'},
+      {'code': 'denied', 'message': '无阅读权限'},
+    ]) {
+      test(
+        'refusal without numeric status stops at the first route ($refusal)',
+        () async {
+          final api = client(_json(refusal), _json({'text': '正文'}));
+          await expectLater(
+            api.chapterContent('id', chapterTitle: title),
+            throwsA(
+              isA<ApiException>().having((e) => e.message, 'message', '无阅读权限'),
+            ),
+          );
+          expect(paths, hasLength(1));
+        },
+      );
+    }
+
+    test('plain fallback refusal is not skippable', () async {
+      final api = client(titleOnly, _json({'code': 403}));
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<ApiException>().having((e) => e.upstreamCode, 'code', 403)),
+      );
+      expect(paths, hasLength(2));
+    });
+
+    test('undecrypted HTML plus a blank response stays an error', () async {
+      final api = client(
+        _json({
+          'code': 0,
+          'data': {'content': 'secret', 'content_decrypted': false},
+        }),
+        _json({'content': ''}),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(
+          isA<ApiException>().having((e) => e.message, 'error', '图文正文尚未解密'),
+        ),
+      );
+    });
+
+    test('legacy failure is not a confirmed empty chapter', () async {
+      final api = client(
+        titleOnly,
+        _json({
+          'data': {'content': 42},
+        }),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('blank fallback does not hide a failed illustrated request', () async {
+      final api = client(
+        _json({}, status: 503),
+        _json({
+          'data': {'content': ''},
+        }),
+      );
+      await expectLater(
+        api.chapterContent('id', chapterTitle: title),
+        throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 503)),
+      );
+    });
+  });
 
   for (final unavailable in ['ciphertext', 'failure', 'empty']) {
     test(

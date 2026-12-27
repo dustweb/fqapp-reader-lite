@@ -9,6 +9,7 @@ import 'package:fqapp/services/classic_shelf_header_preferences.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
+import 'package:fqapp/widgets/home/home_rank_shelf.dart';
 import 'support/app_ui_host.dart';
 
 void main() {
@@ -63,6 +64,35 @@ void main() {
   }
 
   Finder key(String id) => find.byKey(ValueKey(id));
+  testWidgets('慢帧降级后明确说明立体书架使用平面轮播', (t) async {
+    HomeRankShelf.degraded = true;
+    addTearDown(() => HomeRankShelf.degraded = false);
+    store.value = store.value.copyWith(rankStyle: HomeRankStyle.shelf);
+    await open(t);
+    await t.ensureVisible(key('layout-rank-style'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('书架动画卡顿'), findsOneWidget);
+  });
+
+  testWidgets('排行榜样式应用后持久化，未知旧值跟随主题', (t) async {
+    expect(
+      ShellLayout.decode('{"rankStyle":"old"}').rankStyle,
+      HomeRankStyle.theme,
+    );
+    await open(t);
+    await tap(t, key('layout-rank-style'));
+    await tap(t, find.text('普通封面').last);
+    expect(store.value.rankStyle, HomeRankStyle.theme);
+    await tap(t, key('layout-apply'));
+    expect(store.value.rankStyle, HomeRankStyle.covers);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    expect(
+      ShellLayout.decode(prefs.get(ShellLayoutStore.key)).rankStyle,
+      HomeRankStyle.covers,
+    );
+  });
+
   for (final rejectHeader in [true, false]) {
     testWidgets(
       'discard and restart after rejected ${rejectHeader ? "header" : "rollback"}',

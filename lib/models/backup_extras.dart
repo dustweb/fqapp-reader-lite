@@ -366,7 +366,14 @@ class ThemeBackup {
 
   static const maxPackages = 100;
   static const _validModes = {'light', 'dark', 'system'};
-  static const _validStyles = {'classic', 'archive', 'minimal', 'study'};
+  // Keep this list in sync with AppThemeStyle without importing Flutter in backup isolates.
+  static const _validStyles = {
+    'classic',
+    'archive',
+    'minimal',
+    'study',
+    'expressive',
+  };
   static const _colorKeys = ['accent', 'background', 'card', 'text', 'muted'];
 
   final String? themeMode;
@@ -385,6 +392,22 @@ class ThemeBackup {
       appThemeStyle == null &&
       selectedPackageId == null &&
       packages.isEmpty;
+
+  // v1 readers validate both style fields before importing any domain.
+  // Keep the fallback in their allowlist and carry the exact style separately.
+  static Map<String, dynamic> packageForV1(Map<String, dynamic> package) =>
+      package['baseStyle'] == 'expressive'
+      ? {...package, 'baseStyle': 'classic', 'baseStyleV2': 'expressive'}
+      : package;
+
+  /// Only call on a freshly decoded, owned copy of a package.
+  static void restorePackageStyle(Map<String, dynamic> package) {
+    if (package['baseStyle'] == 'classic' &&
+        package['baseStyleV2'] == 'expressive') {
+      package['baseStyle'] = 'expressive';
+      package.remove('baseStyleV2');
+    }
+  }
 
   static Map<String, dynamic>? validateAndSanitizePackageJson(Object? raw) {
     if (raw is! Map || raw['version'] != 1) return null;
@@ -472,6 +495,7 @@ class ThemeBackup {
         if (!ids.add(id)) {
           throw const FormatException('自定义主题包 ID 重复');
         }
+        restorePackageStyle(pkg);
         packages.add(pkg);
       }
     }
@@ -480,7 +504,10 @@ class ThemeBackup {
       einkMode: eink as bool?,
       oledMode: oled as bool?,
       themeTransitionEnabled: transition as bool?,
-      appThemeStyle: style as String?,
+      appThemeStyle:
+          style == 'classic' && raw['appThemeStyleV2'] == 'expressive'
+          ? 'expressive'
+          : style as String?,
       selectedPackageId: selectedId as String?,
       packages: List.unmodifiable(packages),
     );
@@ -492,11 +519,16 @@ class ThemeBackup {
     if (oledMode != null) 'oledMode': oledMode,
     if (themeTransitionEnabled != null)
       'themeTransitionEnabled': themeTransitionEnabled,
-    if (appThemeStyle != null) 'appThemeStyle': appThemeStyle,
+    if (appThemeStyle == 'expressive') ...{
+      'appThemeStyle': 'classic',
+      'appThemeStyleV2': 'expressive',
+    } else if (appThemeStyle != null)
+      'appThemeStyle': appThemeStyle,
     if (selectedPackageId != null) 'selectedPackageId': selectedPackageId,
     if (packages.isNotEmpty)
       'packages': [
-        for (final pkg in packages) validateAndSanitizePackageJson(pkg) ?? pkg,
+        for (final pkg in packages)
+          packageForV1(validateAndSanitizePackageJson(pkg) ?? pkg),
       ],
   };
 

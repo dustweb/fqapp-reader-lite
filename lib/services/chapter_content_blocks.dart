@@ -102,6 +102,11 @@ class ChapterBlkSpan {
 }
 
 class ChapterImage extends ChapterBlock {
+  /// Fanqie uses a separate range for picture discussions, independent of
+  /// the caption's text idx and the editor's (possibly reordered) group-id.
+  static const firstIdeaIndex = 20000;
+
+  final int? ideaIndex;
   final String url;
   final String alt;
   final double? width;
@@ -109,6 +114,7 @@ class ChapterImage extends ChapterBlock {
 
   const ChapterImage({
     required this.url,
+    this.ideaIndex,
     this.alt = '',
     this.width,
     this.height,

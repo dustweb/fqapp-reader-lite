@@ -15,6 +15,23 @@ import org.mockito.Mockito.`when` as whenever
 
 class DocumentPickerBridgeTest {
     @Test
+    fun stageReaderImageStreamsUnknownSizesAndDeletesRejectedCopies() {
+        val file = java.io.File.createTempFile("reader-image-", ".tmp")
+        try {
+            val bytes = ByteArray(65537) { it.toByte() }
+            stageReaderImage(file, bytes.size.toLong()) { bytes.inputStream() }
+            assertTrue(bytes.contentEquals(file.readBytes()))
+            for (input in listOf(bytes.inputStream(), byteArrayOf().inputStream(), null)) {
+                file.createNewFile()
+                assertTrue(runCatching { stageReaderImage(file, 65536) { input } }.isFailure)
+                assertTrue(!file.exists())
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun extractSingleUriReadsDataThenClipDataThenExtraStream() {
         val dataUri = mock(Uri::class.java)
         val clipUri = mock(Uri::class.java)

@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_refresh_indicator.dart';
 import '../../models/media_item.dart';
 import '../../models/ugc_story.dart';
 import '../../pages/detail_page.dart';
@@ -142,10 +143,17 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     }
   }
 
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
+    final current = ref.read(ugcStoriesProvider);
+    if (!widget.active || current.isLoading || current.isLoadMore) return;
     _loadMoreRevision++;
     _automaticEmptyLoads = 0;
-    return _stories.refresh();
+    await _stories.refresh();
+    if (!mounted || !widget.active) return;
+    final state = ref.read(ugcStoriesProvider);
+    if (state.error != null && state.items.isNotEmpty) {
+      showRefreshFailure(context);
+    }
   }
 
   Future<void> _retry() {
@@ -368,9 +376,8 @@ class _UgcStoryFeedState extends ConsumerState<UgcStoryFeed> {
     final classic = AppStyleTokens.of(context).isClassic;
     return ColoredBox(
       color: palette.canvas,
-      child: RefreshIndicator(
-        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
+      child: AppRefreshIndicator(
+        loading: state.isLoading || state.isLoadMore,
         onRefresh: _refresh,
         child: LayoutBuilder(
           builder: (context, constraints) {

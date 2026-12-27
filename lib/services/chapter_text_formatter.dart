@@ -48,9 +48,133 @@ const _hiddenTags = {
   'noscript',
   'title',
 };
-final _lineBreaks = RegExp(r'\r\n?|[\u0085\u2028\u2029]');
-final _edgeMarkers = RegExp(r'^[\u200B\uFEFF]+|[\u200B\uFEFF]+$');
 final _titleSpaces = RegExp(r'\s+');
+final _titleSymbols = RegExp(
+  r'''[\s\u3000·・•—–\-_=+~～`'"“”‘’.,，。、:：;；!！?？()（）\[\]【】{}<>〈〉《》「」『』/\\|｜]+''',
+);
+final _chapterOrdinalPattern = RegExp(
+  r'^第([0-9零〇○一二两三四五六七八九十百千万廿卅]+)([章节回卷集部篇])',
+);
+final _chapterOrdinalUnitPattern = RegExp(r'[十百千万廿卅]');
+const _chineseOrdinalDigits = {
+  '零': 0,
+  '〇': 0,
+  '○': 0,
+  '一': 1,
+  '二': 2,
+  '两': 2,
+  '三': 3,
+  '四': 4,
+  '五': 5,
+  '六': 6,
+  '七': 7,
+  '八': 8,
+  '九': 9,
+};
+const _chineseOrdinalUnits = {'十': 10, '百': 100, '千': 1000, '万': 10000};
+
+/// The original whitespace-only comparison defines saved reader positions.
+bool chapterTitlesMatchExactly(String a, String b) {
+  final key = a.replaceAll(_titleSpaces, '');
+  return key.isNotEmpty && key == b.replaceAll(_titleSpaces, '');
+}
+
+/// Only a numbered heading may ignore punctuation and numbering style.
+/// In particular, the first line of dialogue can repeat an ordinary title.
+String chapterTitleKey(String title) {
+  final compact = title.replaceAll(_titleSpaces, '');
+  final normalized = _toAsciiDigits(compact);
+  final match = _chapterOrdinalPattern.firstMatch(normalized);
+  if (match == null) return compact;
+  final number = _parseChapterOrdinal(match[1]!);
+  if (number == null) return compact;
+  final rest = normalized.substring(match.end);
+  // Joining digits changes the meaning of decimal numbers and ranges.
+  bool digitAt(int i) =>
+      i >= 0 &&
+      i < rest.length &&
+      rest.codeUnitAt(i) >= 48 &&
+      rest.codeUnitAt(i) <= 57;
+  final suffix = rest.replaceAllMapped(
+    _titleSymbols,
+    (m) => digitAt(m.start - 1) && digitAt(m.end) ? m[0]! : '',
+  );
+  return '第$number${match[2]}${suffix.toLowerCase()}';
+}
+
+/// Whether [a] and [b] refer to the same chapter heading after folding
+/// numbering style and common punctuation differences.
+bool chapterTitlesMatch(String a, String b) {
+  final key = chapterTitleKey(a);
+  return key.isNotEmpty && key == chapterTitleKey(b);
+}
+
+String _toAsciiDigits(String value) {
+  var changed = false;
+  final buffer = StringBuffer();
+  for (final code in value.codeUnits) {
+    if (code >= 0xFF10 && code <= 0xFF19) {
+      buffer.writeCharCode(code - 0xFF10 + 0x30);
+      changed = true;
+    } else {
+      buffer.writeCharCode(code);
+    }
+  }
+  return changed ? buffer.toString() : value;
+}
+
+int? _parseChapterOrdinal(String raw) {
+  // Without units 二〇二五 is a sequence of decimal digits.
+  if (!_chapterOrdinalUnitPattern.hasMatch(raw)) {
+    final digits = StringBuffer();
+    for (final char in raw.split('')) {
+      digits.write(_chineseOrdinalDigits[char] ?? char);
+    }
+    final value = int.tryParse(digits.toString());
+    return value != null && value > 0 ? value : null;
+  }
+  var total = 0;
+  var section = 0;
+  var number = 0;
+  var sawValue = false;
+  for (final rune in raw.runes) {
+    final char = String.fromCharCode(rune);
+    final digit = _chineseOrdinalDigits[char];
+    if (digit != null) {
+      number = digit;
+      sawValue = true;
+      continue;
+    }
+    if (char == '廿' || char == '卅') {
+      section += char == '廿' ? 20 : 30;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    final unit = _chineseOrdinalUnits[char];
+    if (unit == null) return null;
+    if (unit == 10000) {
+      section = (section + number) * unit;
+      total += section;
+      section = 0;
+      number = 0;
+      sawValue = true;
+      continue;
+    }
+    if (number == 0) {
+      // "十" is ten on its own; "百"/"千" after a higher unit without a
+      // coefficient are malformed headings rather than implicit ones.
+      if (unit != 10 || section != 0 || total != 0) return null;
+      number = 1;
+    }
+    section += number * unit;
+    number = 0;
+    sawValue = true;
+  }
+  if (!sawValue) return null;
+  final value = total + section + number;
+  return value > 0 ? value : null;
+}
 
 /// Inline content markers that are data for other pages, never 正文. The
 /// audiobook header is the loudest one: `{!-- PGC_VOICE:{...} --}` carries the
@@ -164,6 +288,40 @@ List<ChapterBlkSpan> _remapBlkSpans(
   return spans;
 }
 
+/// Maps visible body blocks to their original content and saved positions.
+/// A variant heading newly hidden by ordinal matching still occupies its old
+/// slot in paragraph IDs, range marks and progress. Exact duplicates never did.
+class ChapterBody {
+  ChapterBody._(this._source, this.hiddenTitleIndex, this._preservedLength);
+
+  final ChapterContent _source;
+  final int? hiddenTitleIndex;
+  final int _preservedLength;
+
+  late final List<ChapterBlock> blocks = hiddenTitleIndex == null
+      ? _source.blocks
+      : List.unmodifiable([..._source.blocks]..removeAt(hiddenTitleIndex!));
+
+  int sourceIndex(int index) =>
+      hiddenTitleIndex != null && index >= hiddenTitleIndex!
+      ? index + 1
+      : index;
+
+  int storedIndex(int index) =>
+      _preservedLength == 0 ? index : sourceIndex(index);
+
+  int sourceGapBefore(int index) =>
+      index == hiddenTitleIndex ? _preservedLength : 0;
+
+  String get legacyText => hiddenTitleIndex == null || _preservedLength > 0
+      ? _source.legacyText
+      : _dropLeadingTitleParagraph(
+          _source.legacyText,
+          _source.blocks,
+          hiddenTitleIndex!,
+        );
+}
+
 // Note: 图文缓存、旧文字锚点迁移与原始 HTML 来源见
 // .agents/notes/implemented/bug-fix/2026-09-10-reader-illustrations.md
 class ChapterContent {
@@ -205,16 +363,19 @@ class ChapterContent {
   factory ChapterContent.fromPlainText(
     String text, {
     bool illustrationsChecked = false,
-  }) => ChapterContent(
-    blocks: [for (final p in splitChapterParagraphs(text)) ChapterParagraph(p)],
-    legacyText: splitChapterParagraphs(text).join('\n'),
-    illustrationsChecked: illustrationsChecked,
-    paragraphIdsChecked: false,
-    // Plain text carries no markup, so nothing here has been examined for a
-    // timeline yet; a later illustrated fetch may still supply one.
-    timelineChecked: false,
-    blockTypesChecked: illustrationsChecked,
-  );
+  }) {
+    final paragraphs = splitChapterParagraphs(text);
+    return ChapterContent(
+      blocks: [for (final p in paragraphs) ChapterParagraph(p)],
+      legacyText: paragraphs.join('\n'),
+      illustrationsChecked: illustrationsChecked,
+      paragraphIdsChecked: false,
+      // Plain text carries no markup, so nothing here has been examined for a
+      // timeline yet; a later illustrated fetch may still supply one.
+      timelineChecked: false,
+      blockTypesChecked: illustrationsChecked,
+    );
+  }
 
   bool get isEmpty => blocks.isEmpty;
   bool get hasImages => blocks.any((block) => block is ChapterImage);
@@ -261,35 +422,36 @@ class ChapterContent {
       !illustrationsChecked ||
       (refreshImageUrls && needsImageRefresh(now: now));
 
+  /// Only the first ordinary paragraph is eligible, even when media or
+  /// captions precede it. Later occurrences of the title belong to the body.
+  int? leadingTitleIndex(String title, {bool exactOnly = false}) {
+    if (title.trim().isEmpty) return null;
+    for (final (i, block) in blocks.indexed) {
+      if (block is! ChapterParagraph || block.isImageCaption) continue;
+      final matches = exactOnly
+          ? chapterTitlesMatchExactly(block.text, title)
+          : chapterTitlesMatch(block.text, title);
+      return matches ? i : null;
+    }
+    return null;
+  }
+
+  ChapterBody readingBody(String title, {bool removeSameTitle = true}) {
+    final index = removeSameTitle ? leadingTitleIndex(title) : null;
+    if (index == null) return ChapterBody._(this, null, 0);
+    final text = blocks[index].readerText;
+    final preserved = chapterTitlesMatchExactly(text, title)
+        ? 0
+        : text.length + 1;
+    return ChapterBody._(this, index, preserved);
+  }
+
   ChapterContent withoutLeadingTitle(String title) {
-    final wanted = title.replaceAll(_titleSpaces, '');
-    // The upstream title is the first ordinary paragraph; image-alt captions
-    // and standalone image blocks may precede it without shifting the match.
-    // Only that leading paragraph is removed, never a later body paragraph
-    // that happens to repeat the title (kept contract).
-    var candidate = -1;
-    for (var i = 0; i < blocks.length; i++) {
-      final block = blocks[i];
-      if (block is! ChapterParagraph) continue;
-      if (block.isImageCaption) continue;
-      candidate = i;
-      break;
-    }
-    final body = [...blocks];
-    var legacy = legacyText;
-    if (candidate >= 0 &&
-        wanted.isNotEmpty &&
-        (blocks[candidate] as ChapterParagraph).text.replaceAll(
-              _titleSpaces,
-              '',
-            ) ==
-            wanted) {
-      body.removeAt(candidate);
-      legacy = _dropLeadingTitleParagraph(legacyText, blocks, candidate);
-    }
+    final index = leadingTitleIndex(title);
+    if (index == null) return this;
     return ChapterContent(
-      blocks: body,
-      legacyText: legacy,
+      blocks: [...blocks]..removeAt(index),
+      legacyText: _dropLeadingTitleParagraph(legacyText, blocks, index),
       illustrationsChecked: illustrationsChecked,
       paragraphIdsChecked: paragraphIdsChecked,
       timelineChecked: timelineChecked,
@@ -330,6 +492,9 @@ class ChapterContent {
               },
               ChapterImage() => {
                 'type': 'image',
+                // A null value distinguishes checked, unnumbered pictures
+                // from older caches that never recorded picture ids.
+                'ideaIndex': block.ideaIndex,
                 'url': block.url,
                 'alt': block.alt,
                 'width': ?block.width,
@@ -359,6 +524,7 @@ class ChapterContent {
       throw const FormatException('章节缓存格式无效');
     }
     final blocks = <ChapterBlock>[];
+    var imageIdsChecked = true;
     for (final raw in data['blocks'] as List) {
       if (raw is! Map) throw const FormatException('章节缓存内容无效');
       if (raw['type'] == 'text' && raw['text'] is String) {
@@ -384,11 +550,17 @@ class ChapterContent {
           );
         }
       } else if (raw['type'] == 'image' && raw['url'] is String) {
+        if (!raw.containsKey('ideaIndex')) imageIdsChecked = false;
+        final ideaIndex = raw['ideaIndex'];
         final url = _chapterImageUrl(raw['url'] as String);
         if (url == null) throw const FormatException('章节插图地址无效');
         blocks.add(
           ChapterImage(
             url: url,
+            ideaIndex:
+                ideaIndex is int && ideaIndex >= ChapterImage.firstIdeaIndex
+                ? ideaIndex
+                : null,
             alt: raw['alt'] is String ? raw['alt'] as String : '',
             width: _imageDimension(raw['width']),
             height: _imageDimension(raw['height']),
@@ -427,6 +599,7 @@ class ChapterContent {
       // Older parsers could lose ids after an empty break/image. Keep their
       // content usable offline; the reader refreshes ids only if ideas need it.
       paragraphIdsChecked:
+          imageIdsChecked &&
           data['paragraphParserRevision'] == _paragraphParserRevision &&
           data['paragraphIdsChecked'] == true,
       // A cache written before this revision never recorded start times, so it
@@ -453,6 +626,10 @@ ChapterContent parseChapterContent(
   var pending = StringBuffer();
   // Upstream paragraph id currently in scope, from `<p idx="N">`.
   int? activeIndex;
+  // Reserve each slot in source order, before URL validation or display
+  // transformations. Captions, bare img tags and EPUB images are not slots.
+  var nextPictureIndex = ChapterImage.firstIdeaIndex;
+  final pictureIds = <dom.Element, int>{};
   // Start of the spoken audio for the paragraph in scope, from its first
   // `<span start_time="N">`.
   int? activeStartMs;
@@ -519,6 +696,21 @@ ChapterContent parseChapterContent(
     } else if (node is dom.Element) {
       final tag = node.localName;
       if (_hiddenTags.contains(tag)) return;
+      if (tag == 'div' &&
+          imageUrlResolver == null &&
+          node.attributes['data-fanqie-type'] == 'image') {
+        final index = nextPictureIndex++;
+        final images = node.querySelectorAll('img');
+        if (images.length == 1) {
+          final picture = images.single.parent;
+          if (picture != null &&
+              picture.parent == node &&
+              picture.localName == 'p' &&
+              picture.classes.contains('picture')) {
+            pictureIds[images.single] = index;
+          }
+        }
+      }
       if (onAnchor != null) {
         final id = node.id;
         final name = tag == 'a' ? node.attributes['name'] : null;
@@ -595,6 +787,7 @@ ChapterContent parseChapterContent(
           blocks.add(
             ChapterImage(
               url: url,
+              ideaIndex: pictureIds[node],
               alt: alt,
               width: _imageDimension(
                 node.attributes['img-width'] ??
@@ -886,18 +1079,56 @@ String normalizeChapterText(
 /// Soft line wrapping and the two-character first-line indent are display
 /// concerns, so cached text keeps its content and internal spacing intact.
 List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
-  final paragraphs = sanitizeTxtForDisplay(text)
-      .replaceAll(_lineBreaks, '\n')
-      .replaceAll('\u00A0', ' ')
-      .split('\n')
-      .map((line) => line.trim().replaceAll(_edgeMarkers, '').trim())
-      .where((line) => line.isNotEmpty)
-      .toList();
+  final paragraphs = <String>[];
+  var start = 0;
+  var needsCleanup = false;
+  for (var i = 0; i <= text.length; i++) {
+    // Treat end of input as a final line break. Empty lines are discarded,
+    // so CR followed by LF also produces just one paragraph boundary.
+    final unit = i == text.length ? 0x0a : text.codeUnitAt(i);
+    if (unit != 0x0a &&
+        unit != 0x0d &&
+        unit != 0x85 &&
+        unit != 0x2028 &&
+        unit != 0x2029) {
+      // Only C0, DEL, C1, NBSP and BOM can require display substitutions.
+      if (unit < 0x20 || (unit >= 0x7f && unit <= 0xa0) || unit == 0xfeff) {
+        needsCleanup = true;
+      }
+      continue;
+    }
+    if (i > start) {
+      var line = text.substring(start, i);
+      if (needsCleanup) {
+        line = sanitizeTxtForDisplay(line).replaceAll('\u00a0', ' ');
+      }
+      final paragraph = _trimParagraph(line);
+      if (paragraph.isNotEmpty) paragraphs.add(paragraph);
+    }
+    start = i + 1;
+    needsCleanup = false;
+  }
   if (chapterTitle.trim().isNotEmpty &&
       paragraphs.isNotEmpty &&
-      paragraphs.first.replaceAll(_titleSpaces, '') ==
-          chapterTitle.replaceAll(_titleSpaces, '')) {
+      chapterTitlesMatch(paragraphs.first, chapterTitle)) {
     paragraphs.removeAt(0);
   }
   return List.unmodifiable(paragraphs);
+}
+
+// The display sanitizer maps BOM and unsafe controls to U+200B. Remove one
+// run of these markers at each end, then trim newly exposed whitespace once.
+// Repeating to a fixed point would change legacy text offsets.
+String _trimParagraph(String line) {
+  final text = line.trim();
+  var start = 0;
+  var end = text.length;
+  while (start < end && text.codeUnitAt(start) == 0x200b) {
+    start++;
+  }
+  while (end > start && text.codeUnitAt(end - 1) == 0x200b) {
+    end--;
+  }
+  if (start == 0 && end == text.length) return text;
+  return text.substring(start, end).trim();
 }

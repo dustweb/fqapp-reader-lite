@@ -1,4 +1,6 @@
 import 'desktop_volume_control.dart';
+import 'expressive/expressive_motion.dart';
+import 'app_motion.dart';
 import '../services/desktop_platform.dart';
 import 'desktop_video_chrome.dart';
 
@@ -116,6 +118,9 @@ class VideoPlayerChrome extends StatefulWidget {
   /// `_landscapeBar`）。详情页的电影/电视剧仍走通用形态（默认 false）。
   final bool shortSeries;
 
+  /// 插件剧集也能横屏翻页，无需开启原生短剧的评论、下载等操作。
+  final bool landscapeEpisodePaging;
+
   /// 当前集的服务端方向（官方 `VideoInfo.vertical`）。为 null 时退回
   /// [episodes] 里当集的 [Chapter.vertical]；仍未知则保持旧行为（显示
   /// 「全屏观看」）。显隐判据见 `_hideFullscreenPill`。
@@ -160,10 +165,9 @@ class VideoPlayerChrome extends StatefulWidget {
   final List<PlayletComment> hotComments;
   final ValueChanged<PlayletComment>? onHotCommentTap;
 
-  /// 更多面板的开关行（官方 `ShortSeriesMorePanelDialogV2`）：
-  /// 画面撑满 / 默认静音。为 null 时该行不出现。
-  final bool fillScreen;
-  final ValueChanged<bool>? onFillScreenChanged;
+  /// 短剧画幅和默认静音。未提供回调时隐藏相应菜单项。
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
 
@@ -267,6 +271,7 @@ class VideoPlayerChrome extends StatefulWidget {
     required this.onSelectEpisode,
     required this.onError,
     this.shortSeries = false,
+    bool? landscapeEpisodePaging,
     this.currentEpisodeVertical,
     this.aiGenerated = false,
     this.showSeekHint = false,
@@ -293,8 +298,8 @@ class VideoPlayerChrome extends StatefulWidget {
     this.episodeLabel = '',
     this.relateBook,
     this.onOpenRelateBook,
-    this.fillScreen = false,
-    this.onFillScreenChanged,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     this.defaultMute = true,
     this.onDefaultMuteChanged,
     this.danmaku = const [],
@@ -314,7 +319,7 @@ class VideoPlayerChrome extends StatefulWidget {
     this.openFullScreen = false,
     this.layoutMode = PlayerLayoutMode.immersive,
     this.splitPanel,
-  });
+  }) : landscapeEpisodePaging = landscapeEpisodePaging ?? shortSeries;
 
   /// 按业务领域分组的构造入口，减少宿主层平铺传递 60+ 散落参数。
   factory VideoPlayerChrome.grouped({
@@ -339,6 +344,7 @@ class VideoPlayerChrome extends StatefulWidget {
     required void Function(Object) onError,
     void Function(Duration target)? onSeeked,
     bool shortSeries = false,
+    bool? landscapeEpisodePaging,
     bool? currentEpisodeVertical,
     bool showSeekHint = false,
     VoidCallback? onSeekHintConsumed,
@@ -376,6 +382,7 @@ class VideoPlayerChrome extends StatefulWidget {
     onSelectEpisode: onSelectEpisode,
     onError: onError,
     shortSeries: shortSeries,
+    landscapeEpisodePaging: landscapeEpisodePaging,
     currentEpisodeVertical: currentEpisodeVertical,
     aiGenerated: series.aiGenerated,
     showSeekHint: showSeekHint,
@@ -402,8 +409,8 @@ class VideoPlayerChrome extends StatefulWidget {
     episodeLabel: series.episodeLabel,
     relateBook: series.relateBook,
     onOpenRelateBook: series.onOpenRelateBook,
-    fillScreen: panel.fillScreen,
-    onFillScreenChanged: panel.onFillScreenChanged,
+    videoFit: panel.videoFit,
+    onVideoFitChanged: panel.onVideoFitChanged,
     defaultMute: panel.defaultMute,
     onDefaultMuteChanged: panel.onDefaultMuteChanged,
     danmaku: danmaku.entries,
@@ -1083,6 +1090,14 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     });
   }
 
+  void _finishPaging() {
+    if (!_paging) return;
+    _paging = false;
+    widget.onPagingChanged?.call(false);
+    _scheduleHide();
+    _ensurePagerOnCurrent();
+  }
+
   void _bindDesktopPlayback() {
     final player = widget.player;
     if (!isMediaDesktop || player == null) return;
@@ -1315,23 +1330,25 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     // 「全屏观看」、只是把手机横过来）时，竖屏信息层/右栏铺在宽屏上会互相
     // 压住，就是「横屏 UI 混乱不对齐」。全屏只是额外加了沉浸式与转向请求。
     final landscape = !compact && window.width > window.height;
-    // 横屏整屏的上下滑要先拿到设备档位：进横屏时预读一次（分屏在
-    // `_syncSplitState` 里同样预读），第一下滑动就能接着当前亮度/音量走。
-    if (landscape && !_gesturePrimed && !_gestureReadFailed) {
+    // Android 多集短剧横屏沿用竖屏翻页。分屏视频盒和其他横屏播放
+    // 仍由左右半屏控制亮度、音量，不与 PageView 争抢同一次竖向拖动。
+    final landscapePaging =
+        landscape &&
+        isAndroidPlatform &&
+        widget.landscapeEpisodePaging &&
+        widget.episodes.length > 1;
+    final adjustLevels = compact || (landscape && !landscapePaging);
+    if (landscape && adjustLevels && !_gesturePrimed && !_gestureReadFailed) {
       _gesturePrimed = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_readGestureLevels());
       });
     }
-    final layout = PlayerVideoLayout.calculate(
+    final layout = _videoLayout(
       window: window,
       insets: insets,
-      videoSize: _videoSize,
-      fit: VideoFit.contain,
-      panelFraction: compact ? 0 : _panelFraction,
-      restingPanelFraction: compact ? 0 : _panelRestFraction,
-      fullScreen: _fullScreen || landscape,
       compact: compact,
+      fraction: _panelFraction,
     );
     final durationMs = math.max(0, widget.duration.inMilliseconds);
     final unobstructed = !_panelOpen && !_overlayOpen;
@@ -1369,12 +1386,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final tapTogglesPlayback =
         !compact && widget.shortSeries && (portraitBrowse || _clearScreen);
     final canPage =
-        !compact &&
-        unobstructed &&
-        !_seeking &&
-        !_boosting &&
-        !_locked &&
-        !landscape;
+        !adjustLevels && unobstructed && !_seeking && !_boosting && !_locked;
     // 短剧横屏底条（批次四）：官方 `c0i.xml` + `cw7.xml` 的形态，
     // 替换通用运输条在此朝向的全部残留（prev/±10/全屏钮）。
     final landscapeBar = !compact && widget.shortSeries && landscape;
@@ -1406,22 +1418,6 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     final showTextActions =
         _bottomRateTextVisible &&
         (!_fullScreen || landscape || _clearScreen || controls);
-    final statisticsVideo = PlayerVideoLayout.calculate(
-      window: window,
-      insets: insets,
-      videoSize: _videoSize,
-      fit: compact
-          ? VideoFit.contain
-          : PlayerVideoLayout.fitFor(
-              fillScreen: widget.fillScreen,
-              fullScreen: _fullScreen || landscape,
-              windowed: _isWindowed(window),
-            ),
-      panelFraction: compact ? 0 : _panelFraction,
-      restingPanelFraction: compact ? 0 : _panelRestFraction,
-      fullScreen: _fullScreen || landscape,
-      compact: compact,
-    ).video;
     final statisticsViewport = layout.viewport.intersect(
       Rect.fromLTRB(
         insets.left,
@@ -1496,15 +1492,12 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onHorizontalDragUpdate: _updateDragSeek,
           onHorizontalDragEnd: _endDragSeek,
           onHorizontalDragCancel: _cancelDragSeek,
-          // 分屏视频盒与横屏整屏的竖直翻页都已关闭（canPage == false），
-          // 上下滑改为左半区调亮度、右半区调音量；竖屏整屏不注册这两个
-          // 识别器，竖直翻页照旧。
-          onVerticalDragStart: compact || landscape
+          onVerticalDragStart: adjustLevels
               ? (details) => _startGesture(details, window)
               : null,
-          onVerticalDragUpdate: compact || landscape ? _updateGesture : null,
-          onVerticalDragEnd: compact || landscape ? (_) => _endGesture() : null,
-          onVerticalDragCancel: compact || landscape ? _endGesture : null,
+          onVerticalDragUpdate: adjustLevels ? _updateGesture : null,
+          onVerticalDragEnd: adjustLevels ? (_) => _endGesture() : null,
+          onVerticalDragCancel: adjustLevels ? _endGesture : null,
           // 官方长按分两支（jq3/x.java:2250-2252）：横向中心带
           // （K6():2690-2711，竖屏 50%/横屏 33% 宽，Y 不限）命中且
           // y7() 处理成功 → 打开「show_more_panel_from_long_click」
@@ -1531,10 +1524,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 _hideTimer?.cancel();
                 widget.onPagingChanged?.call(true);
               } else if (notification is ScrollEndNotification) {
-                _paging = false;
-                widget.onPagingChanged?.call(false);
-                _scheduleHide();
-                _ensurePagerOnCurrent();
+                _finishPaging();
               }
               return false;
             },
@@ -1692,9 +1682,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             Positioned(
               left: insets.left,
               right: insets.right,
-              bottom:
-                  insets.bottom +
-                  (widget.shortSeries ? (landscape ? 16 : 56) : 96),
+              bottom: insets.bottom + _informationBottom,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1761,10 +1749,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               key: const ValueKey('video-seek-layer'),
               left: insets.left + (catalogStyle ? 16 : 12),
               right: insets.right + (catalogStyle ? 16 : 12),
-              // 新栏的 30dp 进度触区止于选集/清屏的 48dp 触区上沿。
-              bottom:
-                  insets.bottom +
-                  (catalogStyle ? 60 : (widget.shortSeries ? 41 : 60)),
+              // 竖屏浏览时，进度触区止于选集/清屏触区的上沿。
+              bottom: insets.bottom + _seekBottom,
               child: RepaintBoundary(
                 child: ListenableBuilder(
                   listenable: _timeline,
@@ -1968,7 +1954,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             Positioned.fromRect(
               rect: PlayerStatisticsOverlay.placement(
                 viewport: statisticsViewport,
-                video: statisticsVideo,
+                video: layout.video,
               ),
               child: PlayerStatisticsOverlay(
                 player: widget.player,
@@ -1979,7 +1965,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 episodeLabel: _episodeNumberLabel,
                 active: !_routeCovered,
                 loadSample: widget.loadSample,
-                displaySize: statisticsVideo.intersect(layout.viewport).size,
+                displaySize: layout.video.intersect(layout.viewport).size,
                 onClose: () => setState(() => _statisticsVisible = false),
               ),
             ),
@@ -1989,7 +1975,7 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
             _compactBar(),
           // 上下滑亮度/音量的档位 HUD：用独立 notifier 刷新，拖动期间不重建
           // 画面与控件。
-          if (compact || landscape)
+          if (adjustLevels)
             ValueListenableBuilder<_GestureHudState?>(
               valueListenable: _gestureHud,
               builder: (context, state, _) => state == null

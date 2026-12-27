@@ -310,7 +310,9 @@ class _ThemeBody extends StatelessWidget {
         final width = constraints.maxWidth - 2 * gutter;
         final large = MediaQuery.textScalerOf(context).scale(14) > 19;
         final stackActions = large || width < 300;
-        final columns = width >= 680 && !large
+        final columns = width >= 850 && !large
+            ? 5
+            : width >= 680 && !large
             ? 4
             : width < 300 || large
             ? 1
@@ -375,20 +377,25 @@ class _ThemeBody extends StatelessWidget {
             ) ...[
               Row(
                 children: [
-                  for (var i = start; i < start + columns; i++) ...[
+                  for (
+                    var i = start;
+                    i < start + columns && i < AppThemeStyle.values.length;
+                    i++
+                  ) ...[
                     if (i != start) const SizedBox(width: 12),
                     Expanded(
-                      child: i >= AppThemeStyle.values.length
-                          ? const SizedBox.shrink()
-                          : _ThemeChoice(
-                              style: AppThemeStyle.values[i],
-                              selected:
-                                  selectedPackage == null &&
-                                  selected == AppThemeStyle.values[i],
-                              onTap: () => onSelect(AppThemeStyle.values[i]),
-                              brightness: brightness,
-                              expanded: showBuiltInPreviews,
-                            ),
+                      child: _ThemeChoice(
+                        horizontal:
+                            columns > 1 &&
+                            start == AppThemeStyle.values.length - 1,
+                        style: AppThemeStyle.values[i],
+                        selected:
+                            selectedPackage == null &&
+                            selected == AppThemeStyle.values[i],
+                        onTap: () => onSelect(AppThemeStyle.values[i]),
+                        brightness: brightness,
+                        expanded: showBuiltInPreviews,
+                      ),
                     ),
                   ],
                 ],
@@ -539,6 +546,7 @@ extension on AppThemeStyle {
     AppThemeStyle.archive => '档案编号 · 纸感留白',
     AppThemeStyle.minimal => '素净底色 · 分组卡片',
     AppThemeStyle.study => '宣纸暖底 · 黛青点缀',
+    AppThemeStyle.expressive => '动态色彩 · 弹性形变',
   };
 }
 
@@ -863,7 +871,9 @@ class _PackageChoice extends StatelessWidget {
 }
 
 class _ThemeChoice extends StatelessWidget {
+  final bool horizontal;
   const _ThemeChoice({
+    required this.horizontal,
     required this.brightness,
     required this.expanded,
     required this.style,
@@ -897,7 +907,85 @@ class _ThemeChoice extends StatelessWidget {
       AppThemeStyle.archive => const Color(0xffb39567),
       AppThemeStyle.minimal => const Color(0xff8294b4),
       AppThemeStyle.study => const Color(0xff548780),
+      AppThemeStyle.expressive => theme.colorScheme.primary,
     };
+    final preview = ColoredBox(
+      color: eink ? outer.surface : Color.lerp(outer.surface, tint, .23)!,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(12, 14, 12, expanded ? 14 : 0),
+        child: ClipRect(
+          child: Align(
+            alignment: Alignment.topCenter,
+            heightFactor: expanded ? 1 : .66,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 240),
+              child: FractionallySizedBox(
+                widthFactor: expanded ? 1 : .82,
+                child: Material(
+                  elevation: 0,
+                  color: theme.scaffoldBackgroundColor,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(9),
+                    side: BorderSide(
+                      color: theme.colorScheme.outlineVariant,
+                      width: .7,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: AspectRatio(
+                    aspectRatio: 200 / 276,
+                    child: Theme(
+                      data: theme,
+                      child: _MiniScreen(
+                        style: style,
+                        scheme: theme.colorScheme,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final caption = Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  style.label,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                    color: outer.onSurface,
+                  ),
+                ),
+              ),
+              Icon(
+                selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                key: ValueKey('theme-selected-${style.name}-$selected'),
+                size: 19,
+                color: selected ? outer.primary : outer.outlineVariant,
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            style.tagline,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.4,
+              color: outer.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
     return Semantics(
       button: true,
       selected: selected,
@@ -921,96 +1009,17 @@ class _ThemeChoice extends StatelessWidget {
           key: ValueKey('theme-choice-${style.name}'),
           onTap: onTap,
           child: ExcludeSemantics(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ColoredBox(
-                  color: eink
-                      ? outer.surface
-                      : Color.lerp(outer.surface, tint, .23)!,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(12, 14, 12, expanded ? 14 : 0),
-                    child: ClipRect(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        heightFactor: expanded ? 1 : .66,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 240),
-                          child: FractionallySizedBox(
-                            widthFactor: expanded ? 1 : .82,
-                            child: Material(
-                              elevation: 0,
-                              color: theme.scaffoldBackgroundColor,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(9),
-                                side: BorderSide(
-                                  color: theme.colorScheme.outlineVariant,
-                                  width: .7,
-                                ),
-                              ),
-                              clipBehavior: Clip.antiAlias,
-                              child: AspectRatio(
-                                aspectRatio: 200 / 276,
-                                child: Theme(
-                                  data: theme,
-                                  child: _MiniScreen(
-                                    style: style,
-                                    scheme: theme.colorScheme,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            child: horizontal
+                ? Row(
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              style.label,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 15,
-                                color: outer.onSurface,
-                              ),
-                            ),
-                          ),
-                          Icon(
-                            selected
-                                ? Icons.check_circle_rounded
-                                : Icons.circle_outlined,
-                            key: ValueKey(
-                              'theme-selected-${style.name}-$selected',
-                            ),
-                            size: 19,
-                            color: selected
-                                ? outer.primary
-                                : outer.outlineVariant,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        style.tagline,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.4,
-                          color: outer.onSurfaceVariant,
-                        ),
-                      ),
+                      SizedBox(width: expanded ? 134 : 100, child: preview),
+                      Expanded(child: caption),
                     ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [preview, caption],
                   ),
-                ),
-              ],
-            ),
           ),
         ),
       ),
@@ -1040,10 +1049,120 @@ class _MiniScreen extends StatelessWidget {
           AppThemeStyle.archive => _ArchiveMini(scheme: scheme),
           AppThemeStyle.minimal => _MinimalMini(scheme: scheme),
           AppThemeStyle.study => _StudyMini(scheme: scheme),
+          AppThemeStyle.expressive => _ExpressiveMini(scheme: scheme),
         },
       ),
     ),
   );
+}
+
+class _ExpressiveMini extends StatelessWidget {
+  const _ExpressiveMini({required this.scheme});
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget pill(Color color, Widget child) => Material(
+      color: color,
+      shape: const StadiumBorder(),
+      child: Padding(padding: const EdgeInsets.all(7), child: child),
+    );
+    return Padding(
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          pill(
+            scheme.surfaceContainerHighest,
+            Row(
+              children: [
+                Icon(Icons.search, size: 14, color: scheme.onSurface),
+                const SizedBox(width: 8),
+                _Bar(width: 60, height: 4, color: scheme.outline),
+              ],
+            ),
+          ),
+          Row(
+            spacing: 3,
+            children: [
+              for (var i = 0; i < 4; i++)
+                Expanded(
+                  child: pill(
+                    i == 0 ? scheme.primary : scheme.surface,
+                    _Bar(
+                      width: 18,
+                      height: 5,
+                      color: i == 0 ? scheme.onPrimary : scheme.outline,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          for (final color in [
+            scheme.primaryContainer,
+            scheme.tertiaryContainer,
+          ])
+            Expanded(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(9),
+                  child: Row(
+                    spacing: 9,
+                    children: [
+                      Container(
+                        width: 36,
+                        decoration: BoxDecoration(
+                          color: color,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                      ),
+                      Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: 7,
+                        children: [
+                          _Bar(width: 64, height: 6, color: scheme.onSurface),
+                          _Bar(
+                            width: 88,
+                            height: 4,
+                            color: scheme.outlineVariant,
+                          ),
+                          _Bar(width: 42, height: 4, color: scheme.primary),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceAround,
+            children: [
+              pill(
+                scheme.secondaryContainer,
+                Icon(
+                  Icons.home_rounded,
+                  size: 15,
+                  color: scheme.onSecondaryContainer,
+                ),
+              ),
+              for (final icon in [
+                Icons.movie_outlined,
+                Icons.library_books_outlined,
+                Icons.person_outline,
+              ])
+                Icon(icon, size: 15, color: scheme.onSurfaceVariant),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 书斋缩略图：宣纸画布 + 温润圆角卡 + 黛青竖签与进度。

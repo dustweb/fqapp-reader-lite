@@ -34,12 +34,14 @@ class WindowsAudioDiagnostics {
     required this.readProperty,
     required this.log,
     this.sample = _sample,
+    this.boostEnabled,
   });
 
   final int id;
   final Future<String> Function(String) readProperty;
   final void Function(String) log;
   final Future<String> Function() sample;
+  final bool Function()? boostEnabled;
   double? requestedVolume;
   Timer? _timer;
   int _generation = 0;
@@ -66,6 +68,7 @@ class WindowsAudioDiagnostics {
       'reason=$reason',
       if (slider != null) 'slider=${(slider * 100).toStringAsFixed(1)}',
       'requested=${requestedVolume?.toStringAsFixed(1) ?? "?"}',
+      if (boostEnabled != null) 'boostDb=${boostEnabled!() ? 6 : 0}',
     ];
     // Fixed mpv properties only. Never read filenames, stream URLs or titles.
     for (final key in const [

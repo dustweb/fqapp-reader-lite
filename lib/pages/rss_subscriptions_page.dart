@@ -3,7 +3,11 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/app_popup_menu.dart';
+import '../widgets/home/home_loading_indicator.dart';
+import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/home/home_feed_states.dart';
 import '../models/rss_subscription.dart';
 import '../services/rss_feed_parser.dart';
 import '../services/rss_feed_service.dart';
@@ -48,9 +52,10 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
       });
     } on Object {
       if (!mounted) return;
+      if (_subscriptions.isNotEmpty) showRefreshFailure(context);
       setState(() {
         _loading = false;
-        _loadError = 'RSS 订阅存储不可用，请稍后重试。';
+        if (_subscriptions.isEmpty) _loadError = 'RSS 订阅存储不可用，请稍后重试。';
       });
     }
   }
@@ -188,7 +193,7 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
         IconButton(
           key: const ValueKey('rss-refresh-all'),
           tooltip: '刷新全部',
-          onPressed: _busy ? null : _refreshAll,
+          onPressed: _busy || _subscriptions.isEmpty ? null : _refreshAll,
           icon: _busy
               ? const SizedBox.square(
                   dimension: 20,
@@ -205,24 +210,30 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
       ],
     ),
     body: _loading
-        ? const Center(child: CircularProgressIndicator())
+        ? const Center(child: PageLoadingIndicator())
         : _loadError != null
-        ? _RssNotice(
+        ? HomeStateView(
             icon: LucideIcons.triangle_alert,
+            title: '订阅加载失败',
+            scrollable: true,
             message: _loadError!,
             actionLabel: '重试',
             onAction: _reload,
           )
         : _subscriptions.isEmpty
-        ? _RssNotice(
+        ? HomeStateView(
             icon: LucideIcons.rss,
-            message: '还没有订阅源。添加 RSS 2.0 或 Atom 地址后，就能在这里阅读更新。',
-            actionLabel: '添加订阅',
-            onAction: _addSubscription,
+            title: '还没有订阅源',
+            message: '添加 RSS 2.0 或 Atom 地址后，就能在这里阅读更新。',
+            scrollable: true,
+            actionLabel: _busy ? '正在添加…' : '添加订阅',
+            onAction: _busy ? null : _addSubscription,
           )
-        : RefreshIndicator(
+        : AppRefreshIndicator(
+            loading: _busy,
             onRefresh: _reload,
             child: ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
               key: const ValueKey('rss-subscription-list'),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               itemCount: _subscriptions.length,
@@ -230,70 +241,94 @@ class _RssSubscriptionsPageState extends State<RssSubscriptionsPage> {
               itemBuilder: (context, index) {
                 final sub = _subscriptions[index];
                 final count = _store.articlesFor(sub.id).length;
-                return Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    key: ValueKey('rss-subscription-${sub.id}'),
-                    leading: const CircleAvatar(child: Icon(LucideIcons.rss)),
-                    title: Text(
-                      sub.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                return ExpressiveSlide(
+                  key: ValueKey('rss-slide-${sub.id}'),
+                  enabled: !_busy,
+                  destructiveLast: true,
+                  commands: [
+                    (
+                      label: '刷新',
+                      icon: LucideIcons.refresh_cw,
+                      run: () => _refreshOne(sub),
                     ),
-                    subtitle: Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('${_safeHost(sub.feedUrl)} · $count 篇文章'),
-                          if (sub.lastError != null) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              '刷新失败：${sub.lastError}',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
+                    (
+                      label: '编辑',
+                      icon: LucideIcons.pencil,
+                      run: () => _editSubscription(sub),
+                    ),
+                    (
+                      label: '删除',
+                      icon: LucideIcons.trash,
+                      run: () => _deleteSubscription(sub),
+                    ),
+                  ],
+                  child: Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: ListTile(
+                      key: ValueKey('rss-subscription-${sub.id}'),
+                      leading: const CircleAvatar(child: Icon(LucideIcons.rss)),
+                      title: Text(
+                        sub.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${_safeHost(sub.feedUrl)} · $count 篇文章'),
+                            if (sub.lastError != null) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                '刷新失败：${sub.lastError}',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
                               ),
+                            ] else if (sub.lastFetchedAt != null)
+                              Text(
+                                '更新于 ${_formatDateTime(sub.lastFetchedAt!)}',
+                              ),
+                          ],
+                        ),
+                      ),
+                      trailing: AppPopupMenuButton<String>(
+                        tooltip: '管理订阅',
+                        onSelected: (action) {
+                          switch (action) {
+                            case 'refresh':
+                              unawaited(_refreshOne(sub));
+                              break;
+                            case 'edit':
+                              unawaited(_editSubscription(sub));
+                              break;
+                            case 'delete':
+                              unawaited(_deleteSubscription(sub));
+                              break;
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'refresh',
+                            child: AppMenuLabel(LucideIcons.refresh_cw, '刷新'),
+                          ),
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: AppMenuLabel(LucideIcons.pencil, '编辑'),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: AppMenuLabel(
+                              LucideIcons.trash,
+                              '删除',
+                              destructive: true,
                             ),
-                          ] else if (sub.lastFetchedAt != null)
-                            Text('更新于 ${_formatDateTime(sub.lastFetchedAt!)}'),
+                          ),
                         ],
                       ),
+                      onTap: () => _openSubscription(sub),
                     ),
-                    trailing: AppPopupMenuButton<String>(
-                      tooltip: '管理订阅',
-                      onSelected: (action) {
-                        switch (action) {
-                          case 'refresh':
-                            unawaited(_refreshOne(sub));
-                            break;
-                          case 'edit':
-                            unawaited(_editSubscription(sub));
-                            break;
-                          case 'delete':
-                            unawaited(_deleteSubscription(sub));
-                            break;
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: 'refresh',
-                          child: AppMenuLabel(LucideIcons.refresh_cw, '刷新'),
-                        ),
-                        PopupMenuItem(
-                          value: 'edit',
-                          child: AppMenuLabel(LucideIcons.pencil, '编辑'),
-                        ),
-                        PopupMenuItem(
-                          value: 'delete',
-                          child: AppMenuLabel(
-                            LucideIcons.trash,
-                            '删除',
-                            destructive: true,
-                          ),
-                        ),
-                      ],
-                    ),
-                    onTap: () => _openSubscription(sub),
                   ),
                 );
               },
@@ -342,6 +377,7 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
   List<RssArticle> _articles = const [];
   bool _loading = true;
   bool _refreshing = false;
+  bool _pulling = false;
   String? _loadError;
 
   @override
@@ -350,32 +386,38 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
     _reload();
   }
 
-  Future<void> _reload() async {
+  Future<void> _reload({bool refreshing = false}) async {
     try {
       await _store.init();
       final sub = _store.subscription(widget.subscriptionId);
+      final articles = _store.articlesFor(widget.subscriptionId);
       if (!mounted) return;
       setState(() {
         _subscription = sub;
-        _articles = _store.articlesFor(widget.subscriptionId);
+        _articles = articles;
         _loading = false;
         _loadError = null;
       });
     } on Object {
       if (!mounted) return;
+      if (refreshing) rethrow;
+      if (_subscription != null) showRefreshFailure(context);
       setState(() {
         _loading = false;
-        _loadError = '无法读取这个订阅，请返回列表重试。';
+        if (_subscription == null) _loadError = '无法读取这个订阅，请返回列表重试。';
       });
     }
   }
 
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool pull = false}) async {
     if (_refreshing) return;
-    setState(() => _refreshing = true);
+    setState(() {
+      _refreshing = true;
+      _pulling = pull;
+    });
     try {
       final result = await _feedService.refresh(widget.subscriptionId);
-      await _reload();
+      await _reload(refreshing: true);
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -413,7 +455,7 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
             key: const ValueKey('rss-refresh-current'),
             tooltip: '刷新订阅',
             onPressed: _refreshing ? null : _refresh,
-            icon: _refreshing
+            icon: _refreshing && !_pulling
                 ? const SizedBox.square(
                     dimension: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
@@ -423,35 +465,48 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: PageLoadingIndicator())
           : _loadError != null
-          ? _RssNotice(
+          ? HomeStateView(
               icon: LucideIcons.triangle_alert,
+              title: '订阅加载失败',
+              scrollable: true,
               message: _loadError!,
               actionLabel: '重试',
               onAction: _reload,
             )
           : subscription == null
-          ? const _RssNotice(icon: LucideIcons.rss, message: '此订阅已删除，请返回订阅列表。')
-          : RefreshIndicator(
-              onRefresh: _refresh,
+          ? const HomeStateView(
+              icon: LucideIcons.rss,
+              title: '此订阅已删除',
+              message: '请返回订阅列表。',
+              scrollable: true,
+            )
+          : AppRefreshIndicator(
+              loading: _refreshing,
+              onRefresh: () => _refresh(pull: true),
               child: _articles.isEmpty
                   ? ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       children: [
                         const SizedBox(height: 100),
-                        _RssNotice(
+                        HomeStateView(
+                          title: subscription.lastError == null
+                              ? '暂无文章'
+                              : '刷新失败',
                           icon: subscription.lastError == null
                               ? LucideIcons.rss
                               : LucideIcons.triangle_alert,
                           message: subscription.lastError == null
-                              ? '此订阅暂时没有文章，向下拉或点右上角刷新。'
-                              : '刷新失败：${subscription.lastError}\n已有文章不会因刷新失败而丢失。',
+                              ? '向下拉或点右上角刷新。'
+                              : '${subscription.lastError}\n已有文章不会因刷新失败而丢失。',
                           actionLabel: '重试刷新',
-                          onAction: _refresh,
+                          onAction: _refreshing ? null : _refresh,
                         ),
                       ],
                     )
                   : ListView.separated(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       key: const ValueKey('rss-article-list'),
                       padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
                       itemCount: _articles.length,
@@ -526,39 +581,6 @@ class _RssSubscriptionDetailPageState extends State<RssSubscriptionDetailPage> {
   }
 }
 
-class _RssNotice extends StatelessWidget {
-  const _RssNotice({
-    required this.icon,
-    required this.message,
-    this.actionLabel,
-    this.onAction,
-  });
-
-  final IconData icon;
-  final String message;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 38),
-          const SizedBox(height: 14),
-          Text(message, textAlign: TextAlign.center),
-          if (actionLabel != null && onAction != null) ...[
-            const SizedBox(height: 16),
-            FilledButton(onPressed: onAction, child: Text(actionLabel!)),
-          ],
-        ],
-      ),
-    ),
-  );
-}
-
 class _RssSubscriptionDraft {
   const _RssSubscriptionDraft({required this.feedUrl, required this.title});
 
@@ -616,6 +638,8 @@ class _RssSubscriptionEditorDialogState
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.subscription == null ? '添加 RSS 订阅' : '编辑 RSS 订阅'),
+    scrollable: true,
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
     content: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 460),
       child: Column(
@@ -629,7 +653,8 @@ class _RssSubscriptionEditorDialogState
             decoration: const InputDecoration(
               labelText: '订阅地址',
               hintText: 'https://example.com/feed.xml',
-              helperText: '仅支持 HTTP 或 HTTPS；不会附带书源 Cookie 或登录凭证。',
+              helperText: '仅支持 HTTP 或 HTTPS。不会附带书源 Cookie 或登录凭证。',
+              helperMaxLines: 6,
             ),
           ),
           const SizedBox(height: 10),

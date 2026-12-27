@@ -100,8 +100,7 @@ extension _ReaderDesktop on _ReaderPageState {
         if (loaded) ...[
           DesktopReaderAction.replace,
           DesktopReaderAction.proofread,
-          if (_ideas.total > 0 && _chapterEndParagraph() != null)
-            DesktopReaderAction.comments,
+          if (_ideas.canOpenChapterComments) DesktopReaderAction.comments,
         ],
       },
       pinned: {

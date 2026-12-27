@@ -22,7 +22,9 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/app_log.dart';
 import '../services/logging/log_export.dart';
 import '../services/logging/log_viewer_controller.dart';
+import '../services/logging/windows_log_environment.dart';
 import '../services/book_txt_export.dart';
+import '../services/desktop_platform.dart' show isWindowsDesktop;
 import '../services/playlet_share.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
@@ -40,7 +42,13 @@ enum _LogAction { copy, exportVisible, exportAll, exportBoth, share, clear }
 // Note: 查看历史时冻结列表，导出复用 TXT 通道；见本地
 // .agents/notes/implemented/feature/2026-10-12-log-viewer-redesign.md。
 class LogViewerPage extends StatefulWidget {
-  const LogViewerPage({super.key, this.exportSink = const PlatformTxtSink()});
+  const LogViewerPage({
+    super.key,
+    this.exportSink = const PlatformTxtSink(),
+    this.windowsEnvironment = WindowsLogEnvironment.collect,
+  });
+
+  final Future<String> Function() windowsEnvironment;
 
   final TxtSink exportSink;
   static const Duration rustRefresh = Duration(seconds: 2);
@@ -166,14 +174,28 @@ class _LogViewerPageState extends State<LogViewerPage>
     }
   }
 
-  Future<void> _exportBoth(List<LogEntry> appEntries) async {
+  Future<void> _exportBoth(List<LogEntry> appEntries, int previousCount) async {
     if (_exporting) return;
     setState(() => _exporting = true);
     final now = DateTime.now();
     try {
-      final rustEntries = await RustLogSource.readEntries();
+      String? environment;
+      if (isWindowsDesktop) {
+        try {
+          environment = await widget.windowsEnvironment();
+        } catch (_) {
+          environment = '未获取';
+        }
+        if (!mounted) return;
+      }
+      final rustEntries = await RustLogSource.readEntries().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => null,
+      );
       if (!mounted) return;
       final snapshot = CombinedLogExportSnapshot(
+        windowsEnvironment: environment,
+        previousCount: previousCount,
         appEntries: appEntries,
         rustEntries: rustEntries,
         time: now,
@@ -221,7 +243,8 @@ class _LogViewerPageState extends State<LogViewerPage>
     // cannot silently change what the user chose to copy/export.
     final visible = List<LogEntry>.of(_logs.displayEntries);
     final all = List<LogEntry>.of(_logs.entries);
-    final appAll = List<LogEntry>.of(AppLog.instance.entries);
+    final appAll = AppLog.instance.entries;
+    final previousCount = AppLog.instance.previousWindowsEntryCount;
     final source = _logs.source;
     final action = await showHomeSheet<_LogAction>(
       context: context,
@@ -253,7 +276,9 @@ class _LogViewerPageState extends State<LogViewerPage>
           _LogAction.exportBoth,
           LucideIcons.files,
           '导出应用 + 核心',
-          '应用 ${appAll.length} 条 + 核心日志 · 导出前读取最新内容',
+          isWindowsDesktop
+              ? '应用 ${appAll.length} 条、可用的核心日志和 Windows 环境'
+              : '应用 ${appAll.length} 条 + 核心日志 · 导出前读取最新内容',
           // The core may have logs even if its tab has never been opened.
           enabled: !_exporting,
         ),
@@ -285,7 +310,7 @@ class _LogViewerPageState extends State<LogViewerPage>
       case _LogAction.exportAll:
         await _export(all, source, all: true);
       case _LogAction.exportBoth:
-        await _exportBoth(appAll);
+        await _exportBoth(appAll, previousCount);
       case _LogAction.share:
         await _share(visible, source);
       case _LogAction.clear:
@@ -383,6 +408,20 @@ class _LogViewerPageState extends State<LogViewerPage>
       title: '日志',
       code: 'SYSTEM / LOGS',
       actions: [
+        if (isWindowsDesktop)
+          Tooltip(
+            message: '导出全部应用日志、可用的核心日志和 Windows 环境到本机，不受筛选影响',
+            child: TextButton.icon(
+              onPressed: _exporting
+                  ? null
+                  : () => _exportBoth(
+                      AppLog.instance.entries,
+                      AppLog.instance.previousWindowsEntryCount,
+                    ),
+              icon: const Icon(LucideIcons.download, size: 16),
+              label: const Text('导出诊断'),
+            ),
+          ),
         if (classic)
           IconButton(
             tooltip: '日志操作',

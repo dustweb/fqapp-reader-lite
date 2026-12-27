@@ -8,6 +8,8 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/tts_player_page.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_http_tts_store.dart';
 import 'package:fqapp/services/audio_floating_routes.dart';
 import 'package:fqapp/services/audio_preferences.dart';
@@ -189,6 +191,43 @@ void main() {
     expect(app.players, hasLength(1));
     expect(app.players.single.position, const Duration(seconds: 21));
   });
+
+  testWidgets(
+    'iOS edge swipe returns from an expressive capsule without stopping audio',
+    (tester) async {
+      const events = MethodChannel('fqapp/audio_session/events');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(events, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(events, null));
+      final app = await _mount(
+        tester,
+        theme: AppTheme.createTheme(
+          Brightness.light,
+          style: AppThemeStyle.expressive,
+        ),
+      );
+      app.open();
+      await _flush(tester);
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      expect(find.byType(AudioPage, skipOffstage: false), findsNothing);
+
+      await tester.tap(find.byKey(open));
+      await _flush(tester);
+      expect(find.byType(AudioPage), findsOneWidget);
+      final swipe = await tester.startGesture(const Offset(2, 400));
+      await swipe.moveBy(const Offset(32, 0));
+      await tester.pump();
+      expect(app.navigator.currentState!.userGestureInProgress, isTrue);
+      await swipe.moveBy(const Offset(320, 0));
+      await swipe.up();
+      await _flush(tester);
+      expect(find.byType(AudioPage), findsNothing);
+      expect(find.byKey(open), findsOneWidget);
+      expect(app.players.single.isPlaying, isTrue);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets('closing stops playback and drops the stale listening page', (
     tester,
@@ -530,6 +569,7 @@ void main() {
 Future<_Harness> _mount(
   WidgetTester tester, {
   RecentListen Function(_Harness app)? recent,
+  ThemeData? theme,
 }) async {
   final app = _Harness();
   final routes = AudioFloatingRoutes(defaultBottomInset: 72);
@@ -543,6 +583,7 @@ Future<_Harness> _mount(
   });
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
       navigatorKey: app.navigator,
       navigatorObservers: [routes],
       builder: (_, child) => AudioFloatingRouteScope(

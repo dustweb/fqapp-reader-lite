@@ -5,8 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/pip_service.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
 
 import 'support/controlled_player.dart';
@@ -29,14 +32,8 @@ void main() {
         );
   });
 
-  testWidgets('legacy automatic PiP opt-in stays off while manual PiP works', (
-    tester,
-  ) async {
+  List<MethodCall> capturePipCalls(WidgetTester tester) {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    SharedPreferences.setMockInitialValues({
-      'player_floating_window_enabled': true,
-      'player_picture_in_picture_auto_enter': true,
-    });
     const channel = MethodChannel('app/pip');
     final calls = <MethodCall>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -54,6 +51,17 @@ void main() {
       );
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       debugDefaultTargetPlatformOverride = null;
+    });
+    return calls;
+  }
+
+  testWidgets('legacy automatic PiP opt-in stays off while manual PiP works', (
+    tester,
+  ) async {
+    final calls = capturePipCalls(tester);
+    SharedPreferences.setMockInitialValues({
+      'player_floating_window_enabled': true,
+      'player_picture_in_picture_auto_enter': true,
     });
     final player = ControlledNativePlayer();
     await tester.pumpWidget(
@@ -75,6 +83,110 @@ void main() {
     expect(player.isPlaying, isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'short series PiP reports only visible video pixels on update and enter',
+    (tester) async {
+      const pixels = Size(1260, 2800);
+      const dpr = 3.0;
+      final previousFit = PlayerPanelPreferences.videoFit.value;
+      final previousStyle = PlayerStyleConfig.instance;
+      PlayerStyleConfig.instance = const PlayerStyleConfig(
+        useNewPlayerBottomStyle: true,
+      );
+      addTearDown(() async {
+        PlayerStyleConfig.instance = previousStyle;
+        PlayerPanelPreferences.videoFit.value = previousFit;
+        tester.view.resetPadding();
+        tester.view.resetViewPadding();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.display.resetSize();
+        await tester.binding.setSurfaceSize(null);
+      });
+      final calls = capturePipCalls(tester);
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = tester.view.display.size = pixels;
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        top: 72,
+        bottom: 48,
+      );
+      await tester.binding.setSurfaceSize(pixels / dpr);
+      await PlayerPanelPreferences.saveVideoFit(VideoFit.adaptive);
+      final player = ControlledNativePlayer()
+        ..width = 1080
+        ..height = 1920
+        ..totalDuration = const Duration(minutes: 1);
+      await tester.pumpWidget(
+        _app(store: ControlledReaderStore(), player: player, shortSeries: true),
+      );
+      await _flush(tester);
+      await _flush(tester);
+
+      Future<void> checkSourceRect(Rect visible) async {
+        final expected = {
+          'left': (visible.left * dpr).round(),
+          'top': (visible.top * dpr).round(),
+          'right': (visible.right * dpr).round(),
+          'bottom': (visible.bottom * dpr).round(),
+        };
+        expect(calls.last.method, 'update');
+        expect(calls.last.arguments['sourceRect'], expected);
+        calls.clear();
+        await tester.tap(find.byKey(const ValueKey('player-pip-button')));
+        await _flush(tester);
+        expect(calls.last.method, 'enter');
+        final update = calls[calls.length - 2];
+        expect(update.method, 'update');
+        expect(update.arguments['sourceRect'], expected);
+        calls.clear();
+      }
+
+      final frame = find.byKey(const ValueKey('video-frame'));
+      final viewport = tester.getRect(
+        find.ancestor(of: frame, matching: find.byType(Stack)).first,
+      );
+      final adaptive = tester.getRect(frame);
+      expect(adaptive.left, lessThan(viewport.left));
+      expect(adaptive.right, greaterThan(viewport.right));
+      await checkSourceRect(adaptive.intersect(viewport));
+
+      final clear = find.byKey(const ValueKey('player-clear-screen'));
+      await tester.tap(clear);
+      await _flush(tester);
+      final cleared = tester.getRect(
+        find.ancestor(of: frame, matching: find.byType(Stack)).first,
+      );
+      expect(cleared.bottom, greaterThan(viewport.bottom));
+      expect(calls.last.method, 'update');
+      expect(
+        calls.last.arguments['sourceRect']['bottom'],
+        (tester.getRect(frame).intersect(cleared).bottom * dpr).round(),
+      );
+      calls.clear();
+      await tester.tap(clear);
+      await _flush(tester);
+      expect(
+        calls.last.arguments['sourceRect']['bottom'],
+        (viewport.bottom * dpr).round(),
+      );
+
+      await PlayerPanelPreferences.saveVideoFit(VideoFit.contain);
+      await _flush(tester);
+      final contained = tester.getRect(frame);
+      expect(contained.height, lessThan(viewport.height));
+      await checkSourceRect(contained);
+
+      // 纵向裁剪发生在屏幕内的选集栏上方，仅用屏幕边界裁切会多报高度。
+      player.emitVideoSize(1080, 2400);
+      await PlayerPanelPreferences.saveVideoFit(VideoFit.fillFrame);
+      await _flush(tester);
+      expect(viewport.bottom, lessThan(pixels.height / dpr));
+      expect(tester.getRect(frame).bottom, greaterThan(viewport.bottom));
+      await checkSourceRect(viewport);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('legacy floating opt-in cannot start a background window', (
     tester,
@@ -410,6 +522,7 @@ Widget _app({
     shortSeries: shortSeries,
     openFullScreen: openFullScreen,
     historyStore: store,
+    seriesLoader: (_) async => SeriesDetail.empty,
     contentLoader: (chapter) async => _source(chapter.itemId),
     playerFactory: () => player,
   ),

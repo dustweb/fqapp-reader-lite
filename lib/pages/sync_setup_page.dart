@@ -9,6 +9,7 @@ import '../services/sync/sync_settings_store.dart';
 import '../services/sync/sync_setup_session.dart';
 import '../services/sync/sync_transport.dart';
 import '../services/webdav_http_client.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'sync_folder_picker.dart';
 
@@ -346,7 +347,11 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
-        border: const OutlineInputBorder(),
+        filled: true,
+        fillColor: Theme.of(context).colorScheme.surface,
+        border:
+            Theme.of(context).inputDecorationTheme.border ??
+            const OutlineInputBorder(),
       ),
     ),
   );
@@ -372,11 +377,8 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
               padding: const EdgeInsets.all(16),
               children: [
                 if (step != 0 || provider != 'weiyun') ...[
-                  Text(
-                    manual ? '登录 → 目录 → Token → 保存' : '登录 → 选择目录 → 保存',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 24),
+                  _SetupSteps(step: step, manual: manual),
+                  const SizedBox(height: 20),
                 ],
                 if (step == 0) ...[
                   if (!cloud) ...[
@@ -452,9 +454,12 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                         ],
                       ),
                     const SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: busy ? null : () => run(connect),
-                      child: const Text('登录并继续'),
+                    JellyPress(
+                      enabled: !busy,
+                      child: FilledButton(
+                        onPressed: busy ? null : () => run(connect),
+                        child: const Text('登录并继续'),
+                      ),
                     ),
                   ] else if (provider == 'weiyun') ...[
                     if (weiyunTokenEntry) ...[
@@ -470,9 +475,12 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                         onPressed: busy ? null : pasteWeiyunAuthorization,
                         child: const Text('从剪贴板粘贴'),
                       ),
-                      FilledButton(
-                        onPressed: busy ? null : connectWeiyunToken,
-                        child: const Text('验证并继续'),
+                      JellyPress(
+                        enabled: !busy,
+                        child: FilledButton(
+                          onPressed: busy ? null : connectWeiyunToken,
+                          child: const Text('验证并继续'),
+                        ),
                       ),
                       TextButton(
                         onPressed: busy
@@ -489,6 +497,8 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                         children: [
                           SettingsRow(
                             title: '申请并粘贴 API Key',
+                            icon: Icons.key_outlined,
+                            iconTile: true,
                             subtitle: '从微云官网获取 API Key',
                             onTap: busy
                                 ? null
@@ -499,6 +509,8 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                           ),
                           SettingsRow(
                             title: '密码或扫码登录',
+                            icon: Icons.qr_code_scanner_rounded,
+                            iconTile: true,
                             subtitle: '在内置浏览器打开微云官方登录页',
                             onTap: busy ? null : login,
                           ),
@@ -517,6 +529,8 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                       children: [
                         SettingsRow(
                           title: title,
+                          icon: Icons.cloud_outlined,
+                          iconTile: true,
                           subtitle: password.text.isEmpty
                               ? '请先登录你的网盘账号'
                               : '已有登录信息，可以继续选择目录',
@@ -524,10 +538,13 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                       ],
                     ),
                     const SizedBox(height: 24),
-                    FilledButton(
-                      onPressed: busy ? null : login,
-                      child: Text(
-                        password.text.isEmpty ? '登录$title' : '重新登录$title',
+                    JellyPress(
+                      enabled: !busy,
+                      child: FilledButton(
+                        onPressed: busy ? null : login,
+                        child: Text(
+                          password.text.isEmpty ? '登录$title' : '重新登录$title',
+                        ),
                       ),
                     ),
                     if (password.text.isNotEmpty)
@@ -638,17 +655,31 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
                   ),
                 ],
                 if (busy)
-                  const Padding(
-                    padding: EdgeInsets.all(20),
-                    child: Center(child: CircularProgressIndicator()),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Column(
+                        children: [
+                          if (AppMotion.enabled(context)) ...[
+                            const LinearProgressIndicator(minHeight: 2),
+                            const SizedBox(height: 8),
+                          ],
+                          const Text('正在处理，请稍候…'),
+                        ],
+                      ),
+                    ),
                   ),
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
-                    child: Text(
-                      error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
                       ),
                     ),
                   ),
@@ -656,6 +687,67 @@ class _SyncSetupPageState extends State<SyncSetupPage> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The steps are informational. Keeping them outside the form fields lets a
+/// new step settle without animating, snapshotting or duplicating input.
+class _SetupSteps extends StatelessWidget {
+  const _SetupSteps({required this.step, required this.manual});
+  final int step;
+  final bool manual;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = manual
+        ? const ['登录', '目录', 'Token', '保存']
+        : const ['登录', '选择目录', '保存'];
+    final scheme = Theme.of(context).colorScheme;
+    final duration = AppMotion.enabled(context)
+        ? const Duration(milliseconds: 180)
+        : Duration.zero;
+    return Semantics(
+      liveRegion: true,
+      excludeSemantics: true,
+      label: '第 ${step + 1} 步，共 ${labels.length} 步，${labels[step]}',
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (final (index, label) in labels.indexed)
+            Expanded(
+              child: Column(
+                children: [
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: index == step
+                          ? scheme.onSurface
+                          : scheme.onSurfaceVariant,
+                      fontWeight: index == step
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  AnimatedContainer(
+                    duration: duration,
+                    curve: Curves.easeOutCubic,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: index <= step
+                          ? scheme.primary
+                          : scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }

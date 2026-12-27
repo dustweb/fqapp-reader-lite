@@ -58,6 +58,30 @@ void main() {
   });
 
   test(
+    'a duplicate chapter id keeps the first file until invalidation',
+    () async {
+      final book = await importText();
+      final file = File('${book.directory}/book.json');
+      final raw = jsonDecode(await file.readAsString()) as Map;
+      final chapters = raw['chapters'] as List;
+      final id = book.chapters.first.itemId;
+      chapters[1]['id'] = id;
+      await file.writeAsString(jsonEncode(raw));
+      store.invalidateCache(book.id);
+      expect(await store.chapterText(book.id, id), contains('正文一'));
+      chapters[0]['id'] = 'moved';
+      await file.writeAsString(jsonEncode(raw));
+      expect(await store.chapterText(book.id, id), contains('正文一'));
+      store.invalidateCache(book.id);
+      expect(await store.chapterText(book.id, id), contains('正文二'));
+      await expectLater(
+        store.chapterText(book.id, 'unknown'),
+        throwsA(isA<FileSystemException>()),
+      );
+    },
+  );
+
+  test(
     'bounds the cache at eight books, evicting the least recently read',
     () async {
       final books = <ImportedBook>[];

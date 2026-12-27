@@ -1,4 +1,13 @@
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3ESideSheet,
+        M3ESideSheetLabels,
+        M3EBottomSheet,
+        M3EBottomSheetLabels,
+        M3EBottomSheetValue;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../app_ui/app_ui_scope.dart';
@@ -188,6 +197,58 @@ Future<T?> showHomeSheet<T>({
   final topRadius = HomeSheetFrame.effectiveRadius(context, palette);
   final panelCustomized =
       ThemeContainerSurface.activeSpecOf(context, 'panel') != null;
+  if (!panelCustomized && useExpressiveControls(context, palette)) {
+    final close = closeTooltip ?? '关闭';
+    if (MediaQuery.sizeOf(context).width >= 840) {
+      return M3ESideSheet.show<T>(
+        context,
+        title: title,
+        detached: true,
+        width: 420,
+        useRootNavigator: useRootNavigator,
+        labels: M3ESideSheetLabels(close: close, back: '返回', scrim: '关闭'),
+        body: Material(
+          type: MaterialType.transparency,
+          child: SingleChildScrollView(
+            key: scrollKey,
+            padding: contentPadding,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          ),
+        ),
+      );
+    }
+    return M3EBottomSheet.show<T>(
+      context,
+      showDragHandle: showHandle,
+      useRootNavigator: useRootNavigator,
+      initialValue: M3EBottomSheetValue.expanded,
+      labels: M3EBottomSheetLabels(
+        dragHandle: '拖动面板',
+        expand: '展开',
+        collapse: '收起',
+        dismiss: '关闭',
+        close: close,
+        scrim: '关闭',
+        preview: '预览',
+        collapsed: '已收起',
+        expanded: '已展开',
+        fullScreen: '全屏',
+      ),
+      builder: (context) => HomeSheetFrame(
+        title: title,
+        closeTooltip: close,
+        showHandle: false,
+        maxHeightFactor: maxHeightFactor,
+        contentPadding: contentPadding,
+        scrollKey: scrollKey,
+        children: children,
+      ),
+    );
+  }
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EChip, M3EButton, M3ECheckbox, M3EToolbar;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
@@ -16,6 +18,7 @@ import 'package:fqapp/services/shell_layout.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/classic_shelf_header_preferences.dart';
 import 'package:fqapp/services/classic_shelf_layout.dart';
+import 'package:fqapp/widgets/shelf/shelf_design.dart' show BookshelfLayout;
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -143,6 +146,182 @@ void main() {
       ClassicShelfLayout.instance.resetForTest();
       ShelfViewStore.instance.resetForTest();
       ClassicShelfHeaderPreferences.instance.resetForTest();
+    });
+
+    testWidgets(
+      'Expressive shelf slides to reveal actions without removing the book',
+      (t) async {
+        await t.runAsync(
+          () => ClassicShelfLayout.instance.setLayout(BookshelfLayout.list),
+        );
+        await _pumpLibrary(
+          t,
+          size: const Size(360, 800),
+          style: AppThemeStyle.expressive,
+        );
+        final row = find.byKey(const ValueKey('shelf-list-book:1'));
+        await t.drag(row, const Offset(-210, 0));
+        await t.pumpAndSettle();
+        expect(find.text('置顶').hitTestable(), findsOneWidget);
+        expect(find.text('分类').hitTestable(), findsOneWidget);
+        expect(find.text('移出').hitTestable(), findsOneWidget);
+        await t.dragFrom(
+          t.getTopRight(row) + const Offset(-24, 42),
+          const Offset(210, 0),
+        );
+        await t.pumpAndSettle();
+        expect(row, findsOneWidget);
+        expect(find.text('移出').hitTestable(), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Expressive history row reveals actions to the left and pages back to the right',
+      (t) async {
+        await t.runAsync(() async {
+          await ClassicShelfLayout.instance.setLayout(BookshelfLayout.list);
+          await LibraryStore.instance.addHistory({
+            'id': 'recent',
+            'title': '最近阅读',
+            'kind': 'book',
+          });
+        });
+        await _pumpLibrary(
+          t,
+          size: const Size(360, 800),
+          style: AppThemeStyle.expressive,
+        );
+        await t.tap(find.text('浏览历史'));
+        await t.pumpAndSettle();
+        final row = find.byKey(const ValueKey('shelf-list-book:recent'));
+        await t.drag(row, const Offset(-120, 0));
+        await t.pumpAndSettle();
+        expect(find.text('删除').hitTestable(), findsOneWidget);
+        await t.drag(row, const Offset(120, 0));
+        await t.pumpAndSettle();
+        expect(find.text('删除').hitTestable(), findsNothing);
+        expect(row.hitTestable(), findsOneWidget);
+        await t.drag(row, const Offset(260, 0));
+        await t.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('shelf-list-book:1')).hitTestable(),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Expressive shelf opens the quick menu and reuses the import dialog',
+      (t) async {
+        await _pumpLibrary(
+          t,
+          size: const Size(360, 800),
+          style: AppThemeStyle.expressive,
+        );
+        final fab = find.byKey(const Key('shelf-quick-menu'));
+        expect(t.getBottomRight(fab).dy, lessThanOrEqualTo(736));
+        await t.tap(fab);
+        await t.pumpAndSettle();
+        expect(find.text('离线缓存').hitTestable(), findsOneWidget);
+        await t.tap(find.text('导入图书').hitTestable());
+        await t.pumpAndSettle();
+        expect(find.text('导入本地书籍'), findsOneWidget);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        await t.longPress(find.byKey(const ValueKey('shelf-grid-book:1')));
+        await t.pumpAndSettle();
+        expect(fab, findsNothing);
+      },
+    );
+
+    testWidgets('Expressive shelf keeps batch selection on the card', (
+      t,
+    ) async {
+      await _pumpLibrary(
+        t,
+        size: const Size(360, 800),
+        style: AppThemeStyle.expressive,
+      );
+      final first = find.byKey(const ValueKey('shelf-grid-book:1'));
+      await t.longPress(first);
+      await t.pumpAndSettle();
+      expect(find.byType(M3EToolbar), findsOneWidget);
+      expect(t.widget<M3ECheckbox>(find.byType(M3ECheckbox)).value, isTrue);
+      expect(
+        find.byKey(const Key('shelf-move-category-action')),
+        findsOneWidget,
+      );
+      await t.tapAt(t.getCenter(find.byType(M3ECheckbox)));
+      await t.pumpAndSettle();
+      expect(t.widget<M3ECheckbox>(find.byType(M3ECheckbox)).value, isFalse);
+    });
+    testWidgets('expressive filters apply and reset on a narrow shelf', (
+      t,
+    ) async {
+      await _pumpLibrary(
+        t,
+        size: const Size(360, 800),
+        style: AppThemeStyle.expressive,
+      );
+      await t.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+      await t.pumpAndSettle();
+      final book = find.byKey(const Key('library-shelf-kind-book'));
+      expect(t.widget<M3EChip>(book).selected, isFalse);
+      await t.tap(book);
+      await t.pumpAndSettle();
+      expect(t.widget<M3EChip>(book).selected, isTrue);
+      Future<void> settleWrite() async {
+        await t.pumpAndSettle();
+        await completeReaderIo(t, ShelfViewStore.instance.whenIdle);
+        await t.pumpAndSettle();
+      }
+
+      try {
+        await t.tap(find.text('未读').first);
+        await settleWrite();
+        final prefs = await t.runAsync(SharedPreferences.getInstance);
+        expect(
+          prefs!.getString(ShelfViewStore.filterKey),
+          ShelfReadingFilter.unread.storageValue,
+        );
+        expect(ShelfViewStore.instance.state.filter, ShelfReadingFilter.unread);
+        final reset = find.byKey(const Key('classic-shelf-filter-reset'));
+        expect(t.widget(reset), isA<M3EButton>());
+        await t.tap(reset);
+        await settleWrite();
+        expect(
+          prefs.getString(ShelfViewStore.filterKey),
+          ShelfReadingFilter.all.storageValue,
+        );
+        expect(ShelfViewStore.instance.state.filter, ShelfReadingFilter.all);
+        expect(t.widget<M3EChip>(book).selected, isFalse);
+        expect(reset, findsNothing);
+      } finally {
+        // Drain queued writes before the test binding disposes its fake clock.
+        await t.pumpWidget(const SizedBox.shrink());
+        await completeReaderIo(t, ShelfViewStore.instance.whenIdle);
+        await t.runAsync(() async => ShelfViewStore.instance.resetForTest());
+      }
+    });
+
+    testWidgets('short expressive shelf keeps its last filter reachable', (
+      t,
+    ) async {
+      await _pumpLibrary(
+        t,
+        size: const Size(320, 568),
+        style: AppThemeStyle.expressive,
+      );
+      await t.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+      await t.pumpAndSettle();
+      final last = find.descendant(
+        of: find.byKey(const Key('classic-shelf-filter-panel')),
+        matching: find.text('在线收藏'),
+      );
+      await t.ensureVisible(last);
+      await t.pumpAndSettle();
+      expect(last.hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
     });
 
     testWidgets('moving search does not duplicate the store action', (t) async {
@@ -422,6 +601,7 @@ void main() {
 Future<void> _pumpLibrary(
   WidgetTester tester, {
   Size size = const Size(400, 900),
+  AppThemeStyle style = AppThemeStyle.classic,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -441,14 +621,12 @@ Future<void> _pumpLibrary(
   );
   await tester.pumpWidget(
     MaterialApp(
-      theme: AppTheme.createTheme(
-        Brightness.light,
-        style: AppThemeStyle.classic,
-      ),
+      theme: AppTheme.createTheme(Brightness.light, style: style),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(size: size, disableAnimations: true),
+        data: MediaQuery.of(context).copyWith(
+          size: size,
+          disableAnimations: style != AppThemeStyle.expressive,
+        ),
         child: child!,
       ),
       home: LibraryPage(cacheStore: MemoryChapterCache()),

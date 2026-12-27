@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../services/lan_web_transfer_service.dart';
+import '../widgets/app_motion.dart';
 
 class LanWebTransferPage extends StatefulWidget {
   const LanWebTransferPage({super.key});
@@ -138,6 +139,7 @@ class _LanWebTransferPageState extends State<LanWebTransferPage>
           if (!status.isRunning) ...[
             DropdownButtonFormField<LanWebInterface>(
               key: const ValueKey('lan-transfer-interface'),
+              isExpanded: true,
               initialValue: _selected,
               decoration: const InputDecoration(
                 labelText: '本机网络接口',
@@ -213,51 +215,74 @@ class _LanWebTransferPageState extends State<LanWebTransferPage>
 
   Widget _statusCard(LanWebTransferStatus status) {
     final active = status.isRunning;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  active ? Icons.wifi_tethering : Icons.wifi_off,
-                  color: active ? Colors.green : null,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  active ? '服务正在运行' : (status.isStarting ? '正在启动' : '服务已关闭'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _statusLine('绑定地址', active ? status.bindAddress! : '无'),
-            _statusLine('端口', active ? '${status.port}' : '无'),
-            _statusLine('允许范围', active ? status.scope! : '无'),
-            _statusLine('剩余服务时间', active ? _timeLeft(status.stopsAt) : '服务未监听'),
-            _statusLine(
-              '配对 token TTL',
-              active ? _timeLeft(status.pairingExpiresAt) : '开启后 2 分钟',
-            ),
-            _statusLine('会话 TTL', '10 分钟'),
-            _statusLine('最大开启时间', '15 分钟'),
-            if (active) _statusLine('已配对会话', '${status.activeSessions} 个'),
-            if (!active) _statusLine('关闭状态', status.closedReason),
-          ],
+    final scheme = Theme.of(context).colorScheme;
+    return FlowBorder(
+      active: active,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    active ? Icons.wifi_tethering : Icons.wifi_off,
+                    color: active ? scheme.primary : scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      active
+                          ? '服务正在运行'
+                          : (status.isStarting ? '正在启动' : '服务已关闭'),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              _statusLine('绑定地址', active ? status.bindAddress! : '无'),
+              _statusLine('端口', active ? '${status.port}' : '无'),
+              _statusLine('允许范围', active ? status.scope! : '无'),
+              _statusLine(
+                '剩余服务时间',
+                active ? _timeLeft(status.stopsAt) : '服务未监听',
+              ),
+              _statusLine(
+                '配对码有效期',
+                active ? _timeLeft(status.pairingExpiresAt) : '开启后 2 分钟',
+              ),
+              _statusLine('会话有效期', '10 分钟'),
+              _statusLine('最大开启时间', '15 分钟'),
+              if (active) _statusLine('已配对会话', '${status.activeSessions} 个'),
+              if (!active) _statusLine('关闭状态', status.closedReason),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _statusLine(String label, String value) => Padding(
-    padding: const EdgeInsets.only(top: 5),
+    padding: const EdgeInsets.only(top: 8),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(width: 122, child: Text(label)),
-        Expanded(child: SelectableText(value)),
+        Expanded(
+          flex: 4,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          flex: 5,
+          child: SelectableText(value, textAlign: TextAlign.end),
+        ),
       ],
     ),
   );
@@ -275,7 +300,7 @@ class _LanWebTransferPageState extends State<LanWebTransferPage>
           const SizedBox(height: 6),
           SelectableText(status.url ?? ''),
           const SizedBox(height: 12),
-          const Text('短期配对 token'),
+          const Text('短期配对码'),
           SelectableText(
             credentials.pairingToken,
             key: const ValueKey('lan-transfer-token'),
@@ -292,11 +317,11 @@ class _LanWebTransferPageState extends State<LanWebTransferPage>
                 if (mounted) {
                   ScaffoldMessenger.of(
                     context,
-                  ).showSnackBar(const SnackBar(content: Text('配对 token 已复制')));
+                  ).showSnackBar(const SnackBar(content: Text('配对码已复制')));
                 }
               },
               icon: const Icon(Icons.copy),
-              label: const Text('复制 token'),
+              label: const Text('复制配对码'),
             ),
           ),
           const Text('浏览器只返回书名、作者和格式；不会提供章节、正文或原书下载接口。'),

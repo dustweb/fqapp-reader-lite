@@ -97,22 +97,21 @@ class LibraryBackupService {
         lastReadingMarksExportNote =
             '阅读标记暂不可用，本次备份未包含：${unavailable.join('、')}';
       }
-      final localBookIds = <String>{
-        for (final item in bookmarks)
-          if (item.bookId.startsWith('local_')) item.bookId,
-        for (final item in paragraphs)
-          if (item.bookId.startsWith('local_')) item.bookId,
-        for (final item in selections)
-          if (item.bookId.startsWith('local_')) item.bookId,
-      };
+      final localChapters = ReaderMarksBackup.localChapterIds(
+        bookmarks,
+        paragraphs,
+        selections,
+      );
       final localBooks = <String, LocalBookMarksInfo>{};
-      if (localBookIds.isNotEmpty) {
+      if (localChapters.isNotEmpty) {
+        var unverified = 0;
         final shelfTitles = <String, String>{
           for (final record in shelf)
             if (record.item.id.startsWith('local_'))
               record.item.id: record.item.title,
         };
-        for (final id in localBookIds) {
+        for (final entry in localChapters.entries) {
+          final id = entry.key;
           ImportedBook? imported;
           try {
             imported = await _importedBookStore.book(id);
@@ -122,13 +121,27 @@ class LibraryBackupService {
           final title = imported?.title.trim().isNotEmpty == true
               ? imported!.title
               : (shelfTitles[id] ?? '');
+          final fingerprints = imported == null
+              ? const <String, LocalChapterFingerprint>{}
+              : await PendingLocalBookMarks.fingerprintsFor(
+                  imported,
+                  entry.value,
+                );
+          unverified += entry.value.length - fingerprints.length;
           localBooks[id] = LocalBookMarksInfo(
             sourceBookId: id,
             title: title,
             author: imported?.author ?? '',
             format: imported?.format ?? '',
             chapterCount: imported?.chapters.length ?? 0,
+            chapterFingerprints: fingerprints,
           );
+        }
+        if (unverified > 0) {
+          lastReadingMarksExportNote = [
+            ?lastReadingMarksExportNote,
+            '有 $unverified 个本地章节无法核实，标记已备份，恢复时会保留为待绑定记录。',
+          ].join('\n');
         }
       }
       final candidate = ReaderMarksBackup(
@@ -314,36 +327,63 @@ class LibraryBackupService {
     LibraryBackup backup,
   ) async {
     final marks = backup.readingMarks;
-    return marks == null ? null : _mergeReadingMarks(marks, dryRun: true);
+    if (marks == null) return null;
+    final (:direct, pending: _) = await _prepareReadingMarks(marks);
+    return direct.merge(dryRun: true);
   }
 
-  Future<({int bookmarks, int underlines})> _mergeReadingMarks(
-    ReaderMarksBackup marks, {
-    required bool dryRun,
-  }) async {
-    // local_ marks are staged for rebinding, never merged into live stores.
-    bool direct(String bookId) => !bookId.startsWith('local_');
-    final bookmarks0 = marks.bookmarks.where((m) => direct(m.bookId)).toList();
-    final paragraphs0 = marks.paragraphs
-        .where((m) => direct(m.bookId))
-        .toList();
-    final selections0 = marks.selections
-        .where((m) => direct(m.bookId))
-        .toList();
-    final bookmarks = bookmarks0.isEmpty
-        ? 0
-        : await ReaderBookmarkStore.instance.mergeBackup(
-            bookmarks0,
-            dryRun: dryRun,
-          );
-    final underlines = paragraphs0.isEmpty && selections0.isEmpty
-        ? 0
-        : await ReaderUnderlineStore.instance.mergeBackup(
-            paragraphs0,
-            selections0,
-            dryRun: dryRun,
-          );
-    return (bookmarks: bookmarks, underlines: underlines);
+  Future<({_MarkAccumulator direct, List<PendingLocalBookMarks> pending})>
+  _prepareReadingMarks(ReaderMarksBackup? marks) async {
+    final direct = _MarkAccumulator();
+    final pending = <PendingLocalBookMarks>[];
+    final local = <String, _MarkAccumulator>{};
+    _MarkAccumulator group(String id) => id.startsWith('local_')
+        ? local.putIfAbsent(id, _MarkAccumulator.new)
+        : direct;
+    if (marks == null) return (direct: direct, pending: pending);
+    for (final mark in marks.bookmarks) {
+      group(mark.bookId).bookmarks.add(mark);
+    }
+    for (final mark in marks.paragraphs) {
+      group(mark.bookId).paragraphs.add(mark);
+    }
+    for (final mark in marks.selections) {
+      group(mark.bookId).selections.add(mark);
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final entry in local.entries) {
+      final info = marks.localBooks[entry.key];
+      final source = PendingLocalBookMarks(
+        sourceBookId: entry.key,
+        title: info?.title ?? '',
+        author: info?.author ?? '',
+        format: info?.format ?? '',
+        chapterCount: info?.chapterCount ?? 0,
+        chapterFingerprints: info?.chapterFingerprints,
+        legacyChapterCounts: info?.legacyChapterCounts ?? const {},
+        bookmarks: entry.value.bookmarks,
+        paragraphs: entry.value.paragraphs,
+        selections: entry.value.selections,
+        savedAt: nowMs,
+      );
+      ImportedBook? target;
+      try {
+        target = await _importedBookStore.book(entry.key);
+      } catch (_) {
+        // Treat unreadable local books as absent so marks go to pending.
+      }
+      if (target == null) {
+        pending.add(source);
+        continue;
+      }
+      final (:matched, :remaining) =
+          await PendingLocalMarksStore.resolveChapters(source, target);
+      direct.bookmarks.addAll(matched.bookmarks);
+      direct.paragraphs.addAll(matched.paragraphs);
+      direct.selections.addAll(matched.selections);
+      if (!remaining.isEmpty) pending.add(remaining);
+    }
+    return (direct: direct, pending: pending);
   }
 
   Future<({int shelf, int history, int episodes, int groups, int assignments})>
@@ -373,93 +413,10 @@ class LibraryBackupService {
       throw StateError('本地分类尚未初始化');
     }
     final marks = backup.readingMarks;
-    final directBookmarks = <ReaderBookmark>[];
-    final directParagraphs = <ReaderUnderline>[];
-    final directSelections = <ReaderRangeUnderline>[];
-    final pendingByBook = <String, _PendingAccumulator>{};
-    if (marks != null && !marks.isEmpty) {
-      final existingLocalIds = <String>{};
-      final localIds = <String>{
-        for (final item in marks.bookmarks)
-          if (item.bookId.startsWith('local_')) item.bookId,
-        for (final item in marks.paragraphs)
-          if (item.bookId.startsWith('local_')) item.bookId,
-        for (final item in marks.selections)
-          if (item.bookId.startsWith('local_')) item.bookId,
-      };
-      for (final id in localIds) {
-        try {
-          if (await _importedBookStore.book(id) != null) {
-            existingLocalIds.add(id);
-          }
-        } catch (_) {
-          // Treat unreadable local books as absent so marks go to pending.
-        }
-      }
-      for (final item in marks.bookmarks) {
-        if (item.bookId.startsWith('local_') &&
-            !existingLocalIds.contains(item.bookId)) {
-          pendingByBook
-              .putIfAbsent(item.bookId, _PendingAccumulator.new)
-              .bookmarks
-              .add(item);
-        } else {
-          directBookmarks.add(item);
-        }
-      }
-      for (final item in marks.paragraphs) {
-        if (item.bookId.startsWith('local_') &&
-            !existingLocalIds.contains(item.bookId)) {
-          pendingByBook
-              .putIfAbsent(item.bookId, _PendingAccumulator.new)
-              .paragraphs
-              .add(item);
-        } else {
-          directParagraphs.add(item);
-        }
-      }
-      for (final item in marks.selections) {
-        if (item.bookId.startsWith('local_') &&
-            !existingLocalIds.contains(item.bookId)) {
-          pendingByBook
-              .putIfAbsent(item.bookId, _PendingAccumulator.new)
-              .selections
-              .add(item);
-        } else {
-          directSelections.add(item);
-        }
-      }
-    }
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final pendingGroups = [
-      for (final entry in pendingByBook.entries)
-        PendingLocalBookMarks(
-          sourceBookId: entry.key,
-          title: marks?.localBooks[entry.key]?.title ?? '',
-          author: marks?.localBooks[entry.key]?.author ?? '',
-          format: marks?.localBooks[entry.key]?.format ?? '',
-          chapterCount: marks?.localBooks[entry.key]?.chapterCount ?? 0,
-          bookmarks: entry.value.bookmarks,
-          paragraphs: entry.value.paragraphs,
-          selections: entry.value.selections,
-          savedAt: nowMs,
-        ),
-    ];
+    final (:direct, pending: pendingGroups) = await _prepareReadingMarks(marks);
 
     // Preflight the mark & replacement sections before mutating local stores.
-    if (directBookmarks.isNotEmpty) {
-      await ReaderBookmarkStore.instance.mergeBackup(
-        directBookmarks,
-        dryRun: true,
-      );
-    }
-    if (directParagraphs.isNotEmpty || directSelections.isNotEmpty) {
-      await ReaderUnderlineStore.instance.mergeBackup(
-        directParagraphs,
-        directSelections,
-        dryRun: true,
-      );
-    }
+    await direct.merge(dryRun: true);
     if (backup.textReplacements case final replacements?) {
       await TextReplacementEngine.instance.validateRules(replacements.rules);
     }
@@ -498,19 +455,7 @@ class LibraryBackupService {
           ? null
           : await _aiBackupService.commit(aiPlan);
       if (marks != null && !marks.isEmpty) {
-        final bookmarks = directBookmarks.isEmpty
-            ? 0
-            : await ReaderBookmarkStore.instance.mergeBackup(directBookmarks);
-        final underlines = directParagraphs.isEmpty && directSelections.isEmpty
-            ? 0
-            : await ReaderUnderlineStore.instance.mergeBackup(
-                directParagraphs,
-                directSelections,
-              );
-        lastReadingMarksRestore = (
-          bookmarks: bookmarks,
-          underlines: underlines,
-        );
+        lastReadingMarksRestore = await direct.merge(dryRun: false);
         if (pendingGroups.isNotEmpty) {
           await _pendingLocalMarksStore.putAll(pendingGroups);
           lastPendingLocalMarksRestore = (
@@ -563,8 +508,27 @@ class LibraryBackupService {
   }
 }
 
-class _PendingAccumulator {
+class _MarkAccumulator {
   final bookmarks = <ReaderBookmark>[];
   final paragraphs = <ReaderUnderline>[];
   final selections = <ReaderRangeUnderline>[];
+
+  Future<({int bookmarks, int underlines})> merge({
+    required bool dryRun,
+  }) async {
+    final addedBookmarks = bookmarks.isEmpty
+        ? 0
+        : await ReaderBookmarkStore.instance.mergeBackup(
+            bookmarks,
+            dryRun: dryRun,
+          );
+    final addedUnderlines = paragraphs.isEmpty && selections.isEmpty
+        ? 0
+        : await ReaderUnderlineStore.instance.mergeBackup(
+            paragraphs,
+            selections,
+            dryRun: dryRun,
+          );
+    return (bookmarks: addedBookmarks, underlines: addedUnderlines);
+  }
 }

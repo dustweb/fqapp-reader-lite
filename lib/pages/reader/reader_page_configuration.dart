@@ -121,6 +121,7 @@ class _ReaderPageProgressControl extends StatefulWidget {
     required this.preset,
     required this.desktop,
     this.chapterTitle,
+    this.preview,
     required this.scrollController,
     required this.visibility,
     required this.countOf,
@@ -136,6 +137,7 @@ class _ReaderPageProgressControl extends StatefulWidget {
   final ReaderThemePreset preset;
   final bool desktop;
   final String Function(int)? chapterTitle;
+  final Widget Function(int index, int count)? preview;
   final ScrollController scrollController;
   final ValueNotifier<bool> visibility;
   final int Function() countOf;
@@ -161,6 +163,8 @@ class _ReaderPageProgressControlState
   int _generation = 0;
   bool _dragging = false;
   bool _postFrameRefreshScheduled = false;
+  final _previewPortal = OverlayPortalController();
+  final _previewLink = LayerLink();
 
   @override
   void initState() {
@@ -259,7 +263,7 @@ class _ReaderPageProgressControlState
     final labelScaler = MediaQuery.textScalerOf(
       context,
     ).clamp(maxScaleFactor: 1.35);
-    return LayoutBuilder(
+    final row = LayoutBuilder(
       builder: (context, constraints) {
         final showPrefix = constraints.maxWidth >= 190;
         return Row(
@@ -288,6 +292,7 @@ class _ReaderPageProgressControlState
                   onChangeStart: (value) {
                     _dragging = true;
                     widget.onChangeStart(value.round());
+                    if (widget.preview != null) _previewPortal.show();
                   },
                   onChanged: (value) {
                     final page = value.round();
@@ -297,6 +302,7 @@ class _ReaderPageProgressControlState
                     widget.onChanged(page);
                   },
                   onChangeEnd: (value) {
+                    if (_previewPortal.isShowing) _previewPortal.hide();
                     widget.onChangeEnd(value.round());
                     _dragging = false;
                     if (!mounted) return;
@@ -315,6 +321,11 @@ class _ReaderPageProgressControlState
                   onCancel: () {
                     _dragging = false;
                     widget.onCancel();
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && !_dragging && _previewPortal.isShowing) {
+                        _previewPortal.hide();
+                      }
+                    });
                     _schedulePostFrameRefresh();
                   },
                 ),
@@ -330,6 +341,25 @@ class _ReaderPageProgressControlState
           ],
         );
       },
+    );
+    if (widget.preview == null) return row;
+    return OverlayPortal(
+      controller: _previewPortal,
+      overlayChildBuilder: (context) => Positioned(
+        width: math.min(
+          300,
+          math.max(1, MediaQuery.sizeOf(context).width - 64),
+        ),
+        child: CompositedTransformFollower(
+          link: _previewLink,
+          showWhenUnlinked: false,
+          targetAnchor: Alignment.topCenter,
+          followerAnchor: Alignment.bottomCenter,
+          offset: const Offset(0, -12),
+          child: IgnorePointer(child: widget.preview!(current, count)),
+        ),
+      ),
+      child: CompositedTransformTarget(link: _previewLink, child: row),
     );
   }
 }
@@ -365,11 +395,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     final layout = _chapterLayout;
     if (layout == null) return 0;
     final offset = _selection?.start ?? _textOffset;
-    final paragraphs = layout.blocks
-        .where((block) => !block.isTitle && !block.isImage)
-        .toList();
-    final index = paragraphs.lastIndexWhere((block) => block.start <= offset);
-    return math.max(0, index);
+    return layout.sceneIndexForDisplay(offset);
   }
 
   Map<int, List<ChapterImage>> _readerSceneImages(String chapterId) {
@@ -508,6 +534,105 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     showProgress: !_controlsVisible,
   );
 
+  bool _showSeekPreview(ReaderThemePreset preset) =>
+      !preset.isEink && expressiveControls(context);
+
+  // Use already laid-out text so replacements, illustration boundaries and
+  // page offsets agree with the visible reader. Never fetch on a drag.
+  Widget _seekPreview(
+    ReaderThemePreset preset,
+    int index,
+    int count, {
+    required bool chapters,
+    bool logical = false,
+  }) {
+    final epub = logical && _currentEpubEntry != null;
+    final chapter = chapters && !epub && index < _chapters.length
+        ? _chapters[index]
+        : null;
+    final title = epub
+        ? _epubOutline!.readable[index].label
+        : chapter?.title ?? _displayChapterTitle;
+    ReaderChapterLayout? layout;
+    if (!_nativeEpub && !epub) {
+      if (!chapters || chapter?.itemId == _chapter.itemId) {
+        layout = _chapterLayout;
+      } else {
+        for (final prepared in _preparedLayouts.values) {
+          if (prepared.chapterId == chapter?.itemId) {
+            layout = prepared.layout;
+            break;
+          }
+        }
+      }
+    }
+    final page = chapters ? 0 : index;
+    final colors = preset.paletteOf(context);
+    String excerpt = '';
+    if (layout != null && page < layout.pages.length) {
+      final text = StringBuffer();
+      for (final fragment in layout.pages[page].fragments) {
+        if (fragment.block.isTitle || !fragment.block.isProse) continue;
+        text.write(fragment.text);
+        if (text.length >= 120) break;
+      }
+      excerpt = text
+          .toString()
+          .replaceAll('\uFFFC', '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
+    return Material(
+      key: const ValueKey('reader-seek-preview'),
+      color: colors.panelColor,
+      elevation: 6,
+      borderRadius: BorderRadius.circular(22),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textColor,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '${index + 1} / $count ${chapters ? '章' : '页'}',
+                  style: TextStyle(fontSize: 12, color: colors.accentColor),
+                ),
+              ],
+            ),
+            if (excerpt.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                excerpt,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: colors.mutedTextColor,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _readerPageProgressControl(
     ReaderThemePreset preset, {
     bool desktop = false,
@@ -520,6 +645,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     return _ReaderPageProgressControl(
       preset: preset,
       desktop: desktop,
+      preview: _showSeekPreview(preset)
+          ? (index, count) =>
+                _seekPreview(preset, index, count, chapters: chapters)
+          : null,
       chapterTitle: chapters
           ? (index) => _chapters[index.clamp(0, _chapters.length - 1)].title
           : null,
@@ -582,12 +711,14 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     );
     _bookAuthor = widget.shelfItem?.author ?? '';
     if (ImportedBookStore.isLocalBookId(widget.bookId)) {
-      final book = await ImportedBookStore.instance.book(widget.bookId);
+      final bookId = widget.bookId;
+      final book = await ImportedBookStore.instance.book(bookId);
+      if (!mounted || widget.bookId != bookId) return fallback;
       _isEpub = book?.format == 'epub';
       _isLocalTxtBook = book?.format == 'txt';
       _bookAuthor = book?.author ?? _bookAuthor;
+      if (_isEpub && !kIsWeb) await _loadEpubConfiguration(book!);
     }
-    await _loadEpubConfiguration();
     await ReaderCharacterStore.instance.load();
     if (!mounted) return fallback;
     final profile = await ReaderCharacterStore.instance.ensureProfile(
@@ -680,12 +811,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     _syncVolumeKeyEnabled();
     _syncSystemBars();
     _syncOrientation();
-    unawaited(
-      _device.configureReader(
-        bodyToCutout: _menuSettings.flag('readBodyToLh', true),
-        avoidCutout: _menuSettings.flag('paddingDisplayCutouts'),
-      ),
-    );
   }
 
   Future<void> _selectReaderTool(ReaderBottomTool tool) async {
@@ -697,16 +822,8 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       case ReaderBottomTool.interfaceSettings:
         await _showAppearanceSettings();
       case ReaderBottomTool.more:
-        await showReaderMoreConfigSheet(
-          context: context,
-          preset: _effectivePreset,
-          settings: _menuSettings,
-          onChanged: _changeMenuSettings,
-          onToolSelected: (tool) => unawaited(_selectReaderTool(tool)),
-          onPageTurning: () => unawaited(_showReaderPageTurning()),
-        );
       case ReaderBottomTool.pageTurning:
-        await _showReaderPageTurning();
+        await _showReaderConfigPanel(tool);
       case ReaderBottomTool.content:
         await showReaderContentSettingsSheet(
           context: context,
@@ -740,20 +857,94 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     }
   }
 
-  Future<void> _showReaderPageTurning() => showReaderPageTurningSettingsSheet(
-    context: context,
-    preset: _effectivePreset,
-    settings: _menuSettings,
-    onChanged: _changeMenuSettings,
-    pageSettings: StatefulBuilder(
-      builder: (context, setLocal) => ReaderTurnSettings(
-        value: _preferences,
-        onChanged: (value) {
-          _previewPreferences(value);
-          setLocal(() {});
-          unawaited(_savePreferences());
-        },
+  Future<void> _showReaderConfigPanel(ReaderBottomTool tool) async {
+    // Keep the reader's system bars while its own sheets and dialogs are open.
+    _readerPanelOpen = true;
+    ReaderBottomTool? next;
+    try {
+      if (tool == ReaderBottomTool.pageTurning) {
+        await showReaderPageTurningSettingsSheet(
+          context: context,
+          preset: _effectivePreset,
+          settings: _menuSettings,
+          onChanged: _changeMenuSettings,
+          pageSettings: _pageTurningSettings(),
+        );
+      } else {
+        await showReaderMoreConfigSheet(
+          context: context,
+          preset: _effectivePreset,
+          settings: _menuSettings,
+          onChanged: _changeMenuSettings,
+          onToolSelected: (tool) => next = tool,
+          onPageTurning: () => next = ReaderBottomTool.pageTurning,
+          tapLayout: readerTapZoneLayoutLabel(_preferences.tapZones),
+          systemBarSettings:
+              !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+              ? _systemBarSettings()
+              : null,
+        );
+      }
+    } finally {
+      _releaseReaderPanelIfCurrent();
+    }
+    if (!mounted || next == null) return;
+    // The old sheet can pop before didChangeDependencies reports the reader
+    // current again. Let the next tool claim its own panel before syncing.
+    _readerPanelOpen = false;
+    final action = _selectReaderTool(next!);
+    _syncDesktopShell();
+    _syncSystemBars();
+    await action;
+  }
+
+  void _commitPanelPreferences(ReaderPreferences value, StateSetter refresh) {
+    _previewPreferences(value);
+    refresh(() {});
+    unawaited(_savePreferences());
+  }
+
+  Widget _systemBarSettings() => StatefulBuilder(
+    builder: (context, refresh) => ReaderSystemBarSettings(
+      showStatus: _preferences.showSystemStatusBar,
+      showNavigation: _preferences.showSystemNavigationBar,
+      headerReplacesStatus: _headerReplacesStatusBar,
+      onChanged: ({status, navigation}) => _commitPanelPreferences(
+        _preferences.copyWith(
+          showSystemStatusBar: status,
+          showSystemNavigationBar: navigation,
+        ),
+        refresh,
       ),
+    ),
+  );
+
+  Widget _pageTurningSettings() => StatefulBuilder(
+    builder: (context, refresh) => Column(
+      children: [
+        ReaderConfigLink(
+          icon: Icons.grid_view_rounded,
+          title: '点击区域',
+          value: readerTapZoneLayoutLabel(_preferences.tapZones),
+          onTap: () async {
+            final zones = await showReaderTapZoneEditor(
+              context: context,
+              initialZones: _preferences.tapZones,
+              preset: _effectivePreset,
+            );
+            if (zones == null || !mounted || !context.mounted) return;
+            _commitPanelPreferences(
+              _preferences.copyWith(tapZones: zones),
+              refresh,
+            );
+          },
+        ),
+        ReaderTurnSettings(
+          inlineChoices: false,
+          value: _preferences,
+          onChanged: (value) => _commitPanelPreferences(value, refresh),
+        ),
+      ],
     ),
   );
 
@@ -872,18 +1063,10 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     }
     final chapterId = _chapter.itemId;
     final original = _chapterContent;
-    final body = original.withoutLeadingTitle(_chapter.title).blocks;
-    final bodyIndex = body.indexWhere(
-      (element) =>
-          element is ChapterParagraph &&
-          paragraphUnderlineId(
-                paraIndex: element.paraIndex,
-                blockIndex: body.indexOf(element),
-              ) ==
-              block.textId,
-    );
-    if (bodyIndex < 0) return;
-    final paragraph = body[bodyIndex] as ChapterParagraph;
+    final index = layout.sourceIndexForDisplay(block.start);
+    if (index == null || index >= original.blocks.length) return;
+    final paragraph = original.blocks[index];
+    if (paragraph is! ChapterParagraph) return;
     final text = await showAiTextInputDialog(
       context,
       title: '编辑正文段落',
@@ -901,8 +1084,6 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       return;
     }
     final blocks = original.blocks.toList();
-    final index = blocks.indexOf(paragraph);
-    if (index < 0) return;
     blocks[index] = ChapterParagraph(
       text,
       paraIndex: paragraph.paraIndex,
@@ -915,6 +1096,9 @@ extension _ReaderPageConfiguration on _ReaderPageState {
       timelineChecked: true,
       blockTypesChecked: original.blockTypesChecked,
     ).toCacheText();
+    final wasChangingChapter = _changingChapter;
+    _changingChapter = true;
+    _replacementCancellation?.cancel();
     try {
       final book = ReaderStyleStore.instance.book(widget.bookId);
       final edits = Map<String, dynamic>.from(
@@ -931,12 +1115,29 @@ extension _ReaderPageConfiguration on _ReaderPageState {
         ifAbsent: () => 1,
       );
       _rememberChapter(chapterId, edited);
+      // 编辑后的正文哈希已变化：丢弃该章旧校对状态与共享校对结果，
+      // 避免全本校对按 chapterId 恢复“已校过（缓存）”并跳过新正文。
+      // Advance the chapter generation before stopping the old runner so
+      // its cancellation/terminal callbacks cannot repopulate this status.
+      final clearStatus = AiReadingController.instance.clearChapterStatus(
+        widget.bookId,
+        chapterId,
+        notify: false,
+      );
+      try {
+        AiBookProofread.resetForBook(widget.bookId);
+      } catch (_) {}
+      try {
+        await clearStatus;
+      } catch (_) {}
       if (!mounted || _chapter.itemId != chapterId) return;
       await AudioPlaybackScope.stopSystemTtsForBook(context, widget.bookId);
       if (!mounted || _chapter.itemId != chapterId) return;
       await _load();
     } catch (e) {
       if (mounted) _showMessage('正文保存失败：$e');
+    } finally {
+      _changingChapter = wasChangingChapter;
     }
   }
 }

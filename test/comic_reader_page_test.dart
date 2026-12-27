@@ -12,6 +12,8 @@ import 'package:fqapp/models/comic_reading_mode.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/comic_page_layout.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/comic_download_store.dart';
 import 'package:fqapp/services/comic_downloads.dart';
 import 'package:fqapp/services/library_store.dart';
@@ -313,6 +315,95 @@ void main() {
       await _leave(tester);
     },
   );
+
+  testWidgets('Expressive comic semantics seek one page within the chapter', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        provider: _providerFor(portrait),
+        expressive: true,
+        loader: (chapter) async => _images(chapter, count: 3),
+      ),
+    );
+    await t.pumpAndSettle();
+    await _pickComicMode(t, ComicReadingMode.pageLeftToRight);
+    final track = find.byKey(const Key('comic-scrub'));
+    const increase = ui.SemanticsAction.increase;
+    const decrease = ui.SemanticsAction.decrease;
+    Future<void> adjust(ui.SemanticsAction action) async {
+      final node = t.getSemantics(track);
+      expect(node.getSemanticsData().hasAction(action), isTrue);
+      node.owner!.performAction(node.id, action);
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('comic-preview')), findsNothing);
+    }
+
+    final first = t.getSemantics(track).getSemanticsData();
+    expect(first.value, '第 1 页');
+    expect(first.increasedValue, '第 2 页');
+    expect(first.hasAction(decrease), isFalse);
+    await adjust(increase);
+    expect(_pageView(t).controller!.page, 1);
+    await adjust(increase);
+    expect(_pageView(t).controller!.page, 2);
+    final last = t.getSemantics(track).getSemanticsData();
+    expect(last.value, '第 3 页');
+    expect(last.decreasedValue, '第 2 页');
+    expect(last.hasAction(increase), isFalse);
+    await adjust(decrease);
+    expect(_pageView(t).controller!.page, 1);
+    await _leave(t);
+  });
+
+  testWidgets('Expressive comic previews without seeking until release', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      _app(
+        store: _ComicStore(),
+        provider: _providerFor(portrait),
+        expressive: true,
+      ),
+    );
+    await t.pumpAndSettle();
+    for (final paged in [false, true]) {
+      if (paged) await _pickComicMode(t, ComicReadingMode.pageLeftToRight);
+      final rect = t.getRect(find.byKey(const Key('comic-scrub')));
+      final gesture = await t.startGesture(
+        rect.centerLeft + const Offset(10, 0),
+      );
+      await gesture.moveTo(rect.centerLeft + const Offset(50, 0));
+      await t.pump();
+      await gesture.moveTo(
+        paged
+            ? rect.centerLeft + const Offset(10, 0)
+            : rect.centerRight - const Offset(10, 0),
+      );
+      await t.pump(const Duration(milliseconds: 150));
+      await t.pump();
+      final preview = find.byKey(const Key('comic-preview'));
+      expect(
+        find.descendant(of: preview, matching: find.byType(Image)),
+        findsOneWidget,
+      );
+      if (paged) {
+        expect(_pageView(t).controller!.page, greaterThan(0));
+      } else {
+        expect(_scroll(t).offset, 0);
+      }
+      await gesture.up();
+      await t.pumpAndSettle();
+      expect(preview, findsNothing);
+      if (paged) {
+        expect(_pageView(t).controller!.page, 0);
+      } else {
+        expect(_scroll(t).offset, greaterThan(0));
+      }
+    }
+    await _leave(t);
+  });
 
   testWidgets('scrolling stores the current page and reopening restores it', (
     tester,
@@ -1202,7 +1293,11 @@ Widget _app({
   String bookId = 'comic-test',
   int startIndex = 0,
   double scale = 1,
+  bool expressive = false,
 }) => MaterialApp(
+  theme: expressive
+      ? AppTheme.createTheme(Brightness.light, style: AppThemeStyle.expressive)
+      : null,
   builder: (context, child) => MediaQuery(
     data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
     child: child!,

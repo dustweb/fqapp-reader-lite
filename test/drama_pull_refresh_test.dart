@@ -31,8 +31,7 @@ HomeNotifier _notifier({int initialTabIndex = 0}) => HomeNotifier(
   homepageLoader:
       ({int tabType = 2, int offset = 0, String? sessionId}) async =>
           HomepagePage(
-            // 两卡以上 feed 才可滚动；不可滚动的 PageView 不收下拉手势。
-            items: [_item('$tabType-0'), _item('$tabType-1')],
+            items: [_item('$tabType-0')],
             nextOffset: null,
             sessionId: null,
           ),
@@ -66,7 +65,7 @@ void main() {
     }
   });
 
-  testWidgets('下拉刷新：提示条跟手且不整页重建', (tester) async {
+  testWidgets('单卡下拉刷新：提示条跟手且不整页重建', (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));

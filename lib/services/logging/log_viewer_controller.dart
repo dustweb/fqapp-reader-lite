@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 
 import '../app_log.dart';
+import 'log_codec.dart';
 
 /// Presentation-independent state for source selection, filtering and follow.
 ///
@@ -62,7 +63,14 @@ class LogViewerController extends ChangeNotifier {
 
   bool _matches(LogEntry entry, DateTime now) {
     if (_filters.level != null && entry.level != _filters.level) return false;
-    if (_playerOnly && entry.tag != 'player-load') return false;
+    // Windows uses media_kit. Include decoder events even when the load
+    // trace never reaches its first frame.
+    if (_playerOnly) {
+      final matches = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+          ? LogCodec.playbackTags.contains(entry.tag)
+          : entry.tag == 'player-load';
+      if (!matches) return false;
+    }
     final window = _filters.timeWindow;
     if (window != null && !entry.time.isAfter(now.subtract(window))) {
       return false;

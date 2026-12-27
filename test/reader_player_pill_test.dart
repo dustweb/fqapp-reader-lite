@@ -127,6 +127,29 @@ void main() {
       );
     }
 
+    testWidgets('releasing the full pill after it weakens is safe', (
+      tester,
+    ) async {
+      publish(bookId: 'mine', playing: true);
+      await mountOverlay(
+        tester,
+        bookId: 'mine',
+        highlightOnScreen: true,
+        animate: true,
+      );
+      await tester.pump(const Duration(milliseconds: 4900));
+      final full = find.byKey(const ValueKey('reader-player-indicator'));
+      expect(full.hitTestable(), findsOneWidget);
+      final finger = await tester.startGesture(tester.getCenter(full));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(full, findsNothing);
+      expect(find.byKey(const ValueKey('reader-player-text')), findsOneWidget);
+      await finger.up();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('stays hidden when the audio book is a different one', (
       tester,
     ) async {

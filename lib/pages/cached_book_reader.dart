@@ -284,6 +284,8 @@ Future<bool> openCachedBook(
   ReaderStore? readerStore,
   MediaItem? shelfItem,
   bool startAtFirstCachedChapter = false,
+  // The index and book must come from the same verifiedBookStart result.
+  int? verifiedStartIndex,
 }) async {
   final store = cache ?? ChapterCacheStore.instance;
   final shuqiId = shuqiBookIdFromReaderId(book.id);
@@ -304,29 +306,17 @@ Future<bool> openCachedBook(
         kind: 'book',
         source: identity.source,
       );
-  final cached = await store.cachedChapterIds(book.id);
-  if (cached.isEmpty || !context.mounted) return false;
-  Map<String, dynamic>? saved;
-  try {
-    saved = (await BookResume.load(
-      historyStore,
-      book.id,
-      book.chapters,
-      available: cached,
-    )).reading;
-  } catch (_) {
-    // An unavailable history store must not block cached chapters.
+  final index =
+      verifiedStartIndex ??
+      await _resolveCachedStart(
+        store,
+        historyStore,
+        book,
+        startAtFirstCachedChapter,
+      );
+  if (!context.mounted || index < 0 || index >= book.chapters.length) {
+    return false;
   }
-  await ReaderChapterOrder.instance.load();
-  if (!context.mounted) return false;
-  final index = startAtFirstCachedChapter
-      ? ReaderChapterOrder.instance.firstMatchingSourceIndex(
-          book.id,
-          book.chapters,
-          (chapter) => cached.contains(chapter.itemId),
-        )
-      : cachedStartIndex(book, cached, saved);
-  if (index < 0) return false;
   await Navigator.push(
     context,
     MaterialPageRoute<void>(
@@ -352,6 +342,36 @@ Future<bool> openCachedBook(
     ),
   );
   return true;
+}
+
+Future<int> _resolveCachedStart(
+  ChapterCache store,
+  ReaderStore historyStore,
+  CachedBook book,
+  bool startAtFirstCachedChapter,
+) async {
+  final cached = await store.cachedChapterIds(book.id);
+  if (cached.isEmpty) return -1;
+  await ReaderChapterOrder.instance.load();
+  if (startAtFirstCachedChapter) {
+    return ReaderChapterOrder.instance.firstMatchingSourceIndex(
+      book.id,
+      book.chapters,
+      (chapter) => cached.contains(chapter.itemId),
+    );
+  }
+  Map<String, dynamic>? saved;
+  try {
+    saved = (await BookResume.load(
+      historyStore,
+      book.id,
+      book.chapters,
+      available: cached,
+    )).reading;
+  } catch (_) {
+    // An unavailable history store must not block cached chapters.
+  }
+  return cachedStartIndex(book, cached, saved);
 }
 
 /// 书架点书的离线取舍：只有小说、无网、且本地确实有缓存章节时，才返回可以直读

@@ -275,10 +275,14 @@ void main() {
     };
     await _mount(tester, session);
     await _flush(tester);
-    expect(
-      session.players.single.calls,
-      containsAllInOrder(['seek:25000ms', 'seek:23000ms']),
-    );
+    final player = session.players.single;
+    // Android prepares the rewound position directly. Only the subsequent
+    // sentence alignment should need a seek.
+    expect(player.createdStartMs, [25000]);
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:23000ms',
+    ]);
+    expect(player.position, const Duration(seconds: 23));
   });
 
   testWidgets(

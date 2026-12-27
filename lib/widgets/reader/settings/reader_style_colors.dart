@@ -1,11 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../services/reader_background_textures.dart';
-import '../../../services/reader_device.dart';
 import '../../../services/reader_preferences.dart';
 import '../reader_numeric_control.dart';
 import '../reader_theme.dart';
 import 'reader_text_color_picker.dart';
+import 'reader_settings_widgets.dart';
 import 'reader_texture_gallery.dart';
 
 class ReaderStyleColorRow extends StatelessWidget {
@@ -65,12 +65,12 @@ class ReaderStyleColors extends StatefulWidget {
     super.key,
     required this.value,
     required this.onChanged,
-    this.onPickImage,
+    this.onOpenGallery,
     this.backgroundLocked = false,
   });
   final ReaderPreferences value;
   final ValueChanged<ReaderPreferences> onChanged;
-  final Future<ReaderBackgroundImage?> Function()? onPickImage;
+  final ValueChanged<String>? onOpenGallery;
   final bool backgroundLocked;
   @override
   State<ReaderStyleColors> createState() => _ReaderStyleColorsState();
@@ -83,7 +83,12 @@ class _ReaderStyleColorsState extends State<ReaderStyleColors> {
     bool clearUseCustomImage = false,
   }) => widget.onChanged(
     widget.value.copyWith(
-      useCustomImage: clearUseCustomImage ? false : null,
+      useCustomImage:
+          clearUseCustomImage && _suffix == widget.value.styleModeSuffix
+          ? false
+          : null,
+      clearCustomImagePath:
+          clearUseCustomImage && _suffix == widget.value.styleModeSuffix,
       style: widget.value.style.update(changes),
     ),
   );
@@ -98,7 +103,7 @@ class _ReaderStyleColorsState extends State<ReaderStyleColors> {
         : bgType == 1
         ? '内置纹理：${ReaderBackgroundTextures.find(bgStr)?.label ?? bgStr}'
         : bgType > 0
-        ? bgStr
+        ? '自定义图片 · 点击切换'
         : '未选择';
     final slotPreset = switch (_suffix) {
       'EInk' => ReaderThemePreset.eink,
@@ -118,18 +123,17 @@ class _ReaderStyleColorsState extends State<ReaderStyleColors> {
         widget.value.explicitTextColorFor(_suffix) ?? slotPreset.textColor;
     return Column(
       children: [
-        Wrap(
-          spacing: 8,
+        ReaderSettingsChipRow(
           children: [
             for (final mode in const {
               '': '日间',
               'Night': '夜间',
               'EInk': '墨水屏',
             }.entries)
-              ChoiceChip(
-                label: Text(mode.value),
+              ReaderSettingsChip(
+                label: mode.value,
                 selected: _suffix == mode.key,
-                onSelected: (_) => setState(() => _suffix = mode.key),
+                onTap: () => setState(() => _suffix = mode.key),
               ),
           ],
         ),
@@ -184,19 +188,11 @@ class _ReaderStyleColorsState extends State<ReaderStyleColors> {
             child: const Text('移除'),
           ),
           onTap:
-              widget.onPickImage == null ||
+              widget.onOpenGallery == null ||
                   isEinkSlot ||
                   widget.backgroundLocked
               ? null
-              : () async {
-                  final image = await widget.onPickImage!();
-                  if (image != null && mounted) {
-                    _update({
-                      'bgType$_suffix': 2,
-                      'bgStr$_suffix': image.path,
-                    }, clearUseCustomImage: true);
-                  }
-                },
+              : () => widget.onOpenGallery!(_suffix),
         ),
         ReaderNumericControl(
           label: '背景图片不透明度',

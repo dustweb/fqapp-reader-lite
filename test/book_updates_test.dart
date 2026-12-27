@@ -316,6 +316,62 @@ void main() {
       expect(find.text('2'), findsNothing);
     });
 
+    testWidgets('未读角标按本地长目录中的章节 ID 计算，忽略已下载数量', (tester) async {
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      setSingleChapterPrefs({
+        'shelfLayout': 'grid',
+        'shelfShowUnreadCount': true,
+      });
+      await _seedShelf(tester);
+      final cache = ChapterCacheStore();
+      await tester.runAsync(() async {
+        await cache.saveBook(
+          CachedBook(
+            id: _book.id,
+            title: _book.title,
+            chapters: [
+              for (var i = 0; i < 70; i++)
+                Chapter(itemId: 'preface-$i', title: '序言', volumeName: ''),
+              ..._chapters,
+            ],
+          ),
+        );
+        await cache.write(
+          bookId: _book.id,
+          chapterId: '2',
+          title: '第二章',
+          text: '正文',
+        );
+      });
+      // The Hive queue runs outside the widget clock. Wait for the local
+      // scan to reach the connectivity check before inspecting the badge.
+      final checked = Completer<void>();
+      await pumpReaderWidget(
+        tester,
+        MaterialApp(
+          home: LibraryPage(
+            cacheStore: cache,
+            connectivity: () async {
+              if (!checked.isCompleted) checked.complete();
+              return (online: false, metered: false);
+            },
+            chapterCountLoader: (_) async => fail('offline shelf'),
+          ),
+        ),
+      );
+      await completeReaderIo(tester, () => checked.future);
+      await pumpReaderAndSettle(tester);
+      expect(
+        find.text('1'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data)
+            .join(' / '),
+      );
+      expect(find.text('71'), findsNothing);
+    });
+
     testWidgets('未读角标区分空导入、未解析的阅读锚点与旧版章节下标', (tester) async {
       addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
       setSingleChapterPrefs({
@@ -826,10 +882,19 @@ void main() {
         ),
       );
       await pumpReaderAndSettle(tester);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await pumpReaderAndSettle(tester);
+      // The fallback awaits real Hive metadata writes before rebuilding the
+      // shelf. A settled frame plus a fixed delay does not prove that the
+      // update sweep has finished, especially with concurrent CI shards.
+      final updating = Stopwatch()..start();
+      do {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 25));
+      } while (updating.elapsed < const Duration(seconds: 15) &&
+          (find.text('更新').evaluate().isEmpty ||
+              ShelfStore.instance.recordOf(refreshedBook)?.item.cover !=
+                  freshCover));
 
       expect(batchCalls, 1);
       expect(singleIds, containsAll([refreshedBook.id, editedBook.id]));

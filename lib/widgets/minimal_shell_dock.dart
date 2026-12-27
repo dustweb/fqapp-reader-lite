@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
+import 'dock_liquid_mark.dart';
 import 'home/home_design.dart';
 
 /// 极简主题底部导航栏：纯卡面贴底 + 0.6dp 顶发丝线，无阴影、无毛玻璃、无色块。
@@ -44,6 +45,7 @@ class MinimalShellDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final items = _itemsFor(context);
     final eink = einkModeNotifier.value;
     final darkSurface = palette.dark || overVideo;
     final bgColor = eink
@@ -84,21 +86,26 @@ class MinimalShellDock extends StatelessWidget {
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
-                child: Row(
-                  children: [
-                    for (final (index, item) in _itemsFor(context).indexed)
-                      Expanded(
-                        child: _MinimalDockItem(
-                          icon: item.$1,
-                          label: item.$2,
-                          selected: index == selectedIndex,
-                          selectedColor: selectedColor,
-                          unselectedColor: unselectedColor,
-                          eink: eink,
-                          onTap: () => onSelected(index),
+                child: DockLiquidMark(
+                  position: selectedIndex.toDouble(),
+                  count: items.length,
+                  color: selectedColor,
+                  child: Row(
+                    children: [
+                      for (final (index, item) in items.indexed)
+                        Expanded(
+                          child: _MinimalDockItem(
+                            icon: item.$1,
+                            label: item.$2,
+                            selected: index == selectedIndex,
+                            selectedColor: selectedColor,
+                            unselectedColor: unselectedColor,
+                            eink: eink,
+                            onTap: () => onSelected(index),
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

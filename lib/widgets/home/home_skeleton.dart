@@ -1,11 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app_motion.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'home_loading_indicator.dart';
 import 'home_shelf.dart';
 
-/// Shared pulsing skeleton shell reused by both archive and classic home views.
-class HomeSkeletonFrame extends StatefulWidget {
+/// Single entrance for the placeholder grid. Only the small status indicator
+/// needs to keep animating during a slow startup.
+class HomeSkeletonFrame extends StatelessWidget {
   const HomeSkeletonFrame({
     super.key,
     required this.loadingStatus,
@@ -22,49 +25,49 @@ class HomeSkeletonFrame extends StatefulWidget {
   final Widget card;
 
   @override
-  State<HomeSkeletonFrame> createState() => _HomeSkeletonFrameState();
-}
-
-class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
-    if (disableAnimations) {
-      if (_pulse.isAnimating) _pulse.stop();
-    } else if (!_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final animate = !MediaQuery.disableAnimationsOf(context);
-    final body = Padding(
+    final animate = AppMotion.enabled(context);
+    final grid = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        continueRow,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            homeGutter,
+            homeSectionGap,
+            homeGutter,
+            homeHeaderGap,
+          ),
+          child: sectionHeader,
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+          child: Column(
+            children: [
+              for (var row = 0; row < 2; row++) ...[
+                if (row > 0) const SizedBox(height: 20),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var column = 0; column < 3; column++) ...[
+                      if (column > 0) const SizedBox(width: homeGridGap),
+                      Expanded(child: card),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+    return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.showLoadingStatus)
+          if (showLoadingStatus)
             Padding(
               padding: const EdgeInsets.fromLTRB(homeGutter, 8, homeGutter, 4),
               child: Semantics(
@@ -73,62 +76,40 @@ class _HomeSkeletonFrameState extends State<HomeSkeletonFrame>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
+                    if (animate)
+                      HomeLoadingIndicator(
+                        diameter: 16,
                         color: palette.accentText,
-                      ),
-                    ),
+                        expressiveSize: 32,
+                      )
+                    else
+                      Icon(Icons.hourglass_empty, size: 16, color: palette.ink),
                     const SizedBox(width: 10),
-                    Text(
-                      widget.loadingStatus,
-                      style: TextStyle(fontSize: 13, color: palette.muted),
+                    Flexible(
+                      child: Text(
+                        loadingStatus,
+                        style: TextStyle(fontSize: 13, color: palette.muted),
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
-          widget.continueRow,
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              homeGutter,
-              homeSectionGap,
-              homeGutter,
-              homeHeaderGap,
-            ),
-            child: widget.sectionHeader,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: Column(
-              children: [
-                for (var row = 0; row < 2; row++) ...[
-                  if (row > 0) const SizedBox(height: 20),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (var column = 0; column < 3; column++) ...[
-                        if (column > 0) const SizedBox(width: homeGridGap),
-                        Expanded(child: widget.card),
-                      ],
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
+          if (animate)
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 340),
+              curve: Curves.easeOutCubic,
+              builder: (context, t, child) => Transform.translate(
+                offset: Offset(0, 6 * (1 - t)),
+                child: Opacity(opacity: .72 + .28 * t, child: child),
+              ),
+              child: grid,
+            )
+          else
+            grid,
         ],
       ),
-    );
-    if (!animate) return body;
-    return FadeTransition(
-      opacity: Tween<double>(
-        begin: 0.6,
-        end: 1,
-      ).animate(CurvedAnimation(parent: _pulse, curve: Curves.easeInOut)),
-      child: body,
     );
   }
 }

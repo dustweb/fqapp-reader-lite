@@ -9,7 +9,11 @@
 // Arrow tips are omitted, as in the upstream selection toolbar.
 import 'dart:math' as math;
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EToolbar, M3EToolbarWidget;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/reader_menu_settings.dart';
@@ -82,6 +86,7 @@ class ReaderParagraphMenu extends StatelessWidget {
 
   final bool underlined;
   final bool isDark;
+  final bool eink;
 
   /// True for a whole-paragraph selection (long press): the bar keeps
   /// 从本段听. A dragged character range drops it — the official selection
@@ -115,6 +120,7 @@ class ReaderParagraphMenu extends StatelessWidget {
     required this.onAction,
     this.underlined = false,
     this.isDark = false,
+    this.eink = false,
     this.paragraphScoped = true,
     this.showListening = true,
     this.showBookmark = false,
@@ -415,6 +421,26 @@ class ReaderParagraphMenu extends StatelessWidget {
           ) -
           _classicMultiPadding * 2,
     );
+    if (expressiveControls(context) && !eink) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maximumWidth, maxHeight: 64),
+        child: M3EToolbar.floating(
+          screenOffset: 0,
+          key: const ValueKey('reader-selection-expressive-bar'),
+          backgroundColor: background,
+          foregroundColor: foreground,
+          padding: const EdgeInsets.symmetric(horizontal: _classicMultiPadding),
+          actions: [
+            M3EToolbarWidget(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: rowWidth),
+                child: row,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Material(
       key: const ValueKey('reader-selection-classic-bar'),
       color: Colors.transparent,

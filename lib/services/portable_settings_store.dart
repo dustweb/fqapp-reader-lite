@@ -145,7 +145,7 @@ class PortableSettingsStore {
     final eink = sp.getBool(einkModeKey);
     final oled = sp.getBool(oledModeKey);
     final transition = sp.getBool(themeTransitionEnabledKey);
-    final style = sp.getString(AppThemeStyleStore.storageKey);
+    var style = sp.getString(AppThemeStyleStore.storageKey);
     String? selectedId;
     final packages = <Map<String, dynamic>>[];
     final rawLibrary = sp.getString(AppThemeStyleStore.libraryKey);
@@ -155,6 +155,13 @@ class PortableSettingsStore {
         if (decoded is Map &&
             decoded['version'] == 1 &&
             decoded['themes'] is List) {
+          // Once a library exists, the active style is saved with its packages.
+          // The standalone preference can still hold the previous selection.
+          final libraryStyle = decoded['style'];
+          if (libraryStyle is String &&
+              AppThemeStyle.values.any((item) => item.name == libraryStyle)) {
+            style = libraryStyle;
+          }
           if (decoded['selectedId'] is String) {
             selectedId = decoded['selectedId'] as String;
           }

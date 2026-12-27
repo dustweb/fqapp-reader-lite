@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+import 'expressive_player_option.dart';
 
 import '../theme_backdrop.dart';
 
@@ -461,6 +463,14 @@ class PlayerSidePanelOptionList<T> extends StatelessWidget {
               itemBuilder: (context, index) {
                 final option = options[index];
                 final selected = isSelected(option.value);
+                if (expressiveControls(context)) {
+                  return ExpressivePlayerOption(
+                    key: ValueKey('$panelKey-$index'),
+                    label: option.label,
+                    selected: selected,
+                    onTap: () => Navigator.pop(context, option.value),
+                  );
+                }
                 return InkWell(
                   key: ValueKey('$panelKey-$index'),
                   onTap: () => Navigator.pop(context, option.value),

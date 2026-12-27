@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/video_fit.dart';
 import 'drama_orientation_row.dart';
 import 'player_toast.dart';
 import 'quality_icon.dart';
+import 'video_fit_row.dart';
 
 /// 短剧更多面板的**浅色分支**（官方 `ShortSeriesMorePanelDialogV2` 在
 /// `play_control_panel_style_v681.style` 未下发或为 0 时的形态，
@@ -24,6 +26,8 @@ import 'quality_icon.dart';
 class PlayletMorePanelLight extends StatelessWidget {
   const PlayletMorePanelLight({
     super.key,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     this.clearScreen = false,
     this.onToggleClearScreen,
     this.danmakuEnabled = false,
@@ -41,6 +45,8 @@ class PlayletMorePanelLight extends StatelessWidget {
     this.onOpenQuality,
   });
 
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool clearScreen;
   final VoidCallback? onToggleClearScreen;
 
@@ -172,6 +178,11 @@ class PlayletMorePanelLight extends StatelessWidget {
                           Navigator.pop(context);
                           onOpenQuality!();
                         },
+                      ),
+                    if (onVideoFitChanged != null)
+                      VideoFitRow(
+                        initialFit: videoFit,
+                        onChanged: onVideoFitChanged!,
                       ),
                     // 官方行序：清屏行在选项之后（jm3.a 的 p0(!zB0)）。
                     if (onToggleClearScreen != null)

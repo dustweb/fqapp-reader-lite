@@ -357,6 +357,57 @@ void main() {
     },
   );
 
+  testWidgets('编辑夜间颜色和纹理不影响日间图片与文字', (tester) async {
+    const dayPath = '/private/day.png';
+    var prefs = const ReaderPreferences(
+      themePreset: ReaderThemePreset.light,
+      useCustomImage: true,
+      customImagePath: dayPath,
+      style: ReaderConfigValues({'bgTypeNight': 1, 'bgStrNight': '宁静夜色.jpg'}),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Scaffold(
+            body: SingleChildScrollView(
+              child: ReaderStyleColors(
+                value: prefs,
+                onChanged: (next) => setState(() => prefs = next),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('夜间'));
+    await tester.pumpAndSettle();
+    final ink = formatReaderHexColor(ReaderThemePreset.dark.textColor);
+    expect(find.text('默认 ($ink)'), findsOneWidget);
+
+    final white = find.byKey(const ValueKey('reader-text-color-pureWhite'));
+    await tester.tap(white);
+    await tester.pumpAndSettle();
+    expect(prefs.customImageLightText, isFalse);
+    expect(prefs.effectiveTextColor, Colors.black);
+
+    final none = find.byKey(const ValueKey('reader-texture-none'));
+    await tester.ensureVisible(none);
+    await tester.tap(none);
+    await tester.pumpAndSettle();
+    expect(prefs.useCustomImage, isTrue);
+    expect(prefs.activeBackgroundPath, dayPath);
+    expect(prefs.style.integer('bgTypeNight'), 0);
+
+    final night = prefs.switchReaderMode(ReaderThemePreset.dark);
+    expect(night.effectiveTextColor, const Color(0xFFF2F2F2));
+    expect(night.activeBackgroundPath, isEmpty);
+    final restored = ReaderPreferences.fromJson(night.toJson());
+    final day = restored.switchReaderMode(ReaderThemePreset.light);
+    expect(day.useCustomImage, isTrue);
+    expect(day.activeBackgroundPath, dayPath);
+    expect(day.effectiveTextColor, Colors.black);
+  });
+
   testWidgets('ReaderStyleColors renders without overflow on narrow screen', (
     tester,
   ) async {

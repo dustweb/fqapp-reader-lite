@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
+import '../../models/backup_extras.dart';
+
 /// Deterministic JSON is shared by integrity checks and local change detection.
 String syncJson(Object? value) => jsonEncode(_sorted(value));
 Object? _sorted(Object? value) {
@@ -149,6 +151,36 @@ class SyncDocument {
     vector[actor] = next;
   }
 
+  // A v1 reader normalizes th|meta to a fixed set of fields. Put the hint
+  // alongside the version so the old client's persisted value still validates.
+  // Theme packages, in contrast, preserve extra fields within the package.
+  static Map<String, dynamic> _encodeRecord(String key, SyncVersion version) {
+    final raw = version.toJson();
+    final value = version.value;
+    if (key == 'th|meta' && value?['appThemeStyle'] == 'expressive') {
+      raw['value'] = {...value!, 'appThemeStyle': 'classic'};
+      raw['appThemeStyleV2'] = 'expressive';
+    } else if (key.startsWith('thp|') && value != null) {
+      raw['value'] = ThemeBackup.packageForV1(value);
+    }
+    return raw;
+  }
+
+  static SyncVersion _decodeRecord(String key, Map<String, dynamic> raw) {
+    final version = SyncVersion.fromJson(raw);
+    final value = version.value;
+    if (value != null) {
+      if (key == 'th|meta' &&
+          value['appThemeStyle'] == 'classic' &&
+          raw['appThemeStyleV2'] == 'expressive') {
+        value['appThemeStyle'] = 'expressive';
+      } else if (key.startsWith('thp|')) {
+        ThemeBackup.restorePackageStyle(value);
+      }
+    }
+    return version;
+  }
+
   void merge(SyncDocument other) {
     final nextVector = Map<String, int>.from(vector);
     final nextRecords = Map<String, List<SyncVersion>>.from(records);
@@ -164,6 +196,18 @@ class SyncDocument {
       for (final v in [...?records[e.key], ...e.value]) {
         final prior = all[v.dot];
         if (prior != null && syncJson(prior.toJson()) != syncJson(v.toJson())) {
+          // Old peers drop the optional hint when relaying a version. Only
+          // coalesce if the entire v1 record (including clocks) is identical.
+          if (e.key == 'th|meta') {
+            final a = _encodeRecord(e.key, prior)..remove('appThemeStyleV2');
+            final b = _encodeRecord(e.key, v)..remove('appThemeStyleV2');
+            if (syncJson(a) == syncJson(b)) {
+              all[v.dot] = prior.value?['appThemeStyle'] == 'expressive'
+                  ? prior
+                  : v;
+              continue;
+            }
+          }
           throw const FormatException('同一设备版本出现不同内容，请更换设备身份');
         }
         all[v.dot] = v;
@@ -192,7 +236,7 @@ class SyncDocument {
     'vector': vector,
     'records': {
       for (final e in records.entries)
-        e.key: e.value.map((v) => v.toJson()).toList(),
+        e.key: e.value.map((v) => _encodeRecord(e.key, v)).toList(),
     },
   };
   SyncDocument copy() => SyncDocument.fromJson(toJson());
@@ -212,7 +256,12 @@ class SyncDocument {
         throw const FormatException('同步记录格式无效');
       }
       final values = (e.value as List)
-          .map((v) => SyncVersion.fromJson(Map<String, dynamic>.from(v as Map)))
+          .map(
+            (v) => _decodeRecord(
+              e.key as String,
+              Map<String, dynamic>.from(v as Map),
+            ),
+          )
           .toList();
       for (final v in values) {
         if ((vector[v.actor] ?? 0) < v.counter ||

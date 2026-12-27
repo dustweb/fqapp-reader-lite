@@ -29,7 +29,7 @@ class _PlayerPanel extends StatelessWidget {
     final names = panel == _Panel.roles && roles != null
         ? [NarrationRoles.narrator, ...roles.cast]
         : const <String>[];
-    final duration = MediaQuery.disableAnimationsOf(context) || p.eink
+    final duration = !AppMotion.enabled(context) || p.eink
         ? Duration.zero
         : const Duration(milliseconds: 240);
 

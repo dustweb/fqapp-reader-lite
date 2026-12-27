@@ -28,6 +28,7 @@ import '../widgets/cache/cache_list_anchor.dart';
 import '../widgets/cache/cache_page_widgets.dart';
 import '../widgets/cache/cached_drama_widgets.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'player_page.dart';
@@ -367,7 +368,7 @@ class _CachedDramasPageState extends State<CachedDramasPage> {
     ColorScheme scheme, {
     required bool classic,
   }) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const Center(child: PageLoadingIndicator());
     final supportsPlayback = supportsVideoPlayback;
     final emptyMessage = supportsPlayback
         ? '播放页「更多 → 离线缓存」选择想下载的集；下载的内容不会被自动清理。'

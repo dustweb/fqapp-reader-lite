@@ -195,6 +195,56 @@ void main() {
     },
   );
 
+  test('纯插图章正常保存，补图和补正文互不清除缺失记录', () async {
+    var recovered = false;
+    final requests = <String>[];
+    final download = ChapterDownload(
+      cache: store,
+      book: CachedBook(
+        id: 'book',
+        title: '测试书',
+        chapters: [
+          Chapter(itemId: 'image', title: '插画', volumeName: ''),
+          Chapter(itemId: 'empty', title: '空章', volumeName: ''),
+        ],
+      ),
+      loader: (c) async {
+        requests.add(c.itemId);
+        if (c.itemId == 'empty') {
+          return recovered
+              ? ChapterContent.fromPlainText(
+                  '恢复',
+                  illustrationsChecked: true,
+                ).toCacheText()
+              : '';
+        }
+        return ChapterContent(
+          blocks: const [ChapterImage(url: _url)],
+        ).toCacheText();
+      },
+    );
+    addTearDown(download.dispose);
+    await http.runWithClient(() async {
+      await download.start(startIndex: 0, count: 2, includeIllustrations: true);
+      expect(download.value.missingTextChapters.single.itemId, 'empty');
+      expect(download.value.missingIllustrationChapters.single.itemId, 'image');
+      expect(await store.cachedChapterIds('book'), {'image'});
+      requests.clear();
+      await download.retryMissingIllustrations();
+      expect(requests, isEmpty);
+      expect(download.value.incomplete, isTrue);
+      expect(download.value.completed, 1);
+      expect(download.value.total, 2);
+      recovered = true;
+      await download.retryMissingText();
+      expect(requests, ['empty']);
+      expect(download.value.missingTextChapters, isEmpty);
+      expect(download.value.missingIllustrationChapters.single.itemId, 'image');
+      expect(download.value.completed, 2);
+      expect(await store.cachedChapterIds('book'), {'image', 'empty'});
+    }, () => MockClient((_) async => http.Response('unavailable', 503)));
+  });
+
   test(
     'retry processes only missing images and skips cleared chapters',
     () async {

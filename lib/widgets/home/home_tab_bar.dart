@@ -62,6 +62,7 @@ class HomeTabBar extends StatelessWidget {
       );
     }
     final palette = HomePalette.of(context);
+    final label = Theme.of(context).textTheme.labelLarge;
     final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
@@ -80,7 +81,7 @@ class HomeTabBar extends StatelessWidget {
           children: [
             for (var index = 0; index < categories.length; index++) ...[
               if (index > 0) const SizedBox(width: tabSpacing),
-              _tab(index, duration, palette),
+              _tab(index, duration, palette, label),
             ],
           ],
         ),
@@ -88,7 +89,12 @@ class HomeTabBar extends StatelessWidget {
     );
   }
 
-  Widget _tab(int index, Duration duration, HomePalette palette) {
+  Widget _tab(
+    int index,
+    Duration duration,
+    HomePalette palette,
+    TextStyle? label,
+  ) {
     final selected = index == selectedIndex;
     final category = categories[index];
     return Semantics(
@@ -108,6 +114,8 @@ class HomeTabBar extends StatelessWidget {
                 duration: duration,
                 curve: Curves.easeOutCubic,
                 style: TextStyle(
+                  fontFamily: label?.fontFamily,
+                  fontFamilyFallback: label?.fontFamilyFallback,
                   fontSize: selected ? selectedSize : unselectedSize,
                   height: 1.1,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,

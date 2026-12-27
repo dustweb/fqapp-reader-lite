@@ -1,6 +1,13 @@
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ELoadingIndicator, M3ECarousel, M3EFab;
+import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
+import 'package:fqapp/widgets/home/home_feed_states.dart';
+import 'package:fqapp/widgets/home/classic_home_skeleton.dart';
+import 'package:fqapp/widgets/home/classic_home_stream_footer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/home_cell.dart';
@@ -9,6 +16,8 @@ import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_style_tokens.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/widgets/expressive/expressive_button_group.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/home_feed_cache.dart';
 import 'package:fqapp/widgets/home/classic_home_tab_bar.dart';
@@ -39,7 +48,9 @@ Widget _switchable(ValueNotifier<AppThemeStyle> style, Widget child) =>
       valueListenable: style,
       child: child,
       builder: (context, value, child) => MaterialApp(
-        theme: _theme(value),
+        theme: value == AppThemeStyle.expressive
+            ? AppTheme.createTheme(Brightness.light, style: value)
+            : _theme(value),
         themeAnimationDuration: const Duration(milliseconds: 300),
         home: child,
       ),
@@ -54,6 +65,181 @@ void main() {
     HomeFeedCache.hiveReady = false;
   });
   tearDown(() => HomeFeedCache.hiveReady = false);
+
+  testWidgets(
+    'pressing a segment moves both edges without moving hit targets',
+    (t) async {
+      var choice = -1;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: Scaffold(
+            body: ExpressiveButtonGroup(
+              segments: [
+                for (var i = 0; i < 3; i++)
+                  ExpressiveSegment(
+                    key: ValueKey(i),
+                    label: '$i',
+                    width: 80,
+                    selected: i == 0,
+                    onTap: () => choice = i,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      Finder slot(int i) => find.byKey(ValueKey(i));
+      Rect fill(int i) => t.getRect(
+        find.descendant(of: slot(i), matching: find.byType(AnimatedContainer)),
+      );
+      final original = t.getRect(slot(1));
+      final gesture = await t.startGesture(original.center);
+      await t.pump(const Duration(milliseconds: 150));
+      await t.pumpAndSettle();
+      expect(fill(1).width, greaterThan(original.width));
+      expect(fill(0).width, lessThan(80));
+      expect(fill(2).width, lessThan(80));
+      expect(t.getRect(slot(1)), original);
+      await gesture.cancel();
+      await t.pumpAndSettle();
+      expect(fill(1), original);
+      expect(choice, -1);
+      await t.tap(slot(2));
+      expect(choice, 2);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 70));
+      expect(fill(2).width, greaterThan(80));
+      await t.pumpAndSettle();
+      expect(fill(2).width, 80);
+    },
+  );
+
+  testWidgets('home morphs only in expressive with motion enabled', (t) async {
+    final oldEink = einkModeNotifier.value;
+    addTearDown(() => einkModeNotifier.value = oldEink);
+    Future<void> mount({
+      bool reduce = false,
+      AppThemeStyle style = AppThemeStyle.expressive,
+    }) => t.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light, style: style),
+        themeAnimationDuration: Duration.zero,
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: const Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  HomeFeedLoading(),
+                  ClassicHomeStreamFooter.loading(),
+                  ClassicHomeSkeleton(showLoadingStatus: true),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount();
+    await t.pump(const Duration(milliseconds: 680));
+    expect(find.byType(M3ELoadingIndicator), findsNWidgets(3));
+    await mount(reduce: true);
+    await t.pumpAndSettle();
+    expect(find.byType(M3ELoadingIndicator), findsNothing);
+    expect(find.text('正在刷新内容'), findsOneWidget);
+    einkModeNotifier.value = true;
+    await mount();
+    await t.pumpAndSettle();
+    expect(find.byType(M3ELoadingIndicator), findsNothing);
+    einkModeNotifier.value = false;
+    await mount(style: AppThemeStyle.classic);
+    expect(find.byType(CircularProgressIndicator), findsNWidgets(3));
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'expressive category and rank carousel preserve destinations after a swipe',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(390, 820));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      var categories = 0;
+      final opened = <String>[];
+      Future<void> mount({bool reduce = false}) => t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(390, 820),
+              disableAnimations: reduce,
+            ),
+            child: Scaffold(
+              body: Column(
+                children: [
+                  HomeHero(onSearch: () {}, onCategory: () => categories++),
+                  ClassicHomeRankRail(
+                    title: '榜单',
+                    names: const ['热门', '完本'],
+                    selectedIndex: 0,
+                    books: [for (var i = 1; i <= 10; i++) _book(i)],
+                    loading: false,
+                    onSelect: (_) {},
+                    onOpen: (item) => opened.add(item.id),
+                    onMore: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await mount();
+      await t.pumpAndSettle();
+      expect(find.byType(M3EFab), findsOneWidget);
+      await t.tap(find.byKey(const Key('home_category_button')));
+      await t.pumpAndSettle();
+      expect(categories, 1);
+      final rail = find.byType(M3ECarousel);
+      expect(rail, findsOneWidget);
+      // The carousel handles input above the artwork.
+      await t.tapAt(t.getCenter(find.text('小说 1')));
+      await t.pumpAndSettle();
+      expect(opened, ['1']);
+      await t.drag(rail, const Offset(-240, 0));
+      await t.pumpAndSettle();
+      expect(
+        t
+            .widget<AnimatedSmoothIndicator>(
+              find.byType(AnimatedSmoothIndicator),
+            )
+            .activeIndex,
+        greaterThan(0),
+      );
+      final viewport = t.getRect(rail).deflate(12);
+      final next = find
+          .textContaining('小说 ')
+          .evaluate()
+          .firstWhere(
+            (element) =>
+                viewport.contains(t.getCenter(find.byWidget(element.widget))),
+          );
+      final id = (next.widget as Text).data!.split(' ').last;
+      expect(id, isNot('1'));
+      await t.tapAt(t.getCenter(find.byWidget(next.widget)));
+      await t.pumpAndSettle();
+      expect(opened, ['1', id]);
+      await mount(reduce: true);
+      await t.pumpAndSettle();
+      expect(rail, findsNothing);
+      expect(find.byKey(const Key('classic_home_rank_rail')), findsOneWidget);
+    },
+  );
 
   test('archive defaults and OLED/e-ink priority remain unchanged', () {
     expect(const HomePalette(false).canvas, const Color(0xFFF4F3EF));
@@ -291,6 +477,13 @@ void main() {
           BorderRadius.circular(12),
         );
         expect(find.textContaining('NOV-'), findsNothing);
+        style.value = AppThemeStyle.expressive;
+        await tester.pumpAndSettle();
+        expect(find.byType(ExpressiveButtonGroup), findsWidgets);
+        expect(tester.state(find.byType(HomePage)), same(pageState));
+        expect(scroll.offset, 100);
+        expect(loads, initialLoads);
+        expect(tester.takeException(), isNull);
         style.value = AppThemeStyle.archive;
         await tester.pumpAndSettle();
         expect(geometry().mainAxisExtent, archiveExtent);

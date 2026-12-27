@@ -437,6 +437,42 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
       ? 'Night'
       : '';
 
+  /// Keep the legacy active-image fields in sync with the two mode slots.
+  ReaderPreferences switchReaderMode(ReaderThemePreset target) {
+    final next = target.isEink
+        ? 'EInk'
+        : target.isDark
+        ? 'Night'
+        : '';
+    final path = !target.isEink && style.integer('bgType$next') == 2
+        ? style.text('bgStr$next')
+        : '';
+    final savedStyle = useCustomImage && !themePreset.isEink
+        ? style.update({
+            'customImageLightText$styleModeSuffix': customImageLightText,
+            'customImageOwned$styleModeSuffix': true,
+            if (activeBackgroundType < 1) ...{
+              'bgType$styleModeSuffix': 2,
+              'bgStr$styleModeSuffix': customImagePath,
+            },
+          })
+        : style;
+    final custom =
+        path.isNotEmpty &&
+        savedStyle.flag('customImageOwned$next', path == customImagePath);
+    return copyWith(
+      themePreset: target,
+      clearCustomBackground: true,
+      useCustomImage: custom,
+      customImagePath: custom ? path : null,
+      clearCustomImagePath: !custom,
+      customImageLightText: !custom
+          ? null
+          : savedStyle.flag('customImageLightText$next', target.isDark),
+      style: savedStyle,
+    );
+  }
+
   /// Mode suffix that accounts for global e-ink override as well as the saved
   /// [themePreset].
   String get effectiveColorModeSuffix =>
@@ -487,6 +523,15 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     if (_bypassesReaderBackground) return themePreset.textColor;
     if (useCustomImage) {
       return customImageLightText ? Colors.white : Colors.black;
+    }
+    if (activeBackgroundType == 1) {
+      final texture = ReaderBackgroundTextures.find(activeBackgroundPath);
+      if (texture != null && texture.isDark != themePreset.isDark) {
+        return (texture.isDark
+                ? ReaderThemePreset.dark
+                : ReaderThemePreset.parchment)
+            .textColor;
+      }
     }
     if (customBackgroundColor == null) {
       return themePreset.textColor;
@@ -569,7 +614,7 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     }
     final opaque = Color(0xff000000 | (color.toARGB32() & 0x00ffffff));
     return copyWith(
-      customImageLightText: useCustomImage
+      customImageLightText: useCustomImage && suffix == styleModeSuffix
           ? opaque.computeLuminance() > 0.4
           : null,
       style: style.update({key: formatReaderHexColor(opaque)}),

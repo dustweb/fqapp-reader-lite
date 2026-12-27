@@ -166,6 +166,13 @@ class BookCommentPage {
 
   bool get isEmpty => comments.isEmpty;
 
+  /// Keep the last advertised total when a subsequent page omits it.
+  int resolvedTotal({int previous = 0, int? loaded}) {
+    final known = totalCount > 0 ? totalCount : previous;
+    final rows = loaded ?? comments.length;
+    return known < rows ? rows : known;
+  }
+
   /// Header label: `书评 · 24364`, or just `书评` when the count is unknown.
   String get headerLabel => totalCount > 0 ? '书评 · $totalCount' : '书评';
 

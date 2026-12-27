@@ -29,8 +29,7 @@ class LegacyUiNotice {
       try {
         if (!LibraryStore.instance.isInitialized) return false;
         data =
-            ShelfStore.instance.records().isNotEmpty ||
-            LibraryStore.instance.historySnapshot().isNotEmpty;
+            ShelfStore.instance.hasRecords || LibraryStore.instance.hasHistory;
       } catch (_) {
         // A store can be unavailable in a failed/partial bootstrap or widget
         // test. Do not mark the notice as seen in that case; retry after the

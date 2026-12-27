@@ -6,9 +6,65 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/widgets/audio/audio_sleep_timer.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EButtonGroup;
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  for (final width in [390.0, 1000.0]) {
+    testWidgets('Expressive timer returns minutes at ${width}dp', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(width, 780);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      SleepTimerChoice? choice;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  choice = await showHomeSheet<SleepTimerChoice>(
+                    context: context,
+                    title: '定时关闭',
+                    children: const [
+                      AudioSleepTimerOptions(
+                        current: SleepTimerChoice.chapters(7),
+                        autoAdvance: true,
+                      ),
+                    ],
+                  );
+                },
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('打开'));
+      await t.pumpAndSettle();
+      expect(find.byType(M3EButtonGroup), findsNWidgets(2));
+      if (width > 840) {
+        expect(t.getCenter(find.text('定时关闭')).dx, greaterThan(width / 2));
+      }
+      await t.drag(find.byType(M3EButtonGroup).first, const Offset(-260, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.text('听完 7 章').hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('自定义章数'), findsOneWidget);
+      await t.tap(find.text('取消').hitTestable());
+      await t.pumpAndSettle();
+      await t.tap(find.text('15 分钟后').hitTestable());
+      await t.pumpAndSettle();
+      expect(choice?.minutes, 15);
+      expect(find.byType(M3EButtonGroup), findsNothing);
+    });
+  }
+
   testWidgets('selected timer meets text contrast guidelines', (t) async {
     await t.pumpWidget(
       MaterialApp(

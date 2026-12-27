@@ -24,6 +24,13 @@ mkdir -p dist
 app="$ROOT/dist/fqapp-macos-$arch.app"
 [[ ! -e "$app" ]] || { echo "Remove the previous output first: $app" >&2; exit 1; }
 ditto "$source_app" "$app"
+# CI supplies a universal plugin. Stage it before slice checks, signing and
+# archiving so both smoke tests use the same bundle. Local builds need no Rust.
+if [[ -n "${FQAPP_MACOS_PLUGIN_HOST:-}" ]]; then
+  plugin="$app/Contents/Frameworks/libfq_plugin_host.dylib"
+  cp "$FQAPP_MACOS_PLUGIN_HOST" "$plugin"
+  install_name_tool -id '@rpath/libfq_plugin_host.dylib' "$plugin"
+fi
 # Each artifact must contain only the requested slices, including native plugins.
 while IFS= read -r -d '' binary; do
   if file -b "$binary" | grep -q 'Mach-O'; then

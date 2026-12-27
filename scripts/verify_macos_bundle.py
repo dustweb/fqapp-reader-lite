@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check bundle architectures, Rust exports, and relocatable native dependencies."""
+from concurrent.futures import ThreadPoolExecutor
 import pathlib
 import plistlib
 import subprocess
@@ -34,16 +35,14 @@ if 'keychain-access-groups' in entitlements:
     raise SystemExit('Ad-hoc app cannot claim keychain-access-groups')
 if not any((app / 'Contents/Frameworks').glob('*[Mm]pv*.framework')):
     raise SystemExit('Missing mpv framework')
-count = 0
-for binary in (app / 'Contents').rglob('*'):
-    if not binary.is_file() or binary.is_symlink():
-        continue
+
+
+def verify_binary(binary):
     kind = subprocess.check_output(
         ['file', '-b', str(binary)], text=True, errors='replace'
     )
     if 'Mach-O' not in kind:
-        continue
-    count += 1
+        return 0
     actual = set(
         subprocess.check_output(
             ['lipo', '-archs', str(binary)], text=True, errors='replace'
@@ -60,4 +59,13 @@ for binary in (app / 'Contents').rglob('*'):
         name = dependency.strip().split(' (', 1)[0]
         if name.startswith('/') and not name.startswith(('/usr/lib/', '/System/Library/')):
             raise SystemExit(f'Nonportable dependency in {binary.name}: {name}')
+    return 1
+
+
+# The signed bundle is read-only here. Consume every result so any failed
+# file, lipo or otool invocation still fails the verification on either host.
+files = (path for path in (app / 'Contents').rglob('*')
+         if path.is_file() and not path.is_symlink())
+with ThreadPoolExecutor(max_workers=4) as pool:
+    count = sum(pool.map(verify_binary, files))
 print(f'Validated {count} Mach-O files for {architecture}, including Rust media exports')

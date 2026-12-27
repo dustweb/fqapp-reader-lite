@@ -361,14 +361,22 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
   }
 
   Future<_AudioPlaybackController?> acquire(AudioPage request) {
+    final selected = _session;
+    final pauseRevision = selected?._pauseRevision;
     final next = _queue.then((_) async {
       if (!mounted) return null;
       await _closeTts();
       if (!mounted) return null;
       final current = _session;
+      // Only a live compatible loader can continue this book. A cache-only
+      // loader cannot fetch missing chapters when returning to online playback.
       if (current != null &&
           !current._closed &&
-          _sessionBookMatches(request.bookId)) {
+          (!request.resumePausedSession || current._error == null) &&
+          request.sourceLoaderToneId == current.request.sourceLoaderToneId &&
+          (request.sourceLoaderToneId == null
+              ? _sessionBookMatches(request.bookId)
+              : current._bookId == request.bookId)) {
         // 别名书（真人讲书的原著）：阅读页传的是原著 id，会话记的是音频
         // 专辑 id。命中别名时只复用，不关闭重开。
         final aliased = current._bookId != request.bookId;
@@ -390,6 +398,20 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
           // A refreshed directory can remove an old chapter. Start the exact
           // requested directory instead of silently retaining another chapter.
         } else {
+          // Do not override a later pause or interruption while waiting on
+          // the queue. A finished chapter also requires a separate replay tap.
+          if (request.resumePausedSession &&
+              request.autoplay &&
+              identical(current, selected) &&
+              current._pauseRevision == pauseRevision &&
+              current._appActive &&
+              current._ready &&
+              !current._switchingVersion &&
+              !current._completed &&
+              !current._wantPlay &&
+              !current._player!.playing) {
+            await current._togglePlayback();
+          }
           return current;
         }
       }

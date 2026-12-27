@@ -1,4 +1,8 @@
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EToolbar, M3EToolbarWidget, M3ESplitButton, M3ESplitButtonItem;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../home/home_design.dart';
@@ -30,6 +34,8 @@ class ClassicDetailReadBar extends StatelessWidget {
   final bool actionsEnabled;
 
   final VoidCallback onRead;
+  final VoidCallback? onDirectory;
+  final VoidCallback? onStart;
 
   /// Opens the listening page. Hidden when the work has no audio version.
   final VoidCallback? onListen;
@@ -46,6 +52,8 @@ class ClassicDetailReadBar extends StatelessWidget {
     required this.label,
     required this.opening,
     required this.onRead,
+    this.onDirectory,
+    this.onStart,
     this.enabled = true,
     this.actionsEnabled = true,
     this.onListen,
@@ -76,6 +84,53 @@ class ClassicDetailReadBar extends StatelessWidget {
           progress: download == null ? null : _fraction(download!),
         ),
     ];
+    if (useExpressiveControls(context, palette) &&
+        onDirectory != null &&
+        onStart != null &&
+        MediaQuery.sizeOf(context).width >= 350 &&
+        MediaQuery.textScalerOf(context).scale(14) <= 16) {
+      return SafeArea(
+        minimum: const EdgeInsets.fromLTRB(8, 6, 8, 12),
+        top: false,
+        child: SizedBox(
+          height: 68,
+          child: M3EToolbar.floating(
+            screenOffset: 0,
+            backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            actions: [
+              for (final action in secondary)
+                M3EToolbarWidget(
+                  child: _SecondaryAction(
+                    icon: action.icon,
+                    label: action.label,
+                    keyName: action.keyName,
+                    onTap: action.onTap,
+                    progress: action.progress,
+                    compact: false,
+                    enabled: actionsEnabled,
+                  ),
+                ),
+              M3EToolbarWidget(
+                child: M3ESplitButton<bool>(
+                  key: readButtonKey,
+                  enabled: active,
+                  label: opening ? '正在打开' : label.split(' · ').first,
+                  leadingTooltip: label,
+                  trailingTooltip: '更多打开方式',
+                  onPressed: active ? onRead : null,
+                  onSelected: (start) => start ? onStart!() : onDirectory!(),
+                  items: const [
+                    M3ESplitButtonItem(value: false, child: '打开目录'),
+                    M3ESplitButtonItem(value: true, child: '从头开始'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return RepaintBoundary(
       child: DecoratedBox(
         decoration: BoxDecoration(

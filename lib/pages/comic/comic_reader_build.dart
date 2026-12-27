@@ -64,17 +64,45 @@ extension _ComicReaderBuild on _ComicReaderPageState {
       ),
       bottomNavigationBar: empty
           ? null
-          : ComicChapterBar(
-              chapterIndex: _chapterIndex,
-              chapterCount: widget.chapters.length,
-              visiblePage: span == null ? 0 : _visiblePage - span.start,
-              pageCount: span?.length ?? 0,
-              onPrevious: _chapterIndex == 0
-                  ? null
-                  : () => _changeChapter(_chapterIndex - 1),
-              onNext: _chapterIndex + 1 >= widget.chapters.length
-                  ? null
-                  : () => _changeChapter(_chapterIndex + 1),
+          : ColoredBox(
+              color: palette.canvas,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (span != null &&
+                      span.length > 1 &&
+                      useExpressiveControls(context, palette))
+                    SafeArea(
+                      top: false,
+                      bottom: false,
+                      child: ComicScrubber(
+                        key: ValueKey((
+                          _loadGeneration,
+                          span.start,
+                          _readingMode,
+                        )),
+                        pages: _images,
+                        start: span.start,
+                        count: span.length,
+                        page: _visiblePage - span.start,
+                        providerFactory: widget.imageProviderFactory,
+                        onSeek: _seekComicPage,
+                      ),
+                    ),
+                  ComicChapterBar(
+                    chapterIndex: _chapterIndex,
+                    chapterCount: widget.chapters.length,
+                    visiblePage: span == null ? 0 : _visiblePage - span.start,
+                    pageCount: span?.length ?? 0,
+                    onPrevious: _chapterIndex == 0
+                        ? null
+                        : () => _changeChapter(_chapterIndex - 1),
+                    onNext: _chapterIndex + 1 >= widget.chapters.length
+                        ? null
+                        : () => _changeChapter(_chapterIndex + 1),
+                  ),
+                ],
+              ),
             ),
       body: SafeArea(
         top: false,
@@ -82,6 +110,19 @@ extension _ComicReaderBuild on _ComicReaderPageState {
         child: _buildBody(palette, empty),
       ),
     );
+  }
+
+  void _seekComicPage(int page) {
+    if (_restoring || page >= _images.length) return;
+    if (_pagedMode) {
+      final controller = _pageController;
+      if (controller != null && controller.hasClients) {
+        controller.jumpToPage(page);
+      }
+    } else if (_scroll.hasClients && _layout != null) {
+      final offset = _layout!.offsetForPosition(page.toDouble());
+      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+    }
   }
 
   Future<void> _showModePicker({bool asDefault = false}) async {
@@ -157,7 +198,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
 
   Widget _buildBody(HomePalette palette, bool empty) {
     if (_loading) {
-      return Center(child: CircularProgressIndicator(color: palette.ink));
+      return Center(child: PageLoadingIndicator(color: palette.ink));
     }
     if (_error != null) {
       return _errorView(canRetry: !empty);

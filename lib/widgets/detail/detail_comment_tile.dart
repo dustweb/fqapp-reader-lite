@@ -106,7 +106,9 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final comment = widget.comment;
-    final time = comment.relativeTime();
+    final time = comment.createdAt == null
+        ? comment.dateSuffixText
+        : comment.relativeTime();
     final readLabel = comment.readDurationLabel;
     final bodyVisible = !comment.collapsedByServer || _bodyExpanded;
     return Padding(

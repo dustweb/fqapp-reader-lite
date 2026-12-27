@@ -1,11 +1,11 @@
-import '../tablet_layout.dart';
+import '../shell_dock_spacing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_style_tokens.dart';
-import '../../services/desktop_platform.dart';
 
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'poster_grid.dart';
 
 // The home shelf: one card language, one gutter, one rhythm.
 //
@@ -30,13 +30,8 @@ const double homeHeaderGap = 12;
 /// 所以从上往下压紧——20dp 对 19sp 标题、12dp 到内容。
 const double homeSectionGap = 20;
 
-/// Bottom clearance above the floating navigation bar: bar 64 + its 8dp
-/// padding + the system inset + 24dp of breathing room (desktop shell omits
-/// the bottom bar).
 double homeBottomClearance(BuildContext context) =>
-    isWindowsDesktop || TabletLayout.activeOf(context)
-    ? MediaQuery.paddingOf(context).bottom + 24
-    : 64 + 8 + MediaQuery.paddingOf(context).bottom + 24;
+    ShellDockSpacing.scrollPaddingOf(context);
 
 /// 宽屏（≥900dp）上一格卡片的目标宽度：列数由它反推，不再按断点给固定列数。
 ///
@@ -64,6 +59,23 @@ const int homeShelfWideMinColumns = 6;
 /// 在 88dp 的格子里只剩四五个字。平板沿用断点表；桌面（≥900dp）按
 /// [homeShelfCardTarget] 反推并钳在 6–9 列，宽度增长最终体现在卡片变大上。
 int homeShelfColumns(BuildContext context, double width) {
+  if (PosterGrid.horizontal(context)) {
+    return PosterGrid.horizontalColumns(context, width, homeGridGap);
+  }
+  final normal = _regularColumns(context, width);
+  if (!PosterGrid.landscape(context)) return normal;
+  // Leave space for the masthead, tabs and section heading. The remaining
+  // height bounds the 5:7 cover even in a very wide but shallow window.
+  final info = homeCardExtent(context, 0, MediaQuery.textScalerOf(context));
+  final target = ((PosterGrid.availableHeight(context) - 164 - info) / 1.4)
+      .clamp(140.0, double.infinity);
+  return ((width + homeGridGap) / (target + homeGridGap)).ceil().clamp(
+    normal,
+    homeShelfMaxColumns,
+  );
+}
+
+int _regularColumns(BuildContext context, double width) {
   final scaler = MediaQuery.textScalerOf(context);
   if (scaler.scale(15) > 22 && width < 640) return 2;
   if (width < (AppStyleTokens.of(context).isClassic ? 360 : 324)) return 2;
@@ -102,14 +114,19 @@ double homeCardExtent(
   TextScaler scaler,
 ) {
   final classic = AppStyleTokens.of(context).isClassic;
-  return cardWidth * 1.4 +
-      8 +
+  final info =
       scaler.scale(classic ? 15 : homeCardTitleSize) * 1.35 * 2 +
-      (!classic && AppStyleTokens.of(context).showDecorativeCodes
+      (!classic &&
+              AppStyleTokens.of(context).showDecorativeCodes &&
+              !PosterGrid.shortWithLargeText(context)
           ? 5 + scaler.scale(homeCardCodeSize) * 1.35 + 2
           : 4) +
       scaler.scale(homeCardMetaSize) * 1.3 +
       2;
+  if (PosterGrid.horizontal(context)) {
+    return PosterGrid.horizontalHeight(context, info + 8);
+  }
+  return cardWidth * 1.4 + 8 + info;
 }
 
 /// A section title on the shelf: 19sp, tight tracking, no accent bar, no icon.

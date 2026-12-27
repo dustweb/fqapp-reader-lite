@@ -33,7 +33,7 @@ void main() {
   Finder key(String name) => find.byKey(ValueKey(name));
 
   testWidgets(
-    'four thumbnails visible by default and local preview preserves appearance',
+    'all built-in thumbnails visible by default and local preview preserves appearance',
     (tester) async {
       final originalMode = themeModeNotifier.value;
       await mount(tester);

@@ -100,18 +100,44 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('preview shows the group and assignment counts', (tester) async {
+  testWidgets('preview and restore show group and assignment counts', (
+    tester,
+  ) async {
+    // 让备份总数与实际新增数不同，避免完成提示误用预览数字。
+    await tester.runAsync(
+      () => groups.importGroups(names: ['想读'], assignments: {'book:1': '想读'}),
+    );
     mockChannel(tester, open: _groupedBackupBytes());
     await pumpPage(tester);
 
     await tapAndWait(tester, find.text('从备份文件恢复'), find.text('分组'));
 
-    expect(find.text('分组'), findsOneWidget);
-    expect(find.text('归属'), findsOneWidget);
-    expect(find.text('2'), findsOneWidget);
-    expect(find.text('3'), findsOneWidget);
+    void expectCount(String label, String count) {
+      final title = find.text(label);
+      expect(title, findsOneWidget);
+      final cell = find
+          .ancestor(of: title, matching: find.byType(Column))
+          .first;
+      expect(
+        find.descendant(of: cell, matching: find.text(count)),
+        findsOneWidget,
+        reason: '$label 应显示 $count',
+      );
+    }
+
+    expectCount('收藏', '1');
+    expectCount('进度', '1');
+    expectCount('已看剧集', '0');
+    expectCount('分组', '2');
+    expectCount('归属', '3');
     expect(find.textContaining('只补充缺失的收藏、进度与分组'), findsOneWidget);
     expect(find.textContaining('预计新增'), findsNothing);
+
+    await tapAndWait(tester, find.text('确认恢复到本机'), find.textContaining('个分组（'));
+
+    expect(find.textContaining('、1 个分组（2 条分类归属）'), findsOneWidget);
+    expect(groups.nameOf(groups.groupOfKey('book:2')), '想读');
+    expect(groups.nameOf(groups.groupOfKey('book:3')), '在读');
   });
 
   testWidgets('preview counts only new reading marks without writing them', (
@@ -196,18 +222,6 @@ void main() {
     final noNewMarks = find.textContaining('预计新增 0 个书签、0 条划线');
     await tapAndWait(tester, openBackup, noNewMarks);
     expect(noNewMarks, findsOneWidget);
-  });
-
-  testWidgets('restore completion message includes group counts', (
-    tester,
-  ) async {
-    mockChannel(tester, open: _groupedBackupBytes());
-    await pumpPage(tester);
-
-    await tapAndWait(tester, find.text('从备份文件恢复'), find.text('分组'));
-    await tapAndWait(tester, find.text('确认恢复到本机'), find.textContaining('个分组（'));
-
-    expect(find.textContaining('2 个分组（3 条分类归属）'), findsOneWidget);
   });
 
   testWidgets('help copy mentions shelf groups', (tester) async {

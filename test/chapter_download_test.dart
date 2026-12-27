@@ -8,6 +8,7 @@ import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/chapter_download.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/shuqi_reader_source.dart';
 
 import 'support/fakes.dart' show MemoryChapterCache;
 
@@ -80,6 +81,111 @@ CachedBook _book(int chapterCount) => CachedBook(
 );
 
 void main() {
+  test('空白或只有章名时继续下载后面的正文，不写入空章或虚报完成', () async {
+    final cache = _FakeChapterCache();
+    final published = <String>[];
+    final download = ChapterDownload(
+      cache: cache,
+      book: _book(5),
+      loader: (chapter) async => switch (chapter.itemId) {
+        'c2' => '  \n',
+        'c4' => chapter.title,
+        _ => '正文',
+      },
+      onContentAvailable: (chapter, _) => published.add(chapter.itemId),
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 5, pin: true);
+    expect(cache.writes.map((w) => w.chapterId), ['c1', 'c3', 'c5']);
+    expect(published, ['c1', 'c3', 'c5']);
+    expect(download.value.completed, 3);
+    expect(download.value.total, 5);
+    expect(download.value.isCompleted, isFalse);
+    expect(download.value.failed, isFalse);
+    expect(download.value.message, contains('2 章正文为空'));
+  });
+
+  test('跳过空章后暂停，再遇超时从故障章续传，补下载也可重试', () async {
+    final cache = _FakeChapterCache();
+    final requests = <String>[];
+    final timeouts = {'c4'};
+    var empty = true;
+    final download = ChapterDownload(
+      cache: cache,
+      book: _book(5),
+      loader: (chapter) async {
+        requests.add(chapter.itemId);
+        if (chapter.itemId == 'c2' && empty) {
+          throw const EmptyChapterException();
+        }
+        if (timeouts.contains(chapter.itemId)) {
+          throw TimeoutException('timeout');
+        }
+        return '正文';
+      },
+    );
+    addTearDown(download.dispose);
+    var paused = false;
+    download.addListener(() {
+      if (!paused && download.value.missingTextChapters.isNotEmpty) {
+        paused = true;
+        download.pause();
+      }
+    });
+    await download.start(startIndex: 0, count: 5, pin: true);
+    expect(download.value.paused, isTrue);
+    expect(download.value.completed, 1);
+    requests.clear();
+    await download.resume();
+    expect(requests.first, 'c3');
+    expect(download.value.errorReason, '请求超时');
+    expect(download.value.missingTextChapters.single.itemId, 'c2');
+    expect(cache.writes.map((w) => w.chapterId), ['c1', 'c3']);
+
+    timeouts.remove('c4');
+    requests.clear();
+    await download.retry();
+    expect(requests, ['c4', 'c5']);
+    expect(download.value.completed, 4);
+    expect(download.value.incomplete, isTrue);
+    empty = false;
+    timeouts.add('c2');
+    requests.clear();
+    await download.retry();
+    expect(download.value.failed, isTrue);
+    expect(download.value.missingTextChapters.single.itemId, 'c2');
+    timeouts.clear();
+    await download.retry();
+    expect(requests, ['c2', 'c2']);
+    expect(download.value.isCompleted, isTrue);
+    expect(download.value.completed, 5);
+    expect(download.value.total, 5);
+    expect(download.value.missingTextChapters, isEmpty);
+    expect(cache.writes.every((w) => w.pinned), isTrue);
+  });
+
+  test('书旗只跳过成功返回的空字符串，缺少正文字段仍中断', () async {
+    final cache = _FakeChapterCache();
+    final download = ChapterDownload(
+      cache: cache,
+      book: _book(4),
+      loader: (c) => loadShuqiChapter(
+        '1',
+        c,
+        loader: (_, id) async => {
+          'code': 0,
+          'data': {if (id != 'c3') 'content': id == 'c1' ? ' ' : '正文'},
+        },
+      ),
+    );
+    addTearDown(download.dispose);
+    await download.start(startIndex: 0, count: 4);
+    expect(download.value.failed, isTrue);
+    expect(download.value.missingTextChapters.single.itemId, 'c1');
+    expect(cache.writes.single.chapterId, 'c2');
+    expect(download.value.errorReason, contains('第3章'));
+  });
+
   test('预取失败时复用阅读器刚补齐的首个缺章，整批按顺序继续并固定缓存', () async {
     final book = _book(218);
     final cache = MemoryChapterCache();
@@ -235,13 +341,16 @@ void main() {
     final download = ChapterDownload(
       cache: cache,
       book: _book(3),
-      loader: (chapter) async => throw const ApiException('正文为空'),
+      loader: (chapter) async =>
+          throw const ApiException('正文为空', statusCode: 503),
     );
     addTearDown(download.dispose);
 
     await download.start(startIndex: 0, count: 3);
 
     final message = download.value.message!;
+    expect(download.value.failed, isTrue);
+    expect(download.value.missingTextChapters, isEmpty);
     expect(message, contains('已保存 0/3 章'));
     expect(message, contains('正文为空'));
     expect(message, isNot(contains('检查网络')));

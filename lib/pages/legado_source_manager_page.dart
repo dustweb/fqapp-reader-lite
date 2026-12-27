@@ -8,6 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../widgets/app_popup_menu.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/expressive/expressive_status.dart';
+import '../widgets/expressive/expressive_slide.dart';
 import '../models/legado_book_source.dart';
 import '../services/legado_book_service.dart';
 import '../services/legado_source_io.dart';
@@ -347,6 +350,7 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final expressive = expressiveControls(context);
     final items = _filteredSources;
     final groups = <String>['全部', '已启用', '已禁用', ..._store.allGroups];
     if (!groups.contains(_selectedGroup)) {
@@ -544,151 +548,179 @@ class _LegadoSourceManagerPageState extends State<LegadoSourceManagerPage> {
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
                     itemCount: items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    separatorBuilder: (_, _) =>
+                        SizedBox(height: expressive ? 2 : 8),
                     itemBuilder: (ctx, idx) {
                       final src = items[idx];
                       final check = _store.checkResultOf(src.bookSourceUrl);
-                      return Card(
-                        margin: EdgeInsets.zero,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      src.bookSourceName,
-                                      style: Theme.of(
-                                        ctx,
-                                      ).textTheme.titleMedium,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                      return ExpressiveSlide(
+                        key: ValueKey(src.bookSourceUrl),
+                        commands: [
+                          (
+                            label: '分组',
+                            icon: LucideIcons.folder,
+                            run: () => _editGroupDialog(src),
+                          ),
+                          (
+                            label: src.enabled ? '禁用' : '启用',
+                            icon: LucideIcons.power,
+                            run: () => _store.setEnabled(
+                              src.bookSourceUrl,
+                              !src.enabled,
+                            ),
+                          ),
+                        ],
+                        child: Card(
+                          shape: expressive
+                              ? groupedRowShape(idx, items.length)
+                              : null,
+                          margin: EdgeInsets.zero,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        src.bookSourceName,
+                                        style: Theme.of(
+                                          ctx,
+                                        ).textTheme.titleMedium,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
-                                  ),
-                                  if (check != null)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: Chip(
-                                        visualDensity: VisualDensity.compact,
-                                        backgroundColor: check.ok
-                                            ? Colors.green.withValues(
-                                                alpha: 0.15,
-                                              )
-                                            : Colors.red.withValues(
-                                                alpha: 0.15,
-                                              ),
-                                        label: Text(
-                                          check.ok
-                                              ? '可用 ${check.elapsedMs}ms'
-                                              : '失效',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            color: check.ok
-                                                ? Colors.green.shade800
-                                                : Colors.red.shade800,
+                                    if (check != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 6,
+                                        ),
+                                        child: Chip(
+                                          visualDensity: VisualDensity.compact,
+                                          backgroundColor: check.ok
+                                              ? Colors.green.withValues(
+                                                  alpha: 0.15,
+                                                )
+                                              : Colors.red.withValues(
+                                                  alpha: 0.15,
+                                                ),
+                                          label: Text(
+                                            check.ok
+                                                ? '可用 ${check.elapsedMs}ms'
+                                                : '失效',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: check.ok
+                                                  ? Colors.green.shade800
+                                                  : Colors.red.shade800,
+                                            ),
                                           ),
                                         ),
                                       ),
+                                    Switch(
+                                      value: src.enabled,
+                                      onChanged: (v) => _store.setEnabled(
+                                        src.bookSourceUrl,
+                                        v,
+                                      ),
                                     ),
-                                  Switch(
-                                    value: src.enabled,
-                                    onChanged: (v) =>
-                                        _store.setEnabled(src.bookSourceUrl, v),
-                                  ),
-                                ],
-                              ),
-                              Text(
-                                '${src.bookSourceUrl} · ${src.typeLabel}'
-                                '${src.bookSourceGroup.isEmpty ? '' : ' · ${src.bookSourceGroup}'}',
-                                style: Theme.of(ctx).textTheme.bodySmall,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              if (check != null && !check.ok)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 4),
-                                  child: Text(
-                                    '校验失败（${check.stage}）：${check.message}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.red.shade700,
-                                    ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                                  ],
                                 ),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  TextButton.icon(
-                                    onPressed: () => _editGroupDialog(src),
-                                    icon: const Icon(
-                                      Icons.label_outline,
-                                      size: 16,
+                                Text(
+                                  '${src.bookSourceUrl} · ${src.typeLabel}'
+                                  '${src.bookSourceGroup.isEmpty ? '' : ' · ${src.bookSourceGroup}'}',
+                                  style: Theme.of(ctx).textTheme.bodySmall,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (check != null && !check.ok)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4),
+                                    child: Text(
+                                      '校验失败（${check.stage}）：${check.message}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.red.shade700,
+                                      ),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    label: const Text('分组'),
                                   ),
-                                  TextButton.icon(
-                                    onPressed: () => _showQrExportDialog(src),
-                                    icon: const Icon(Icons.qr_code, size: 16),
-                                    label: const Text('二维码'),
-                                  ),
-                                  AppPopupMenuButton<String>(
-                                    tooltip: '书源操作',
-                                    onSelected: (act) async {
-                                      if (act == 'copy') {
-                                        final j =
-                                            LegadoSourceIo.exportToJsonString([
-                                              src,
-                                            ]);
-                                        await Clipboard.setData(
-                                          ClipboardData(text: j),
-                                        );
-                                        _snack(
-                                          '已复制「${src.bookSourceName}」JSON',
-                                        );
-                                      } else if (act == 'clear_session') {
-                                        await _store.clearSourceSession(
-                                          src.sourceKey,
-                                        );
-                                        _snack(
-                                          '已清除「${src.bookSourceName}」的独立 Cookie 与登录态',
-                                        );
-                                      } else if (act == 'delete') {
-                                        await _store.remove(src.bookSourceUrl);
-                                      }
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(
-                                        value: 'copy',
-                                        child: AppMenuLabel(
-                                          LucideIcons.copy,
-                                          '复制 JSON',
-                                        ),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: [
+                                    TextButton.icon(
+                                      onPressed: () => _editGroupDialog(src),
+                                      icon: const Icon(
+                                        Icons.label_outline,
+                                        size: 16,
                                       ),
-                                      PopupMenuItem(
-                                        value: 'clear_session',
-                                        child: AppMenuLabel(
-                                          LucideIcons.eraser,
-                                          '清除独立登录态与 Cookie',
-                                          destructive: true,
+                                      label: const Text('分组'),
+                                    ),
+                                    TextButton.icon(
+                                      onPressed: () => _showQrExportDialog(src),
+                                      icon: const Icon(Icons.qr_code, size: 16),
+                                      label: const Text('二维码'),
+                                    ),
+                                    AppPopupMenuButton<String>(
+                                      tooltip: '书源操作',
+                                      onSelected: (act) async {
+                                        if (act == 'copy') {
+                                          final j =
+                                              LegadoSourceIo.exportToJsonString(
+                                                [src],
+                                              );
+                                          await Clipboard.setData(
+                                            ClipboardData(text: j),
+                                          );
+                                          _snack(
+                                            '已复制「${src.bookSourceName}」JSON',
+                                          );
+                                        } else if (act == 'clear_session') {
+                                          await _store.clearSourceSession(
+                                            src.sourceKey,
+                                          );
+                                          _snack(
+                                            '已清除「${src.bookSourceName}」的独立 Cookie 与登录态',
+                                          );
+                                        } else if (act == 'delete') {
+                                          await _store.remove(
+                                            src.bookSourceUrl,
+                                          );
+                                        }
+                                      },
+                                      itemBuilder: (_) => const [
+                                        PopupMenuItem(
+                                          value: 'copy',
+                                          child: AppMenuLabel(
+                                            LucideIcons.copy,
+                                            '复制 JSON',
+                                          ),
                                         ),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: AppMenuLabel(
-                                          LucideIcons.trash,
-                                          '删除书源',
-                                          destructive: true,
+                                        PopupMenuItem(
+                                          value: 'clear_session',
+                                          child: AppMenuLabel(
+                                            LucideIcons.eraser,
+                                            '清除独立登录态与 Cookie',
+                                            destructive: true,
+                                          ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ],
+                                        PopupMenuItem(
+                                          value: 'delete',
+                                          child: AppMenuLabel(
+                                            LucideIcons.trash,
+                                            '删除书源',
+                                            destructive: true,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       );

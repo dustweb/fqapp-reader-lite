@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/home_cell.dart';
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/services/shell_layout.dart';
+import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_cell_blocks.dart';
 import 'package:fqapp/widgets/home/home_rank_shelf.dart';
 
@@ -57,6 +61,39 @@ void main() {
     ],
   );
 
+  testWidgets('平面轮播切换未缓存榜单时，加载前后占位高度一致', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = ShellLayoutStore.instance;
+    final previous = store.value;
+    addTearDown(() => store.value = previous);
+    store.value = previous.copyWith(rankStyle: HomeRankStyle.flat);
+    final pending = Completer<List<MediaItem>>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeRankCell(
+            cell: rankCell(),
+            onOpen: (_) {},
+            onMore: () {},
+            loadBoard: (_, _) => pending.future,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    double height() => tester.getSize(find.byType(HomeRankPreview)).height;
+    final before = height();
+    await tester.tap(find.text('完本榜'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(height(), closeTo(before, 0.1));
+    pending.complete([book('b', '完本书')]);
+    await tester.pumpAndSettle();
+    expect(height(), closeTo(before, 0.1));
+    expect(find.text('完本书'), findsOneWidget);
+  });
+
   testWidgets('the strip swaps the preview for the picked board', (
     tester,
   ) async {
@@ -96,6 +133,25 @@ void main() {
     expect(find.text('完本榜书一'), findsOneWidget);
     expect(find.text('预览书一'), findsNothing);
     expect(moreTaps, 0);
+    final store = ShellLayoutStore.instance;
+    final previous = store.value;
+    addTearDown(() => store.value = previous);
+    for (final style in [
+      HomeRankStyle.covers,
+      HomeRankStyle.flat,
+      HomeRankStyle.shelf,
+    ]) {
+      store.value = previous.copyWith(rankStyle: style);
+      await tester.pumpAndSettle();
+      if (style == HomeRankStyle.covers) {
+        expect(find.byType(ClassicHomeRankRail), findsOneWidget);
+      } else {
+        final shelf = tester.widget<HomeRankShelf>(find.byType(HomeRankShelf));
+        expect(shelf.flat, style == HomeRankStyle.flat);
+      }
+      expect(find.text('完本榜书一'), findsOneWidget);
+      expect(calls, hasLength(1));
+    }
   });
 
   testWidgets('without board ids the strip falls back to 「更多」', (tester) async {

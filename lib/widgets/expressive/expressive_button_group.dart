@@ -1,0 +1,199 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../home/home_design.dart';
+import 'expressive_motion.dart';
+
+@immutable
+class ExpressiveSegment {
+  const ExpressiveSegment({
+    required this.key,
+    required this.label,
+    required this.onTap,
+    required this.selected,
+    this.width,
+    this.icon,
+  });
+
+  final Key? key;
+  final String label;
+  final VoidCallback onTap;
+  final bool selected;
+  final double? width;
+  final IconData? icon;
+}
+
+/// The painted boundaries move in pairs. Labels, touch targets and scroll
+/// offsets use the original geometry, including during a cancelled scroll.
+class ExpressiveButtonGroup extends StatefulWidget {
+  const ExpressiveButtonGroup({
+    super.key,
+    required this.segments,
+    this.height = 48,
+    this.background,
+  });
+
+  final List<ExpressiveSegment> segments;
+  final double height;
+  final Color? background;
+
+  @override
+  State<ExpressiveButtonGroup> createState() => _ExpressiveButtonGroupState();
+}
+
+class _ExpressiveButtonGroupState extends State<ExpressiveButtonGroup> {
+  int? _pressed;
+  bool _held = false;
+  Timer? _minimumPress;
+
+  // InkWell may highlight and release in the same frame for a quick tap.
+  // Keep that feedback visible without delaying selection or moving hit targets.
+  void _highlight(int index, bool down) {
+    if (!down && _pressed != index) return;
+    _held = down;
+    if (down) {
+      _minimumPress?.cancel();
+      setState(() => _pressed = index);
+      _minimumPress = Timer(const Duration(milliseconds: 100), () {
+        if (!_held) setState(() => _pressed = null);
+      });
+    } else if (_minimumPress?.isActive != true) {
+      setState(() => _pressed = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    _minimumPress?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(ExpressiveButtonGroup oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.segments.length != widget.segments.length) _pressed = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = HomePalette.of(context);
+    final motion = expressiveMotionEnabled(context);
+    final contrast = palette.eink || MediaQuery.highContrastOf(context);
+    final items = widget.segments;
+    // Each separator has exactly one displacement shared by its two sides.
+    double displacement(int boundary) {
+      if (!motion || boundary <= 0 || boundary >= items.length) return 0;
+      if (_pressed == boundary - 1) return 7;
+      if (_pressed == boundary) return -7;
+      return 0;
+    }
+
+    Widget slot(int i) {
+      final item = items[i];
+      final pressed = _pressed == i && motion;
+      final selected = item.selected;
+      final color = selected
+          ? (contrast ? palette.surface : palette.onAccent)
+          : palette.ink;
+      final fill = selected
+          ? (contrast ? palette.ink : palette.accentFill)
+          : widget.background ?? palette.surface;
+      final outer = Radius.circular(pressed ? 16 : 24);
+      final inner = Radius.circular(
+        pressed
+            ? 9
+            : selected
+            ? 24
+            : 6,
+      );
+      final corners = BorderRadiusDirectional.horizontal(
+        start: i == 0 ? outer : inner,
+        end: i == items.length - 1 ? outer : inner,
+      ).resolve(Directionality.of(context));
+      final duration = motion ? ExpressiveSpring.duration : Duration.zero;
+      final child = SizedBox(
+        key: item.key,
+        width: item.width,
+        height: widget.height,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            AnimatedPositionedDirectional(
+              duration: duration,
+              curve: const ExpressiveSpring(),
+              start: displacement(i),
+              end: -displacement(i + 1),
+              top: 0,
+              bottom: 0,
+              child: AnimatedContainer(
+                duration: motion
+                    ? const Duration(milliseconds: 160)
+                    : Duration.zero,
+                curve: Curves.easeOutCubic,
+                decoration: BoxDecoration(
+                  color: pressed
+                      ? Color.alphaBlend(color.withValues(alpha: .11), fill)
+                      : fill,
+                  borderRadius: corners,
+                  border: contrast ? Border.all(color: palette.ink) : null,
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: Semantics(
+                selected: selected,
+                button: true,
+                inMutuallyExclusiveGroup: true,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: item.onTap,
+                    borderRadius: corners,
+                    highlightColor: motion ? Colors.transparent : null,
+                    splashFactory: motion ? NoSplash.splashFactory : null,
+                    onHighlightChanged: motion
+                        ? (down) => _highlight(i, down)
+                        : null,
+                    child: Center(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (item.icon != null) ...[
+                            Icon(item.icon, size: 17, color: color),
+                            const SizedBox(width: 6),
+                          ],
+                          Flexible(
+                            child: Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: item.icon == null ? 15 : 14,
+                                fontWeight: selected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      return item.width == null ? Expanded(child: child) : child;
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      spacing: 3,
+      children: [for (var i = 0; i < items.length; i++) slot(i)],
+    );
+  }
+}

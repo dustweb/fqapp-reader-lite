@@ -16,9 +16,16 @@ class ReaderPanelStyle {
 
   static final _themes = <(AppThemeStyle, bool, bool, bool), ThemeData>{};
 
+  static Color? _cachedSeed;
+
   factory ReaderPanelStyle.of(BuildContext context, ReaderThemePreset preset) {
     final tokens = AppUiScope.presentationOf(context).tokens;
     final colors = preset.isEink ? null : ThemeColors.of(context);
+    if (tokens.style == AppThemeStyle.expressive &&
+        _cachedSeed != AppTheme.expressiveSeed) {
+      _themes.removeWhere((key, _) => key.$1 == AppThemeStyle.expressive);
+      _cachedSeed = AppTheme.expressiveSeed;
+    }
     final key = (tokens.style, preset.isDark, preset.isEink, preset.isOled);
     final appTheme = _themes.putIfAbsent(
       key,

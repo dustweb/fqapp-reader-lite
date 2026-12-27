@@ -12,6 +12,7 @@ import '../services/connectivity_status.dart' show watchWifiOnly;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_feedback.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/audio_extra.dart';
@@ -30,6 +31,7 @@ import '../services/audio_download_store.dart';
 import '../services/audio_history.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
+import '../services/book_cover_preferences.dart';
 import '../services/ios_audio_session.dart';
 import '../services/audio_play_error.dart';
 import '../services/audio_playback_choice.dart';
@@ -68,6 +70,7 @@ import 'legado_http_tts_page.dart';
 import '../widgets/audio/audio_offline_section.dart';
 import '../widgets/audio/audio_floating_player.dart';
 import '../widgets/audio/audio_control_rows.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/audio/audio_quick_rows.dart';
 import '../widgets/audio/audio_sleep_timer.dart';
 import '../widgets/audio/audio_speed_controls.dart';
@@ -200,6 +203,10 @@ class AudioPage extends StatefulWidget {
   /// Reopening the current work keeps its live session. A chapter/paragraph
   /// request can opt out to seek deliberately instead.
   final bool resumeSession;
+
+  /// A tap on a listening shortcut can resume a paused player. Merely opening
+  /// its view (e.g. from the floating cover) must preserve the pause.
+  final bool resumePausedSession;
   final ReaderStore? historyStore;
   final AudioSourcePreferences? sourcePreferences;
 
@@ -225,6 +232,9 @@ class AudioPage extends StatefulWidget {
   /// 展开态全文：按原著章节 id 取整章正文。默认走 `/novel` 接口；
   /// 测试可以注入一份 [ChapterContent]，不让页面偷偷联网。
   final ChapterContentLoader? contentLoader;
+
+  /// 下载管理只读取该书已缓存的正文。纯音频下载仍可照常播放。
+  final ChapterCache? offlineTextCache;
 
   /// Current-chapter opening excerpt shown under the cover, mirroring the
   /// official listening page. Defaults to `/chapters/summary`.
@@ -252,6 +262,7 @@ class AudioPage extends StatefulWidget {
     this.initialRate,
     this.autoplay = true,
     this.resumeSession = true,
+    this.resumePausedSession = false,
     this.cover = '',
     this.historyStore,
     this.sourcePreferences,
@@ -263,6 +274,7 @@ class AudioPage extends StatefulWidget {
     this.subtitleLoader,
     this.timePointLoader,
     this.contentLoader,
+    this.offlineTextCache,
     this.excerptLoader,
     this.directoryLoader,
     this.downloadStore,
@@ -385,7 +397,11 @@ class _AudioPageState extends State<AudioPage> {
 
   void _syncCoverTheme() {
     final session = _session;
-    if (session == null || _themeSource.isNotEmpty) return;
+    if (session == null ||
+        _themeSource.isNotEmpty ||
+        BookCoverScope.of(context).offlineOnly) {
+      return;
+    }
     // 墨水屏固定纯黑白，封面取色没有意义，也省掉一次解码。
     if (einkModeNotifier.value) return;
     final cover = session.request.cover.isNotEmpty
@@ -814,6 +830,19 @@ class _AudioPageState extends State<AudioPage> {
     apply: c._applyListeningVolume,
   );
 
+  bool get _wavePlaying =>
+      c._wantPlay &&
+      !c._completed &&
+      c._player?.playing == true &&
+      c._player?.buffering == false;
+
+  Widget _seekProgress(
+    Widget Function(Duration position, double? preview) builder,
+  ) => ListenableBuilder(
+    listenable: Listenable.merge([c._position, c._seekPreview]),
+    builder: (context, _) => builder(c._position.value, c._seekPreview.value),
+  );
+
   Widget _desktopAudio(
     HomePalette palette,
     Chapter chapter,
@@ -958,12 +987,12 @@ class _AudioPageState extends State<AudioPage> {
               padding: const EdgeInsets.fromLTRB(32, 8, 32, 12),
               child: Column(
                 children: [
-                  ValueListenableBuilder<Duration>(
-                    valueListenable: c._position,
-                    builder: (context, position, _) => AudioProgressRow(
+                  _seekProgress(
+                    (position, preview) => AudioProgressRow(
                       position: position,
                       duration: c._duration,
-                      preview: c._seekPreview.value,
+                      preview: preview,
+                      playing: _wavePlaying,
                       enabled: c._ready,
                       onChanged: c._previewSeek,
                       onChangeEnd: (value) =>
@@ -1018,15 +1047,41 @@ class _AudioPageState extends State<AudioPage> {
   /// their subtitle view; their chapter numbers cannot map a different book.
   Future<void> _showReadAlong() async {
     if (c._closed || c._chapters.isEmpty) return;
-    if (c._mode == 'tts' && c._ttsBookId == c._bookId && !c._offline) {
+    final bookId = c._bookId;
+    final cache =
+        c._offline &&
+            c.subtitlesEstimated &&
+            c._subtitles is! RecognizedTranscript &&
+            bookId == c.request.bookId
+        ? c.request.offlineTextCache
+        : null;
+    if (c._mode == 'tts' &&
+        c._ttsBookId == bookId &&
+        (!c._offline || cache != null)) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => ReaderPage(
-            bookId: c._bookId,
+            bookId: bookId,
             title: c._title,
             cover: c._cover,
             chapters: c._sourceChapters,
             startIndex: c._canonicalIndex,
+            localOnly: cache != null,
+            canRefreshChapter: cache == null ? null : false,
+            readerStore: c.request.historyStore,
+            chapterCache: cache,
+            chapterLoader: cache == null
+                ? null
+                : (chapter) async {
+                    final text = await cache.read(
+                      bookId: bookId,
+                      chapterId: chapter.itemId,
+                    );
+                    if (text == null || text.isEmpty) {
+                      throw StateError('本章正文未缓存');
+                    }
+                    return text;
+                  },
           ),
         ),
       );
@@ -1111,6 +1166,16 @@ class _AudioPageState extends State<AudioPage> {
   }
 
   Future<void> _showSubtitleSheet() async {
+    final task = c._transcription;
+    task.prioritize(visible: true, position: c._position.value);
+    try {
+      await _showSubtitleContent();
+    } finally {
+      task.prioritize(visible: false);
+    }
+  }
+
+  Future<void> _showSubtitleContent() async {
     final palette = HomePalette.of(context);
     await showModalBottomSheet<void>(
       context: context,
@@ -1251,9 +1316,7 @@ class _AudioPageState extends State<AudioPage> {
   }
 
   void _showReadAlongUnavailable(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    showAppNotice(context, message);
   }
 
   /// 当前主播的上游标签（形如 `主播：老恒`），供真人讲书页头那一行使用。
@@ -1296,36 +1359,45 @@ class _AudioPageState extends State<AudioPage> {
               onTap: c._index > 0 ? () => c._openChapter(c._index - 1) : null,
             ),
             SizedBox(width: gap),
-            Semantics(
-              button: true,
-              child: SizedBox(
-                key: const Key('audio_play'),
-                width: 60,
-                height: 60,
-                child: IconButton(
-                  tooltip: playing ? '暂停' : '播放',
-                  onPressed: c._ready ? c._togglePlayback : null,
-                  padding: EdgeInsets.zero,
-                  iconSize: 40,
-                  style: IconButton.styleFrom(
-                    foregroundColor: palette.ink,
-                    disabledForegroundColor: palette.muted.withValues(
-                      alpha: 0.5,
+            if (useExpressiveControls(context, palette))
+              ExpressivePlayButton(
+                playing: playing,
+                loading: loading,
+                onPressed: c._ready ? c._togglePlayback : null,
+                background: palette.accentFill,
+                foreground: palette.onAccent,
+              )
+            else
+              Semantics(
+                button: true,
+                child: SizedBox(
+                  key: const Key('audio_play'),
+                  width: 60,
+                  height: 60,
+                  child: IconButton(
+                    tooltip: playing ? '暂停' : '播放',
+                    onPressed: c._ready ? c._togglePlayback : null,
+                    padding: EdgeInsets.zero,
+                    iconSize: 40,
+                    style: IconButton.styleFrom(
+                      foregroundColor: palette.ink,
+                      disabledForegroundColor: palette.muted.withValues(
+                        alpha: 0.5,
+                      ),
                     ),
+                    icon: loading && !playing
+                        ? SizedBox(
+                            width: 26,
+                            height: 26,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: palette.accentText,
+                            ),
+                          )
+                        : Icon(playing ? LucideIcons.pause : LucideIcons.play),
                   ),
-                  icon: loading && !playing
-                      ? SizedBox(
-                          width: 26,
-                          height: 26,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: palette.accentText,
-                          ),
-                        )
-                      : Icon(playing ? LucideIcons.pause : LucideIcons.play),
                 ),
               ),
-            ),
             SizedBox(width: gap),
             _TransportButton(
               icon: LucideIcons.skip_forward,
@@ -1401,9 +1473,21 @@ class _AudioPageState extends State<AudioPage> {
         ],
       );
     }
-    // 走到这里只可能是「本章播完」：本卡片的渲染条件已限定
-    // error / loading / buffering / completed 四种，前三种上面都提前返回了。
-    // 原先这里还有个「正在播放 / 已暂停」的分支，永远不可达，已删除。
+    // The desktop layout keeps this slot visible during ordinary playback.
+    if (!c._completed) {
+      return _seekProgress(
+        (position, preview) => Text(
+          formatAudioProgress(
+            preview == null
+                ? position
+                : Duration(milliseconds: preview.round()),
+            c._duration,
+          ),
+          textAlign: TextAlign.center,
+          style: TextStyle(color: palette.muted, fontSize: 12.5),
+        ),
+      );
+    }
     // 官方 `v7`「已播完最新章节，去听听其它内容吧」只在**末章**播完时出现。
     return Text(
       c.atLastChapter ? '已播完最新章节，去听听其它内容吧' : '本章已播完',

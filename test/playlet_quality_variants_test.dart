@@ -80,7 +80,6 @@ void main() {
                   onPressed: () => showModalBottomSheet<void>(
                     context: context,
                     builder: (_) => PlayletMorePanel(
-                      fillScreen: false,
                       defaultMute: true,
                       danmakuEnabled: false,
                       qualityLabel: qualityLabel,

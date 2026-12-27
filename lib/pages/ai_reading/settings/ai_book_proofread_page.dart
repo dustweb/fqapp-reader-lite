@@ -9,6 +9,8 @@ import '../../../services/ai_reading/ai_controller.dart';
 import '../../../services/ai_reading/ai_request_foreground.dart';
 import '../../../services/api_client.dart';
 import '../../../services/chapter_cache_store.dart';
+import '../../../services/imported_book_store.dart';
+import '../../../services/last_read_launcher.dart';
 import '../../../services/library_store.dart';
 import '../../../services/reader_chapter_order.dart';
 import '../../../services/reader_history.dart';
@@ -21,6 +23,22 @@ import 'ai_settings_page.dart';
 enum _EntryFilter { all, failed, skipped, passed }
 
 enum _BudgetPauseAction { openBudget, stop, currentChapter, wholeBatch }
+
+/// 全本校对加载单章正文：本地导入书读私有章节文件，其余书走远端图文接口。
+///
+/// 本地书号（`local_*`）不属于远端内容源，不能拿章节 id 去请求章节接口。
+Future<String> loadAiBookProofreadChapterText(
+  String bookId,
+  Chapter chapter, {
+  ImportedBookStore? importedBookStore,
+}) async {
+  if (ImportedBookStore.isLocalBookId(bookId)) {
+    final store = importedBookStore ?? ImportedBookStore.instance;
+    return store.chapterText(bookId, chapter.itemId);
+  }
+  final content = await ApiClient.instance.chapterContent(chapter.itemId);
+  return content.toCacheText();
+}
 
 /// 全本校对：从第一章（或当前章节）逐章跑 AI 校对，报告通过 / 失败 / 跳过。
 ///
@@ -43,6 +61,7 @@ class AiBookProofreadPage extends StatefulWidget {
     this.aiReadyOverride,
     this.priorLoader,
     this.loadChapters,
+    this.importedBookStore,
     this.budgetSettingsBuilder,
     this.readerBuilder,
   });
@@ -61,6 +80,9 @@ class AiBookProofreadPage extends StatefulWidget {
   final bool? aiReadyOverride;
   final Future<AiProofreadPriorHistory> Function(String bookId)? priorLoader;
   final Future<List<List<Chapter>>> Function(String bookId)? loadChapters;
+
+  /// 本地导入书读取目录、正文与打开阅读器时使用的存储；测试可注入临时目录。
+  final ImportedBookStore? importedBookStore;
 
   /// 预算暂停弹窗「调整预算」打开的页面；测试可替换为轻量页面。
   final Widget Function()? budgetSettingsBuilder;
@@ -83,6 +105,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   bool _loading = true;
   bool _pauseDialogOpen = false;
   bool _routeCurrent = false;
+  bool _rebindScheduled = false;
   bool _compactHeader = false;
   bool _supportsLiveUpdates = false;
   String? _loadError;
@@ -90,6 +113,11 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   _EntryFilter _filter = _EntryFilter.all;
   final Map<String, int> _chapterOrder = <String, int>{};
   ScaffoldMessengerState? _messenger;
+
+  ImportedBookStore get _importedBooks =>
+      widget.importedBookStore ?? ImportedBookStore.instance;
+
+  bool get _isLocalBook => ImportedBookStore.isLocalBookId(widget.bookId);
 
   @override
   void initState() {
@@ -115,7 +143,34 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     super.didChangeDependencies();
     _messenger = ScaffoldMessenger.maybeOf(context);
     _routeCurrent = ModalRoute.isCurrentOf(context) ?? true;
-    if (_routeCurrent && !_loading) _syncPauseDialog();
+    if (_routeCurrent && !_loading) {
+      if (!_scheduleRetiredRunnerRebind()) _syncPauseDialog();
+    }
+  }
+
+  /// The reader opened from a result can edit a chapter or resplit a TXT
+  /// while this route stays mounted. Its old shared runner is then disposed.
+  bool _scheduleRetiredRunnerRebind() {
+    if (widget.runner != null || _runner?.isRetired != true) return false;
+    if (_rebindScheduled || !_routeCurrent || _loading) return true;
+    _rebindScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _rebindScheduled = false;
+      if (!mounted ||
+          !_routeCurrent ||
+          _loading ||
+          _runner?.isRetired != true) {
+        return;
+      }
+      _runner?.removeListener(_onChanged);
+      _runner = null;
+      _priorCachedIds = const {};
+      _filter = _EntryFilter.all;
+      // A re-split local import may also have a different catalogue.
+      if (_isLocalBook) _sourceChapters = const [];
+      unawaited(_prepare());
+    });
+    return true;
   }
 
   Future<void> _toggleTracking(AiBookProofread runner) async {
@@ -241,15 +296,31 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         return;
       }
       if (_sourceChapters.isEmpty) {
+        final local = _isLocalBook;
         try {
-          final chapters = await _loadDirectory();
-          if (!mounted) return;
-          _sourceChapters = chapters;
+          if (local && widget.loadChapters == null) {
+            // 本地导入书的目录只在私有清单里，远端目录接口不认识 local_ 书号。
+            final book = await _importedBooks.book(widget.bookId);
+            if (book == null) {
+              if (mounted) {
+                setState(() {
+                  _loading = false;
+                  _loadError = '本地书籍不存在或已损坏，请重新导入后重试';
+                });
+              }
+              return;
+            }
+            _sourceChapters = List<Chapter>.of(book.chapters);
+          } else {
+            final chapters = await _loadDirectory();
+            if (!mounted) return;
+            _sourceChapters = chapters;
+          }
         } catch (_) {
           if (mounted) {
             setState(() {
               _loading = false;
-              _loadError = '目录读取失败，请联网后重试';
+              _loadError = local ? '本地目录读取失败，请确认文件完整后重试' : '目录读取失败，请联网后重试';
             });
           }
           return;
@@ -301,9 +372,12 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         _aiReady = AiReadingController.instance.isReady;
       }
       try {
-        final prior = await (widget.priorLoader ?? loadAiProofreadPriorHistory)(
-          widget.bookId,
-        );
+        final prior = widget.priorLoader != null
+            ? await widget.priorLoader!(widget.bookId)
+            : await loadAiProofreadPriorHistory(
+                widget.bookId,
+                chapters: _sourceChapters,
+              );
         _priorCachedIds = prior.cachedChapterIds;
         final runner = _runner;
         if (runner != null && runner.entries.isEmpty) {
@@ -321,7 +395,7 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         _loading = false;
         _loadError = null;
       });
-      _syncPauseDialog();
+      if (!_scheduleRetiredRunnerRebind()) _syncPauseDialog();
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -368,9 +442,17 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
       bookId: widget.bookId,
       bookTitle: widget.title,
       chapters: _sourceChapters,
+      // 书旗走独立加载器；本地导入书读私有章节文件；其余走注入/默认图文接口。
       loader:
           _shuqiLoader ??
           (chapter) async {
+            if (ImportedBookStore.isLocalBookId(widget.bookId)) {
+              return loadAiBookProofreadChapterText(
+                widget.bookId,
+                chapter,
+                importedBookStore: widget.importedBookStore,
+              );
+            }
             final content = await api.chapterContent(chapter.itemId);
             return content.toCacheText();
           },
@@ -380,13 +462,14 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     if (!mounted) return;
     if (identical(runner, _runner)) return;
     _runner?.removeListener(_onChanged);
-    _runner = runner..addListener(_onChanged);
+    _runner = runner;
+    if (!runner.isRetired) runner.addListener(_onChanged);
   }
 
   void _onChanged() {
     if (!mounted) return;
     setState(() {});
-    _syncPauseDialog();
+    if (!_scheduleRetiredRunnerRebind()) _syncPauseDialog();
   }
 
   void _syncPauseDialog() {
@@ -530,7 +613,11 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     required bool restart,
   }) async {
     final runner = _runner;
-    if (runner == null || !_aiReady || _chapters.isEmpty || runner.isActive) {
+    if (runner == null ||
+        runner.isRetired ||
+        !_aiReady ||
+        _chapters.isEmpty ||
+        runner.isActive) {
       return;
     }
     var selectedStart = fromCurrent && _currentIndex > 0 ? _currentIndex : 0;
@@ -980,16 +1067,47 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
     }
     if (action == 'read' && mounted && chapterIndex != null) {
       final shuqi = _shuqiLoader;
-      final startIndex = shuqi == null
-          ? chapterIndex
-          : _sourceChapters.indexWhere((c) => c.itemId == entry.chapterId);
-      if (startIndex < 0) return;
+      final local = _isLocalBook;
+      var chapters = _sourceChapters;
+      if (local) {
+        final route = ModalRoute.of(context);
+        final book = await LocalBookUpdateActions(
+          context,
+        ).bookForReading(_importedBooks, widget.bookId);
+        if (!mounted || route?.isCurrent == false) return;
+        if (book == null || book.chapters.isEmpty) {
+          _snack('本地书籍不存在或已损坏，请重新导入后重试');
+          return;
+        }
+        chapters = book.chapters;
+      }
+      // ReaderPage 会再次应用 ReaderChapterOrder，这里要传源顺序目录与索引。
+      final sourceIndex = chapters.indexWhere(
+        (chapter) => chapter.itemId == entry.chapterId,
+      );
+      if (sourceIndex < 0) {
+        if (local) {
+          _snack('原文件已更新，所选章节已不存在');
+          _scheduleRetiredRunnerRebind();
+        }
+        return;
+      }
       final cover = shuqi == null || widget.readerBuilder != null
           ? ''
           : await _shuqiCover();
       if (!mounted) return;
       final page =
-          widget.readerBuilder?.call(context, entry.chapterId, chapterIndex) ??
+          widget.readerBuilder?.call(
+            context,
+            entry.chapterId,
+            local
+                ? ReaderChapterOrder.instance
+                      .chapters(widget.bookId, chapters)
+                      .indexWhere(
+                        (chapter) => chapter.itemId == entry.chapterId,
+                      )
+                : chapterIndex,
+          ) ??
           ReaderPage(
             bookId: widget.bookId,
             title: widget.title,
@@ -997,11 +1115,18 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
             shelfItem: shuqi == null
                 ? null
                 : widget.shelfItem?.copyWith(cover: cover),
-            chapters: shuqi == null ? _chapters : _sourceChapters,
-            startIndex: startIndex,
-            localOnly: shuqi != null,
+            chapters: chapters,
+            startIndex: sourceIndex,
+            localOnly: shuqi != null || local,
             canRefreshChapter: shuqi == null ? null : true,
-            chapterLoader: shuqi,
+            chapterLoader:
+                shuqi ??
+                (local
+                    ? (chapter) => _importedBooks.chapterText(
+                        widget.bookId,
+                        chapter.itemId,
+                      )
+                    : null),
             chapterCache: shuqi == null ? null : widget.cache,
           );
       unawaited(
@@ -1092,7 +1217,8 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final palette = HomePalette.of(context);
-    final runner = _runner;
+    final retained = _runner;
+    final runner = retained?.isRetired == true ? null : retained;
     final active = runner?.isActive ?? false;
     return PopScope<Object?>(
       onPopInvokedWithResult: _onPopInvokedWithResult,
@@ -1138,7 +1264,10 @@ class _AiBookProofreadPageState extends State<AiBookProofreadPage> {
         body: SafeArea(
           child: Builder(
             builder: (context) {
-              if (_loading) {
+              if (widget.runner != null && retained?.isRetired == true) {
+                return const Center(child: Text('校对任务已失效，请返回后重新打开'));
+              }
+              if (_loading || retained?.isRetired == true) {
                 return const Center(
                   key: ValueKey('ai_proofread_loading'),
                   child: CircularProgressIndicator(),

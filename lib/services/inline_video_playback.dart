@@ -13,13 +13,17 @@ import 'api_client.dart';
 import 'app_log.dart';
 import 'bytevc2_transcode.dart';
 import 'drama_download_store.dart';
+import 'drama_downloader.dart';
 import 'drama_mute_preferences.dart';
-import 'desktop_platform.dart' show isWindowsDesktop;
+import 'desktop_platform.dart'
+    show isAndroidPlatform, isMediaDesktop, isWindowsDesktop;
+import 'drama_preloader.dart';
 import 'episode_source_cache.dart';
 import 'library_store.dart';
 import 'native_player.dart';
 import 'playback_issue.dart';
 import 'player_history.dart';
+import 'player_load_diagnostics.dart' show logWindowsEpisodeSwitch;
 import 'player_panel_preferences.dart';
 import 'player_preferences.dart';
 import 'player_pool.dart';
@@ -38,7 +42,7 @@ import 'video_catalogue.dart';
 /// Progress is saved when a player is stopped or released, using the same
 /// fields as the full page player (`player_page.dart`). A completed episode
 /// advances within the same series while playback is still wanted. Statistics,
-/// diagnostics, and adjacent-series prefetch remain intentionally out of scope.
+/// and diagnostics remain intentionally out of scope.
 /// 倍速(面板选档 + 长按快进)与横滑 seek 已在会话内支持。
 class InlineVideoPlayback {
   InlineVideoPlayback({
@@ -49,17 +53,21 @@ class InlineVideoPlayback {
     this.historyStore,
     PlayerPool? pool,
   }) : pool = pool ?? PlayerPool() {
-    // The address cache is page-local: it keeps {url,keyHex} for at most two
-    // episodes with a two minute TTL and never downloads media bytes.
+    // 当前集和预取窗口共享地址缓存，媒体数据由原生播放器持有。
     _sources =
         sources ??
         EpisodeSourceCache(
+          capacity: isAndroidPlatform ? 4 : 2,
           codecFallbackLoader: (chapter) async => EpisodeSource.fromResponse(
             await _content(chapter.itemId, codecFallback: true),
           ),
           loader: (chapter, {required bool prefetch}) async =>
               EpisodeSource.fromResponse(
-                await _content(chapter.itemId, prefetch: prefetch),
+                await _content(
+                  chapter.itemId,
+                  prefetch: prefetch,
+                  tab: prefetch ? _prefetchTabs[chapter] : null,
+                ),
               ),
         );
   }
@@ -77,6 +85,9 @@ class InlineVideoPlayback {
   final NativePlayer Function()? playerFactory;
   final ReaderStore? historyStore;
   late final EpisodeSourceCache _sources;
+  DramaPreloader? _preloader;
+  final _prefetchTabs = Expando<String>();
+  List<MediaItem> _upcoming = const [];
 
   /// Texture of the current player, `null` while nothing is mounted.
   final ValueNotifier<int?> textureId = ValueNotifier<int?>(null);
@@ -254,13 +265,14 @@ class InlineVideoPlayback {
   Future<Map<String, dynamic>> _content(
     String itemId, {
     bool prefetch = false,
+    String? tab,
     bool codecFallback = false,
   }) async {
     final loader = contentLoader;
-    if (loader != null) return loader(itemId, _tab);
+    if (loader != null) return loader(itemId, tab ?? _tab);
     return ApiClient.instance.content(
       itemId,
-      tab: _tab,
+      tab: tab ?? _tab,
       mode: 'stream',
       // 装了内置转码器就声明自己吃 bytevc2(#466);否则核心维持原拒绝结论。
       transcode:
@@ -278,8 +290,9 @@ class InlineVideoPlayback {
   Future<List<Chapter>> _episodesFor(
     String contentId,
     String tab,
-    MediaItem series,
-  ) async {
+    MediaItem series, {
+    bool Function()? stillWanted,
+  }) async {
     final key = '$contentId|$tab';
     final cached = _directories[key];
     if (cached != null) return cached;
@@ -290,6 +303,7 @@ class InlineVideoPlayback {
       episodeId: series.episodeId,
       title: series.title,
       loader: loader == null ? null : () => loader(contentId, tab),
+      stillWanted: stillWanted,
     );
     if (hasCompleteEpisodeCatalogue(episodes)) _directories[key] = episodes;
     return episodes;
@@ -343,12 +357,41 @@ class InlineVideoPlayback {
     }
     final generation = ++_generation;
     final contentId = series.seriesId ?? series.id;
+    final nextIndex = _upcoming.indexWhere(
+      (item) => _poolKey(item) == contentId,
+    );
+    _preloader?.stop(
+      keep: [
+        contentId,
+        if (_active?.id == series.id)
+          ..._upcoming.map(_poolKey)
+        else if (nextIndex >= 0)
+          ..._upcoming.skip(nextIndex + 1).map(_poolKey),
+      ],
+    );
+    if (_active?.id != series.id) {
+      _upcoming = const [];
+    }
     final tab = series.kind == 'manju' ? '漫剧' : '短剧';
     // The drama being left still belongs to the old player, so its progress is
     // captured before the state below is replaced. Writes queue behind each
     // other per store, so the next read still sees this entry.
     final previous = _player;
     final previousId = _active == null ? null : _poolKey(_active!);
+    final previousIndex = _activeIndex;
+    if (previousId == contentId &&
+        previousIndex != null &&
+        startEpisodeIndex != null &&
+        startEpisodeIndex >= 0 &&
+        startEpisodeIndex < _episodes.length &&
+        startEpisodeIndex != previousIndex) {
+      logWindowsEpisodeSwitch(
+        fromIndex: previousIndex,
+        toIndex: startEpisodeIndex,
+        automatic: _automaticEpisode,
+        inline: true,
+      );
+    }
     if (previous != null) unawaited(_persistProgress());
     _tab = tab;
     _active = series;
@@ -366,6 +409,8 @@ class InlineVideoPlayback {
     // are dropped here so it stops driving this session's notifiers.
     _detachSubscriptions();
     _player = null;
+    // Detach the desktop speaker from the parked player during a slow switch.
+    if (isMediaDesktop) textureId.value = null;
     if (previous != null && previousId != null && previousId != contentId) {
       _parkWithState(previousId, previous);
     } else if (previous != null && previousId == contentId) {
@@ -509,6 +554,7 @@ class InlineVideoPlayback {
       if (!_current(generation)) return;
       final player = candidate = playerFactory?.call() ?? NativePlayer();
       _player = player;
+      player.preloadOwner = _preloader?.owner;
       await player.create(source.url, source.keyHex, startMs: startMs);
       if (!_current(generation, player)) {
         if (identical(_player, player)) _player = null;
@@ -587,6 +633,7 @@ class InlineVideoPlayback {
     final generation = ++_generation;
     final resume = position.value;
     final resumeWantsPlay = _wantsPlay && _playbackRequested(player);
+    _preloader?.stop();
     _detachSubscriptions();
     if (identical(_player, player)) _player = null;
     _currentSource = source.withVariant(variant);
@@ -649,21 +696,104 @@ class InlineVideoPlayback {
     }
   }
 
-  /// Prefetches the directory and resume episode stream for [nextSeries] in the background.
-  Future<void> prefetchNextDrama(MediaItem nextSeries) async {
+  void prepareUpcoming(Iterable<MediaItem> items) {
     if (_disposed) return;
-    final generation = _generation;
-    final contentId = nextSeries.seriesId ?? nextSeries.id;
-    final tab = nextSeries.kind == 'manju' ? '漫剧' : '短剧';
-    try {
-      final history = _readResume(contentId);
-      final episodes = await _episodesFor(contentId, tab, nextSeries);
-      final saved = await history;
-      if (_disposed || generation != _generation || episodes.isEmpty) return;
-      await _sources.prefetch(
-        episodes[resumeEpisodeIndex(saved, episodes) ?? 0],
-        stillWanted: () => !_disposed && generation == _generation,
+    final next = items.take(3).toList();
+    if (next.length == _upcoming.length &&
+        next.asMap().entries.every((e) {
+          final old = _upcoming[e.key];
+          return _poolKey(old) == _poolKey(e.value) &&
+              old.episodeId == e.value.episodeId &&
+              old.kind == e.value.kind;
+        })) {
+      return;
+    }
+    if (_upcoming.isNotEmpty) {
+      _preloader?.stop(
+        keep: [if (_active != null) _poolKey(_active!), ...next.map(_poolKey)],
       );
+    }
+    _upcoming = next;
+    if (_upcoming.isEmpty) return;
+    if (!isAndroidPlatform) {
+      unawaited(_prefetchAddress(_generation));
+      return;
+    }
+    _preloader ??= DramaPreloader(_sources);
+    _updatePreloader();
+  }
+
+  void _updatePreloader() {
+    final player = _player;
+    if (_disposed || _preloader == null || !_wantsPlay || player == null) {
+      return;
+    }
+    if (player.buffering || (!player.playing && player.playWhenReady)) {
+      _preloader!.buffering();
+    } else if (_upcoming.isNotEmpty &&
+        player.firstFrameRendered &&
+        player.playing) {
+      _preloader!.start(_nextDrama);
+    } else {
+      _preloader!.suspend();
+    }
+  }
+
+  Future<PreloadTarget?> _nextDrama(
+    int offset,
+    bool Function() stillWanted,
+  ) async {
+    if (offset > _upcoming.length) return null;
+    final nextSeries = _upcoming[offset - 1];
+    final contentId = _poolKey(nextSeries);
+    if (!isVideoKind(nextSeries.kind) ||
+        pool.peek(contentId) != null ||
+        contentId == _active?.seriesId ||
+        contentId == _active?.id) {
+      return null;
+    }
+    final tab = nextSeries.kind == 'manju' ? '漫剧' : '短剧';
+    final history = _readResume(contentId);
+    final episodes = await _episodesFor(
+      contentId,
+      tab,
+      nextSeries,
+      stillWanted: stillWanted,
+    );
+    final saved = await history;
+    if (!stillWanted() || episodes.isEmpty) return null;
+    final index = resumeEpisodeIndex(saved, episodes);
+    final episode = episodes[index ?? 0];
+    if (episode.disabled || await _offlineSource(episode) != null) return null;
+    if (!stillWanted() ||
+        (HiveDramaDownloadStore.instance.isReady &&
+            DramaDownloader.instance.isScheduled(episode.itemId))) {
+      return null;
+    }
+    _prefetchTabs[episode] = tab;
+    final seconds = saved?['position'];
+    final total = saved?['duration'];
+    final startMs =
+        index != null &&
+            seconds is num &&
+            seconds > 0 &&
+            seconds * 1000 < 0x7fffffffffffffff &&
+            (total is! num || !total.isFinite || total <= 0 || seconds < total)
+        ? (seconds * 1000).round()
+        : 0;
+    return (series: contentId, episode: episode, startMs: startMs);
+  }
+
+  Future<void> _prefetchAddress(int generation) async {
+    try {
+      final window = _upcoming;
+      bool wanted() =>
+          !_disposed &&
+          generation == _generation &&
+          identical(window, _upcoming);
+      final target = await _nextDrama(1, wanted);
+      if (target == null) return;
+      await _sources.prefetch(target.episode, stillWanted: wanted);
     } catch (_) {
       // Speculative prefetch errors are silent.
     }
@@ -705,8 +835,9 @@ class InlineVideoPlayback {
   /// Stop playback, keeping the current player so [resume] can restart it
   /// without another create. Used for a muted tab, the app going to the
   /// background, a feed drag and any route pushed on top of the feed.
-  Future<void> pause() async {
+  Future<void> pause({bool swiping = false}) async {
     if (_disposed) return;
+    _preloader?.stop(preserveMedia: swiping);
     _wantsPlay = false;
     final player = _player;
     if (player == null || !player.isCreated) {
@@ -747,7 +878,10 @@ class InlineVideoPlayback {
       if (_current(generation, player)) await _fail(failure);
       return;
     }
-    if (identical(player, _player)) playing.value = _playbackRequested(player);
+    if (identical(player, _player)) {
+      playing.value = _playbackRequested(player);
+      _updatePreloader();
+    }
   }
 
   /// Unmute / mute the current episode. The hint pill (`mq3.c`) flips this;
@@ -836,6 +970,18 @@ class InlineVideoPlayback {
     DecoderRetry? decoderRetry,
   }) async {
     final generation = _generation;
+    final cached = await _offlineSource(episode);
+    if (cached != null) return cached;
+    if (decoderRetry != null && !_current(generation)) {
+      throw decoderRetry.error;
+    }
+    return Bytevc2TranscodeService.playable(
+      episode,
+      await _sources.request(episode, decoderRetry: decoderRetry).future,
+    );
+  }
+
+  Future<EpisodeSource?> _offlineSource(Chapter episode) async {
     final store = HiveDramaDownloadStore.instance;
     if (store.isReady) {
       try {
@@ -847,13 +993,7 @@ class InlineVideoPlayback {
         // 离线索引读不出来就当没有缓存。
       }
     }
-    if (decoderRetry != null && !_current(generation)) {
-      throw decoderRetry.error;
-    }
-    return Bytevc2TranscodeService.playable(
-      episode,
-      await _sources.request(episode, decoderRetry: decoderRetry).future,
-    );
+    return null;
   }
 
   Future<EpisodeSource?> resolveListenSource(Chapter episode) async {
@@ -927,6 +1067,7 @@ class InlineVideoPlayback {
   /// must never be alive at once.
   Future<void> release() async {
     if (_disposed) return;
+    _preloader?.stop();
     final generation = ++_generation;
     await _persistProgress();
     // A new activation may have started while the write was in flight; it owns
@@ -949,6 +1090,7 @@ class InlineVideoPlayback {
   /// (third…) ExoPlayer alive alongside the page's own.
   Future<void> disposePlayer() async {
     if (_disposed) return;
+    _preloader?.stop();
     final generation = ++_generation;
     // Capture the snapshot now, but stop native audio before waiting for the
     // history store. Grid/list navigation must not leave a hidden player live.
@@ -975,6 +1117,7 @@ class InlineVideoPlayback {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _preloader?.dispose();
     ++_generation;
     await _persistProgress();
     await _teardown();
@@ -1039,11 +1182,15 @@ class InlineVideoPlayback {
       player.firstFrameStream.listen((_) {
         if (_current(generation, player)) _onFirstFrame(player, generation);
       }),
+      player.bufferingStream.listen((_) {
+        if (_current(generation, player)) _updatePreloader();
+      }),
       // On replay, the previous completion can still be set when play is
       // requested. Reconcile again when the decoder actually starts.
       player.playingStream.listen((_) {
         if (_current(generation, player)) {
           playing.value = _playbackRequested(player);
+          _updatePreloader();
         }
       }),
       player.playWhenReadyStream.listen((requested) {
@@ -1182,10 +1329,12 @@ class InlineVideoPlayback {
     if (!_current(generation, player) || !player.firstFrameRendered) return;
     if (!_hasDisplayed) _hasDisplayed = true;
     firstFrame.value = true;
+    _updatePreloader();
   }
 
   Future<void> _fail(Object failure) async {
     if (_disposed) return;
+    _preloader?.stop();
     final issue = PlaybackIssue.fromError(failure);
     final retry =
         !_hasDisplayed &&

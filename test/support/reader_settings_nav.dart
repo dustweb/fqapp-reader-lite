@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_background_library.dart';
 import 'package:fqapp/widgets/wenku/glass_controls.dart';
 
 /// 阅读设置面板在 wenku8 阅读界面移植后改成「分类卡片 → 分类内容」两层：
@@ -93,4 +94,38 @@ Future<void> setReaderSliderValue(
   slider.onChanged!(controlValue);
   slider.onChangeEnd!(controlValue);
   await tester.pumpAndSettle();
+}
+
+class TestBackgroundLibrary extends ReaderBackgroundLibrary {
+  TestBackgroundLibrary(this.nextPath, [this.images = const []]);
+  final String nextPath;
+  List<String> images;
+  final deleted = <String>{};
+
+  @override
+  Future<List<ReaderGalleryImage>> list(ReaderPreferences current) async => [
+    for (final path in images)
+      (path: path, name: path.split('/').last, owned: true),
+  ];
+
+  @override
+  Future<({String? selected, int failed})> pick() async {
+    images = [nextPath, ...images];
+    return (selected: nextPath, failed: 0);
+  }
+
+  @override
+  Future<Set<String>> usage(ReaderPreferences current) async =>
+      current.backgroundPaths.toSet();
+
+  @override
+  Future<Set<String>> delete(
+    Set<String> paths,
+    ReaderPreferences current,
+  ) async {
+    final removed = paths.difference(await usage(current));
+    images.removeWhere(removed.contains);
+    deleted.addAll(removed);
+    return removed;
+  }
 }

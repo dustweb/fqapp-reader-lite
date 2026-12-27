@@ -108,21 +108,107 @@ void main() {
     expect(result.video.height, greaterThanOrEqualTo(result.viewport.height));
   });
 
-  test('a wide screen forces contain even when 画面撑满 is on (#59)', () {
-    // 官方 `cq3/o.d()`：宽屏时强制 `DISPLAY_MODE_ASPECT_FIT`(mode 3)，所以
-    // 横屏全屏里「画面撑满」不再生效。
-    expect(
-      PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: true),
-      VideoFit.contain,
+  group('短剧画幅', () {
+    PlayerVideoLayout drama({
+      Size window = const Size(360, 800),
+      Size source = const Size(1080, 1920),
+      VideoFit fit = VideoFit.adaptive,
+      EdgeInsets insets = EdgeInsets.zero,
+      bool fullScreen = false,
+      bool windowed = false,
+      bool compact = false,
+      double panel = 0,
+    }) => PlayerVideoLayout.calculate(
+      window: window,
+      videoSize: source,
+      insets: insets,
+      fit: fit,
+      fullScreen: fullScreen,
+      windowed: windowed,
+      compact: compact,
+      panelFraction: panel,
+      shortSeries: true,
     );
-    expect(
-      PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: false),
-      VideoFit.fillFrame,
-    );
-    expect(
-      PlayerVideoLayout.fitFor(fillScreen: false, fullScreen: false),
-      VideoFit.contain,
-    );
+
+    test('浏览时让出底栏，顶部延伸到屏幕边缘，自动在上限内等比铺满', () {
+      const safe = EdgeInsets.only(top: 32, bottom: 10);
+      final result = drama(insets: safe);
+      expect(result.viewport, const Rect.fromLTWH(0, 0, 360, 726));
+      expect(result.video.height, closeTo(726, .001));
+      expect(result.video.width, closeTo(726 * 9 / 16, .001));
+      expect(result.video.center, result.viewport.center);
+      expect(1 - 360 / result.video.width, lessThan(.12));
+      final complete = drama(insets: safe, fit: VideoFit.contain);
+      expect(complete.video, const Rect.fromLTWH(0, 43, 360, 640));
+    });
+
+    test('1260×2800 全屏自动最多裁两侧各 6%，手动铺满可以超出上限', () {
+      const screen = Size(1260, 2800);
+      final auto = drama(window: screen, fullScreen: true);
+      expect(auto.video.width, closeTo(1260 / .88, .001));
+      expect(auto.video.height, closeTo(2240 / .88, .001));
+      expect(auto.video.left / auto.video.width, closeTo(-.06, .0001));
+      expect(auto.video.center, auto.viewport.center);
+      final cover = drama(
+        window: screen,
+        fit: VideoFit.fillFrame,
+        fullScreen: true,
+      );
+      expect(cover.video.size, const Size(1575, 2800));
+      expect(cover.video.center, auto.video.center);
+      final complete = drama(
+        window: screen,
+        fit: VideoFit.contain,
+        fullScreen: true,
+      );
+      expect(complete.video.size, const Size(1260, 2240));
+    });
+
+    test('跨过裁切上限时连续缩放，窄片源自动始终保留完整高度', () {
+      for (final h in [727.0, 727.3, 728.0, 950.0]) {
+        final result = drama(window: Size(360, h), fullScreen: true);
+        expect(
+          result.video.height,
+          closeTo(h < 640 / .88 ? h : 640 / .88, .001),
+        );
+      }
+      final narrow = drama(source: const Size(720, 1920));
+      expect(narrow.video.height, narrow.viewport.height);
+      expect(narrow.video.width, lessThan(narrow.viewport.width));
+    });
+
+    test('即使手动铺满，横版片源、横屏、小窗和分屏都完整显示', () {
+      for (final fit in VideoFit.values) {
+        for (final layout in [
+          drama(fit: fit, source: const Size(1000, 900)),
+          drama(fit: fit, source: const Size(1080, 1080)),
+          drama(fit: fit, window: const Size(800, 400), fullScreen: true),
+          drama(fit: fit, windowed: true, fullScreen: true),
+          drama(fit: fit, compact: true),
+        ]) {
+          expect(
+            layout.video.width,
+            lessThanOrEqualTo(layout.viewport.width + .01),
+          );
+          expect(
+            layout.video.height,
+            lessThanOrEqualTo(layout.viewport.height + .01),
+          );
+          expect(layout.video.center, layout.viewport.center);
+        }
+      }
+    });
+
+    test('面板展开后画面完整退到安全区和抽屉之间', () {
+      final result = drama(
+        fit: VideoFit.fillFrame,
+        panel: .55,
+        insets: const EdgeInsets.only(top: 32),
+      );
+      expect(result.viewport.top, 32);
+      expect(result.video.bottom, closeTo(800 - .55 * 768, .001));
+      expect(result.video.width, lessThan(360));
+    });
   });
 
   test(
@@ -143,17 +229,13 @@ void main() {
           reason: 'window=$window display=$display',
         );
         for (final source in sources) {
-          final fit = PlayerVideoLayout.fitFor(
-            fillScreen: true,
-            fullScreen: false,
-            windowed: true,
-          );
-          expect(fit, VideoFit.contain);
           final result = PlayerVideoLayout.calculate(
             window: window,
             insets: EdgeInsets.zero,
             videoSize: source,
-            fit: fit,
+            fit: VideoFit.fillFrame,
+            shortSeries: true,
+            windowed: true,
             fullScreen: false,
           );
           expect(
@@ -176,30 +258,15 @@ void main() {
     },
   );
 
-  test(
-    'display-sized portrait and fullscreen keep existing fill preferences',
-    () {
-      expect(
-        PlayerVideoLayout.isWindowed(
-          window: const Size(900, 1550),
-          display: const Size(900, 1600),
-        ),
-        isFalse,
-      );
-      expect(
-        PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: false),
-        VideoFit.fillFrame,
-      );
-      expect(
-        PlayerVideoLayout.fitFor(
-          fillScreen: true,
-          fullScreen: true,
-          windowed: true,
-        ),
-        VideoFit.contain,
-      );
-    },
-  );
+  test('display-sized portrait with system insets is not a small window', () {
+    expect(
+      PlayerVideoLayout.isWindowed(
+        window: const Size(900, 1550),
+        display: const Size(900, 1600),
+      ),
+      isFalse,
+    );
+  });
 
   test(
     'a portrait source in a landscape fullscreen keeps its whole picture',
@@ -207,12 +274,12 @@ void main() {
       // 修复前会走 fillFrame：9:16 的片子被放大到铺满横屏、两轴都溢出并被裁切
       // （720P 拉大近 3 倍，画面一片糊）。修复后按 contain 居中：高度贴满、
       // 宽度留黑边，比例不变。
-      final fit = PlayerVideoLayout.fitFor(fillScreen: true, fullScreen: true);
       final result = PlayerVideoLayout.calculate(
         window: const Size(800, 400),
         insets: EdgeInsets.zero,
         videoSize: const Size(1080, 1920),
-        fit: fit,
+        fit: VideoFit.fillFrame,
+        shortSeries: true,
         fullScreen: true,
       );
       expect(result.video.height, closeTo(result.viewport.height, .5));

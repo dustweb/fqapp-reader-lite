@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -54,7 +55,7 @@ void main() {
           },
           tocLoader: (_) async {
             tocCalls++;
-            if (tocCalls == 1) throw StateError('toc down');
+            if (tocCalls != 2) throw StateError('toc down');
             return {
               'data': {
                 'path': 'h5',
@@ -84,6 +85,112 @@ void main() {
     expect(find.text('加载失败，请稍后重试'), findsNothing);
     expect(find.text('第1章 山边小村'), findsOneWidget);
     expect(find.text('共 1 章'), findsOneWidget);
+
+    // 再次下拉时目录请求失败，已有章节仍然可读。
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(tocCalls, 3);
+    expect(find.text('第1章 山边小村'), findsOneWidget);
+    expect(find.text('目录未加载'), findsNothing);
+    expect(find.text('刷新失败，已保留原有内容'), findsOneWidget);
+  });
+
+  testWidgets('刷新返回无效书旗目录时保留章节并提示', (tester) async {
+    var calls = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ShuqiDetailPage(
+          bookId: '34078',
+          readerStore: MemoryReaderStore(),
+          bookLoader: (_) async => {
+            'data': {'name': '测试书'},
+          },
+          tocLoader: (_) async => ++calls == 1
+              ? {
+                  'data': {
+                    'path': 'h5',
+                    'chapters': [
+                      {'chapterId': '1', 'title': '原章节'},
+                    ],
+                  },
+                }
+              : {'code': 0, 'data': null},
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    expect(find.text('原章节'), findsOneWidget);
+    final refresh = tester
+        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+        .show();
+    await pumpReaderAndSettle(tester);
+    await refresh;
+    expect(find.text('原章节'), findsOneWidget);
+    expect(find.text('刷新失败，已保留原有内容'), findsOneWidget);
+  });
+
+  testWidgets('点击阅读等待历史时目录刷新，按章节 ID 在新目录打开', (tester) async {
+    final store = _DelayedHistory();
+    final gate = Completer<void>();
+    var calls = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ShuqiDetailPage(
+          bookId: '34078',
+          readerStore: store,
+          bookLoader: (_) async => {
+            'data': {'name': '测试书'},
+          },
+          chapterLoader: (_) async => '正文',
+          tocLoader: (_) async {
+            if (++calls > 1) await gate.future;
+            return {
+              'data': {
+                'path': 'h5',
+                'chapters': [
+                  if (calls > 1) {'chapterId': '0', 'title': '新增序章'},
+                  {'chapterId': '1', 'title': '原章节'},
+                ],
+              },
+            };
+          },
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final refresh = tester
+        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+        .show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    store.delayNext = true;
+    await tester.tap(find.text('开始阅读'));
+    await tester.pump();
+    expect(store.delayNext, isFalse);
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+    await refresh;
+    store.historyGate.complete({
+      'id': 'shuqi:34078',
+      'kind': 'book',
+      'chapterId': '1',
+      'episode': 0,
+    });
+    await pumpReaderAndSettle(tester);
+    final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(reader.startIndex, 1);
+    expect(reader.chapters[reader.startIndex].itemId, '1');
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
   });
 
   testWidgets('Shuqi resumes saved progress and respects catalogue choices', (
@@ -173,4 +280,16 @@ void main() {
     await pumpReaderAndSettle(tester);
     expect(history.seconds, 0);
   });
+}
+
+class _DelayedHistory extends MemoryReaderStore {
+  bool delayNext = false;
+  final historyGate = Completer<Map<String, dynamic>?>();
+
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) {
+    if (!delayNext) return super.historyEntry(id);
+    delayNext = false;
+    return historyGate.future;
+  }
 }

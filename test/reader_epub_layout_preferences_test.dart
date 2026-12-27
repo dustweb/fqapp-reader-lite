@@ -113,7 +113,7 @@ void main() {
     expect(
       js,
       contains(
-        'applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,\'style\');},24)',
+        'applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,\'style\',next);},24)',
       ),
     );
     expect(js, contains('if(options.doubleTap)clickTimer=setTimeout('));

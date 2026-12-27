@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:fqapp/services/drama_preloader.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +50,7 @@ void main() {
   });
 
   tearDown(() {
+    DramaPreloader.network.value = null;
     QualityMemory.clearForTesting();
     DramaCachePreferences.instance.resetForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -105,6 +108,187 @@ void main() {
     );
     await _flush(tester);
   }
+
+  testWidgets('Android 短剧按顺序预取两档媒体与第三集地址，切集复用', (tester) async {
+    mockConnectivity(['wifi']);
+    final prefs = DramaCachePreferences.instance;
+    await prefs.load();
+    await prefs.setAhead(0);
+    final requests = <String>[];
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_nativePlayerChannel, (call) async {
+          calls.add(call);
+          return null;
+        });
+    await mount(
+      tester,
+      loader: (chapter) async {
+        requests.add(chapter.itemId);
+        return _source(chapter.itemId);
+      },
+    );
+    expect(requests, ['1']);
+    await tester.pump(const Duration(milliseconds: 800));
+    await _flush(tester);
+    expect(players, hasLength(1));
+    expect(requests, ['1', '2', '3', '4']);
+    final media = calls.where((c) => c.method == 'preloadDrama');
+    expect(media.map((c) => c.arguments['itemId']), ['2', '3']);
+    expect(media.map((c) => c.arguments['offset']), [1, 2]);
+    players.single.emitCompleted();
+    await _flush(tester);
+    expect(players, hasLength(2));
+    expect(players.last.preloadOwner, media.first.arguments['owner']);
+    expect(requests.where((id) => id == '2'), hasLength(1));
+    await prefs.setPreload(false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(media, hasLength(2));
+    expect(
+      calls
+          .lastWhere((c) => c.method == 'retainDramaPreloads')
+          .arguments['keep'],
+      isEmpty,
+    );
+    expect(downloader.value, isEmpty);
+  });
+
+  testWidgets('移动网络默认不预加载，手动允许后仍不自动下载整集，切换网络保留媒体，断网释放', (tester) async {
+    mockConnectivity(['mobile']);
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_nativePlayerChannel, (call) async {
+          calls.add(call);
+          return null;
+        });
+    final requests = <String>[];
+    await mount(
+      tester,
+      loader: (chapter) async {
+        requests.add(chapter.itemId);
+        return _source(chapter.itemId);
+      },
+    );
+    await tester.pump(const Duration(seconds: 2));
+    await _flush(tester);
+    final media = calls.where((c) => c.method == 'preloadDrama');
+    expect(media, isEmpty);
+    expect(requests, ['1']);
+    await DramaCachePreferences.instance.setPreloadWifiOnly(false);
+    await tester.pump(const Duration(seconds: 1));
+    await _flush(tester);
+    expect(media.map((c) => c.arguments['itemId']), ['2', '3']);
+    expect(requests, ['1', '2', '3', '4']);
+    expect(downloader.value, isEmpty);
+
+    DramaPreloader.network.value = [ConnectivityResult.wifi];
+    await tester.pump(const Duration(seconds: 1));
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    await tester.pump(const Duration(seconds: 1));
+    expect(media, hasLength(2));
+    expect(calls.where((c) => c.method == 'retainDramaPreloads'), isEmpty);
+
+    DramaPreloader.network.value = [ConnectivityResult.none];
+    expect(calls.last.method, 'retainDramaPreloads');
+    expect(calls.last.arguments['keep'], isEmpty);
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    await tester.pump(const Duration(seconds: 1));
+    expect(media, hasLength(4));
+    expect(requests, ['1', '2', '3', '4']);
+  });
+
+  testWidgets('默认 Wi-Fi 的整集下载计划与短时预加载不会重复取流', (tester) async {
+    mockConnectivity(['wifi']);
+    final requests = <String>[];
+    await mount(
+      tester,
+      loader: (episode) async {
+        requests.add(episode.itemId);
+        return _source(episode.itemId);
+      },
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests, ['1']);
+    await tester.pump(const Duration(seconds: 2));
+    await _flush(tester);
+    expect(downloader.value.map((task) => task.itemId), contains('2'));
+    expect(requests, ['1']);
+  });
+
+  testWidgets('等待整集入队时 Wi-Fi 切换到移动网络，恢复片头预取', (tester) async {
+    await DramaCachePreferences.instance.setPreloadWifiOnly(false);
+    mockConnectivity(['wifi']);
+    final requests = <String>[];
+    await mount(
+      tester,
+      loader: (episode) async {
+        requests.add(episode.itemId);
+        return _source(episode.itemId);
+      },
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests, ['1']);
+    mockConnectivity(['mobile']);
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    await tester.pump(const Duration(seconds: 2));
+    await _flush(tester);
+    expect(downloader.value, isEmpty);
+    expect(requests, ['1', '2', '3', '4']);
+  });
+
+  testWidgets('弱网多次缓冲后复用已完成的媒体', (tester) async {
+    await DramaCachePreferences.instance.setPreloadWifiOnly(false);
+    mockConnectivity(['mobile']);
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_nativePlayerChannel, (call) async {
+          calls.add(call);
+          return null;
+        });
+    await mount(tester, loader: (episode) async => _source(episode.itemId));
+    await tester.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 3; i++) {
+      players.single.emitBuffering(true);
+      await tester.pump();
+      players.single.emitBuffering(false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+    }
+    expect(calls.where((c) => c.method == 'preloadDrama'), hasLength(2));
+    expect(calls.where((c) => c.method == 'retainDramaPreloads'), isEmpty);
+  });
+
+  testWidgets('三分钟长集片尾仅续期一次下一集，后续切集直接命中', (tester) async {
+    await DramaCachePreferences.instance.setPreloadWifiOnly(false);
+    DramaPreloader.network.value = [ConnectivityResult.mobile];
+    var now = Duration.zero;
+    var requests = 0;
+    final sources = EpisodeSourceCache(
+      now: () => now,
+      loader: (episode, {required bool prefetch}) async =>
+          EpisodeSource('https://example.invalid/${++requests}.mp4'),
+    );
+    final episode = Chapter(itemId: 'next', title: '下一集', volumeName: '');
+    final preload = DramaPreloader(sources);
+    addTearDown(preload.dispose);
+    addTearDown(sources.dispose);
+    preload.start(
+      (offset, _) async =>
+          offset == 1 ? (series: 's', episode: episode, startMs: 0) : null,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests, 1);
+    now = const Duration(seconds: 150);
+    preload.refreshNext('next', const Duration(seconds: 30));
+    await tester.pump();
+    preload.refreshNext('next', const Duration(seconds: 25));
+    await tester.pump();
+    expect(requests, 2);
+    now = const Duration(minutes: 3);
+    expect((await sources.request(episode).future).url, endsWith('/2.mp4'));
+    expect(requests, 2);
+  });
 
   testWidgets('测不出网络形态时不动自动缓存', (tester) async {
     // 平台通道报错时 currentConnectivity() 报「在线且不计费」——那是给

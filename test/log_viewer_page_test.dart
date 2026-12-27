@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/pages/api_service_page.dart';
@@ -8,9 +12,12 @@ import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/book_txt_export.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/home/home_chip.dart';
 import 'package:fqapp/widgets/logs/log_entry_card.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
+
+import 'support/app_ui_host.dart';
 
 /// 日志页定向回归：筛选、导出范围、历史跟随和窄屏布局。
 ///
@@ -68,10 +75,135 @@ void main() {
     expect(find.text('暂无日志'), findsOneWidget);
   });
 
+  for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+    testWidgets('Windows 设置侧栏和闪退搜索直接打开日志页 ($style)', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      final store = AppThemeStyleStore();
+      try {
+        SharedPreferences.setMockInitialValues({});
+        await store.select(style);
+        await tester.binding.setSurfaceSize(const Size(1100, 820));
+        await tester.pumpWidget(
+          AppUiHost(store: store, home: const SettingsPage()),
+        );
+        await tester.pumpAndSettle();
+        final entry = find.byKey(const ValueKey('settings-entry-运行日志'));
+        await tester.ensureVisible(entry);
+        await tester.pumpAndSettle();
+        await tester.tap(entry);
+        await tester.pumpAndSettle();
+        expect(find.byType(LogViewerPage), findsOneWidget);
+        expect(find.text('导出诊断'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('settings-entry-关于')));
+        await tester.pumpAndSettle();
+        expect(find.byType(LogViewerPage), findsNothing);
+        for (final query in ['日志', '闪退']) {
+          await tester.enterText(
+            find.byKey(const ValueKey('settings-search')),
+            query,
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('运行日志'), findsOneWidget);
+          expect(find.text('线路与接口'), findsNothing);
+        }
+        await tester.tap(find.text('运行日志'));
+        await tester.pumpAndSettle();
+        await tester.binding.setSurfaceSize(const Size(800, 440));
+        await tester.pumpAndSettle();
+        expect(find.byType(LogViewerPage), findsOneWidget);
+        expect(find.text('导出诊断').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.binding.setSurfaceSize(null);
+        store.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets('Windows 播放诊断包括 mpv，快捷导出仍合并全量并脱敏', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final sink = _RecordingSink();
+    RustLogSource.reader = () async =>
+        '[W] 2026-10-12T10:00:00Z core: Cookie: secret-core\n';
+    try {
+      AppLog.i('startup', 'unrelated mpv');
+      AppLog.w('mpv', '解码器错误');
+      AppLog.i('desktop-player', 'opened paused');
+      AppLog.i('player-native', 'video stage=create');
+      AppLog.w('api', 'Authorization: Bearer secret-app');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LogViewerPage(
+            exportSink: sink,
+            windowsEnvironment: () async => '显卡型号：测试显卡',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(HomeChip, '播放诊断'));
+      await tester.pumpAndSettle();
+      expect(find.text('解码器错误'), findsOneWidget);
+      expect(find.text('opened paused'), findsOneWidget);
+      expect(find.text('video stage=create'), findsOneWidget);
+      expect(find.text('unrelated mpv'), findsNothing);
+      await tester.tap(find.text('导出诊断'));
+      await tester.pumpAndSettle();
+      expect(sink.text, contains('显卡型号：测试显卡'));
+      expect(sink.text, contains('unrelated mpv'));
+      expect(sink.text, contains('核心日志：1 条'));
+      expect(sink.text, isNot(contains('secret-app')));
+      expect(sink.text, isNot(contains('secret-core')));
+    } finally {
+      RustLogSource.reader = null;
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  testWidgets('Windows 环境不可读、核心日志超时仍能导出应用快照', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final sink = _RecordingSink();
+    var probes = 0;
+    final delayed = Completer<String?>();
+    RustLogSource.reader = () => delayed.future;
+    try {
+      AppLog.i('boot', 'captured');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LogViewerPage(
+            exportSink: sink,
+            windowsEnvironment: () async {
+              probes++;
+              throw StateError('private-device-info');
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(probes, 0);
+      await tester.tap(find.text('导出诊断'));
+      await tester.pump();
+      AppLog.i('boot', 'arrived later');
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(probes, 1);
+      expect(sink.text, contains('captured'));
+      expect(sink.text, contains('核心日志：未获取'));
+      expect(sink.text, isNot(contains('arrived later')));
+      expect(sink.text, isNot(contains('private-device-info')));
+    } finally {
+      delayed.complete(null);
+      RustLogSource.reader = null;
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('设置页「网络与服务」的线路与接口下有日志入口，点击进入日志页', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: SettingsPage()));
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const ValueKey('settings-entry-运行日志')), findsNothing);
     final networkEntry = find.byKey(const ValueKey('settings-entry-网络与服务'));
     await tester.scrollUntilVisible(
       networkEntry,

@@ -1,4 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+import '../expressive/expressive_choices.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../services/search_filters.dart';
@@ -359,8 +362,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
               palette,
               title: '分类',
               children: [
-                _panelOption(
-                  palette,
+                (
                   label: '${filters.tag} ×',
                   selected: true,
                   onTap: () =>
@@ -375,8 +377,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
             title: '评分',
             children: [
               for (final (threshold, label) in scoreOptions)
-                _panelOption(
-                  palette,
+                (
                   label: label,
                   selected: minimumScore == threshold,
                   onTap: () => onMinimumScore(threshold),
@@ -389,8 +390,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
             title: '状态',
             children: [
               for (final entry in statusLabels.entries)
-                _panelOption(
-                  palette,
+                (
                   label: entry.value,
                   selected: filters.status == entry.key,
                   onTap: () =>
@@ -404,8 +404,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
             title: '字数',
             children: [
               for (final entry in wordLabels.entries)
-                _panelOption(
-                  palette,
+                (
                   label: entry.value,
                   selected: filters.wordCount == entry.key,
                   onTap: () =>
@@ -457,7 +456,7 @@ class ClassicSearchContentToolbar extends StatelessWidget {
   Widget _filterGroup(
     HomePalette palette, {
     required String title,
-    required List<Widget> children,
+    required List<ChoiceAction> children,
   }) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -478,7 +477,29 @@ class ClassicSearchContentToolbar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        Expanded(child: Wrap(spacing: 6, runSpacing: 6, children: children)),
+        Expanded(
+          child: Builder(
+            builder: (context) {
+              if (children.length > 1 &&
+                  useExpressiveControls(context, palette)) {
+                return ExpressiveChoices(label: title, options: children);
+              }
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final item in children)
+                    _panelOption(
+                      palette,
+                      label: item.label,
+                      selected: item.selected,
+                      onTap: item.onTap,
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
       ],
     );
   }

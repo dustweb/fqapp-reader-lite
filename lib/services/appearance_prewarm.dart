@@ -9,7 +9,7 @@ import 'appearance_preferences.dart';
 import 'app_theme_style.dart';
 import 'renderer_capabilities.dart';
 
-/// 首帧之前的外观预热：只读主题 / 墨水屏 / OLED 三个键，写进全局 notifier。
+/// 首帧之前的外观预热：并行读取本地外观偏好和 Android 系统强调色。
 ///
 /// 首帧主题：本地数据还没读完就画骨架，会让「系统浅色 + 应用内强制深色 /
 /// 墨水屏」的用户先闪一整屏浅色。外观偏好只有几个键，读它比整包本地数据
@@ -37,9 +37,10 @@ Future<void> primeAppearance({
     }
   }
 
+  final store = styleStore ?? AppThemeStyleStore.instance;
   Future<void> loadPreferences() async {
     try {
-      await (styleStore ?? AppThemeStyleStore.instance).load();
+      await store.load();
       final sp = await SharedPreferences.getInstance();
       // 与整包本地数据同形：`getString` 在键值被历史写成非 String 时会抛
       // TypeError，一旦抛出会把同一 try 里的墨水屏/OLED 一起吞掉——那正是用户
@@ -61,9 +62,20 @@ Future<void> primeAppearance({
     }
   }
 
-  // 探测立即发起但不等它：预算只用来等偏好读取，不被平台通道的超时吃掉。
+  // 取色与偏好共用启动预算，超时后仍会通知界面刷新。
   unawaited(runRendererProbe());
+  final appearance = AppearancePreferences.instance;
+  final accent = appearance.refreshSystemAccent();
   await loadPreferences();
+  // 只有使用系统色的内置灵动主题需要等取色结果，其他主题在后台缓存即可。
+  if (store.value == AppThemeStyle.expressive &&
+      store.selectedId == null &&
+      !einkModeNotifier.value &&
+      appearance.useSystemColor) {
+    await accent;
+  } else {
+    unawaited(accent);
+  }
 }
 
 /// 带等待上限的预热：`runApp` 不能为了等偏好而被平台通道无限期挡住。

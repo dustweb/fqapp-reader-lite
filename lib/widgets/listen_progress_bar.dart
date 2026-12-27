@@ -12,6 +12,8 @@ class ListenProgressBar extends StatefulWidget {
     required this.position,
     required this.duration,
     required this.onSeek,
+    this.foreground = Colors.white,
+    this.accent = const Color(0xFFFA6725),
   });
 
   final ValueListenable<Duration> position;
@@ -22,6 +24,8 @@ class ListenProgressBar extends StatefulWidget {
 
   /// 松手时把目标比例（0–1）交给宿主 seek。
   final ValueChanged<double> onSeek;
+  final Color foreground;
+  final Color accent;
 
   @override
   State<ListenProgressBar> createState() => _ListenProgressBarState();
@@ -53,7 +57,11 @@ class _ListenProgressBarState extends State<ListenProgressBar> {
                 '${_fmt(position)} / ${_fmt(duration)}',
                 key: const ValueKey('listen-time'),
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 12, color: Color(0x99FFFFFF)),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: widget.foreground.withValues(alpha: .76),
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
               Slider(
                 key: const ValueKey('listen-seek'),
@@ -67,7 +75,7 @@ class _ListenProgressBarState extends State<ListenProgressBar> {
                         widget.onSeek(value);
                       }
                     : null,
-                activeColor: const Color(0xFFFA6725),
+                activeColor: widget.accent,
               ),
             ],
           );
@@ -77,8 +85,9 @@ class _ListenProgressBarState extends State<ListenProgressBar> {
   }
 
   static String _fmt(Duration d) {
+    final h = d.inHours;
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 }

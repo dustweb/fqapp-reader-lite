@@ -22,13 +22,25 @@ class _Edit {
   final int start, end, outputStart, outputEnd;
 }
 
+// Owned by one pass over nondecreasing offsets, never by a cached map.
+class _MapCursor {
+  int index = 0;
+  int delta = 0;
+}
+
 class _MapStage {
   _MapStage(this.edits);
   final List<_Edit> edits;
 
-  int map(int offset, TextBoundaryBias bias, {required bool reverse}) {
-    var delta = 0;
-    for (final edit in edits) {
+  int map(
+    int offset,
+    TextBoundaryBias bias, {
+    required bool reverse,
+    _MapCursor? cursor,
+  }) {
+    var delta = cursor?.delta ?? 0;
+    for (var i = cursor?.index ?? 0; i < edits.length; i++) {
+      final edit = edits[i];
       final a = reverse ? edit.outputStart : edit.start;
       final b = reverse ? edit.outputEnd : edit.end;
       final c = reverse ? edit.start : edit.outputStart;
@@ -38,6 +50,10 @@ class _MapStage {
       if (offset < b) return bias == TextBoundaryBias.start ? c : d;
       if (offset == b) return d;
       delta = d - b;
+      // An exact end may be shared with the next edit, including a deletion.
+      // Keep the first matching edit until the offset strictly passes it.
+      cursor?.index = i + 1;
+      cursor?.delta = delta;
     }
     return offset + delta;
   }
@@ -121,12 +137,10 @@ class TextReplacementResult {
   final String? error;
 
   List<ChapterBlock> bodyBlocks(String title) {
-    final indices = {
-      for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
-    };
+    final omitted = source.leadingTitleIndex(title);
     return [
-      for (final block in source.withoutLeadingTitle(title).blocks)
-        content.blocks[indices[block]!],
+      for (final (i, block) in content.blocks.indexed)
+        if (i != omitted) block,
     ];
   }
 
@@ -560,17 +574,14 @@ _applyProseRunCrossParagraph({
   required int chapterLength,
   required int editCount,
 }) {
-  final slotStarts = <int>[];
   final slotEnds = <int>[];
   var cursor = 0;
   for (var k = 0; k < originals.length; k++) {
-    slotStarts.add(cursor);
     cursor += originals[k].length;
     slotEnds.add(cursor);
     if (k + 1 < originals.length) cursor += 1; // '\n'
   }
-  final originalJoined = originals.join('\n');
-  var joined = originalJoined;
+  var joined = originals.join('\n');
   var totalLength = chapterLength;
   var edits = editCount;
   final runStages = <_MapStage>[];
@@ -643,29 +654,28 @@ _applyProseRunCrossParagraph({
     return (changes: const {}, chapterLength: totalLength, editCount: edits);
   }
 
-  final runMap = TextOffsetMap(originalJoined.length, joined.length, runStages);
-
-  int slotForSourceOffset(int sourceOffset) {
-    for (var k = 0; k < originals.length; k++) {
-      if (sourceOffset <= slotEnds[k]) return k;
-    }
-    return originals.length - 1;
-  }
-
-  // Group output lines back into their originating source paragraph slots.
+  // Each rule preserves the order of offsets, even when several output
+  // lines map to one source position. Cross each edit and slot at most once.
+  final cursors = List.generate(runStages.length, (_) => _MapCursor());
   final slotParts = List.generate(originals.length, (_) => <String>[]);
-  final slotDisplayStarts = List<int?>.filled(originals.length, null);
+  var slot = 0;
   var segCursor = 0;
-  final segments = joined.split('\n');
-  for (var s = 0; s < segments.length; s++) {
-    final seg = segments[s];
-    final segStart = segCursor;
+  for (final seg in joined.split('\n')) {
+    var srcPos = segCursor;
     segCursor += seg.length + 1;
     if (seg.isEmpty) continue;
-    final srcPos = runMap.toSource(segStart, bias: TextBoundaryBias.end);
-    final slot = slotForSourceOffset(srcPos);
+    for (var i = runStages.length - 1; i >= 0; i--) {
+      srcPos = runStages[i].map(
+        srcPos,
+        TextBoundaryBias.end,
+        reverse: true,
+        cursor: cursors[i],
+      );
+    }
+    while (slot + 1 < slotEnds.length && srcPos > slotEnds[slot]) {
+      slot++;
+    }
     slotParts[slot].add(seg);
-    slotDisplayStarts[slot] ??= segStart;
   }
 
   final changes = <int, (String, TextOffsetMap)>{};

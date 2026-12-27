@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,6 +22,47 @@ void main() {
     secureKeys = mockSecureKeyStorage();
     SharedPreferences.setMockInitialValues({});
   });
+
+  testWidgets(
+    'cloud login announces progress and cancellation with reduced motion',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 650));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = _FakeSyncStore();
+      final pending = Completer<String?>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 650),
+              textScaler: TextScaler.linear(1.6),
+              disableAnimations: true,
+            ),
+            child: SyncSetupPage(
+              provider: 'ali',
+              store: store,
+              openSession: (_) async => throw StateError('unexpected session'),
+              login: (_) => pending.future,
+            ),
+          ),
+        ),
+      );
+      final login = find.widgetWithText(FilledButton, '登录阿里云盘');
+      await tester.tap(login);
+      await tester.pumpAndSettle();
+      expect(find.text('正在处理，请稍候…'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(tester.widget<FilledButton>(login).onPressed, isNull);
+      pending.complete(null);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(login).onPressed, isNotNull);
+      expect(store.configured, isEmpty);
+      await tester.tap(find.text('使用已有 Token'));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('第 2 步，共 4 步，目录'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('backup page opens safe WebDAV migration guidance', (
     tester,

@@ -10,6 +10,58 @@ import 'package:fqapp/widgets/chapter_cache_sheet.dart';
 import 'support/fakes.dart';
 
 void main() {
+  testWidgets('缓存面板只补缺章，重试网络故障后保留之前的空章', (tester) async {
+    final cache = MemoryChapterCache();
+    final requests = <String>[];
+    var recovered = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChapterCacheSheet(
+            book: CachedBook(
+              id: 'book',
+              title: '短目录',
+              chapters: [
+                for (var i = 1; i <= 3; i++)
+                  Chapter(itemId: '$i', title: '第$i章', volumeName: ''),
+              ],
+            ),
+            currentIndex: 0,
+            includeCurrentChapter: true,
+            cache: cache,
+            loader: (chapter) async {
+              requests.add(chapter.itemId);
+              if (!recovered && chapter.itemId == '1') return '';
+              if (!recovered && chapter.itemId == '2') {
+                throw TimeoutException('network');
+              }
+              return '正文';
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('缓存 3 章');
+    expect(find.textContaining('请求超时'), findsOneWidget);
+    expect(find.text('补下载缺章'), findsNothing);
+    recovered = true;
+    requests.clear();
+    await tap('重试');
+    expect(requests, ['2', '3']);
+    expect(find.text('查看缺失章节（1）'), findsOneWidget);
+    await tap('补下载缺章');
+    expect(requests, ['2', '3', '1']);
+    expect(await cache.cachedChapterIds('book'), {'1', '2', '3'});
+    expect(find.textContaining('查看缺失章节'), findsNothing);
+  });
+
   for (final scenario
       in <
         ({int chapters, int start, bool cachedCurrent, List<String> fetched})

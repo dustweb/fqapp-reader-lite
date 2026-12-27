@@ -196,6 +196,42 @@ void main() {
     );
   });
 
+  testWidgets(
+    'a warmed chapter starts while a completed Android player retires',
+    (tester) async {
+      final players = <ControlledNativePlayer>[];
+      _sourceResponse = (request) async =>
+          _json(_playinfoPayload(request.url.pathSegments.last), 200);
+      await _mount(
+        tester,
+        players: players,
+        chapters: [
+          Chapter(itemId: '1', title: '第1章', volumeName: ''),
+          Chapter(itemId: '2', title: '第2章', volumeName: ''),
+        ],
+      );
+      await _pumpUntil(tester, () => players.first.isPlaying);
+      final old = players.first;
+      old.emitPosition(old.duration - const Duration(seconds: 5));
+      await _pumpUntil(
+        tester,
+        () => players.length == 2 && players.last.isCreated,
+      );
+      final release = old.releaseGate = Completer<void>();
+      try {
+        old.emitCompleted();
+        await _pumpUntil(tester, () => players.last.isPlaying);
+        expect(players, hasLength(2));
+        expect(old.calls, isNot(contains('released')));
+        expect(ListeningSession.instance.chapterId, '2');
+        expect(_sourceRequests, hasLength(2));
+      } finally {
+        release.complete();
+      }
+      await _pumpUntil(tester, () => old.calls.contains('released'));
+    },
+  );
+
   testWidgets('automatic next refreshes a failed prefetched player once', (
     tester,
   ) async {
@@ -858,6 +894,10 @@ void main() {
       tester,
       () => players.length == 2 && players.last.isCreated,
     );
+    // A decoder reset while the default voice is resolving must not
+    // restart the current chapter when the replacement becomes ready.
+    players.first.emitPosition(Duration.zero);
+    await tester.pump();
     extras.complete(
       const AudioExtras(
         tones: AudioToneSet(
@@ -882,6 +922,10 @@ void main() {
                 player.isCreated &&
                 player.calls.contains('create:https://cdn.example/2-1.m4a'),
           ),
+    );
+    expect(
+      players.singleWhere((player) => player.isPlaying).position,
+      const Duration(seconds: 2),
     );
     expect(
       _sourceRequests.map(

@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -17,6 +16,7 @@ import 'shelf_design.dart';
 enum ShelfQuickAction {
   pinToggle,
   editInfo,
+  linkOriginalFile,
   moveCategory,
   exportEpub,
   exportMedia,
@@ -72,6 +72,19 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
             ),
+            if (defaultTargetPlatform == TargetPlatform.android &&
+                item.kind == 'book' &&
+                ImportedBookStore.isLocalBookId(item.id))
+              ListTile(
+                key: const Key('shelf-quick-link-original'),
+                leading: const Icon(LucideIcons.link),
+                title: const Text('关联原文件'),
+                subtitle: const Text('再次打开书籍时自动读取文件的最新内容'),
+                onTap: () => Navigator.pop(
+                  sheetContext,
+                  ShelfQuickAction.linkOriginalFile,
+                ),
+              ),
             ListTile(
               key: const Key('shelf-quick-category'),
               leading: const Icon(LucideIcons.folder),

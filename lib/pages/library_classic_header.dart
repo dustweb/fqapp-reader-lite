@@ -10,6 +10,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
       ClassicShelfHeaderPreferences.instance.value;
 
   int get _classicShelfTotal {
+    if (ShelfViewStore.instance.state.showFolders) {
+      return _contentForTab(0).bookCount;
+    }
     var total = 0;
     for (final entry in _shelf) {
       if (DramaFeaturePreferences.allowsKind(entry.item.kind)) total++;
@@ -90,7 +93,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         onSelected: _handleClassicMenu,
         itemBuilder: (context) => [
           for (final action in _ClassicMenuAction.values)
-            if (action != _ClassicMenuAction.filter || _tab != 1)
+            if ((action != _ClassicMenuAction.filter || _tab != 1) &&
+                (action != _ClassicMenuAction.updateFanqie || !isLinuxDesktop))
               PopupMenuItem(
                 key: Key('library-menu-${action.name}'),
                 value: action,
@@ -243,9 +247,11 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     );
   }
 
-  Widget _classicLayoutControl(HomePalette palette) =>
-      _classicHeaderStyle == ClassicShelfHeaderStyle.pills ||
-          (!isWindowsDesktop && MediaQuery.sizeOf(context).width < 600)
+  Widget _classicLayoutControl(HomePalette palette, {bool compact = false}) =>
+      compact ||
+          _classicHeaderStyle == ClassicShelfHeaderStyle.pills ||
+          ((!isWindowsDesktop || palette.isExpressive) &&
+              MediaQuery.sizeOf(context).width < 600)
       ? _ClassicLayoutPicker(
           current: _classicLayout.value,
           palette: palette,
@@ -287,6 +293,28 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         if (DramaFeaturePreferences.allowsKind(entry.key))
           (entry.key, entry.value),
     ];
+    if (useExpressiveControls(context, palette) && !plain) {
+      final total = pills ? _classicShelfTotal : null;
+      final chips = [
+        for (final (kind, label) in entries)
+          M3EChip(
+            key: Key('library-shelf-kind-${kind ?? 'all'}'),
+            type: M3EChipType.filter,
+            label: kind == null && total != null ? '全部 · $total' : label,
+            leading: _shelfKindFilter == kind
+                ? const Icon(Icons.check_rounded)
+                : null,
+            selected: _shelfKindFilter == kind,
+            onPressed: () => setState(() => _shelfKindFilter = kind),
+          ),
+      ];
+      if (!pills) return Wrap(spacing: 6, runSpacing: 4, children: chips);
+      return SingleChildScrollView(
+        key: const Key('classic-shelf-kind-strip'),
+        scrollDirection: Axis.horizontal,
+        child: Row(spacing: 6, children: chips),
+      );
+    }
     if (pills) {
       final total = _classicShelfTotal;
       final selectedBg = palette.eink
@@ -305,7 +333,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                 selected: _shelfKindFilter == entry.$1,
                 palette: palette,
                 selectedBg: selectedBg,
-                onTap: () => setState(() => _shelfKindFilter = entry.$1),
+                onTap: () => _setShelfKindFilter(entry.$1),
               ),
             ],
           ],
@@ -324,7 +352,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                 label: entry.$2,
                 selected: _shelfKindFilter == entry.$1,
                 palette: palette,
-                onTap: () => setState(() => _shelfKindFilter = entry.$1),
+                onTap: () => _setShelfKindFilter(entry.$1),
               ),
             ],
           ],
@@ -333,7 +361,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     }
     return ShelfKindFilter(
       selected: _shelfKindFilter,
-      onChanged: (value) => setState(() => _shelfKindFilter = value),
+      onChanged: _setShelfKindFilter,
     );
   }
 
@@ -489,8 +517,18 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                   }),
               ],
             ),
-            trailing: hasChanges
-                ? TextButton(
+            trailing: !hasChanges
+                ? null
+                : useExpressiveControls(context, palette)
+                ? M3EButton(
+                    key: const Key('classic-shelf-filter-reset'),
+                    style: M3EButtonStyle.tonal,
+                    size: M3EButtonSize.xs,
+                    icon: const Icon(Icons.restart_alt_rounded),
+                    label: const Text('重置'),
+                    onPressed: _resetClassicFilters,
+                  )
+                : TextButton(
                     key: const Key('classic-shelf-filter-reset'),
                     onPressed: _resetClassicFilters,
                     style: TextButton.styleFrom(
@@ -506,8 +544,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
-                  )
-                : null,
+                  ),
           ),
           const SizedBox(height: 10),
           section(
@@ -563,6 +600,14 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         ],
       ),
     );
+    if (palette.isExpressive) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .54,
+        ),
+        child: SingleChildScrollView(primary: false, child: panel),
+      );
+    }
     return panel;
   }
 
@@ -593,59 +638,83 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
             scrollDirection: Axis.horizontal,
             child: Stack(
               children: [
-                Row(
-                  key: const Key('library-tabs'),
-                  children: [
-                    for (var index = 0; index < _tabTitles.length; index++) ...[
-                      if (index > 0) SizedBox(width: _classicTabGap),
-                      _ClassicTabButton(
-                        key: _classicTabKeys[index],
-                        label: _tabTitles[index],
-                        selected: _tab == index,
-                        palette: palette,
-                        width: _classicTabWidth(index),
-                        onTap: () => _selectTab(index),
-                      ),
+                if (palette.isExpressive)
+                  ExpressiveButtonGroup(
+                    key: const Key('library-tabs'),
+                    height: math.max(
+                      48,
+                      MediaQuery.textScalerOf(context).scale(15) * 1.4 + 16,
+                    ),
+                    segments: [
+                      for (var index = 0; index < _tabTitles.length; index++)
+                        ExpressiveSegment(
+                          key: _classicTabKeys[index],
+                          label: _tabTitles[index],
+                          selected: _tab == index,
+                          width: _classicTabWidth(index) + 22,
+                          onTap: () => _selectTab(index),
+                        ),
                     ],
-                  ],
-                ),
+                  )
+                else
+                  Row(
+                    key: const Key('library-tabs'),
+                    children: [
+                      for (
+                        var index = 0;
+                        index < _tabTitles.length;
+                        index++
+                      ) ...[
+                        if (index > 0) SizedBox(width: _classicTabGap),
+                        _ClassicTabButton(
+                          key: _classicTabKeys[index],
+                          label: _tabTitles[index],
+                          selected: _tab == index,
+                          palette: palette,
+                          width: _classicTabWidth(index),
+                          onTap: () => _selectTab(index),
+                        ),
+                      ],
+                    ],
+                  ),
                 // The underline is drawn once for the row, so it slides
                 // between the tabs while a finger is down. It listens to the
                 // swipe progress, so it follows the finger frame by frame.
-                ValueListenableBuilder<double>(
-                  valueListenable: _tabProgress,
-                  builder: (context, progress, _) {
-                    final position = _classicFloatingPosition(progress);
-                    final indicatorWidth = _classicIndicatorWidth(position);
-                    final left = _classicUnderlineLeftForPosition(
-                      position,
-                      indicatorWidth,
-                    );
-                    if (left == null) return const SizedBox.shrink();
-                    // While a finger is down the underline tracks the content
-                    // exactly; an implicit animation here would lag behind the
-                    // gesture and then visibly catch up (a hop) at the end.
-                    return AnimatedPositioned(
-                      key: const Key('classic-tab-underline'),
-                      left: left,
-                      bottom: 0,
-                      width: indicatorWidth,
-                      height: 3,
-                      duration: progress == 0
-                          ? _classicUnderlineDuration
-                          : Duration.zero,
-                      curve: Curves.easeOutCubic,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: palette.isMinimal
-                              ? palette.ink
-                              : HomePalette.accentOf(context),
-                          borderRadius: BorderRadius.circular(2),
+                if (!palette.isExpressive)
+                  ValueListenableBuilder<double>(
+                    valueListenable: _tabProgress,
+                    builder: (context, progress, _) {
+                      final position = _classicFloatingPosition(progress);
+                      final indicatorWidth = _classicIndicatorWidth(position);
+                      final left = _classicUnderlineLeftForPosition(
+                        position,
+                        indicatorWidth,
+                      );
+                      if (left == null) return const SizedBox.shrink();
+                      // While a finger is down the underline tracks the content
+                      // exactly; an implicit animation here would lag behind the
+                      // gesture and then visibly catch up (a hop) at the end.
+                      return AnimatedPositioned(
+                        key: const Key('classic-tab-underline'),
+                        left: left,
+                        bottom: 0,
+                        width: indicatorWidth,
+                        height: 3,
+                        duration: progress == 0
+                            ? _classicUnderlineDuration
+                            : Duration.zero,
+                        curve: Curves.easeOutCubic,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: palette.isMinimal
+                                ? palette.ink
+                                : HomePalette.accentOf(context),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
               ],
             ),
           ),
@@ -664,6 +733,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     switch (action) {
       case _ClassicMenuAction.importBook:
         unawaited(_importLocalBook());
+      case _ClassicMenuAction.updateFanqie:
+        unawaited(_updateFanqieShelf());
       case _ClassicMenuAction.cachedBooks:
         _openCachedBooks();
       case _ClassicMenuAction.filter:
@@ -708,24 +779,29 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (tab == 0)
-            Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        _classicHeaderGroupTrigger(palette, tab: tab),
-                        const SizedBox(width: 6),
-                        _classicFilterToggle(palette),
-                      ],
+            LayoutBuilder(
+              builder: (context, constraints) => Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _classicHeaderGroupTrigger(palette, tab: tab),
+                          const SizedBox(width: 6),
+                          _classicFilterToggle(palette),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                _classicInSearchToggle(palette),
-                _classicLayoutControl(palette),
-              ],
+                  const SizedBox(width: 4),
+                  _classicInSearchToggle(palette),
+                  _classicLayoutControl(
+                    palette,
+                    compact: palette.isExpressive && constraints.maxWidth < 560,
+                  ),
+                ],
+              ),
             )
           else
             Row(
@@ -789,7 +865,8 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               children: [
                 Expanded(
                   child: tab == 0
-                      ? (_classicHasCustomGroups
+                      ? (_classicHasCustomGroups &&
+                                !ShelfViewStore.instance.state.showFolders
                             ? _classicGroupChips(palette, tab: tab)
                             : Align(
                                 alignment: Alignment.centerLeft,
@@ -829,6 +906,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     final panel = _classicFilterPanelOpen;
     final showGroups =
         tab == 0 &&
+        !ShelfViewStore.instance.state.showFolders &&
         (_classicHasCustomGroups || _categoryForTab(tab) != ShelfCategory.all);
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 2, 0, 6),
@@ -1004,6 +1082,15 @@ class _ClassicFilterChoice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (useExpressiveControls(context, palette)) {
+      return M3EChip(
+        label: label,
+        type: M3EChipType.filter,
+        leading: selected ? const Icon(Icons.check_rounded) : null,
+        selected: selected,
+        onPressed: onTap,
+      );
+    }
     final accent = HomePalette.accentOf(context);
     return Semantics(
       button: true,

@@ -1,8 +1,25 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import 'app_log.dart';
+
+/// Capture the accepted selection before releasing the outgoing decoder.
+/// The load timing sample may never finish if that release crashes.
+void logWindowsEpisodeSwitch({
+  required int fromIndex,
+  required int toIndex,
+  required bool automatic,
+  required bool inline,
+}) {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+  AppLog.i(
+    inline ? 'drama-inline' : 'drama',
+    'episode switch from=${fromIndex + 1} to=${toIndex + 1} automatic=$automatic',
+  );
+  unawaited(AppLog.instance.flush());
+}
 
 const _allowedStages = <String>{
   'address',

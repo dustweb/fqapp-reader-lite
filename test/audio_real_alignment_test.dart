@@ -544,6 +544,39 @@ void main() {
     expect(tester.getRect(pill).right, closeTo(sliderRect.right, 0.6));
   });
 
+  testWidgets('scaled hour labels follow the measured width of the pill', (
+    tester,
+  ) async {
+    for (final seconds in [0, 1800, 7200]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+            child: Scaffold(
+              body: SizedBox(
+                width: 520,
+                child: AudioTimeSeekRow(
+                  real: true,
+                  position: Duration(seconds: seconds),
+                  duration: const Duration(hours: 2),
+                  onChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final track = tester.getRect(find.byKey(const ValueKey('audio-seek')));
+      final pill = tester.getRect(find.byKey(const Key('audio-time-pill')));
+      final center = (track.left + track.width * seconds / 7200).clamp(
+        track.left + pill.width / 2,
+        track.right - pill.width / 2,
+      );
+      expect(pill.center.dx, closeTo(center, 0.1));
+      expect(pill.center.dy, closeTo(track.center.dy, 0.1));
+    }
+  });
+
   testWidgets('the transport row follows the 48/34/26/40 mockup', (
     tester,
   ) async {
@@ -593,6 +626,45 @@ void main() {
     expect(tester.getRect(next).left - playRect.right, closeTo(40, 0.6));
     expect(playRect.left - tester.getRect(previous).right, closeTo(40, 0.6));
   });
+
+  testWidgets(
+    'long timecodes stay on the track at double text size and allow dragging',
+    (tester) async {
+      double? end;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+              child: Center(
+                child: SizedBox(
+                  width: 280,
+                  child: AudioTimeSeekRow(
+                    position: const Duration(hours: 1),
+                    duration: const Duration(hours: 2),
+                    onChanged: (_) {},
+                    onChangeEnd: (value) => end = value,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final track = tester.getRect(find.byKey(const ValueKey('audio-seek')));
+      final label = tester.getRect(find.byKey(const Key('audio-time-pill')));
+      expect(label.left, greaterThanOrEqualTo(track.left));
+      expect(label.right, lessThanOrEqualTo(track.right));
+      expect(label.height, greaterThan(AudioTimeSeekRow.realPillHeight));
+      final text = tester.getRect(find.text('1:00:00/2:00:00'));
+      expect(text.width, lessThanOrEqualTo(label.width));
+      expect(text.height, lessThanOrEqualTo(label.height));
+      await tester.dragFrom(label.center, const Offset(48, 0));
+      await tester.pumpAndSettle();
+      expect(end, greaterThan(const Duration(hours: 1).inMilliseconds));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('the pill switches to H:MM:SS past an hour', (tester) async {
     final session = _RealSession();

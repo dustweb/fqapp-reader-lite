@@ -12,6 +12,8 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../l10n/app_localizations.dart';
 import '../services/app_theme.dart';
 import '../services/renderer_capabilities.dart';
+import 'app_motion.dart';
+import 'dock_liquid_mark.dart';
 import 'home/home_design.dart';
 
 class ClassicShellDock extends StatefulWidget {
@@ -196,7 +198,7 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     _lastElapsed = Duration.zero;
     // eink 与系统「减弱动态效果」同走无动画分支：直接落位，与全库
     // 动画按 disableAnimations 降级的约定一致。
-    if (einkModeNotifier.value || MediaQuery.disableAnimationsOf(context)) {
+    if (!AppMotion.enabled(context)) {
       _springActive = false;
       _selection.value = to;
       return;
@@ -290,6 +292,16 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!AppMotion.enabled(context) && _springActive) {
+      _springTicker.stop();
+      _springActive = false;
+      _selection.value = widget.selectedIndex.toDouble();
+    }
+  }
+
+  @override
   void didUpdateWidget(ClassicShellDock oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.selectedIndex != oldWidget.selectedIndex &&
@@ -323,7 +335,10 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
     final glassDark = palette.dark || widget.overVideo;
     final eink = einkModeNotifier.value;
     final oled = oledActive();
-    final allowBlur = PerformanceScope.of(context).blur;
+    final allowBlur =
+        PerformanceScope.of(context).blur &&
+        !MediaQuery.highContrastOf(context);
+    final motion = AppMotion.enabled(context);
     final surfaceColor = eink
         ? Colors.white
         : palette.custom != null && !widget.overVideo
@@ -372,13 +387,21 @@ class _ClassicShellDockState extends State<ClassicShellDock> {
                       width: itemWidth,
                       top: 0,
                       bottom: 0,
-                      child: RepaintBoundary(
-                        child: DecoratedBox(
-                          key: const ValueKey('classic-dock-selection'),
-                          decoration: ShapeDecoration(
-                            color: indicatorColor,
-                            shape: RoundedSuperellipseBorder(
-                              borderRadius: BorderRadius.circular(_innerRadius),
+                      child: ClipPath(
+                        clipper: DockLiquidClipper(continuous),
+                        clipBehavior: motion && continuous % 1 != 0
+                            ? Clip.antiAlias
+                            : Clip.none,
+                        child: RepaintBoundary(
+                          child: DecoratedBox(
+                            key: const ValueKey('classic-dock-selection'),
+                            decoration: ShapeDecoration(
+                              color: indicatorColor,
+                              shape: RoundedSuperellipseBorder(
+                                borderRadius: BorderRadius.circular(
+                                  _innerRadius,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -572,6 +595,8 @@ class _ClassicDockDestination extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,

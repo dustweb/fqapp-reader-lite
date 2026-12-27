@@ -11,6 +11,9 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 import 'package:fqapp/services/comment_image_saver.dart';
 import 'package:fqapp/widgets/comment_images.dart';
 import 'package:fqapp/widgets/reader/reader_illustration.dart';
@@ -360,6 +363,70 @@ void main() {
         expect(sink.calls, hasLength(3));
 
         await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Expressive gallery keeps the swiped photo when reduced motion changes',
+      (t) async {
+        await t.binding.setSurfaceSize(const Size(360, 720));
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        final requests = <String>[];
+        final saver = CommentImageSaver(
+          bytesLoader: (url) async {
+            requests.add(url);
+            return _minimalPng();
+          },
+          sink: _FakeGallerySink(),
+        );
+        const urls = [
+          'https://example.invalid/a.png',
+          'https://example.invalid/b.png',
+          'https://example.invalid/c.png',
+        ];
+        await t.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.createTheme(
+              Brightness.dark,
+              style: AppThemeStyle.expressive,
+            ),
+            home: Scaffold(
+              body: CommentImages(imageUrls: urls, imageSaver: saver),
+            ),
+          ),
+        );
+        await t.tap(find.byType(ReaderIllustration).at(1));
+        await t.pumpAndSettle();
+        expect(find.text('2 / 3'), findsOneWidget);
+        expect(find.byType(SmoothPageIndicator), findsOneWidget);
+        await t.drag(
+          find.byKey(const Key('reader-illustration-viewer')),
+          const Offset(-300, 0),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('3 / 3'), findsOneWidget);
+        final dispatcher = t.platformDispatcher;
+        addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+        dispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        await t.pumpAndSettle();
+        expect(find.byType(SmoothPageIndicator), findsNothing);
+        expect(find.text('3 / 3'), findsOneWidget);
+        dispatcher.clearAccessibilityFeaturesTestValue();
+        await t.pumpAndSettle();
+        expect(find.byType(SmoothPageIndicator), findsOneWidget);
+        expect(find.text('3 / 3'), findsOneWidget);
+        final visible = find
+            .descendant(
+              of: find.byKey(const Key('reader-illustration-viewer')),
+              matching: find.byType(ReaderIllustration),
+            )
+            .hitTestable();
+        expect(t.widget<ReaderIllustration>(visible).image.url, urls.last);
+        await t.tap(find.byKey(const Key('illustration-fullscreen-save')));
+        await t.pumpAndSettle();
+        expect(requests, [urls.last]);
+        await t.pumpWidget(const SizedBox.shrink());
       },
     );
 

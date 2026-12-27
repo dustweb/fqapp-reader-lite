@@ -483,12 +483,13 @@ class _CharacterCard extends StatelessWidget {
                 children: [
                   for (final image in current.portraits)
                     GestureDetector(
-                      onTap: () => _openPortrait(context, _imagePath(image)),
+                      onTap: () =>
+                          _openPortrait(context, portraitImagePath(image)),
                       child: SizedBox(
                         width: 120,
                         child: Column(
                           children: [
-                            _portrait(_imagePath(image), 120),
+                            _portrait(portraitImagePath(image), 120),
                             Text(
                               '${image['title'] ?? ''}',
                               maxLines: 1,
@@ -766,7 +767,7 @@ class _CharacterEditorState extends State<_CharacterEditor> {
   Widget _albumTile(int index) {
     final image = _character.portraits[index];
     return ListTile(
-      leading: _portrait(_imagePath(image), 48),
+      leading: _portrait(portraitImagePath(image), 48),
       title: Text('${image['title'] ?? '画像 ${index + 1}'}'),
       subtitle: Text(
         '${image['description'] ?? ''}',
@@ -790,9 +791,9 @@ class _CharacterEditorState extends State<_CharacterEditor> {
       trailing: AppPopupMenuButton<String>(
         onSelected: (value) {
           if (value == 'main') {
-            _change('portraitUri', _imagePath(image));
+            _change('portraitUri', portraitImagePath(image));
           } else if (value == 'avatar') {
-            _change('avatarUri', _imagePath(image));
+            _change('avatarUri', portraitImagePath(image));
           } else {
             final images = [..._character.portraits]..removeAt(index);
             _change('portraitAlbumJson', jsonEncode({'images': images}));
@@ -1024,9 +1025,6 @@ class _CharacterMarkSettingsState extends State<_CharacterMarkSettings> {
     ],
   );
 }
-
-String _imagePath(Map<String, dynamic> image) =>
-    '${image['uri'] ?? image['path'] ?? image['imageUri'] ?? ''}';
 
 Widget _portrait(String uri, double size, {bool square = true}) {
   final parsed = Uri.tryParse(uri);

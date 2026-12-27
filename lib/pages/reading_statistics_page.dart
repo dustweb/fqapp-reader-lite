@@ -29,12 +29,16 @@ import '../services/media_history_store.dart';
 import '../services/shelf_store.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/mine/classic_mine_heatmap.dart';
 import '../widgets/mine/classic_mine_summary.dart';
 import '../widgets/mine/classic_mine_top_books.dart';
 import '../widgets/mine/mine_heatmap.dart';
 import '../widgets/mine/mine_summary.dart';
+import '../widgets/mine/expressive_reading_bars.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/expressive/expressive_choices.dart';
 import '../widgets/mine/mine_top_books.dart';
 import '../widgets/mine/minimal_mine_page.dart';
 import '../widgets/settings/settings_adaptive.dart';
@@ -65,6 +69,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
   Timer? _reloadTimer;
   bool _visible = false;
   bool _storeDirty = true;
+  int _barDays = 7;
   int _rhythmSelected = _rhythmDays - 1;
   String _rankQuery = '';
   ReadingRankSort _rankSort = ReadingRankSort.duration;
@@ -177,7 +182,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
       title: '统计',
       code: 'PERSONAL / READING RECORDS',
       child: _loading
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: PageLoadingIndicator())
           : minimal
           ? _minimalBody(context, today)
           : classic
@@ -406,7 +411,10 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
       for (var i = 0; i < minutes.length; i++)
         i < 6 ? null : _averageOf(minutes.sublist(i - 6, i + 1)),
     ];
-    final selected = _rhythmSelected.clamp(0, dates.length - 1);
+    final expressive = expressiveControls(context);
+    final bars = expressive && _barDays > 0;
+    final start = bars ? dates.length - _barDays : 0;
+    final selected = _rhythmSelected.clamp(start, dates.length - 1);
     final selectedMinutes = minutes[selected];
     final muted = TextStyle(
       fontSize: 12,
@@ -417,14 +425,45 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSection(title: '阅读节律', code: 'READING / RHYTHM'),
+        if (expressive) ...[
+          const SizedBox(height: 12),
+          ExpressiveChoices(
+            label: '阅读节律范围',
+            options: [
+              for (final d in [7, 30, 0])
+                (
+                  label: d == 0 ? '趋势' : '近 $d 天',
+                  selected: _barDays == d,
+                  onTap: () => setState(() {
+                    _barDays = d;
+                    if (d != 0 && _rhythmSelected < dates.length - d) {
+                      _rhythmSelected = dates.length - 1;
+                    }
+                  }),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 22),
-        ReadingRhythmChart(
-          dates: dates,
-          minutes: minutes,
-          averageMinutes: averages,
-          selectedIndex: selected,
-          onSelected: (index) => setState(() => _rhythmSelected = index),
-        ),
+        if (bars)
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: ExpressiveReadingBars(
+              key: ValueKey(_barDays),
+              dates: dates.sublist(start),
+              minutes: minutes.sublist(start),
+              selected: selected - start,
+              onSelected: (i) => setState(() => _rhythmSelected = start + i),
+            ),
+          )
+        else
+          ReadingRhythmChart(
+            dates: dates,
+            minutes: minutes,
+            averageMinutes: averages,
+            selectedIndex: selected,
+            onSelected: (index) => setState(() => _rhythmSelected = index),
+          ),
         const SizedBox(height: 12),
         Row(
           children: [
@@ -435,7 +474,7 @@ class _ReadingStatisticsPageState extends State<ReadingStatisticsPage> {
                 style: muted,
               ),
             ),
-            if (selectedMinutes > 0)
+            if (bars || selectedMinutes > 0)
               Flexible(
                 child: AppText(
                   formatReadingDuration(selectedMinutes),

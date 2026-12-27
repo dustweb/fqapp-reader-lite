@@ -234,6 +234,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('下拉刷新时保留首页内容，只显示下拉圆环', (tester) async {
+    final gate = Completer<HomepagePage>();
+    var calls = 0;
+    HomepagePage page(String label) => HomepagePage(
+      items: [for (var i = 0; i < 40; i++) item(label, i, 'book')],
+      nextOffset: null,
+      sessionId: null,
+    );
+
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          homeProvider.overrideWith(
+            () => HomeNotifier(
+              homepageLoader:
+                  ({int tabType = 2, int offset = 0, String? sessionId}) async {
+                    if (++calls == 1) return page('旧');
+                    return gate.future;
+                  },
+              searchLoader: (query, {int page = 1}) async => [],
+            ),
+          ),
+        ],
+        child: const MaterialApp(home: HomePage()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('旧 作品 0'), findsWidgets);
+
+    final refresh = tester.state<RefreshIndicatorState>(
+      find.ancestor(
+        of: find.byKey(const Key('home_feed')),
+        matching: find.byType(RefreshIndicator),
+      ),
+    );
+    final done = refresh.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.text('旧 作品 0'), findsWidgets);
+    expect(find.byType(HomeFeedLoading), findsNothing);
+    expect(find.byType(HomeSkeleton), findsNothing);
+
+    gate.complete(page('新'));
+    await tester.pump();
+    await done;
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('新 作品 0'), findsWidgets);
+    expect(find.text('旧 作品 0'), findsNothing);
+  });
+
   testWidgets('切到还没进过的分类：不铺整页骨架，只用一行提示', (tester) async {
     final gate = Completer<void>();
     addTearDown(() => gate.isCompleted ? null : gate.complete());

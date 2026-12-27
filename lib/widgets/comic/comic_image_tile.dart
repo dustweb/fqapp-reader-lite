@@ -21,16 +21,25 @@ import '../reader/eink_image_provider.dart';
 @visibleForTesting
 ImageProvider<Object> defaultComicImageProvider(ComicImage image) =>
     ResizeImage(
-      image.localPath == null
-          ? NetworkImage(
-              image.url,
-              headers: image.headers.isEmpty ? null : image.headers,
-            )
-          : FileImage(File(image.localPath!)),
+      _comicSource(image),
       width: 2048,
       height: 8192,
       policy: ResizeImagePolicy.fit,
     );
+
+ImageProvider<Object> _comicSource(ComicImage image) => image.localPath == null
+    ? NetworkImage(
+        image.url,
+        headers: image.headers.isEmpty ? null : image.headers,
+      )
+    : FileImage(File(image.localPath!));
+
+ImageProvider<Object> comicPreviewProvider(ComicImage image) => ResizeImage(
+  _comicSource(image),
+  width: 240,
+  height: 320,
+  policy: ResizeImagePolicy.fit,
+);
 
 /// One comic page with loading / error placeholders in the home palette.
 ///

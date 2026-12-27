@@ -1,16 +1,21 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shelf_store.dart';
+import '../../services/theme_package.dart' show ThemePresentation;
 import '../cover_tag_chip.dart';
 import '../media_card.dart' show mediaLengthLabel;
 import 'classic_home_cover_artwork.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
+import 'poster_grid.dart';
+import '../shelf/book_binding.dart';
 import '../shelf/shelf_cover_image.dart'
     show applyThemeCoverStyle, ShelfCoverImage;
 import '../book_cover_template.dart';
@@ -37,11 +42,19 @@ String homeScoreText(double score) => score == score.roundToDouble()
     ? '${score.toStringAsFixed(0)}分'
     : '${score.toStringAsFixed(1)}分';
 
-bool needsBookCoverPipeline(BuildContext context, MediaItem item) =>
-    usesBookCover(item) &&
-    (BookCoverScope.of(context).value.active ||
-        (item.id.trim().isNotEmpty &&
-            ShelfStore.instance.editedCoverOf(item) != null));
+bool needsBookCoverPipeline(BuildContext context, MediaItem item) {
+  if (!usesBookCover(item)) return false;
+  if (BookCoverScope.of(context).value.active ||
+      (item.id.trim().isNotEmpty &&
+          ShelfStore.instance.editedCoverOf(item) != null)) {
+    return true;
+  }
+  // Honour the theme's chosen placeholder before generating a book cover.
+  final covers = Theme.of(context).extension<ThemePresentation>()?.covers;
+  return covers != null &&
+      ((covers.defaultCoverPath?.isNotEmpty ?? false) ||
+          covers.albumPaths.isNotEmpty);
+}
 
 class StoryCover extends StatelessWidget {
   final MediaItem item;
@@ -89,7 +102,17 @@ class StoryCover extends StatelessWidget {
         },
       );
     }
-    final fallback = AppStyleTokens.of(context).isClassic
+    final fallback = usesBookCover(item)
+        ? ColoredBox(
+            color: BookBinding.stock,
+            child: CustomPaint(
+              painter: BookBinding(
+                item,
+                monochrome: palette.eink || MediaQuery.highContrastOf(context),
+              ),
+            ),
+          )
+        : palette.isClassic
         ? CustomPaint(
             painter: ClassicHomeCoverArtwork(item.kind),
             child: Center(
@@ -142,7 +165,7 @@ class StoryCover extends StatelessWidget {
   }
 }
 
-/// 没有封面图时的档案兜底：按媒介取色的渐变 + 竖排衬线书名。
+/// 短剧和漫剧的档案兜底：按媒介取色的渐变 + 竖排衬线标题。
 ///
 /// 旧版是「几何圆环 + 线条图标」，和档案版式的细线、编号不成体系；新版照
 /// 搬 mockup 的封面块——书名竖排在左上，底部压一道暗角收边。墨水屏不在这
@@ -228,6 +251,7 @@ class _CoverArtwork extends CustomPainter {
 ///
 /// 简介不进网格：网格负责扫，主视觉负责读。
 class HomeMediaCard extends StatelessWidget {
+  final Object? coverTag;
   final MediaItem item;
   final VoidCallback onTap;
 
@@ -254,6 +278,7 @@ class HomeMediaCard extends StatelessWidget {
     required this.onTap,
     this.coverWidth,
     this.showLength = false,
+    this.coverTag,
     this.radius = 12,
     this.titleSize = 15,
     this.archiveCode,
@@ -264,81 +289,91 @@ class HomeMediaCard extends StatelessWidget {
     final palette = HomePalette.of(context);
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
     final scaler = MediaQuery.textScalerOf(context);
+    final horizontal = PosterGrid.horizontal(context);
+    final posterWidth = horizontal
+        ? PosterGrid.coverWidth(context)
+        : coverWidth;
+    Widget cover(double width) {
+      final image = StoryCover(
+        item: item,
+        cacheWidth: (width * pixelRatio).ceil(),
+      );
+      return coverTag != null && useExpressiveControls(context, palette)
+          ? Hero(tag: coverTag!, child: image)
+          : image;
+    }
+
     final meta = _metaText(item, showLength: showLength);
-    final archiveCode = AppStyleTokens.of(context).showDecorativeCodes
+    final archiveCode =
+        AppStyleTokens.of(context).showDecorativeCodes &&
+            !PosterGrid.shortWithLargeText(context)
         ? this.archiveCode
         : null;
     return _CardWidth(
-      width: coverWidth,
+      width: posterWidth,
       builder: (width) => HomePressable(
         onTap: onTap,
         borderRadius: BorderRadius.circular(radius),
         semanticLabel: item.title,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 5 / 7,
-              child: RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(radius),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      StoryCover(
-                        item: item,
-                        cacheWidth: (width * pixelRatio).ceil(),
+        child: PosterCard(
+          gap: 8,
+          expandCover: false,
+          cover: AspectRatio(
+            aspectRatio: 5 / 7,
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(radius),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    cover(width),
+                    // 只有带配色的角标才是促销标签；没有颜色的 tag 是
+                    // 搜索结果里的分类文字，不在封面上重复。
+                    if (item.tag case final MediaTag tag when tag.hasColors)
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        right: 8,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: CoverTagChip(
+                            key: const Key('home_card_tag'),
+                            label: tag.text,
+                            colors: tag.colorsFor(dark: palette.dark),
+                          ),
+                        ),
                       ),
-                      // 只有带配色的角标才是促销标签；没有颜色的 tag 是
-                      // 搜索结果里的分类文字，不在封面上重复。
-                      if (item.tag case final MediaTag tag when tag.hasColors)
-                        Positioned(
-                          left: 8,
-                          top: 8,
-                          right: 8,
-                          child: Align(
-                            alignment: Alignment.topLeft,
-                            child: CoverTagChip(
-                              key: const Key('home_card_tag'),
-                              label: tag.text,
-                              colors: tag.colorsFor(dark: palette.dark),
+                    if (item.ep.isNotEmpty && isVideoKind(item.kind))
+                      Positioned(
+                        left: 8,
+                        right: 8,
+                        bottom: 8,
+                        child: Align(
+                          alignment: Alignment.bottomRight,
+                          child: Text(
+                            item.ep,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              height: 1.2,
+                              fontWeight: FontWeight.w600,
+                              shadows: [
+                                Shadow(color: Color(0xCC000000), blurRadius: 2),
+                              ],
                             ),
                           ),
                         ),
-                      if (item.ep.isNotEmpty && isVideoKind(item.kind))
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          bottom: 8,
-                          child: Align(
-                            alignment: Alignment.bottomRight,
-                            child: Text(
-                              item.ep,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                height: 1.2,
-                                fontWeight: FontWeight.w600,
-                                shadows: [
-                                  Shadow(
-                                    color: Color(0xCC000000),
-                                    blurRadius: 2,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+          ),
+          details: [
             SizedBox(
-              height: scaler.scale(titleSize) * 1.35 * 2,
+              height: horizontal ? null : scaler.scale(titleSize) * 1.35 * 2,
               child: Text(
                 item.title,
                 maxLines: 2,

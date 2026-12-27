@@ -880,7 +880,7 @@ class ReaderTextColorRow extends StatelessWidget {
   String get _suffix => modeSuffix ?? value.effectiveColorModeSuffix;
 
   ReaderPreferences get _evaluatedValue {
-    if (modeSuffix == null) return value;
+    if (modeSuffix == null || modeSuffix == value.styleModeSuffix) return value;
     final targetPreset = switch (modeSuffix) {
       'EInk' => ReaderThemePreset.eink,
       'Night' => ReaderThemePreset.dark,
@@ -889,7 +889,7 @@ class ReaderTextColorRow extends StatelessWidget {
             ? ReaderThemePreset.light
             : value.themePreset,
     };
-    return value.copyWith(themePreset: targetPreset);
+    return value.switchReaderMode(targetPreset);
   }
 
   Future<void> _openCustomPicker(BuildContext context) async {

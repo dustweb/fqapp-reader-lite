@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:animations/animations.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +35,7 @@ import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/classic_shell_dock.dart';
 import 'package:fqapp/widgets/desktop_app_frame.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
+import 'package:fqapp/widgets/folded_page.dart';
 import 'package:fqapp/widgets/settings/settings_home_list.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 
@@ -103,6 +106,97 @@ void main() {
     expect(homeTab('小说'), findsWidgets);
     expect(homeTab('听书'), findsWidgets);
     expect(rootTab(tester), 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('跨页只折叠首尾两页，立即反向切回时折线保持连续', (tester) async {
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final home = tester.state(find.byType(HomePage));
+    final dock = find.byType(ShellDock);
+    Finder label(String text) =>
+        find.descendant(of: dock, matching: find.text(text));
+    List<double> offsets() => tester
+        .widgetList<FoldedPage>(find.byType(FoldedPage))
+        .map((page) => page.position)
+        .toList();
+    await tester.tap(label('我的'));
+    await tester.pump(); // Pre-mount the destination.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final mid = offsets();
+    expect(mid, hasLength(2));
+    expect(mid.first, inExclusiveRange(-1, 0));
+    expect(mid.last - mid.first, closeTo(1, .0001));
+    expect(find.byType(LibraryPage, skipOffstage: false), findsNothing);
+    await tester.tap(label('首页'));
+    await tester.pump();
+    expect(offsets(), orderedEquals(mid));
+    await pumpReaderAndSettle(tester);
+    expect(offsets(), [0.0]);
+    expect(rootTab(tester), 0);
+    expect(tester.state(find.byType(HomePage)), same(home));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('连续切换三个标签时折线保持连续，正反方向均只绘制相邻两页', (tester) async {
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final dock = find.byType(ShellDock);
+    Future<void> select(String label) =>
+        tester.tap(find.descendant(of: dock, matching: find.text(label)));
+    Map<int, double> positions() {
+      final result = <int, double>{};
+      for (final tab in [0, 2, 3]) {
+        final page = find.descendant(
+          of: find.byKey(ValueKey('root-tab-$tab')),
+          matching: find.byType(FoldedPage),
+        );
+        if (page.evaluate().isNotEmpty) {
+          result[tab] = tester.widget<FoldedPage>(page).position;
+        }
+      }
+      return result;
+    }
+
+    for (final label in ['书架', '我的', '首页']) {
+      await select(label);
+      await pumpReaderAndSettle(tester);
+    }
+    final shelf = tester.state(find.byType(LibraryPage, skipOffstage: false));
+    for (final (start, target, label) in [(0, 3, '我的'), (3, 0, '首页')]) {
+      await select('书架');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final mid = positions();
+      expect(mid.keys, unorderedEquals([start, 2]));
+      expect(mid[2]!.abs(), inExclusiveRange(0, 1));
+      await select(label);
+      await tester.pump();
+      expect(tester.widget<ShellDock>(dock).selectedIndex, target);
+      expect(positions(), mid);
+      await tester.pump(const Duration(milliseconds: 60));
+      final next = positions();
+      expect(next.keys, unorderedEquals([2, target]));
+      expect((next[target]! - next[2]!).abs(), closeTo(1, .0001));
+      await pumpReaderAndSettle(tester);
+      expect(positions(), {target: 0.0});
+      expect(find.byType(FoldedPage), findsOneWidget);
+    }
+    expect(
+      tester.state(find.byType(LibraryPage, skipOffstage: false)),
+      same(shelf),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -193,6 +287,89 @@ void main() {
     expect(identical(tester.state(find.byType(RootShell)), shell), isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Expressive desktop pushes use a shared axis and respect reduced motion',
+    (t) async {
+      final theme = AppTheme.createTheme(
+        Brightness.light,
+        style: AppThemeStyle.expressive,
+      ).copyWith(platform: TargetPlatform.windows);
+      for (final reduce in [false, true]) {
+        final key = GlobalKey<NavigatorState>();
+        await t.pumpWidget(
+          MaterialApp(
+            navigatorKey: key,
+            theme: theme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(disableAnimations: reduce),
+              child: child!,
+            ),
+            home: const Scaffold(),
+          ),
+        );
+        unawaited(
+          key.currentState!.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('详情页')),
+            ),
+          ),
+        );
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 100));
+        expect(
+          find.byType(SharedAxisTransition),
+          reduce ? findsNothing : findsWidgets,
+        );
+        await t.pumpAndSettle();
+        expect(find.text('详情页'), findsOneWidget);
+        key.currentState!.pop();
+        await t.pumpAndSettle();
+      }
+    },
+  );
+
+  testWidgets(
+    'Expressive shell fades between tabs without replacing the page',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(400, 800));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      final store = AppThemeStyleStore();
+      addTearDown(store.dispose);
+      addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+      await pumpReaderWidget(
+        t,
+        _withFakeHome(
+          FqApp(
+            initializer: _isolatedStartup,
+            backendStarter: () async {},
+            styleStore: store,
+          ),
+        ),
+      );
+      await pumpReaderAndSettle(t);
+      final home = t.state(find.byType(HomePage));
+      await _switchStyle(t, store, AppThemeStyle.expressive);
+      expect(t.state(find.byType(HomePage)), same(home));
+      await t.tap(find.text('书架').hitTestable().last);
+      await t.pump();
+      await t.pump(); // 预挂载完成，启动切页动画。
+      await t.pump(const Duration(milliseconds: 30));
+      expect(find.byType(FadeThroughTransition), findsWidgets);
+      final incoming = find.byKey(const ValueKey('root-tab-2'));
+      expect(incoming, findsOneWidget);
+      expect(incoming.hitTestable(), findsNothing);
+      await t.pump(const Duration(milliseconds: 90));
+      expect(incoming.hitTestable(), findsOneWidget);
+      await pumpReaderAndSettle(t);
+      expect(rootTab(t), 2);
+      await t.tap(find.text('首页').hitTestable().last);
+      await pumpReaderAndSettle(t);
+      expect(t.state(find.byType(HomePage)), same(home));
+      await _switchStyle(t, store, AppThemeStyle.archive);
+      expect(t.state(find.byType(HomePage)), same(home));
+    },
+  );
 
   testWidgets('real shell, tabs and reader keep state across style switches', (
     tester,
@@ -515,9 +692,18 @@ void main() {
       await _switchStyle(tester, store, AppThemeStyle.archive);
       expectDesktopKeepers(AppThemeStyle.archive, 'archive again');
 
+      Future<void> mouseBack() async {
+        final gesture = await tester.startGesture(
+          const Offset(800, 400),
+          kind: PointerDeviceKind.mouse,
+          buttons: kBackMouseButton,
+        );
+        await gesture.up();
+        await pumpReaderAndSettle(tester);
+      }
+
       // Back out of the subpage: the pushed theme route and its State remain.
-      nestedNavigator.pop();
-      await pumpReaderAndSettle(tester);
+      await mouseBack();
       expect(find.byType(TextReplacementPage), findsNothing);
       expect(find.byType(ThemePage), findsOneWidget);
       expect(tester.state(find.byType(ThemePage)), same(themePageState));
@@ -527,8 +713,32 @@ void main() {
         isTrue,
       );
 
-      nestedNavigator.pop();
+      final create = find.byKey(const ValueKey('theme-create'));
+      await tester.ensureVisible(create);
+      await tester.tap(create);
       await pumpReaderAndSettle(tester);
+      await tester.tap(find.byType(SimpleDialogOption).first);
+      await pumpReaderAndSettle(tester);
+      final name = find.byKey(const ValueKey('theme-name'));
+      await tester.enterText(name, '未保存的主题');
+      await tester.pump();
+      final search = find.byKey(const ValueKey('settings-search'));
+      await tester.enterText(search, '字体');
+      await pumpReaderAndSettle(tester);
+      await mouseBack();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      expect(find.text('放弃未保存的修改？'), findsNothing);
+      expect(find.text('未保存的主题'), findsOneWidget);
+      await mouseBack();
+      expect(find.text('放弃未保存的修改？'), findsOneWidget);
+      await mouseBack();
+      expect(find.text('放弃未保存的修改？'), findsNothing);
+      expect(find.text('未保存的主题'), findsOneWidget);
+      await mouseBack();
+      await tester.tap(find.text('放弃修改'));
+      await pumpReaderAndSettle(tester);
+      expect(tester.state(find.byType(ThemePage)), same(themePageState));
+      await mouseBack();
       expect(find.byType(ThemePage), findsNothing);
       expect(find.text('主题风格'), findsOneWidget);
       expect(nestedNavigator.canPop(), isFalse);
@@ -538,8 +748,7 @@ void main() {
       );
 
       // Back out of settings: the desktop frame and its navigator stay.
-      rootNavigator!.pop();
-      await pumpReaderAndSettle(tester);
+      await mouseBack();
       expect(find.byType(SettingsPage), findsNothing);
       expect(find.byType(DesktopAppFrame), findsOneWidget);
       expect(DesktopPlatform.navigatorKey.currentState, same(rootNavigator));

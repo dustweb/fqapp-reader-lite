@@ -3,11 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:fqapp/models/home_cell.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/home_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/widgets/home/home_masthead.dart';
+import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/home/home_shelf.dart';
 
 /// 书架版式在页面层的回归：推荐页只画书、主视觉不重复、追加失败可重试。
@@ -15,6 +17,144 @@ import 'package:fqapp/widgets/home/home_shelf.dart';
 /// 版式细节（卡片三行字、榜单名次、分区头）在 home_card_test.dart，这里只
 /// 钉住页面组合与网络行为。
 void main() {
+  for (final blocks in [true, false]) {
+    testWidgets('横屏首行显示书名和作者，仅改变高度更新缓存网格（区块流 $blocks）', (tester) async {
+      final books = [
+        for (int i = 0; i < 12; i++)
+          MediaItem(
+            id: 'b$i',
+            title: '书名第$i本',
+            cover: '',
+            author: '作者$i',
+            badge: '',
+            ep: '',
+            kind: 'book',
+          ),
+      ];
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(800, 390)
+        ..padding = const FakeViewPadding(top: 24, bottom: 24);
+      addTearDown(tester.view.reset);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            homeProvider.overrideWith(
+              () => HomeNotifier(
+                homepageLoader:
+                    ({
+                      int tabType = 2,
+                      int offset = 0,
+                      String? sessionId,
+                    }) async => HomepagePage(
+                      items: books,
+                      cells: [
+                        if (blocks)
+                          HomeCell(
+                            showType: 384,
+                            name: '猜你喜欢',
+                            id: '',
+                            style: const {},
+                            items: const [],
+                            children: [
+                              HomeCell(
+                                showType: 385,
+                                name: '',
+                                id: '',
+                                style: const {},
+                                items: books,
+                                children: const [],
+                              ),
+                            ],
+                          ),
+                      ],
+                      answeredTabType: 2,
+                      tabScoped: true,
+                      nextOffset: null,
+                      sessionId: null,
+                    ),
+                searchLoader: (query, {int page = 1}) async => const [],
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              extendBody: true,
+              bottomNavigationBar: SizedBox(height: 88),
+              body: HomePage(),
+            ),
+          ),
+        ),
+      );
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final (height, scale) in [
+        (390.0, 1.0),
+        (850.0, 1.0),
+        (390.0, 1.0),
+        (390.0, 2.0),
+      ]) {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        tester.view.physicalSize = Size(800, height);
+        await tester.pumpAndSettle();
+        final cover = tester.getRect(find.byType(StoryCover).first);
+        final title = tester.getRect(find.text('书名第0本').last);
+        final meta = tester.getRect(find.text('作者0').last);
+        if (height == 390) {
+          expect(title.left, greaterThan(cover.right));
+          expect(meta.bottom, lessThan(height - 88));
+        } else {
+          expect(title.top, greaterThan(cover.bottom));
+        }
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
+  testWidgets('共享书籍网格在横屏大字下保留两行标题和作者', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 390));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(800, 390),
+            textScaler: TextScaler.linear(2),
+          ),
+          child: Builder(
+            builder: (context) => GridView(
+              gridDelegate: homeShelfDelegate(context, 768),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
+                HomeMediaCard(
+                  item: MediaItem(
+                    id: '1',
+                    title: '一本很长很长很长很长的书名',
+                    cover: '',
+                    author: '作者',
+                    badge: '',
+                    ep: '',
+                    kind: 'book',
+                  ),
+                  onTap: () => taps++,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final card = tester.getRect(find.byType(HomeMediaCard));
+    expect(card.width, greaterThan(360));
+    expect(
+      tester.getBottomLeft(find.text('作者').last).dy,
+      lessThanOrEqualTo(card.bottom),
+    );
+    await tester.tap(find.text('作者').last);
+    expect(taps, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('推荐页只画书：混排里的短剧不进书架', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));

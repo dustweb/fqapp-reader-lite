@@ -330,6 +330,21 @@ public class NativePlayerCreationTest {
     }
 
     @Test
+    public void missingPreloadLibrarySkipsWithoutStartingAPlayer() {
+        try (Fixture f = new Fixture();
+             MockedStatic<android.util.Log> logs = mockStatic(android.util.Log.class)) {
+            doThrow(new UnsatisfiedLinkError("unavailable")).when(f.stream).ensureInitialized();
+            MethodChannel.Result result = mock(MethodChannel.Result.class);
+            f.plugin.onMethodCall(new MethodCall("preloadDrama", Map.of(
+                    "owner", 1, "offset", 1, "series", "a", "itemId", "b",
+                    "cdnUrl", URL, "keyHex", KEY)), result);
+            verify(f.stream).ensureInitialized();
+            verify(result).success(null);
+            verifyNoInteractions(f.player, f.textures);
+        }
+    }
+
+    @Test
     public void initializationFailureReportsAnErrorWithoutAllocatingAPlayer() {
         try (Fixture f = new Fixture()) {
             doThrow(new IllegalStateException("crypto library unavailable")).when(f.stream).ensureInitialized();

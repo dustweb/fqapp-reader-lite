@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:material_3_expressive/material_3_expressive.dart' show M3ECard;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
@@ -12,6 +13,7 @@ import 'package:fqapp/pages/mine_page.dart';
 import 'package:fqapp/pages/reading_statistics_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
@@ -237,6 +239,52 @@ void main() {
     final route = observer.lastRoute! as MaterialPageRoute;
     expect(route.builder(context), isA<SettingsPage>());
   });
+
+  testWidgets(
+    'expressive tool cards open cache and fall back at large text scales',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      final observer = _RouteObserver();
+      Future<void> showTools(double scale) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorObservers: [observer],
+            theme: AppTheme.createTheme(
+              Brightness.light,
+              style: AppThemeStyle.expressive,
+            ),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: const MinePage(),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await showTools(1.6);
+      expect(find.byType(M3ECard), findsNothing);
+      expect(find.text('备份与导入'), findsOneWidget);
+      await showTools(1);
+      expect(find.byType(M3ECard), findsNWidgets(3));
+      expect(
+        tester.getCenter(find.text('RSS 订阅')).dy,
+        tester.getCenter(find.text('离线缓存')).dy,
+      );
+      await tester.ensureVisible(find.text('离线缓存'));
+      await tester.tap(find.text('离线缓存'));
+      final route = observer.lastRoute! as MaterialPageRoute;
+      expect(
+        route.builder(tester.element(find.byType(MinePage))),
+        isA<CachedLibraryPage>(),
+      );
+    },
+  );
 
   testWidgets('offline cache opens the unified cached library page', (
     tester,

@@ -32,6 +32,7 @@ import '../services/shelf_view_store.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
+import '../services/drama_cache_preferences.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
 import '../services/screen_capture_protection.dart';
@@ -52,6 +53,7 @@ import 'core_library_page.dart';
 import 'legado_source_manager_page.dart';
 import 'plugin_manager_page.dart';
 import 'api_service_page.dart';
+import 'log_viewer_page.dart';
 import 'lan_web_transfer_page.dart';
 import 'proxy_settings_page.dart';
 import 'boss_key_settings_page.dart';
@@ -92,18 +94,31 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final _search = TextEditingController();
 
-  void _searchChanged(String _) => setState(() {});
+  final _indexScroll = ScrollController();
+
+  void _searchChanged(String _) {
+    // The sticky search field and its results share a viewport. Keep the
+    // existing field focused, but never carry a previous list's offset over.
+    if (_indexScroll.hasClients) {
+      final position = _indexScroll.position;
+      if (position.pixels > position.minScrollExtent) {
+        _indexScroll.jumpTo(position.minScrollExtent);
+      }
+    }
+    setState(() {});
+  }
 
   void _clearSearch() {
     _search.clear();
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() {});
+    _searchChanged('');
   }
 
   @override
   void initState() {
     super.initState();
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
+    unawaited(DramaMutePreferences.instance.load());
     unawaited(AudioToneCatalog.instance.load());
     unawaited(ClassicShelfHeaderPreferences.instance.load());
     if (isWindowsDesktop) DesktopShellState.enterSettings();
@@ -117,6 +132,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSettings();
+    _indexScroll.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -125,7 +141,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
-    if (!isMediaDesktop) return _buildContent(context);
+    if (!isMediaDesktop) return _settingsSurface();
     unawaited(BossKeyPreferences.instance.load());
     unawaited(PlaybackHotkeyPreferences.instance.load());
     return ListenableBuilder(
@@ -135,9 +151,12 @@ class _SettingsPageState extends State<SettingsPage> {
         PlaybackHotkeyPreferences.instance.enabled,
         PlaybackHotkeyPreferences.instance.shortcut,
       ]),
-      builder: (context, _) => _buildContent(context),
+      builder: (context, _) => _settingsSurface(),
     );
   }
+
+  Widget _settingsSurface() =>
+      SettingsSurfaceTheme(child: Builder(builder: _buildContent));
 
   static String get _shortVersion {
     final raw = AppBuildInfo.version.split(' ').first.trim();
@@ -151,29 +170,29 @@ class _SettingsPageState extends State<SettingsPage> {
       AppThemeStyle.archive => '档案',
       AppThemeStyle.minimal => '极简',
       AppThemeStyle.study => '书斋',
+      AppThemeStyle.expressive => '灵动',
     };
   }
 
   Widget _buildContent(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final material = isMaterialSettings(HomePalette.of(context));
     final categories = <SettingsCategory>[
       SettingsCategory(
         id: 'appearance',
         icon: SettingsCategoryIcons.appearance,
         title: l10n.settingsAppearanceTitle,
-        subtitle: '主题、语言与界面显示',
+        subtitle: material ? '主题、语言与显示' : '主题、语言与界面显示',
         group: SettingsCategoryGroup.experience,
         keywords: const ['外观设置', '深色模式', '浅色模式', '墨水屏', 'OLED', '平板', '书架顶部'],
-        valueBuilder: (_) => ListenableBuilder(
+        valueBuilder: (build) => ListenableBuilder(
           listenable: Listenable.merge([
             themeModeNotifier,
             einkModeNotifier,
             AppThemeStyleStore.instance,
           ]),
-          builder: (_, _) => Text(
+          builder: (_, _) => build(
             '${_appearance.label} · ${_shortThemeLabel(AppThemeStyleStore.instance)}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
@@ -183,11 +202,15 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '主题与语言',
             items: [
               SettingsItem(
+                id: SettingsItemId.appearance,
                 icon: CupertinoIcons.paintbrush_fill,
                 title: '外观定制',
                 subtitle: '主题管理、配色、背景与字体',
                 keywords: const [
                   '自定义颜色',
+                  '动态取色',
+                  '系统动态取色',
+                  '主题色',
                   '组件材质',
                   '液态玻璃',
                   '切换图标',
@@ -201,16 +224,35 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               _themeModeItem(),
               SettingsItem(
+                id: SettingsItemId.themeStyle,
                 icon: CupertinoIcons.paintbrush,
                 title: '主题风格',
                 subtitle: '内置主题、自定义配色与主题库',
-                keywords: const ['经典', '档案', '极简', '书斋', '配色', '外观'],
+                keywords: const [
+                  '经典',
+                  '档案',
+                  '极简',
+                  '书斋',
+                  '灵动',
+                  'Material 3 Expressive',
+                  'M3E',
+                  '配色',
+                  '外观',
+                ],
                 trailingBuilder: (_) => ListenableBuilder(
                   listenable: AppThemeStyleStore.instance,
-                  builder: (_, _) => Text(
-                    AppThemeStyleStore.instance.selectedLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  builder: (context, _) => ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: (MediaQuery.sizeOf(context).width * .48).clamp(
+                        0.0,
+                        220.0,
+                      ),
+                    ),
+                    child: Text(
+                      AppThemeStyleStore.instance.selectedLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
                 onTap: (context, _) => Navigator.push(
@@ -219,6 +261,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               SettingsItem(
+                id: SettingsItemId.language,
                 icon: CupertinoIcons.globe,
                 title: l10n.settingsLanguageTitle,
                 subtitle: l10n.settingsLanguageSubtitle,
@@ -257,16 +300,28 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '显示与布局',
             items: [
               SettingsItem(
+                id: SettingsItemId.layout,
                 icon: CupertinoIcons.square_grid_2x2,
                 title: '界面布局',
-                subtitle: '导航顺序、底栏与书架顶栏',
-                keywords: const ['导航排序', '悬浮底栏', '隐藏首页', '搜索位置', '继续阅读'],
+                subtitle: '导航顺序、底栏、书架顶栏与首页排行榜',
+                keywords: const [
+                  '导航排序',
+                  '悬浮底栏',
+                  '隐藏首页',
+                  '搜索位置',
+                  '继续阅读',
+                  '首页排行榜样式',
+                  '普通封面',
+                  '立体书架',
+                  '平面轮播',
+                ],
                 onTap: (context, _) => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const ShellLayoutPage()),
                 ),
               ),
               SettingsItem(
+                id: SettingsItemId.cover,
                 icon: CupertinoIcons.photo,
                 title: '封面设置',
                 subtitle: '日夜模板、封面图集与加载规则',
@@ -282,7 +337,9 @@ class _SettingsPageState extends State<SettingsPage> {
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
-              _shelfUnreadCountItem(),
+              _shelfUnreadCountItem(
+                isMaterialSettings(HomePalette.of(context)),
+              ),
               if (!isMediaDesktop) _tabletModeItem(),
               if (isDarkAppearance(
                 systemBrightness: MediaQuery.platformBrightnessOf(context),
@@ -304,6 +361,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '阅读基础',
             items: [
               SettingsItem(
+                id: SettingsItemId.reader,
                 icon: LucideIcons.book_open_check,
                 title: '小说阅读器',
                 subtitle: '阅读背景、翻页、字体与版面',
@@ -315,14 +373,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               ),
-              _shelfDirectReaderItem(),
-              _discoverDirectReaderItem(),
+              _shelfDirectReaderItem(material),
+              _discoverDirectReaderItem(material),
             ],
           ),
           SettingsCategorySection(
             title: '文本与规则',
             items: [
               SettingsItem(
+                id: SettingsItemId.textReplacement,
                 icon: CupertinoIcons.textformat,
                 title: '正文替换',
                 subtitle: '自定义普通文本或正则替换规则',
@@ -335,10 +394,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               SettingsItem(
+                id: SettingsItemId.txtRules,
                 icon: LucideIcons.list_tree,
                 title: '本地 TXT 目录规则',
-                subtitle: '分章正则表达式、自定义规则与 Legado 导入导出',
-                keywords: const ['TXT', '分章', '目录', '正则'],
+                subtitle: material
+                    ? '分章规则与 Legado 导入导出'
+                    : '分章正则表达式、自定义规则与 Legado 导入导出',
+                keywords: const ['TXT', '分章', '目录', '正则', '正则表达式', '自定义规则'],
                 onTap: (context, _) => Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const TxtTocRulesPage()),
@@ -350,6 +412,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '智能辅助',
             items: [
               SettingsItem(
+                id: SettingsItemId.aiReading,
                 icon: LucideIcons.sparkles,
                 title: 'AI 阅读优化',
                 subtitle: '校对、反馈保护、预校对与预算',
@@ -395,6 +458,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 if (!isMediaDesktop) _audioRateEngineItem(),
                 if (supportsSystemTts)
                   SettingsItem(
+                    id: SettingsItemId.systemSpeech,
                     icon: CupertinoIcons.mic,
                     title: '系统朗读',
                     subtitle: '选择 TTS 引擎与语速，支持本地书',
@@ -407,6 +471,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 SettingsItem(
+                  id: SettingsItemId.legadoSpeech,
                   icon: CupertinoIcons.globe,
                   title: 'Legado HTTP 朗读',
                   subtitle: '导入与配置 Legado JSON 在线朗读规则',
@@ -428,6 +493,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
                     _muteWhenColdStartItem(),
+                    if (isAndroidPlatform) ...[
+                      _dramaPreloadItem(),
+                      _dramaPreloadItem(wifiOnly: true),
+                    ],
                     if (!isMediaDesktop) _videoDecoderItem(),
                   ],
                 ],
@@ -464,6 +533,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '隐私与安全',
             items: [
               SettingsItem(
+                id: SettingsItemId.appLock,
                 icon: CupertinoIcons.lock,
                 title: '应用锁',
                 subtitle: '返回应用前验证数字密码',
@@ -477,6 +547,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               if (ScreenCaptureProtection.supported)
                 SettingsItem(
+                  id: SettingsItemId.screenProtection,
                   icon: CupertinoIcons.eye_slash,
                   title: '截图与录屏保护',
                   subtitle: 'Android 系统级阻止截图与录屏捕获',
@@ -495,6 +566,7 @@ class _SettingsPageState extends State<SettingsPage> {
               title: '桌面快捷键',
               items: [
                 SettingsItem(
+                  id: SettingsItemId.bossKey,
                   icon: SettingsCategoryIcons.bossKey,
                   title: '老板键',
                   subtitle: '全局快捷键隐藏窗口与播放行为',
@@ -519,6 +591,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
                 SettingsItem(
+                  id: SettingsItemId.playbackShortcut,
                   icon: CupertinoIcons.playpause,
                   title: '全局播放快捷键',
                   subtitle: '在其他应用中切换听书或视频的播放与暂停',
@@ -553,12 +626,14 @@ class _SettingsPageState extends State<SettingsPage> {
         subtitle: '多端同步、备份导入与缓存',
         group: SettingsCategoryGroup.dataAndExtensions,
         keywords: const ['数据管理', '同步设置', 'WebDAV', '网盘', '备份', '缓存', '历史'],
-        valueBuilder: (_) => ListenableBuilder(
+        valueBuilder: (build) => ListenableBuilder(
           listenable: MultiDeviceSyncService.instance,
-          builder: (_, _) => Text(
-            MultiDeviceSyncService.instance.enabled ? '自动同步' : '未开启',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          builder: (_, _) => build(
+            MultiDeviceSyncService.instance.enabled
+                ? '自动同步'
+                : material
+                ? '同步已关闭'
+                : '未开启',
           ),
         ),
         sectionsBuilder: (context) => [
@@ -566,6 +641,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '云端与备份',
             items: [
               SettingsItem(
+                id: SettingsItemId.sync,
                 icon: Icons.sync,
                 title: '多端同步',
                 subtitle: '同步收藏、进度、分组、书签划线与便携设置',
@@ -586,6 +662,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               SettingsItem(
+                id: SettingsItemId.backup,
                 icon: CupertinoIcons.folder,
                 title: '备份与导入',
                 subtitle: '本机备份、恢复与番茄书架导入',
@@ -601,6 +678,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '本地存储',
             items: [
               SettingsItem(
+                id: SettingsItemId.cache,
                 icon: CupertinoIcons.tray_arrow_down,
                 title: '离线缓存',
                 subtitle: '查看下载进度、重试失败任务并清理离线缓存占用',
@@ -638,6 +716,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '内容源管理',
             items: [
               SettingsItem(
+                id: SettingsItemId.sources,
                 icon: CupertinoIcons.cube_box,
                 title: '内容源插件',
                 subtitle: isAndroidPlatform
@@ -651,6 +730,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               SettingsItem(
+                id: SettingsItemId.legadoSources,
                 icon: CupertinoIcons.doc_text_search,
                 title: 'Legado 书源',
                 subtitle: '导入社区 JSON 书源，分组与批量校验',
@@ -669,6 +749,7 @@ class _SettingsPageState extends State<SettingsPage> {
             title: '底层核心',
             items: [
               SettingsItem(
+                id: SettingsItemId.core,
                 icon: CupertinoIcons.square_stack_3d_up,
                 title: '核心库',
                 subtitle: isIOSPlatform ? '查看内置核心，iOS 不支持导入' : '查看、导入或恢复本机核心库',
@@ -691,7 +772,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ? '线路与接口、代理设置、局域网传书'
             : '线路与接口、局域网传书',
         group: SettingsCategoryGroup.dataAndExtensions,
-        keywords: const [
+        keywords: [
           '网络设置',
           '代理',
           'VPS',
@@ -703,16 +784,19 @@ class _SettingsPageState extends State<SettingsPage> {
           '局域网传书',
           'Wi-Fi',
           '接口服务',
-          '日志',
+          if (!isWindowsDesktop) '日志',
         ],
         sections: [
           SettingsCategorySection(
             title: '连接与服务',
             items: [
               SettingsItem(
+                id: SettingsItemId.backend,
                 icon: CupertinoIcons.arrow_branch,
                 title: '线路与接口',
-                subtitle: '本地核心、远程线路、接口共享与运行日志',
+                subtitle: isWindowsDesktop
+                    ? '本地核心、远程线路与接口共享'
+                    : '本地核心、远程线路、接口共享与运行日志',
                 keywords: const [
                   '后端线路',
                   'VPS',
@@ -733,6 +817,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               if (isWindowsDesktop || isLinuxDesktop)
                 SettingsItem(
+                  id: SettingsItemId.proxy,
                   icon: CupertinoIcons.arrow_right_arrow_left,
                   title: '代理设置',
                   subtitle: '核心网络代理、代理地址与连接配置',
@@ -745,6 +830,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               SettingsItem(
+                id: SettingsItemId.transfer,
                 icon: CupertinoIcons.wifi,
                 title: '局域网传书',
                 subtitle: '临时 Web 书架与 TXT / EPUB 导入',
@@ -758,6 +844,16 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ],
       ),
+      if (isWindowsDesktop)
+        SettingsCategory(
+          id: 'logs',
+          icon: CupertinoIcons.doc_text,
+          title: '运行日志',
+          subtitle: '播放诊断、查看与导出日志',
+          group: SettingsCategoryGroup.system,
+          keywords: const ['崩溃', '闪退', '短剧', '漫剧', '反馈', 'log', 'mpv'],
+          pageBuilder: (_) => const LogViewerPage(),
+        ),
       SettingsCategory(
         id: 'about',
         icon: SettingsCategoryIcons.about,
@@ -783,24 +879,30 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
       );
     } else {
+      const title = '应用设置';
+      final header = settingsLargeAppBar(context, title);
+      final index = SettingsHomeList(
+        header: header,
+        scrollController: _indexScroll,
+        categories: categories,
+        search: _search,
+        onSearchChanged: _searchChanged,
+        onOpen: (category, itemTitle) =>
+            _openCategory(context, category, itemTitle),
+      );
       body = SettingsPresentation(
         child: SettingsScaffold(
-          title: '应用设置',
+          title: title,
           showBack: Navigator.of(context).canPop(),
-          body: SettingsHomeList(
-            categories: categories,
-            search: _search,
-            onSearchChanged: _searchChanged,
-            onOpen: (category, itemTitle) =>
-                _openCategory(context, category, itemTitle),
-          ),
+          bodyHasAppBar: header != null,
+          body: index,
         ),
       );
     }
     return PopScope(
       canPop: _search.text.isEmpty,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _clearSearch();
+        if (!didPop && _search.text.isNotEmpty) _clearSearch();
       },
       child: body,
     );
@@ -812,6 +914,9 @@ class _SettingsPageState extends State<SettingsPage> {
     String? itemTitle,
   ) async {
     FocusManager.instance.primaryFocus?.unfocus();
+    if (isMaterialSettings(HomePalette.of(context))) {
+      AppHaptics.play(context, HapticCue.action);
+    }
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
@@ -892,6 +997,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 主题模式（参考 legado 的 themeMode）：跟随系统 / 浅色 / 深色 / 墨水屏
   /// 四选一，墨水屏既然也是一种外观就并进这个入口，不再单列一个开关。
   SettingsItem _themeModeItem() => SettingsItem(
+    id: SettingsItemId.themeMode,
     icon: CupertinoIcons.moon_stars,
     title: '主题模式',
     keywords: const ['深色', '浅色', '暗黑', '跟随系统', '墨水屏', 'eink'],
@@ -949,33 +1055,43 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  SettingsItem _shelfUnreadCountItem() => SettingsItem(
-    icon: LucideIcons.book_open_check,
-    title: '书架显示未读章数',
-    keywords: const ['角标', '封面', '剩余章节', '阅读进度'],
-    rowBuilder: (context) => ListenableBuilder(
-      listenable: ShelfViewStore.instance,
-      builder: (context, _) => SettingsToggleRow(
-        icon: LucideIcons.book_open_check,
-        title: '书架显示未读章数',
-        description: '宫格和双列封面只显示当前章节之后的未读数，追平后隐藏',
-        value: ShelfViewStore.instance.state.showUnreadCount,
-        onChanged: (value) async {
-          try {
-            await ShelfViewStore.instance.setShowUnreadCount(value);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(
-                context,
-              ).showSnackBar(const SnackBar(content: Text('未读章数显示已更新，但未能保存')));
+  SettingsItem _shelfUnreadCountItem(bool material) {
+    const original = '书架显示未读章数';
+    final title = material ? '显示未读章数' : original;
+    final description = material
+        ? '书架宫格和双列显示，读完即隐藏'
+        : '宫格和双列封面只显示当前章节之后的未读数，追平后隐藏';
+    return SettingsItem(
+      id: SettingsItemId.unreadCount,
+      icon: LucideIcons.book_open_check,
+      title: title,
+      subtitle: description,
+      keywords: const [original, '角标', '封面', '剩余章节', '阅读进度'],
+      rowBuilder: (context) => ListenableBuilder(
+        listenable: ShelfViewStore.instance,
+        builder: (context, _) => SettingsToggleRow(
+          icon: LucideIcons.book_open_check,
+          title: title,
+          description: description,
+          value: ShelfViewStore.instance.state.showUnreadCount,
+          onChanged: (value) async {
+            try {
+              await ShelfViewStore.instance.setShowUnreadCount(value);
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('未读章数显示已更新，但未能保存')),
+                );
+              }
             }
-          }
-        },
+          },
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   SettingsItem _shelfHeaderStyleItem() => SettingsItem(
+    id: SettingsItemId.shelfHeader,
     icon: LucideIcons.panels_top_left,
     title: '书架顶部样式',
     keywords: const ['书架', '极简', '频道', '胶囊', '顶栏'],
@@ -1016,6 +1132,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   SettingsItem _effectsItem() => SettingsItem(
+    id: SettingsItemId.effects,
     icon: Icons.speed,
     title: '性能与特效',
     subtitle: '自动模式在低内存设备上减少玻璃、模糊和动效，软件渲染时始终使用轻量模式',
@@ -1053,9 +1170,10 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   SettingsItem _themeTransitionItem() => SettingsItem(
+    id: SettingsItemId.themeAnimation,
     icon: Icons.water_drop_outlined,
     title: '主题切换动画',
-    subtitle: einkModeNotifier.value ? '墨水屏模式下自动禁用' : '深浅色切换时以液体上涨揭示新主题',
+    subtitle: einkModeNotifier.value ? '墨水屏模式下自动禁用' : '切换深浅色时，沿水面映出上一主题的倒影',
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         themeTransitionEnabledNotifier,
@@ -1066,7 +1184,11 @@ class _SettingsPageState extends State<SettingsPage> {
         return SettingsToggleRow(
           icon: Icons.water_drop_outlined,
           title: '主题切换动画',
-          description: eink ? '墨水屏模式下自动禁用' : '深浅色切换时以液体上涨揭示新主题',
+          description: eink
+              ? '墨水屏模式下自动禁用'
+              : isMaterialSettings(HomePalette.of(context))
+              ? '切换深浅色时使用水波动画'
+              : '切换深浅色时，沿水面映出上一主题的倒影',
           value: !eink && themeTransitionEnabledNotifier.value,
           onChanged: eink
               ? null
@@ -1091,6 +1213,7 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   SettingsItem _tabletModeItem() => SettingsItem(
+    id: SettingsItemId.tablet,
     icon: Icons.tablet_mac_outlined,
     title: '平板模式',
     subtitle: '宽屏使用侧边导航和宽屏布局，窄窗口自动恢复紧凑布局',
@@ -1122,6 +1245,7 @@ class _SettingsPageState extends State<SettingsPage> {
       : '关闭后隐藏短剧和漫剧入口';
 
   SettingsItem _dramaFeatureItem() => SettingsItem(
+    id: SettingsItemId.drama,
     icon: LucideIcons.clapperboard,
     title: '短剧功能',
     subtitle: _dramaDescription,
@@ -1154,6 +1278,7 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   SettingsItem _defaultVoiceItem() => SettingsItem(
+    id: SettingsItemId.voice,
     icon: CupertinoIcons.headphones,
     title: '默认音色',
     keywords: const ['听书', '朗读', '声音', '人声', '语音'],
@@ -1185,6 +1310,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   SettingsItem _defaultRateItem() => SettingsItem(
+    id: SettingsItemId.playbackRate,
     icon: CupertinoIcons.speedometer,
     title: '默认倍速',
     keywords: const ['听书', '语速', '速度', '1.5x', '2x'],
@@ -1214,6 +1340,7 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   SettingsItem _hapticsItem() => SettingsItem(
+    id: SettingsItemId.vibration,
     icon: CupertinoIcons.waveform,
     title: '振动反馈',
     subtitle: '控制按钮、书架与播放手势的振动，不影响系统键盘',
@@ -1240,6 +1367,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// OLED 纯黑：画布纯黑省电，卡片 / 弹层保持近黑，靠描边撑住层次。
   /// 只在深色外观下显示（浅色 / 墨水屏没有可省的黑）。
   SettingsItem _oledModeItem() => SettingsItem(
+    id: SettingsItemId.oled,
     icon: CupertinoIcons.device_phone_portrait,
     title: 'OLED 纯黑',
     subtitle: '大面积纯黑省电，仅在深色外观下生效',
@@ -1275,6 +1403,7 @@ class _SettingsPageState extends State<SettingsPage> {
   ///
   /// 只影响短剧播放页，Windows 隐藏（桌面已有 304dp 停靠选集面板）。
   SettingsItem _playerLayoutItem() => SettingsItem(
+    id: SettingsItemId.playerLayout,
     icon: CupertinoIcons.rectangle_split_3x1,
     title: '播放页布局',
     keywords: const ['短剧', '沉浸式', '分屏', '横屏'],
@@ -1318,6 +1447,7 @@ class _SettingsPageState extends State<SettingsPage> {
   // ── 启动与功能 ────────────────────────────────────────────────────────
 
   SettingsItem _startupDefaultPageItem() => SettingsItem(
+    id: SettingsItemId.startupTab,
     icon: CupertinoIcons.home,
     title: '启动默认页',
     subtitle: '选择应用启动时默认进入的页面',
@@ -1366,6 +1496,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   SettingsItem _autoOpenLastReadItem() => SettingsItem(
+    id: SettingsItemId.resumeReading,
     icon: CupertinoIcons.book_circle,
     title: '启动时自动打开上次阅读',
     subtitle: '冷启动后自动继续阅读上次打开的书籍',
@@ -1400,42 +1531,62 @@ class _SettingsPageState extends State<SettingsPage> {
   ///
   /// 书架的「我的书」和发现入口分成两条（issue #103）：书架里的书点开多半是
   /// 接着读，首页/搜索里的书往往还要先看简介，一条全局开关会让两边互相干扰。
-  SettingsItem _shelfDirectReaderItem() => SettingsItem(
-    icon: CupertinoIcons.book,
-    title: '书架点书直接进入阅读',
-    subtitle: '在书架、阅读历史里点书时跳过详情页，接着上次进度读',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: BookOpenPreferences.instance.shelfDirectReader,
-      builder: (context, value, _) => SettingsToggleRow(
-        icon: CupertinoIcons.book,
-        title: '书架点书直接进入阅读',
-        description: '在书架、阅读历史里点书时跳过详情页，接着上次进度读',
-        value: value,
-        onChanged: (v) => BookOpenPreferences.instance.setShelfDirectReader(v),
+  SettingsItem _shelfDirectReaderItem(bool material) {
+    const original = '书架点书直接进入阅读';
+    final title = material ? '书架直接阅读' : original;
+    final description = material
+        ? '从书架和阅读历史续读，跳过详情页'
+        : '在书架、阅读历史里点书时跳过详情页，接着上次进度读';
+    return SettingsItem(
+      id: SettingsItemId.shelfReading,
+      icon: CupertinoIcons.book,
+      title: title,
+      subtitle: description,
+      keywords: const [original],
+      rowBuilder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: BookOpenPreferences.instance.shelfDirectReader,
+        builder: (context, value, _) => SettingsToggleRow(
+          icon: CupertinoIcons.book,
+          title: title,
+          description: description,
+          value: value,
+          onChanged: (v) =>
+              BookOpenPreferences.instance.setShelfDirectReader(v),
+        ),
       ),
-    ),
-  );
+    );
+  }
 
-  SettingsItem _discoverDirectReaderItem() => SettingsItem(
-    icon: CupertinoIcons.search,
-    title: '首页与搜索点书直接进入阅读',
-    subtitle: '在首页、搜索、榜单、作者页等入口点书时跳过详情页',
-    rowBuilder: (context) => ValueListenableBuilder<bool>(
-      valueListenable: BookOpenPreferences.instance.discoverDirectReader,
-      builder: (context, value, _) => SettingsToggleRow(
-        icon: CupertinoIcons.search,
-        title: '首页与搜索点书直接进入阅读',
-        description: '在首页、搜索、榜单、作者页等入口点书时跳过详情页',
-        value: value,
-        onChanged: (v) =>
-            BookOpenPreferences.instance.setDiscoverDirectReader(v),
+  SettingsItem _discoverDirectReaderItem(bool material) {
+    const original = '首页与搜索点书直接进入阅读';
+    final title = material ? '首页与搜索直接阅读' : original;
+    final description = material
+        ? '跳过详情页，也适用于榜单和作者页'
+        : '在首页、搜索、榜单、作者页等入口点书时跳过详情页';
+    return SettingsItem(
+      id: SettingsItemId.discoveryReading,
+      icon: CupertinoIcons.search,
+      title: title,
+      subtitle: description,
+      keywords: const [original],
+      rowBuilder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: BookOpenPreferences.instance.discoverDirectReader,
+        builder: (context, value, _) => SettingsToggleRow(
+          icon: CupertinoIcons.search,
+          title: title,
+          description: description,
+          value: value,
+          onChanged: (v) =>
+              BookOpenPreferences.instance.setDiscoverDirectReader(v),
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   // ── 听书 ──────────────────────────────────────────────────────────────
 
   SettingsItem _backgroundAudioItem() => SettingsItem(
+    id: SettingsItemId.backgroundAudio,
     icon: CupertinoIcons.headphones,
     title: '后台听书与保活',
     subtitle: '切到后台或锁屏时继续播放，并在通知栏常驻控制卡片',
@@ -1456,6 +1607,7 @@ class _SettingsPageState extends State<SettingsPage> {
   ///
   /// 与「视频解码器」同理：audio sink 在 build 时定型，新建播放器才生效。
   SettingsItem _audioRateEngineItem() => SettingsItem(
+    id: SettingsItemId.rateEngine,
     icon: CupertinoIcons.speedometer,
     title: '听书变速引擎',
     keywords: const ['Sonic', 'WSOLA', '电音', '倍速', '音质'],
@@ -1476,9 +1628,56 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
 
+  SettingsItem _dramaPreloadItem({bool wifiOnly = false}) {
+    final prefs = DramaCachePreferences.instance;
+    final flag = wifiOnly ? prefs.preloadWifiOnly : prefs.preload;
+    final title = wifiOnly ? '仅在 Wi-Fi 下预加载短剧' : '短剧预加载';
+    final note = wifiOnly ? '关闭后允许使用移动流量预加载，不影响整集缓存设置' : '提前缓冲下一集或下一部短剧的开头';
+    const icon = CupertinoIcons.forward_end;
+    Future<void> save(BuildContext context, bool next) async {
+      final saved = await (wifiOnly
+          ? prefs.setPreloadWifiOnly(next)
+          : prefs.setPreload(next));
+      if (saved || !context.mounted || flag.value != next) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('短剧预加载设置本次已生效，但未能保存'),
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () {
+              if (context.mounted && flag.value == next) {
+                unawaited(save(context, next));
+              }
+            },
+          ),
+        ),
+      );
+    }
+
+    return SettingsItem(
+      id: wifiOnly
+          ? SettingsItemId.dramaPreloadWifiOnly
+          : SettingsItemId.dramaPreload,
+      title: title,
+      subtitle: note,
+      icon: icon,
+      rowBuilder: (_) => ValueListenableBuilder<bool>(
+        valueListenable: flag,
+        builder: (context, value, _) => SettingsToggleRow(
+          title: title,
+          description: note,
+          icon: icon,
+          value: value,
+          onChanged: (next) => save(context, next),
+        ),
+      ),
+    );
+  }
+
   /// 官方设置项「开启应用时默认静音」（`GlobalMuteConfig` 标题，持久层
   /// `open_mute_when_cold_start`，默认 false＝有声起播）。
   SettingsItem _muteWhenColdStartItem() => SettingsItem(
+    id: SettingsItemId.muteOnStart,
     icon: CupertinoIcons.volume_off,
     title: '开启应用时默认静音',
     subtitle: '进入短剧时静音播放，可在播放页取消',
@@ -1499,6 +1698,7 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 只有**新起的播放器**会采用新设置——ExoPlayer 的 renderer 在 build 时
   /// 定型，所以行内说明写明需重新进入播放页。
   SettingsItem _videoDecoderItem() => SettingsItem(
+    id: SettingsItemId.videoDecoder,
     icon: CupertinoIcons.videocam,
     title: '视频解码器',
     keywords: const ['短剧', '硬解', '软解', '播放器', 'ExoPlayer'],
@@ -1508,6 +1708,7 @@ class _SettingsPageState extends State<SettingsPage> {
   // ── 数据 ──────────────────────────────────────────────────────────────
 
   SettingsItem _clearHistItem() => SettingsItem(
+    id: SettingsItemId.clearHistory,
     icon: CupertinoIcons.trash,
     title: '清空历史',
     subtitle: '删除全部阅读/播放历史与累计时长',
@@ -1585,6 +1786,9 @@ class _DefaultVoiceTrailing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (isMaterialSettings(palette)) {
+      return Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
+    }
     final maxWidth = (MediaQuery.sizeOf(context).width * 0.38).clamp(
       72.0,
       180.0,

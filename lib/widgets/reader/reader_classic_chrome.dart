@@ -10,6 +10,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/renderer_capabilities.dart';
 import '../../services/reader_menu_settings.dart';
+import '../app_motion.dart';
 import '../theme_backdrop.dart';
 import '../wenku/wenku_ui.dart' show PerformanceScope;
 import 'reader_theme.dart';
@@ -135,17 +136,20 @@ class ReaderClassicToolbar extends StatelessWidget {
     IconData icon,
     String label,
     VoidCallback? onTap,
-  ) => IconButton(
-    key: ValueKey(key),
-    tooltip: label,
-    onPressed: onTap,
-    constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-    icon: Icon(
-      icon,
-      size: 24,
-      color: onTap == null
-          ? preset.paletteOf(context).mutedTextColor
-          : preset.paletteOf(context).textColor,
+  ) => JellyPress(
+    enabled: onTap != null && !preset.isEink,
+    child: IconButton(
+      key: ValueKey(key),
+      tooltip: label,
+      onPressed: onTap,
+      constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      icon: Icon(
+        icon,
+        size: 24,
+        color: onTap == null
+            ? preset.paletteOf(context).mutedTextColor
+            : preset.paletteOf(context).textColor,
+      ),
     ),
   );
 }
@@ -157,6 +161,7 @@ class ReaderClassicControls extends StatefulWidget {
     required this.chapterIndex,
     required this.chapterCount,
     required this.chapterTitleAt,
+    this.chapterPreview,
     required this.onPrevious,
     required this.onNext,
     required this.onSeekEnd,
@@ -180,6 +185,7 @@ class ReaderClassicControls extends StatefulWidget {
   final int chapterIndex;
   final int chapterCount;
   final String Function(int index) chapterTitleAt;
+  final Widget Function(int index)? chapterPreview;
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final ValueChanged<int> onSeekEnd;
@@ -254,31 +260,33 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
             followerAnchor: Alignment.bottomCenter,
             offset: const Offset(0, -12),
             child: IgnorePointer(
-              child: Material(
-                key: const ValueKey('reader-classic-seek-preview'),
-                color: preset
-                    .paletteOf(context)
-                    .textColor
-                    .withValues(alpha: .86),
-                borderRadius: BorderRadius.circular(40),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 12,
-                  ),
-                  child: Text(
-                    '${widget.chapterCount <= 1 ? 0 : (_seekValue / _seekMax * 100).round()}%\n${widget.chapterCount == 0 ? '' : widget.chapterTitleAt(_seekIndex)}',
-                    textAlign: TextAlign.center,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: preset.paletteOf(context).backgroundColor,
-                      fontSize: 14,
-                      height: 1.5,
+              child:
+                  widget.chapterPreview?.call(_seekIndex) ??
+                  Material(
+                    key: const ValueKey('reader-classic-seek-preview'),
+                    color: preset
+                        .paletteOf(context)
+                        .textColor
+                        .withValues(alpha: .86),
+                    borderRadius: BorderRadius.circular(40),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        '${widget.chapterCount <= 1 ? 0 : (_seekValue / _seekMax * 100).round()}%\n${widget.chapterCount == 0 ? '' : widget.chapterTitleAt(_seekIndex)}',
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: preset.paletteOf(context).backgroundColor,
+                          fontSize: 14,
+                          height: 1.5,
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
             ),
           ),
         ),
@@ -372,16 +380,19 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     required String tooltip,
     required IconData icon,
     required VoidCallback? onPressed,
-  }) => IconButton(
-    key: key,
-    tooltip: tooltip,
-    onPressed: onPressed,
-    style: IconButton.styleFrom(
-      foregroundColor: preset.paletteOf(context).textColor,
-      disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
-      minimumSize: const Size(48, 48),
+  }) => JellyPress(
+    enabled: onPressed != null && !preset.isEink,
+    child: IconButton(
+      key: key,
+      tooltip: tooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        foregroundColor: preset.paletteOf(context).textColor,
+        disabledForegroundColor: preset.paletteOf(context).mutedTextColor,
+        minimumSize: const Size(48, 48),
+      ),
+      icon: Icon(icon, size: 24),
     ),
-    icon: Icon(icon, size: 24),
   );
 
   VoidCallback? _chapterStepAction(VoidCallback? action) {
@@ -607,12 +618,15 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     VoidCallback? onTap, {
     bool selected = false,
   }) => Expanded(
-    child: _ClassicAction(
-      key: ValueKey(key),
-      icon: icon,
-      label: label,
-      onTap: onTap,
-      selected: selected,
+    child: JellyPress(
+      enabled: onTap != null && !widget.preset.isEink,
+      child: _ClassicAction(
+        key: ValueKey(key),
+        icon: icon,
+        label: label,
+        onTap: onTap,
+        selected: selected,
+      ),
     ),
   );
 }

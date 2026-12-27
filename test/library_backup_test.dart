@@ -226,6 +226,81 @@ void main() {
   );
 
   test(
+    'bulk restore preserves key precedence and persists partial batches',
+    () async {
+      const count = 513;
+      final history = [
+        {'id': 'shared', 'kind': 'book', 'episode': 1},
+        {'id': 'shared', 'kind': 'video', 'episode': 2},
+        for (var i = 0; i < count; i++) {'id': 'b$i', 'kind': 'book'},
+        {'id': 'shared', 'kind': 'book', 'episode': 3},
+        {'id': 'b0', 'kind': 'video'},
+        {'id': 'shared', 'kind': 'audio'},
+      ];
+      final watched = {
+        for (var i = 0; i < count; i++) 'b$i': {'ep': i + 1},
+      };
+      final days = {
+        for (var i = 0; i < count; i++) 'b$i': {'2026-10-27': 25.0},
+      };
+      await library.mergeReadTimeBackup(
+        days: {
+          'b0': {'2026-10-27': 30.0},
+        },
+      );
+      expect(await library.mergeBackup(history: history, watched: watched), (
+        history: count + 2,
+        episodes: count,
+      ));
+      expect(
+        await library.mergeReadTimeBackup(days: days, kinds: {'b0': 'book'}),
+        count - 1,
+      );
+      await Hive.close();
+      await library.init();
+      expect((await library.historyEntry('shared'))?['episode'], 1);
+      expect((await library.historyEntry('b0'))?['kind'], 'book');
+      expect(
+        (await library.historyEntry('audio:shared'))?['contentId'],
+        'shared',
+      );
+      expect(library.historySnapshot(), hasLength(count + 2));
+      expect((await library.backupSnapshot()).watched, watched);
+      expect(library.readTimeSnapshot(), {
+        ...days,
+        'b0': {'2026-10-27': 30.0},
+      });
+      expect(library.readTimeKindSnapshot()['b0'], 'book');
+      expect(await library.mergeBackup(history: history, watched: watched), (
+        history: 0,
+        episodes: 0,
+      ));
+      expect(await library.mergeReadTimeBackup(days: days), 0);
+    },
+  );
+
+  test('shelf undo keeps the final duplicate and publishes once', () async {
+    final first = ShelfRecord(item: _item('one'), addedAt: DateTime(2020));
+    final revision = shelf.listenable.value;
+    await shelf.restoreAll([]);
+    expect(shelf.listenable.value, revision);
+    await shelf.restoreAll([
+      first,
+      for (var i = 0; i < 300; i++) first.copyWith(item: _item('b$i')),
+      first.copyWith(note: '保留', pinnedAt: 42, editedFields: {'note'}),
+    ]);
+    expect(shelf.listenable.value, revision + 1);
+    await Hive.close();
+    await shelf.init();
+    expect(shelf.records(), hasLength(301));
+    final record = shelf.recordOf(first.item)!;
+    expect(record.addedAt, first.addedAt);
+    expect(record.note, '保留');
+    expect(record.pinnedAt, 42);
+    expect(record.editedFields, {'note'});
+  });
+
+  test(
     'source metadata and qualified history use a schema-v3 round-trip',
     () async {
       final backup = LibraryBackup.capture(

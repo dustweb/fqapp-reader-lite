@@ -44,6 +44,8 @@ Future<String?> showShelfGroupsSheet(
   required String selected,
   required bool reduceMotion,
   required List<MediaItem> items,
+  bool? showFolders,
+  ValueChanged<bool>? onShowFolders,
 }) async {
   if (!store.isReady) {
     return showJellySheet<String>(
@@ -55,10 +57,18 @@ Future<String?> showShelfGroupsSheet(
   final result = await showJellySheet<String>(
     context: context,
     reduceMotion: reduceMotion,
-    builder: (sheet) => _CategoriesSheet(store: store, selected: selected),
+    builder: (sheet) => _CategoriesSheet(
+      store: store,
+      selected: selected,
+      showFolders: showFolders,
+    ),
   );
   if (!context.mounted || result == null) return null;
   try {
+    if (result == '_folders' && showFolders != null) {
+      onShowFolders?.call(!showFolders);
+      return ShelfCategory.all;
+    }
     if (result == '_authors') {
       return await _chooseAuthor(
         context,
@@ -177,7 +187,12 @@ Future<String?> _chooseAuthor(
 
 /// The category list with per-group rename/delete actions.
 class _CategoriesSheet extends StatelessWidget {
-  const _CategoriesSheet({required this.store, required this.selected});
+  const _CategoriesSheet({
+    required this.store,
+    required this.selected,
+    this.showFolders,
+  });
+  final bool? showFolders;
   final ShelfGroupStore store;
   final String selected;
 
@@ -190,6 +205,14 @@ class _CategoriesSheet extends StatelessWidget {
       children: [
         const ArchiveSection(title: '书籍分类', code: 'LIBRARY / CATEGORIES'),
         const SizedBox(height: 8),
+        if (showFolders != null)
+          _CategoryRow(
+            key: const Key('shelf-folder-toggle'),
+            icon: CupertinoIcons.folder,
+            label: '文件夹与书籍同屏',
+            selected: showFolders,
+            onPressed: () => Navigator.pop(context, '_folders'),
+          ),
         for (final entry in {
           ShelfCategory.all: '全部书籍',
           ShelfCategory.unfiled: '未分类',

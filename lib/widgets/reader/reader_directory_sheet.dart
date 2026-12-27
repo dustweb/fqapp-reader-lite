@@ -7,6 +7,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ETabs, M3ETabsVariant, M3ETab, M3EProgressIndicator, M3ESwitch;
 import 'package:material_ui/material_ui.dart';
 
 import '../app_popup_menu.dart';
@@ -28,6 +30,7 @@ import '../system_insets_scope.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../services/text_replacement_store.dart';
 import '../app_ui/app_ui_scope.dart';
+import '../expressive/expressive_motion.dart';
 import '../home/home_design.dart';
 import '../shelf/shelf_cover_image.dart';
 import '../theme_backdrop.dart';
@@ -314,12 +317,20 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     final chaptersChanged = oldWidget.chapters != widget.chapters;
     final reverseChanged = oldWidget.reverseToc != widget.reverseToc;
     final indexChanged = oldWidget.currentIndex != widget.currentIndex;
-    if (bookChanged || chaptersChanged || reverseChanged) {
+    // A docked directory can mount before the publication is ready. Switch
+    // once when it becomes available, and back when a saved chapter no longer
+    // matches. Keep a user's choice across ordinary position updates.
+    final outlineChanged =
+        (oldWidget.epubOutline == null) != (widget.epubOutline == null) ||
+        (oldWidget.epubNavigation.isNotEmpty && widget.epubNavigation.isEmpty);
+    if (bookChanged || outlineChanged) {
+      _expandedEpubNodes.clear();
+      _showEpubNavigation = widget.epubOutline != null;
+    }
+    if (bookChanged || chaptersChanged || reverseChanged || outlineChanged) {
       if (chaptersChanged) _wordCounts.clear();
       if (bookChanged) {
         _collapsedVolumes.clear();
-        _expandedEpubNodes.clear();
-        _showEpubNavigation = widget.epubOutline != null;
         _titles = const {};
         _wordCounts.clear();
         unawaited(_reloadBookmarks());
@@ -913,6 +924,14 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
           builder: (context, constraints) {
             final compact =
                 constraints.maxHeight < 400 || constraints.maxWidth < 340;
+            final expressive =
+                palette.style == AppThemeStyle.expressive &&
+                !palette.eink &&
+                palette.packageRadius == null &&
+                !drawerCustomized &&
+                !compact &&
+                MediaQuery.textScalerOf(context).scale(14) <= 17 &&
+                expressiveMotionEnabled(context);
             final hideIdentity = _compactSide || constraints.maxHeight < 260;
             final hideSummary = constraints.maxHeight < 180;
             final useCards = !widget.embedded && !palette.isArchive && !_dense;
@@ -928,7 +947,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
             final wrapHeaderCard = useCards && (!hideIdentity || !compact);
             return Column(
               children: [
-                _topBar(palette),
+                _topBar(palette, expressive: expressive),
                 Padding(
                   padding: useCards
                       ? const EdgeInsets.fromLTRB(16, 4, 16, 0)
@@ -944,7 +963,12 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!hideIdentity) _bookIdentity(palette, compact),
+                        if (!hideIdentity)
+                          _bookIdentity(
+                            palette,
+                            compact,
+                            expressive: expressive,
+                          ),
                         Padding(
                           padding: wrapHeaderCard
                               ? EdgeInsets.fromLTRB(
@@ -961,7 +985,9 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                                   widget.embedded ? 12 : 16,
                                   8,
                                 ),
-                          child: _tabBar(palette),
+                          child: expressive
+                              ? _expressiveTabs()
+                              : _tabBar(palette),
                         ),
                       ],
                     ),
@@ -1018,7 +1044,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
           );
   }
 
-  Widget _topBar(_TocPalette palette) => SizedBox(
+  Widget _topBar(_TocPalette palette, {required bool expressive}) => SizedBox(
     height: 52,
     child: Padding(
       padding: EdgeInsets.symmetric(horizontal: widget.embedded ? 4 : 8),
@@ -1101,13 +1127,14 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
               size: 19,
             ),
           ),
-          if (!_searchOpen && !_showEpubNavigation) _menu(palette),
+          if (!_searchOpen && !_showEpubNavigation)
+            _menu(palette, expressive: expressive),
         ],
       ),
     ),
   );
 
-  Widget _menu(_TocPalette palette) {
+  Widget _menu(_TocPalette palette, {required bool expressive}) {
     final activeIcon = menuForeground(
       palette.accent,
       palette.surface,
@@ -1153,11 +1180,25 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
               ),
               if (toggled != null) ...[
                 const SizedBox(width: 8),
-                Icon(
-                  active ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
-                  size: 34,
-                  color: highlighted ? activeIcon : palette.muted,
-                ),
+                if (expressive)
+                  // The menu row owns the tap, focus and toggle semantics.
+                  ExcludeFocus(
+                    child: ExcludeSemantics(
+                      child: IgnorePointer(
+                        child: M3ESwitch(
+                          value: active,
+                          onChanged: enabled ? (_) {} : null,
+                          selectedIcon: const Icon(Icons.check_rounded),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    active ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
+                    size: 34,
+                    color: highlighted ? activeIcon : palette.muted,
+                  ),
               ],
             ],
           ),
@@ -1168,10 +1209,10 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     return AppPopupMenuButton<_TocMenu>(
       tooltip: '目录菜单',
       padding: EdgeInsets.zero,
-      width: (112 + 6 * MediaQuery.textScalerOf(context).scale(14)).clamp(
-        196.0,
-        280.0,
-      ),
+      width:
+          ((expressive ? 138 : 112) +
+                  6 * MediaQuery.textScalerOf(context).scale(14))
+              .clamp(196.0, 280.0),
       eink: palette.eink,
       color: palette.surface,
       shape: RoundedRectangleBorder(
@@ -1243,7 +1284,11 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     );
   }
 
-  Widget _bookIdentity(_TocPalette palette, bool compact) {
+  Widget _bookIdentity(
+    _TocPalette palette,
+    bool compact, {
+    required bool expressive,
+  }) {
     final title = widget.title.isEmpty ? '当前书籍' : widget.title;
     final book = MediaItem(
       id: widget.bookId,
@@ -1332,19 +1377,35 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                       ],
                       if (_chapters.isNotEmpty) ...[
                         const SizedBox(height: 8),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            palette.isArchive ? 1 : 2,
+                        if (expressive)
+                          // Keep the wave still while the reader browses the directory.
+                          TickerMode(
+                            enabled: false,
+                            child: M3EProgressIndicator.linearWavy(
+                              value: fraction,
+                              color: palette.accent,
+                              trackColor: palette.line,
+                              strokeWidth: 3,
+                              trackStrokeWidth: 3,
+                              semanticsLabel: '阅读进度',
+                            ),
+                          )
+                        else
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(
+                              palette.isArchive ? 1 : 2,
+                            ),
+                            child: LinearProgressIndicator(
+                              value: fraction,
+                              minHeight: palette.eink ? 3 : 2.5,
+                              backgroundColor: palette.eink
+                                  ? palette.line.withValues(alpha: 0.25)
+                                  : palette.soft,
+                              valueColor: AlwaysStoppedAnimation(
+                                palette.accent,
+                              ),
+                            ),
                           ),
-                          child: LinearProgressIndicator(
-                            value: fraction,
-                            minHeight: palette.eink ? 3 : 2.5,
-                            backgroundColor: palette.eink
-                                ? palette.line.withValues(alpha: 0.25)
-                                : palette.soft,
-                            valueColor: AlwaysStoppedAnimation(palette.accent),
-                          ),
-                        ),
                       ],
                     ],
                   ),
@@ -1353,6 +1414,21 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
       ),
     );
   }
+
+  Widget _expressiveTabs() => M3ETabs(
+    variant: M3ETabsVariant.secondary,
+    scrollable: false,
+    selectedIndex: _tabs.index,
+    onTabSelected: _tabs.animateTo,
+    tabs: [
+      const M3ETab(label: '章节', icon: Icon(LucideIcons.list)),
+      M3ETab(
+        label: '书签',
+        icon: const Icon(LucideIcons.bookmark),
+        badgeCount: _bookmarks.isEmpty ? null : _bookmarks.length,
+      ),
+    ],
+  );
 
   Widget _tabBar(_TocPalette palette) {
     final outerRadius = palette.controlRadius;
@@ -2223,6 +2299,7 @@ class _TocPalette {
     AppThemeStyle.classic => 20,
     AppThemeStyle.archive => 4,
     AppThemeStyle.study => 12,
+    AppThemeStyle.expressive => 24,
   };
   double get coverRadius => isArchive ? 4 : 8;
   double get rowHighlightRadius => isArchive ? 4 : 10;

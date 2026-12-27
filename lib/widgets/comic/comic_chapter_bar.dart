@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../app_motion.dart';
 import '../home/home_design.dart';
 import 'comic_chrome_button.dart';
 
@@ -30,65 +31,101 @@ class ComicChapterBar extends StatelessWidget {
   String get _pageLabel =>
       pageCount == 0 ? '漫画阅读' : '第 ${visiblePage + 1} / $pageCount 页';
 
+  Widget _progress(BuildContext context, HomePalette palette) {
+    if (palette.eink || pageCount <= 0) return ColoredBox(color: palette.line);
+    return ColoredBox(
+      color: palette.line,
+      child: TweenAnimationBuilder<double>(
+        key: ValueKey(chapterIndex),
+        duration: AppMotion.enabled(context)
+            ? const Duration(milliseconds: 170)
+            : Duration.zero,
+        curve: Curves.easeOutCubic,
+        tween: Tween(end: ((visiblePage + 1) / pageCount).clamp(0.0, 1.0)),
+        builder: (context, value, child) => FractionallySizedBox(
+          alignment: AlignmentDirectional.centerStart,
+          widthFactor: value,
+          child: child,
+        ),
+        child: ColoredBox(
+          key: const ValueKey('comic-page-progress'),
+          color: MediaQuery.highContrastOf(context)
+              ? palette.ink
+              : palette.accentFill,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     return Material(
       key: const Key('comic_chapter_bar'),
       color: palette.canvas,
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: palette.line, width: 0.6)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-            child: Row(
-              children: [
-                ComicChromeButton(
-                  tooltip: '上一章',
-                  icon: LucideIcons.skip_back,
-                  onPressed: onPrevious,
-                ),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '第 ${chapterIndex + 1} / $chapterCount 章',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.2,
-                          color: palette.muted,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _pageLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          height: 1.2,
-                          fontWeight: FontWeight.w600,
-                          color: palette.ink,
-                        ),
-                      ),
-                    ],
+      child: Stack(
+        children: [
+          // The old divider becomes a progress rule without taking space
+          // from the page. The text below provides its accessible value.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: palette.eink ? .6 : 1.5,
+            child: _progress(context, palette),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+              child: Row(
+                children: [
+                  ComicChromeButton(
+                    tooltip: '上一章',
+                    icon: LucideIcons.skip_back,
+                    onPressed: onPrevious,
                   ),
-                ),
-                ComicChromeButton(
-                  tooltip: '下一章',
-                  icon: LucideIcons.skip_forward,
-                  onPressed: onNext,
-                ),
-              ],
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '第 ${chapterIndex + 1} / $chapterCount 章',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.2,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: palette.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _pageLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            height: 1.2,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            fontWeight: FontWeight.w600,
+                            color: palette.ink,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ComicChromeButton(
+                    tooltip: '下一章',
+                    icon: LucideIcons.skip_forward,
+                    onPressed: onNext,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }

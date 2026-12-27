@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/main.dart' as app;
+import 'package:fqapp/pages/log_viewer_page.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
@@ -23,6 +25,50 @@ import 'support/pump_until.dart';
 void main() {
   // Initialize the shared log queue outside widget tests' fake clock.
   setUpAll(() => AppLog.instance.resetForTest());
+
+  testWidgets('Windows 异常退出后提示查看日志，不自动打开诊断页', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    Directory? dir;
+    try {
+      await tester.runAsync(() async {
+        final temp = await Directory.systemTemp.createTemp('exit-notice-');
+        dir = temp;
+        await File('${temp.path}/session.running').create();
+        await File(
+          '${temp.path}/app.log',
+        ).writeAsString('[I] 2026-10-10T10:00:00.000 mpv: recovered\n');
+        await AppLog.instance.startPersistence(
+          directory: temp,
+          trackWindowsSession: true,
+        );
+      });
+      expect(AppLog.instance.previousWindowsEntryCount, 1);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: app.AppBootstrap(
+            initializer: () async {},
+            child: const Scaffold(body: Text('ready')),
+          ),
+        ),
+      );
+      // The storage future was completed on runAsync's real clock.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('上次未正常退出'), findsOneWidget);
+      expect(find.byType(LogViewerPage), findsNothing);
+      await tester.tap(find.text('查看日志'));
+      await tester.pumpAndSettle();
+      expect(find.text('导出诊断'), findsOneWidget);
+      expect(find.text('recovered'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      debugDefaultTargetPlatformOverride = null;
+      await tester.runAsync(() async {
+        await AppLog.instance.resetForTest();
+        await dir?.delete(recursive: true);
+      });
+    }
+  });
 
   testWidgets(
     'corrupt legacy Hive key still enters the app without a reset action',

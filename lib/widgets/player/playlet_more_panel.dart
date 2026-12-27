@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/video_fit.dart';
 import 'drama_orientation_row.dart';
+import 'video_fit_row.dart';
 
 // Note: 官方分支、档位动画和关闭边界见
 // .agents/notes/implemented/feature/2026-09-26-playlet-more-panel.md
@@ -14,8 +16,8 @@ import 'drama_orientation_row.dart';
 class PlayletMorePanel extends StatefulWidget {
   const PlayletMorePanel({
     super.key,
-    required this.fillScreen,
-    this.onFillScreenChanged,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     required this.defaultMute,
     this.onDefaultMuteChanged,
     required this.danmakuEnabled,
@@ -31,8 +33,8 @@ class PlayletMorePanel extends StatefulWidget {
     this.onOpenQuality,
   });
 
-  final bool fillScreen;
-  final ValueChanged<bool>? onFillScreenChanged;
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
   final bool danmakuEnabled;
@@ -67,14 +69,12 @@ class PlayletMorePanel extends StatefulWidget {
 }
 
 class _PlayletMorePanelState extends State<PlayletMorePanel> {
-  late bool _fillScreen;
   late bool _defaultMute;
   late bool _danmakuEnabled;
 
   @override
   void initState() {
     super.initState();
-    _fillScreen = widget.fillScreen;
     _defaultMute = widget.defaultMute;
     _danmakuEnabled = widget.danmakuEnabled;
   }
@@ -136,13 +136,12 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                         Navigator.pop(context);
                         widget.onOpenQuality!();
                       }, value: widget.qualityLabel),
-                    // V2 的 options 在 actions 上方；保留 o() 中撑满、
-                    // 静音、弹幕的相对顺序，省略用户排除及未接入的项目。
-                    if (widget.onFillScreenChanged != null)
-                      _switchRow('fill', '画面撑满', _fillScreen, () {
-                        setState(() => _fillScreen = !_fillScreen);
-                        widget.onFillScreenChanged!(_fillScreen);
-                      }),
+                    if (widget.onVideoFitChanged != null)
+                      VideoFitRow(
+                        initialFit: widget.videoFit,
+                        onChanged: widget.onVideoFitChanged!,
+                        dark: true,
+                      ),
                     if (widget.onDefaultMuteChanged != null)
                       _switchRow('mute', '默认静音', _defaultMute, () {
                         setState(() => _defaultMute = !_defaultMute);

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/services/ai_reading/ai_budget.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_client.dart';
@@ -303,6 +305,162 @@ void main() {
     expect(result, isNotNull);
     expect(result!.fromCache, isTrue);
     expect(loads, 0);
+  });
+
+  for (final clearBook in [false, true]) {
+    test('正文失效隔离旧请求和排队刷新 (全书=$clearBook)', () async {
+      final bookId = 'invalidate-request-$clearBook';
+      const chapterId = 'chapter:0';
+      const otherChapter = 'chapter:1';
+      final oldContent = content();
+      final newContent = ChapterContent(
+        blocks: const [ChapterParagraph('改写后的新正文。这不是旧章节。')],
+      );
+      final newSnapshot = AiChapterSnapshotBuilder.fromContent(newContent, '');
+      expect(
+        await store.putFormal(
+          _seedFormal(bookId: bookId, snapshot: newSnapshot),
+        ),
+        isTrue,
+      );
+      await store.putChapterStatus(
+        AiChapterCheckStatus(
+          bookId: bookId,
+          chapterId: otherChapter,
+          chapterVersion: '',
+          state: AiChapterCheckState.checked,
+          canonicalHash: 'unaffected-hash',
+          updatedAt: DateTime.now(),
+        ),
+      );
+      final entered = Completer<void>();
+      final comments = Completer<List<AiReaderComment>>();
+      final oldRun = controller.requestChapter(
+        bookId: bookId,
+        chapterId: chapterId,
+        chapterTitle: '',
+        content: oldContent,
+        commentsLoader: () {
+          entered.complete();
+          return comments.future;
+        },
+      );
+      await entered.future.timeout(const Duration(seconds: 5));
+      // A queued old-content force refresh also belongs to the old generation.
+      final staleRefresh = controller.requestChapter(
+        bookId: bookId,
+        chapterId: chapterId,
+        chapterTitle: '',
+        content: oldContent,
+        forceRefresh: true,
+        commentsLoader: () => throw StateError('旧刷新不应开始'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final invalidation = clearBook
+          ? controller.clearBookChapterStatuses(bookId, notify: false)
+          : controller.clearChapterStatus(bookId, chapterId, notify: false);
+      // Start the new request before the persistent deletion finishes; it
+      // must neither join the old future nor be deleted by late cleanup.
+      final freshRun = controller.requestChapter(
+        bookId: bookId,
+        chapterId: chapterId,
+        chapterTitle: '',
+        content: newContent,
+      );
+      await invalidation;
+      expect(await oldRun, isNull);
+      expect(await staleRefresh, isNull);
+      comments.complete(const []);
+      final freshResult = await freshRun;
+      expect(freshResult, isNotNull);
+      expect(freshResult!.fromCache, isTrue);
+      expect(freshResult.snapshot.canonicalHash, newSnapshot.canonicalHash);
+      final statuses = await controller.chapterStatuses(bookId);
+      final checked = statuses.singleWhere(
+        (status) => status.chapterId == chapterId,
+      );
+      expect(checked.state, AiChapterCheckState.checked);
+      expect(checked.canonicalHash, newSnapshot.canonicalHash);
+      expect(
+        statuses.any((status) => status.chapterId == otherChapter),
+        !clearBook,
+      );
+      expect(controller.statusFor(bookId, chapterId).success, isTrue);
+    });
+  }
+
+  test('旧正文的延迟显示与预取不能采用失效后的 generation', () async {
+    const bookId = 'invalidate-late-view';
+    const chapterId = 'chapter:0';
+    final chapter = content();
+    final snapshot = AiChapterSnapshotBuilder.fromContent(chapter, '');
+    expect(
+      await store.putFormal(_seedFormal(bookId: bookId, snapshot: snapshot)),
+      isTrue,
+    );
+    final generation = controller.chapterStatusGeneration(bookId, chapterId);
+    await controller.clearChapterStatus(bookId, chapterId, notify: false);
+    // This chapter preparation started before invalidation, but reaches the
+    // controller's display and prefetch entry points only afterwards.
+    final stale = await controller.viewFor(
+      bookId: bookId,
+      chapterId: chapterId,
+      chapterTitle: '',
+      content: chapter,
+      customSnapshot: TextReplacementSnapshot(),
+      statusGeneration: generation,
+    );
+    expect(stale.hasCache, isTrue);
+    expect(stale.aiEnabled, isFalse);
+    await controller.maybePrefetch(
+      bookId: bookId,
+      nextChapterId: chapterId,
+      nextChapterTitle: '',
+      nextContent: chapter,
+      chapterProgress: 1,
+      statusGeneration: generation,
+    );
+    expect(await controller.chapterStatuses(bookId), isEmpty);
+    expect(
+      controller.knownDisplayRevision(
+        bookId,
+        chapterId,
+        snapshot.canonicalHash,
+      ),
+      isNull,
+    );
+    expect(await store.formal(bookId, snapshot.canonicalHash), isNotNull);
+    final audioProjection = await controller.viewFor(
+      bookId: bookId,
+      chapterId: chapterId,
+      chapterTitle: '',
+      content: chapter,
+      customSnapshot: TextReplacementSnapshot(),
+      replacementTarget: TextReplacementTarget.tts,
+      recordStatus: false,
+    );
+    expect(audioProjection.hasCache, isTrue);
+    expect(await controller.chapterStatuses(bookId), isEmpty);
+    expect(
+      controller.knownDisplayRevision(
+        bookId,
+        chapterId,
+        snapshot.canonicalHash,
+      ),
+      isNull,
+    );
+    // Returning to the same hash is legal; the new generation can reuse the
+    // retained formal cache and recreate the status index.
+    final fresh = await controller.viewFor(
+      bookId: bookId,
+      chapterId: chapterId,
+      chapterTitle: '',
+      content: chapter,
+      customSnapshot: TextReplacementSnapshot(),
+    );
+    expect(fresh.aiEnabled, isTrue);
+    final statuses = await controller.chapterStatuses(bookId);
+    expect(statuses.single.canonicalHash, snapshot.canonicalHash);
   });
 
   test('coordinator 只在正式缓存未命中且真要发请求时调用评论加载', () async {

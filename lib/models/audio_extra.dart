@@ -346,7 +346,10 @@ String? _decimalBookId(dynamic raw) {
 
 /// One spoken subtitle line with its start offset.
 class SubtitleCue {
-  const SubtitleCue({required this.startMs, required this.text});
+  const SubtitleCue({required this.startMs, required this.text, this.endMs});
+
+  /// Partial speech recognition can leave gaps. Server cues are continuous.
+  final int? endMs;
 
   final int startMs;
   final String text;
@@ -369,11 +372,14 @@ class SubtitleTrack {
 
   /// 第 [index] 句朗读结束的时刻（毫秒）。
   ///
-  /// 字幕只存每句的起点，结束时间就是下一句的开始时间——听书是连续朗读，
-  /// 两句之间没有留白。最后一句没有后继，按 [fallbackMs] 估一个，
-  /// 免得「等这句读完」的判据永远不成立。
+  /// 识别字幕有独立的结束时间。连续字幕默认延续至下一句，末句按 [fallbackMs] 估算。
   int endMsAt(int index, {int fallbackMs = 6000}) {
     if (index < 0 || index >= cues.length) return -1;
+    final end = cues[index].endMs;
+    if (end != null &&
+        (index + 1 == cues.length || end < cues[index + 1].startMs)) {
+      return end;
+    }
     if (index + 1 < cues.length) return cues[index + 1].startMs;
     return cues[index].startMs + fallbackMs;
   }
@@ -384,6 +390,13 @@ class SubtitleTrack {
   /// Index of the line that should be highlighted at [position], or `-1`.
   /// Cues are sorted by start time, so this is a binary search.
   int indexAt(Duration position) {
+    final index = _lastStarted(position);
+    if (index < 0) return -1;
+    final end = cues[index].endMs;
+    return end != null && position.inMilliseconds >= end ? -1 : index;
+  }
+
+  int _lastStarted(Duration position) {
     if (cues.isEmpty) return -1;
     final target = position.inMilliseconds;
     if (target < cues.first.startMs) return -1;
@@ -410,7 +423,10 @@ class SubtitleTrack {
   /// The current line and the one that follows, matching the two-line display.
   (SubtitleCue? current, SubtitleCue? next) windowAt(Duration position) {
     final index = indexAt(position);
-    if (index < 0) return (null, cues.isEmpty ? null : cues.first);
+    if (index < 0) {
+      final next = _lastStarted(position) + 1;
+      return (null, next < cues.length ? cues[next] : null);
+    }
     return (cues[index], index + 1 < cues.length ? cues[index + 1] : null);
   }
 

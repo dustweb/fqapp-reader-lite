@@ -52,6 +52,11 @@ extension _ReaderPageFullSearch on _ReaderPageState {
               throw StateError('Search requires cancellation context'),
           loadChapterForSearch: (chapter, cancellation) async {
             if (!mounted || !active) throw StateError('Search closed');
+            final controller = AiReadingController.instance;
+            final statusGeneration = controller.chapterStatusGeneration(
+              widget.bookId,
+              chapter.itemId,
+            );
             final loaded = await _chapterTextForSearch(chapter, cancellation);
             cancellation.throwIfCancelled();
             if (!mounted || !active) throw StateError('Search closed');
@@ -59,7 +64,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
             // Compose with the reader's actual source->display pipeline. This
             // does not request AI generation or invoke _replaceContent, which
             // owns cancellation state for the currently displayed chapter.
-            final view = await AiReadingController.instance.viewFor(
+            final view = await controller.viewFor(
               bookId: widget.bookId,
               chapterId: chapter.itemId,
               chapterTitle: chapter.title,
@@ -74,6 +79,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
                   : null,
               replacementEngine: widget.replacementEngine,
               replacementContext: _replacementContext,
+              statusGeneration: statusGeneration,
             );
             cancellation.throwIfCancelled();
             return ReaderContentConfig.transformReplacement(

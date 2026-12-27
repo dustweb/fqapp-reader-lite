@@ -361,6 +361,14 @@ void main() {
       find.byKey(const ValueKey('listen-episode-title')),
     );
     expect(title.style?.color, Colors.black);
+    final clock = tester.widget<Text>(
+      find.byKey(const ValueKey('listen-time')),
+    );
+    expect(clock.style!.color!.computeLuminance(), lessThan(.1));
+    final slider = tester.widget<Slider>(
+      find.byKey(const ValueKey('listen-seek')),
+    );
+    expect(slider.activeColor, Colors.black);
     expect(find.byIcon(LucideIcons.arrow_left), findsOneWidget);
     expect(find.byIcon(LucideIcons.skip_back), findsOneWidget);
     expect(find.byIcon(LucideIcons.skip_forward), findsOneWidget);
@@ -389,6 +397,31 @@ void main() {
     final cover = find.byKey(const ValueKey('listen-cover'));
     expect(tester.getSize(cover), const Size(220, 308));
     expect(tester.widget<Image>(cover).fit, BoxFit.cover);
+  });
+
+  testWidgets('小窗大字时保留封面比例，可滚到倍速，长音频显示小时', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final created = <FakeNativePlayer>[];
+    await _pump(
+      tester,
+      created: created,
+      createPlayer: () =>
+          FakeNativePlayer(totalDuration: const Duration(minutes: 81)),
+    );
+    await tester.pumpAndSettle();
+    final cover = tester.getSize(find.byKey(const ValueKey('listen-cover')));
+    expect(cover.aspectRatio, closeTo(5 / 7, .001));
+    expect(find.text('00:20 / 1:21:00'), findsOneWidget);
+    final rate = find.byKey(const ValueKey('listen-rate-2.0'));
+    await tester.ensureVisible(rate);
+    await tester.pumpAndSettle();
+    await tester.tap(rate);
+    await tester.pumpAndSettle();
+    expect(created.single.calls, contains('rate:2.0'));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('播完自动连播下一集', (tester) async {

@@ -9,6 +9,7 @@ import '../services/renderer_capabilities.dart';
 import '../services/shell_layout.dart';
 import '../services/theme_package.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_rank_shelf.dart';
 import '../widgets/settings/settings_presentation.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shell_dock.dart';
@@ -242,13 +243,16 @@ class _ShellLayoutPageState extends State<ShellLayoutPage> {
     final preview = ids.contains(_preview) ? _preview : ShellTab.shelf.id;
     final rail = isWindowsDesktop || TabletLayout.activeOf(context);
     final package = Theme.of(context).extension<ThemePresentation>()?.dock;
-    final floating = _draft.floating ?? package?.floating ?? !palette.isMinimal;
+    final floating =
+        _draft.floating ??
+        package?.floating ??
+        !(palette.isMinimal || palette.isExpressive);
     final opacity =
         _draft.opacity ??
         package?.opacity ??
         (palette.isArchive && floating
             ? GlassAppearance.of(context).opacity
-            : palette.isMinimal
+            : palette.isMinimal || palette.isExpressive
             ? 1.0
             : palette.dark
             ? .72
@@ -456,7 +460,12 @@ class _ShellLayoutPageState extends State<ShellLayoutPage> {
               if (ids.contains(0)) ...[
                 _title(
                   '首页',
-                  () => _edit(_draft.copyWith(continueReading: true)),
+                  () => _edit(
+                    _draft.copyWith(
+                      continueReading: true,
+                      rankStyle: HomeRankStyle.theme,
+                    ),
+                  ),
                 ),
                 SettingsGroupCard(
                   children: [
@@ -465,6 +474,34 @@ class _ShellLayoutPageState extends State<ShellLayoutPage> {
                       _draft.continueReading,
                       (v) => _edit(_draft.copyWith(continueReading: v)),
                       note: '在推荐页显示最近阅读的书',
+                    ),
+                    SettingsRow(
+                      title: '首页排行榜样式',
+                      subtitle: _draft.rankStyle != HomeRankStyle.shelf
+                          ? null
+                          : !PerformanceScope.of(context).shelf3d
+                          ? '当前性能设置下使用平面轮播'
+                          : HomeRankShelf.degraded
+                          ? '检测到书架动画卡顿，本次启动期间使用平面轮播'
+                          : null,
+                      trailing: DropdownButtonHideUnderline(
+                        child: DropdownButton<HomeRankStyle>(
+                          key: const Key('layout-rank-style'),
+                          value: _draft.rankStyle,
+                          items: [
+                            for (final style in HomeRankStyle.values)
+                              DropdownMenuItem(
+                                value: style,
+                                child: Text(
+                                  style.label,
+                                  style: const TextStyle(fontSize: 14),
+                                ),
+                              ),
+                          ],
+                          onChanged: (style) =>
+                              _edit(_draft.copyWith(rankStyle: style)),
+                        ),
+                      ),
                     ),
                   ],
                 ),

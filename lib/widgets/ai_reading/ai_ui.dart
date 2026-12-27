@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/ai_reading/ai_models.dart';
 import '../home/home_design.dart';
+import '../app_motion.dart';
 import '../settings/settings_widgets.dart';
 
 OverlayEntry? _aiToastEntry;
@@ -70,14 +71,16 @@ class AiStatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final color = switch (tone) {
-      AiStatusTone.ok => palette.eink ? Colors.black : const Color(0xFF557A46),
-      AiStatusTone.warn =>
-        palette.eink ? Colors.black : const Color(0xFF9A6A24),
-      AiStatusTone.error =>
-        palette.eink ? Colors.black : const Color(0xFF9C3D33),
-      AiStatusTone.neutral => palette.muted,
-    };
+    final color = palette.eink
+        ? Colors.black
+        : switch (tone) {
+            AiStatusTone.ok =>
+              palette.dark ? const Color(0xFFA6D391) : const Color(0xFF426539),
+            AiStatusTone.warn =>
+              palette.dark ? const Color(0xFFF2BF73) : const Color(0xFF805319),
+            AiStatusTone.error => Theme.of(context).colorScheme.error,
+            AiStatusTone.neutral => palette.muted,
+          };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -123,6 +126,8 @@ class AiModeSelector extends StatelessWidget {
       AiDisplayMode.customOnly: '仅自定义替换',
       AiDisplayMode.aiOptimized: 'AI 优化',
     };
+    final motion = AppMotion.enabled(context);
+    final interactive = enabled && onChanged != null;
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
@@ -136,39 +141,49 @@ class AiModeSelector extends StatelessWidget {
             Expanded(
               child: Semantics(
                 selected: value == mode,
+                enabled: interactive,
                 button: true,
-                child: GestureDetector(
-                  onTap: enabled ? () => onChanged?.call(mode) : null,
-                  behavior: HitTestBehavior.opaque,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: value == mode
-                          ? palette.surface
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: value == mode
-                            ? palette.line
-                            : Colors.transparent,
-                        width: 0.6,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: interactive ? () => onChanged!(mode) : null,
+                    child: AnimatedContainer(
+                      duration: motion
+                          ? const Duration(milliseconds: 170)
+                          : Duration.zero,
+                      curve: Curves.easeOutCubic,
+                      constraints: const BoxConstraints(minHeight: 44),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 8,
+                        horizontal: 3,
                       ),
-                    ),
-                    child: Text(
-                      labels[mode]!,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.2,
-                        fontWeight: value == mode
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: enabled
-                            ? value == mode
-                                  ? palette.ink
-                                  : palette.muted
-                            : palette.muted,
+                      decoration: BoxDecoration(
+                        color: value == mode
+                            ? palette.surface
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: value == mode
+                              ? palette.line
+                              : Colors.transparent,
+                          width: 0.6,
+                        ),
+                      ),
+                      child: Text(
+                        labels[mode]!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.2,
+                          fontWeight: value == mode
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: interactive && value == mode
+                              ? palette.ink
+                              : palette.muted,
+                        ),
                       ),
                     ),
                   ),

@@ -1,11 +1,8 @@
-import '../../tablet_layout.dart';
 import '../../shell_dock_spacing.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show Theme;
-import '../../../services/theme_package.dart';
 
 /// One geometry for the capsule, its gesture gutter and scroll clearance.
 abstract final class DockLayout {
@@ -54,22 +51,6 @@ abstract final class DockLayout {
     return _ios ? math.max(12, safe) : safe + 12;
   }
 
-  /// Clearance leaves the last row above the dock while preserving Android.
-  static double scrollPaddingOf(BuildContext context) {
-    if (TabletLayout.activeOf(context)) {
-      return MediaQuery.paddingOf(context).bottom + 24;
-    }
-    final custom = Theme.of(context).extension<ThemePresentation>()?.dock;
-    final gap = ShellDockSpacing.of(context);
-    if (custom != null || gap > 0) {
-      return 56 +
-          ((custom?.floating ?? true) ? 8 : 0) +
-          gap +
-          MediaQuery.paddingOf(context).bottom +
-          24;
-    }
-    return _ios
-        ? bottomPaddingOf(context) + heightOf(context) + 20
-        : MediaQuery.paddingOf(context).bottom + 120;
-  }
+  static double scrollPaddingOf(BuildContext context) =>
+      ShellDockSpacing.scrollPaddingOf(context);
 }

@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import '../../../services/drama_feature_preferences.dart';
 import '../../../services/eink_refresh.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../../services/linux_platform.dart';
+import '../../../services/reader_content_config.dart';
 import '../../../services/reader_preferences.dart';
 import '../../app_ui/app_ui_scope.dart';
 import '../../system_insets_scope.dart';
 import '../reader_tap_zone_sheet.dart';
 import '../reader_theme.dart';
+import '../reader_value_slider.dart';
 import 'reader_settings_state.dart';
 import 'reader_typography_settings.dart';
 import 'reader_settings_widgets.dart';
@@ -30,6 +34,7 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
   required bool oledOverride,
   required bool backgroundLocked,
   bool showListeningSource = false,
+  VoidCallback? onContentChanged,
 }) {
   return showModalBottomSheet<ReaderMoreSettingsResult>(
     context: context,
@@ -49,6 +54,7 @@ Future<ReaderMoreSettingsResult?> showReaderMoreSettings({
         oledOverride: oledOverride,
         backgroundLocked: backgroundLocked,
         showListeningSource: showListeningSource,
+        onContentChanged: onContentChanged,
       ),
     ),
   );
@@ -63,6 +69,7 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
     this.oledOverride = false,
     this.backgroundLocked = false,
     this.showListeningSource = false,
+    this.onContentChanged,
     this.category = ReaderBehaviorCategory.all,
     this.embedded = false,
     this.onAction,
@@ -76,6 +83,7 @@ class ReaderMoreSettingsSheet extends StatefulWidget {
   final bool oledOverride;
   final bool backgroundLocked;
   final bool showListeningSource;
+  final VoidCallback? onContentChanged;
   final ReaderBehaviorCategory category;
   final bool embedded;
   final ValueChanged<ReaderMoreSettingsResult>? onAction;
@@ -228,6 +236,7 @@ class _ReaderMoreSettingsSheetState
           onChanged: (on) =>
               _apply((p) => p.copyWith(showParagraphBubbles: on)),
         ),
+        if (value.showParagraphBubbles) _paragraphBubbleSizeRow(),
         _paragraphCommentImageModeRow(),
         ReaderSettingsSwitchRow(
           key: const ValueKey('reader-dialogue-highlight'),
@@ -293,6 +302,39 @@ class _ReaderMoreSettingsSheetState
       ),
     );
   }
+
+  int _paragraphBubbleSize = ReaderContentConfig.global
+      .number('paragraphCommentIcon.size', 16)
+      .clamp(8, 48)
+      .round();
+
+  Future<void> _setParagraphBubbleSize(int size) async {
+    final next = size.clamp(8, 48);
+    if (next == _paragraphBubbleSize) return;
+    setState(() => _paragraphBubbleSize = next);
+    try {
+      await ReaderContentConfig.saveGlobal({'paragraphCommentIcon.size': next});
+      widget.onContentChanged?.call();
+    } catch (_) {
+      // A failed save keeps the previous persisted size; the slider still
+      // reflects the draft until the sheet closes.
+    }
+  }
+
+  Widget _paragraphBubbleSizeRow() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    child: ReaderValueSlider(
+      sliderKey: const ValueKey('reader-paragraph-bubble-size'),
+      label: '段评图标大小',
+      value: _paragraphBubbleSize.toDouble(),
+      min: 8,
+      max: 48,
+      divisions: 40,
+      format: (value) => value.round().toString(),
+      onPreview: (value) => unawaited(_setParagraphBubbleSize(value.round())),
+      onCommitted: (value) => unawaited(_setParagraphBubbleSize(value.round())),
+    ),
+  );
 
   Widget _paragraphCommentImageModeRow() => ReaderSettingsRow(
     label: '段评图片',

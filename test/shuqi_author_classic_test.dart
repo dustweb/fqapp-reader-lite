@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -46,6 +47,67 @@ void main() {
       await hiveDirectory.delete(recursive: true);
     }
   });
+
+  for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+    for (final author in [true, false]) {
+      testWidgets('$style ${author ? '作者' : '书旗目录'}下拉期间点击旧错误页重试只请求一次', (
+        tester,
+      ) async {
+        final store = AppThemeStyleStore();
+        addTearDown(store.dispose);
+        await store.select(style);
+        await _size(tester);
+        final pending = Completer<void>();
+        var calls = 0;
+        Future<void> load() async {
+          if (++calls == 1) throw StateError('offline');
+          await pending.future;
+        }
+
+        await tester.pumpWidget(
+          _host(
+            store: store,
+            home: author
+                ? AuthorPage(
+                    authorId: _author.id,
+                    fallbackName: _author.name,
+                    loader: (_) async {
+                      await load();
+                      return _author;
+                    },
+                  )
+                : ShuqiDetailPage(
+                    bookId: '34078',
+                    readerStore: MemoryReaderStore(),
+                    bookLoader: (_) async => _shuqiBook,
+                    tocLoader: (_) async {
+                      await load();
+                      return _shuqiToc;
+                    },
+                  ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final retry = find.text('重试');
+        await tester.ensureVisible(retry);
+        final refresh = tester
+            .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+            .show();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        expect(calls, 2);
+        await tester.tap(retry);
+        await tester.pump();
+        expect(calls, 2);
+        pending.complete();
+        await tester.pumpAndSettle();
+        await refresh;
+        expect(retry, findsNothing);
+        expect(find.text(author ? '作家Lv.5' : '共 2 章'), findsOneWidget);
+      });
+    }
+  }
 
   group('classic 书旗 detail', () {
     testWidgets('uses the old header, intro and 目录 rows', (tester) async {

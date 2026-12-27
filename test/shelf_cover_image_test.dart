@@ -13,7 +13,9 @@ import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/poster_cache.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/home/home_archive.dart' show einkCoverFilter;
+import 'package:fqapp/widgets/home/home_media_card.dart' show StoryCover;
 import 'package:fqapp/widgets/reader/heif_illustration_provider.dart';
+import 'package:fqapp/widgets/shelf/book_binding.dart';
 import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 
 const _onePixelPng =
@@ -159,6 +161,89 @@ void main() {
     expect(title.style?.color, Colors.white);
     final author = tester.widget<Text>(find.text('作者'));
     expect(author.style?.fontSize, 120 * .085);
+  });
+
+  test('缺图装帧按书目稳定取色，白字和封面至少有 4.5:1 对比度', () {
+    final colours = <Color>{};
+    for (var i = 0; i < 8; i++) {
+      final book = MediaItem(
+        id: '$i',
+        title: '作品',
+        cover: '',
+        author: '',
+        badge: '',
+        ep: '',
+        kind: 'book',
+      );
+      final colour = BookBinding.colorFor(book);
+      colours.add(colour);
+      expect(
+        1.05 / (colour.computeLuminance() + .05),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+    expect(colours, hasLength(8));
+    expect(
+      BookBinding.colorFor(_item()),
+      BookBinding.colorFor(_item(title: '改名')),
+    );
+  });
+
+  testWidgets('高对比或墨水屏下首页与书架缺图共用单色装帧，大字不越界', (tester) async {
+    final book = _item(title: '很长的书名在缩略封面中也不要溢出');
+    for (final eink in [false, true]) {
+      einkModeNotifier.value = eink;
+      await tester.pumpWidget(
+        _host(
+          MediaQuery(
+            data: MediaQueryData(
+              highContrast: !eink,
+              textScaler: const TextScaler.linear(2),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 54,
+                  height: 76,
+                  child: StoryCover(item: book, cacheWidth: 108),
+                ),
+                ShelfCoverImage(item: book, width: 54, height: 76),
+              ],
+            ),
+          ),
+        ),
+      );
+      final bindings = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((paint) => paint.painter)
+          .whereType<BookBinding>();
+      expect(bindings, hasLength(2));
+      expect(bindings.every((binding) => binding.monochrome), isTrue);
+      expect(bindings.first.cloth, bindings.last.cloth);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('首页缺图优先选用主题封面，原图可用时不覆盖原图', (tester) async {
+    final file = File('${temp.path}/cover.png')
+      ..writeAsBytesSync(base64Decode(_onePixelPng));
+    final theme = ThemeData(
+      extensions: [
+        ThemePresentation(covers: ThemeCoverSpec(defaultCoverPath: file.path)),
+      ],
+    );
+    Widget host(String cover) => _host(
+      StoryCover(item: _item(cover: cover), cacheWidth: 160),
+      theme: theme,
+    );
+    await tester.pumpWidget(host(''));
+    expect(find.byKey(const ValueKey('theme-shelf-cover')), findsOneWidget);
+    expect(find.byType(ShelfCoverFallback), findsNothing);
+    await tester.pumpWidget(host(file.path));
+    expect(find.byKey(const ValueKey('theme-shelf-cover')), findsNothing);
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byType(ShelfCoverFallback), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('远程封面：PosterCache、memCacheWidth、placeholder/error 回调', (

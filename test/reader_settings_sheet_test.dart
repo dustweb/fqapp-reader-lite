@@ -14,11 +14,14 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/eink_refresh.dart';
 import 'package:fqapp/services/reader_device.dart';
+import 'package:fqapp/services/reader_background_library.dart';
 import 'package:fqapp/services/reader_config_values.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_theme.dart';
+import 'package:fqapp/widgets/reader/settings/reader_background_gallery.dart';
 import 'package:fqapp/widgets/reader/reader_chapter_layout.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
 import 'package:fqapp/widgets/reader/reader_custom_background.dart';
@@ -1196,10 +1199,10 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('自定义图片可导入、更换、删除并退回预设', (tester) async {
+    testWidgets('自定义图片更换后保留旧图，批量管理保护使用中的背景，停用后退回预设', (tester) async {
       final oldPath = '/private/reader-backgrounds/old.png';
       final newPath = '/private/reader-backgrounds/new.png';
-      final deleted = <String>[];
+      final library = TestBackgroundLibrary(newPath, [oldPath]);
       final changed = await _openSheet(
         tester,
         initial: ReaderPreferences(
@@ -1207,9 +1210,7 @@ void main() {
           customImagePath: oldPath,
           useCustomImage: true,
         ),
-        onPickBackgroundImage: () async =>
-            ReaderBackgroundImage(path: newPath, name: 'new.png'),
-        onDeleteBackgroundImage: (path) async => deleted.add(path),
+        backgroundLibrary: library,
       );
 
       await openReaderSettingsCategory(tester, 'theme');
@@ -1221,10 +1222,30 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('old'), findsOneWidget);
+      await tester.tap(find.byTooltip('导入图片'));
+      await tester.pumpAndSettle();
+      expect(find.text('old'), findsOneWidget);
+      expect(find.text('new'), findsOneWidget);
       expect(changed.last.useCustomImage, isTrue);
       expect(changed.last.customImagePath, newPath);
       expect(changed.last.themePreset, ReaderThemePreset.parchment);
-      expect(deleted, [oldPath]);
+      expect(library.deleted, isEmpty);
+      await tester.tap(find.text('管理'));
+      await tester.pumpAndSettle();
+      expect(find.text('使用中'), findsOneWidget);
+      for (final label in ['全选', '反选', '全选']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(find.text(label == '反选' ? '已选 0' : '已选 1'), findsOneWidget);
+      }
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认删除'));
+      await tester.pumpAndSettle();
+      expect(library.deleted, {oldPath});
+      await tester.tap(find.byTooltip('关闭图库'));
+      await tester.pumpAndSettle();
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('reader-custom-image-delete')),
@@ -1237,21 +1258,166 @@ void main() {
       expect(changed.last.useCustomImage, isFalse);
       expect(changed.last.customImagePath, isEmpty);
       expect(changed.last.themePreset, ReaderThemePreset.parchment);
-      expect(deleted, [oldPath, newPath]);
+      expect(library.deleted, {oldPath});
+      expect(library.images, [newPath]);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('自定义图片档位首次点击直接进入选图', (tester) async {
+    test('外部背景切换日夜和重新加载后保持原有遮罩状态', () {
+      const external = '/external/reader.png';
+      const initial = ReaderPreferences(
+        themePreset: ReaderThemePreset.light,
+        style: ReaderConfigValues({'bgType': 2, 'bgStr': external}),
+      );
+      final restored = ReaderPreferences.fromJson(
+        initial.switchReaderMode(ReaderThemePreset.dark).toJson(),
+      ).switchReaderMode(ReaderThemePreset.light);
+      expect(restored.activeBackgroundPath, external);
+      expect(restored.useCustomImage, isFalse);
+      expect(restored.customImagePath, isEmpty);
+      expect(restored.effectiveTextColor, initial.effectiveTextColor);
+    });
+
+    testWidgets('日间选择深色纹理自动使用浅色正文并尊重手动文字色', (tester) async {
+      final changed = await _openSheet(
+        tester,
+        initial: const ReaderPreferences(themePreset: ReaderThemePreset.light),
+        backgroundLibrary: TestBackgroundLibrary('/unused'),
+      );
+      await openReaderSettingsCategory(tester, 'theme');
+      await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const ValueKey('reader-gallery-宁静夜色.jpg'));
+      await tester.scrollUntilVisible(
+        tile,
+        200,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('reader-gallery-scroll')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      final value = changed.last;
+      expect(value.activeBackgroundPath, '宁静夜色.jpg');
+      expect(value.effectiveTextColor, ReaderThemePreset.dark.textColor);
+      final manual = value.copyWith(
+        style: value.style.update({'textColor': '#ffabcdef'}),
+      );
+      expect(manual.effectiveTextColor, const Color(0xffabcdef));
+    });
+
+    testWidgets('自定义图片日夜分开保存，连续试图后能切回日间', (tester) async {
+      const day = '/private/day.png';
+      const night = '/private/night.png';
+      final changed = await _openSheet(
+        tester,
+        initial: const ReaderPreferences(
+          themePreset: ReaderThemePreset.light,
+          useCustomImage: true,
+          customImagePath: day,
+        ),
+        backgroundLibrary: TestBackgroundLibrary(night, [day]),
+      );
+      await openReaderSettingsCategory(tester, 'theme');
+      await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
+      await tester.pumpAndSettle();
+      final gallery = find.byType(ReaderBackgroundGallery);
+      await tester.tap(find.descendant(of: gallery, matching: find.text('夜间')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('导入图片'));
+      await tester.pumpAndSettle();
+      expect(changed.last.activeBackgroundPath, night);
+      expect(changed.last.effectiveTextColor, Colors.white);
+      final manual = changed.last
+          .copyWith(customImageLightText: false)
+          .switchReaderMode(ReaderThemePreset.light)
+          .switchReaderMode(ReaderThemePreset.dark);
+      expect(manual.effectiveTextColor, Colors.black);
+      expect(changed.last.themePreset, ReaderThemePreset.dark);
+      final panel = find.descendant(
+        of: gallery,
+        matching: find.byType(ReaderSettingsSheetFrame),
+      );
+      expect(
+        tester.widget<ReaderSettingsSheetFrame>(panel).preset,
+        ReaderThemePreset.dark,
+      );
+      final restored = changed.last.switchReaderMode(ReaderThemePreset.light);
+      expect(restored.activeBackgroundPath, day);
+      expect(restored.customImagePath, day);
+      expect(restored.style.text('bgStrNight'), night);
+      await tester.tap(find.byKey(const ValueKey('reader-gallery-羊皮纸1.jpg')));
+      await tester.pumpAndSettle();
+      expect(changed.last.activeBackgroundType, 1);
+      expect(changed.last.activeBackgroundPath, '羊皮纸1.jpg');
+      expect(
+        changed.last.effectiveTextColor,
+        ReaderThemePreset.parchment.textColor,
+      );
+      expect(changed.last.style.text('bgStr'), day);
+      expect(gallery, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+      testWidgets('自定义图片图库复用阅读面板，窄屏大字可管理 ${style.name}', (tester) async {
+        _sizeView(tester, const Size(280, 600));
+        final store = AppThemeStyleStore()..value = style;
+        addTearDown(store.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: AppUiScope(
+              store: store,
+              child: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(280, 600),
+                  textScaler: TextScaler.linear(2),
+                ),
+                child: Scaffold(
+                  body: ReaderBackgroundGallery(
+                    initial: const ReaderPreferences(
+                      themePreset: ReaderThemePreset.eyeCare,
+                    ),
+                    library: TestBackgroundLibrary('sample.png', ['paper.png']),
+                    onChanged: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ReaderSettingsSheetFrame>(
+                find.byType(ReaderSettingsSheetFrame),
+              )
+              .preset,
+          ReaderThemePreset.eyeCare,
+        );
+        expect(find.byType(ReaderSettingsChip), findsNWidgets(2));
+        await tester.tap(find.text('管理'));
+        await tester.pumpAndSettle();
+        expect(find.text('已选 0'), findsOneWidget);
+        expect(find.text('完成').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('自定义图片档位打开图库并可导入图片', (tester) async {
       final chosenPath = '/private/reader-backgrounds/first.png';
       final changed = await _openSheet(
         tester,
-        onPickBackgroundImage: () async =>
-            ReaderBackgroundImage(path: chosenPath, name: 'first.png'),
+        backgroundLibrary: TestBackgroundLibrary(chosenPath),
       );
       await openReaderSettingsCategory(tester, 'theme');
       await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byTooltip('导入图片'));
+      await tester.pumpAndSettle();
       expect(changed.last.useCustomImage, isTrue);
       expect(changed.last.customImagePath, chosenPath);
       expect(changed.last.customBackgroundColor, isNull);
@@ -1422,8 +1588,7 @@ Future<List<ReaderPreferences>> _openSheet(
   bool oledOverride = false,
   AppThemeStyleStore? store,
   ReaderSettingsSection section = ReaderSettingsSection.all,
-  Future<ReaderBackgroundImage?> Function()? onPickBackgroundImage,
-  Future<void> Function(String path)? onDeleteBackgroundImage,
+  ReaderBackgroundLibrary backgroundLibrary = const ReaderBackgroundLibrary(),
 }) async {
   _sizeView(tester, size);
   final changes = <ReaderPreferences>[];
@@ -1445,8 +1610,7 @@ Future<List<ReaderPreferences>> _openSheet(
                 initialSection: section,
                 onChanged: changes.add,
                 onPickFont: () async => null,
-                onPickBackgroundImage: onPickBackgroundImage,
-                onDeleteBackgroundImage: onDeleteBackgroundImage,
+                backgroundLibrary: backgroundLibrary,
                 deviceAvailable: true,
                 systemBrightness: 0.45,
                 onBrightness: (_) {},

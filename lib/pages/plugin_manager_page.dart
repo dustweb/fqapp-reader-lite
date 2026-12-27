@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/app_popup_menu.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/expressive/expressive_status.dart';
 import '../services/plugin_manager.dart';
 import 'plugin_discover_page.dart';
 import 'plugin_novel_pages.dart';
@@ -308,6 +310,7 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final expressive = expressiveControls(context);
     final plugins = _manager.plugins;
     return Scaffold(
       appBar: AppBar(
@@ -350,12 +353,17 @@ class _PluginManagerPageState extends State<PluginManagerPage> {
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
                     itemCount: plugins.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    separatorBuilder: (_, _) =>
+                        SizedBox(height: expressive ? 2 : 8),
                     itemBuilder: (ctx, i) {
                       final item = plugins[i];
                       final corrupted = _manager.isPluginCorrupted(item);
                       final cs = Theme.of(ctx).colorScheme;
                       return Card(
+                        shape: expressive
+                            ? groupedRowShape(i, plugins.length)
+                            : null,
+                        margin: expressive ? EdgeInsets.zero : null,
                         child: Padding(
                           padding: const EdgeInsets.all(12),
                           child: Column(

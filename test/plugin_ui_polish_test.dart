@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/plugin_novel_pages.dart';
 import 'package:fqapp/pages/plugin_source_pages.dart';
@@ -10,6 +12,27 @@ import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/widgets/home/classic_home_rank_rail.dart';
 import 'package:fqapp/widgets/home/home_media_card.dart';
+
+import 'support/fakes.dart';
+
+class _PluginHistory extends MemoryReaderStore {
+  final pending = Completer<Map<String, dynamic>?>();
+  int reads = 0;
+
+  @override
+  Future<Map<String, dynamic>?> historyEntry(String id) async {
+    switch (++reads) {
+      case 1:
+        return {'chapterId': 'two'};
+      case 2:
+        return pending.future;
+      case 3:
+        return {'chapterId': 'one'};
+      default:
+        throw StateError('history unavailable');
+    }
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -45,6 +68,270 @@ void main() {
   final example = PluginDiscoverItem.fromJson({
     'bookId': 'first',
     'title': '清晨的书店',
+  });
+
+  Future<void> refreshPage(WidgetTester tester) async {
+    final refresh = tester
+        .state<RefreshIndicatorState>(find.byType(RefreshIndicator))
+        .show();
+    await tester.pumpAndSettle();
+    await refresh;
+  }
+
+  testWidgets('插件书源预热迟到不能覆盖下拉刷新的内存和磁盘缓存', (tester) async {
+    final key =
+        'fq_plugin_home_cache_v1_${officialPlugin.id}_${officialPlugin.version}_novel';
+    SharedPreferences.setMockInitialValues({
+      key: jsonEncode([example.toJson()]),
+    });
+    final warmup = Completer<List<PluginDiscoverItem>>();
+    final fresh = PluginDiscoverItem.fromJson({
+      'bookId': 'fresh',
+      'title': '新书',
+    });
+    var requests = 0;
+    final page = MaterialApp(
+      home: Scaffold(
+        body: PluginSourceHomeBody(
+          plugin: officialPlugin,
+          initialChannelId: 'novel',
+          cacheWithLoader: true,
+          loader: (_, _) async {
+            if (++requests == 1) return warmup.future;
+            return [fresh];
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(page);
+    await tester.pumpAndSettle();
+    expect(find.text(example.title), findsOneWidget);
+    await refreshPage(tester);
+    expect(find.text(fresh.title), findsOneWidget);
+    warmup.complete([example]);
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString(key)!).single['bookId'], fresh.bookId);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(page);
+    await tester.pumpAndSettle();
+    expect(find.text(fresh.title), findsOneWidget);
+    expect(requests, 2);
+  });
+
+  testWidgets('切换到缓存频道可立即刷新，成功为空后移除两级缓存', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final key =
+        'fq_plugin_home_cache_v1_${officialPlugin.id}_${officialPlugin.version}_audio';
+    final pending = Completer<List<PluginDiscoverItem>>();
+    var audio = 0;
+    var novel = 0;
+    final page = MaterialApp(
+      home: Scaffold(
+        body: PluginSourceHomeBody(
+          plugin: officialPlugin,
+          initialChannelId: 'audio',
+          cacheWithLoader: true,
+          loader: (_, channel) async {
+            if (channel == 'audio') return ++audio == 1 ? [example] : [];
+            if (++novel == 1) return [example];
+            return pending.future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpWidget(page);
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey(key), isTrue);
+    await tester.tap(find.text('小说'));
+    await tester.pumpAndSettle();
+    unawaited(
+      tester.state<RefreshIndicatorState>(find.byType(RefreshIndicator)).show(),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(novel, 2);
+    await tester.tap(find.text('听书'));
+    await tester.pump();
+    expect(audio, 1);
+    expect(find.byType(RefreshProgressIndicator), findsNothing);
+    await refreshPage(tester);
+    expect(find.text('当前频道暂无内容'), findsOneWidget);
+    expect(prefs.containsKey(key), isFalse);
+    pending.complete([example]);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(page);
+    await tester.pumpAndSettle();
+    expect(find.text('当前频道暂无内容'), findsOneWidget);
+    expect(audio, 3);
+  });
+
+  testWidgets('插件详情刷新后的书评不被迟到的首屏请求覆盖', (tester) async {
+    final pending = Completer<List<PluginCommentItem>>();
+    var requests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginNovelDetailPage(
+          plugin: officialPlugin,
+          bookId: example.bookId,
+          initialTitle: example.title,
+          detailLoader: (_, id) async =>
+              PluginBookDetail.fromJson({'bookId': id, 'title': example.title}),
+          chaptersLoader: (_, _) async => [],
+          commentsLoader: (_, _) async {
+            if (++requests == 1) return pending.future;
+            return [
+              PluginCommentItem.fromJson({'content': '刷新后的书评'}),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await refreshPage(tester);
+    expect(find.text('刷新后的书评'), findsOneWidget);
+    pending.complete([
+      PluginCommentItem.fromJson({'content': '旧书评'}),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('刷新后的书评'), findsOneWidget);
+    expect(find.text('旧书评'), findsNothing);
+  });
+
+  testWidgets('插件续读按章节 ID 重定位，忽略迟到的历史，历史失败时清除已删除章节', (tester) async {
+    final store = _PluginHistory();
+    const first = PluginChapterItem(
+      chapterId: 'one',
+      title: '第一章',
+      index: 0,
+      volume: '',
+    );
+    const second = PluginChapterItem(
+      chapterId: 'two',
+      title: '第二章',
+      index: 1,
+      volume: '',
+    );
+    var loads = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginNovelDetailPage(
+          plugin: officialPlugin,
+          bookId: example.bookId,
+          initialTitle: example.title,
+          readerStore: store,
+          detailLoader: (_, id) async =>
+              PluginBookDetail.fromJson({'bookId': id, 'title': example.title}),
+          chaptersLoader: (_, _) async => switch (++loads) {
+            1 => [first, second],
+            2 || 3 => [second, first],
+            _ => [second],
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('继续阅读 · 第2章'), findsOneWidget);
+    await refreshPage(tester);
+    expect(find.text('继续阅读 · 第1章'), findsOneWidget);
+    await refreshPage(tester);
+    expect(find.text('继续阅读 · 第2章'), findsOneWidget);
+    store.pending.complete({'chapterId': 'two'});
+    await tester.pumpAndSettle();
+    expect(find.text('继续阅读 · 第2章'), findsOneWidget);
+    await refreshPage(tester);
+    expect(find.text('开始阅读'), findsOneWidget);
+    expect(store.reads, 4);
+  });
+
+  testWidgets('插件空频道下拉时保留空态与刷新指示器', (tester) async {
+    final pending = Completer<List<PluginDiscoverItem>>();
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PluginSourceHomeBody(
+            plugin: officialPlugin,
+            initialChannelId: 'novel',
+            loader: (_, _) async {
+              if (++calls == 1) return [];
+              return pending.future;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.text('当前频道暂无内容'), findsOneWidget);
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    pending.complete([example]);
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(find.text(example.title), findsOneWidget);
+  });
+
+  testWidgets('插件刷新期间打开旧目录，已删除的章节不能按旧下标打开', (tester) async {
+    final pending = Completer<List<PluginChapterItem>>();
+    var calls = 0;
+    const first = PluginChapterItem(
+      chapterId: 'one',
+      title: '第一章',
+      index: 0,
+      volume: '',
+    );
+    const second = PluginChapterItem(
+      chapterId: 'two',
+      title: '第二章',
+      index: 1,
+      volume: '',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PluginNovelDetailPage(
+          plugin: officialPlugin,
+          bookId: example.bookId,
+          initialTitle: example.title,
+          detailLoader: (_, id) async =>
+              PluginBookDetail.fromJson({'bookId': id, 'title': example.title}),
+          chaptersLoader: (_, _) async {
+            if (++calls == 1) return [first, second];
+            return pending.future;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final button = find.byKey(const Key('detail_directory_button'));
+    await tester.ensureVisible(button);
+    await tester.pump();
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    pending.complete([first]);
+    await tester.pumpAndSettle();
+    await refresh;
+    await tester.tap(find.byKey(const Key('detail_directory_chapter_two')));
+    await tester.pumpAndSettle();
+    expect(find.text('目录已更新，请重新选择章节'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('精简版从已隐藏的插件频道回退到推荐，过滤混合内容并忽略过期请求', (tester) async {

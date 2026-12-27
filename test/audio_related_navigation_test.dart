@@ -65,6 +65,9 @@ void main() {
       await _mount(tester, session);
       final original = session.players.single;
       original.emitPosition(const Duration(milliseconds: 37500));
+      await _flush(tester);
+      original.emitPosition(Duration.zero);
+      await _flush(tester);
       _openRelated(tester);
       await _flush(tester);
       expect(original.disposed, isTrue);

@@ -308,7 +308,7 @@ class SettingsAction extends StatelessWidget {
       case SettingsActionStyle.filled:
         final buttonStyle = FilledButton.styleFrom(
           backgroundColor: palette.accentText,
-          foregroundColor: Colors.white,
+          foregroundColor: palette.onAccent,
           minimumSize: Size(expand ? double.infinity : 0, 50),
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.all(Radius.circular(14)),

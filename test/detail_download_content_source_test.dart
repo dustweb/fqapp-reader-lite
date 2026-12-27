@@ -9,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/services/api_client.dart';
+import 'package:fqapp/services/chapter_download.dart';
+import 'package:fqapp/services/chapter_download_source.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
 
 import 'support/fakes.dart';
@@ -25,6 +27,20 @@ http.Response _json(Object body, {int status = 200}) => http.Response(
 Future<http.Response> _handle(http.Request request) async {
   final path = request.url.path;
   _paths.add(path);
+  if (path.startsWith('/api/v1/chapters/title-') && path.endsWith('/novel')) {
+    final id = request.url.pathSegments[3];
+    final code = int.tryParse(id.substring('title-'.length));
+    return _json({
+      'code': ?code,
+      'data': {'content_decrypted': true, 'content': '<p>第一章</p>'},
+    });
+  }
+  if (path == '/api/v1/chapters/empty/novel') {
+    return _json({
+      'code': 0,
+      'data': {'content_decrypted': true, 'content': '<p> </p>'},
+    });
+  }
   if (path == '/api/v1/chapters/c0/novel') {
     return _json({
       'code': 0,
@@ -60,6 +76,74 @@ void main() {
     // 详情页默认 loader 走 ApiClient.instance；在 mock 客户端所在的 Zone 里
     // 先把单例建出来，之后它的请求就都经过 _handle。
     http.runWithClient(() => ApiClient.instance, () => MockClient(_handle));
+  });
+
+  tearDown(WholeBookDownload.resetForTest);
+
+  for (final code in [0, 200, 403, 429, 1301008, null]) {
+    test('整书下载只在接口明确成功时跳过仅含章名的章节（$code）', () async {
+      _paths.clear();
+      final id = 'title-$code';
+      final chapter = Chapter(itemId: id, title: '第一章', volumeName: '');
+      final expected = code == 0 || code == 200
+          ? isA<EmptyChapterException>()
+          : allOf(isA<ApiException>(), isNot(isA<EmptyChapterException>()));
+      await expectLater(loadChapterForDownload(chapter), throwsA(expected));
+      expect(_paths, ['/api/v1/chapters/$id/novel']);
+    });
+  }
+
+  testWidgets('详情页跳过已解密的空正文，点补下载只请求缺章', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    _paths.clear();
+    final cache = MemoryChapterCache();
+    final chapters = [
+      Chapter(itemId: 'empty', title: '第一章', volumeName: ''),
+      Chapter(itemId: 'c0', title: '第二章', volumeName: ''),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailPage(
+          item: _book,
+          chapterCache: cache,
+          readerStore: MemoryReaderStore(),
+          detailLoader: (id, {String tab = '小说'}) async => {},
+          directoryLoader: (id, {String tab = '小说'}) async => [chapters],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail_action_下载')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail_download_all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail_download_confirm_submit')));
+    await _pumpUntil(
+      tester,
+      () => WholeBookDownload.active?.value.incomplete == true,
+    );
+    await tester.pumpAndSettle();
+    expect(await cache.cachedChapterIds('book'), {'c0'});
+    expect(
+      _paths,
+      unorderedEquals([
+        '/api/v1/chapters/empty/novel',
+        '/api/v1/chapters/c0/novel',
+      ]),
+    );
+    _paths.clear();
+    await tester.tap(find.byKey(const Key('detail_action_下载')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看缺失章节（1）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('retry-missing-text-empty')));
+    await _pumpUntil(
+      tester,
+      () => WholeBookDownload.active?.value.incomplete == true,
+    );
+    expect(_paths, ['/api/v1/chapters/empty/novel']);
+    expect(WholeBookDownload.active!.value.completed, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('整书下载默认 loader 只走图文正文接口，失败也不回退旧正文接口', (tester) async {

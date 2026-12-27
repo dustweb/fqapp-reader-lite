@@ -397,32 +397,112 @@ extension _AudioPlaybackQueries on _AudioPlaybackController {
   }
 }
 
-/// 没有服务端文稿时，用章节正文 + 已有时轴反推一条近似字幕轨。
-///
-/// 注入 loader（测试）与离线环境直接跳过：那两种情况下没有正文来源，
-/// 也不该在播放链路上发网络请求。
-Future<SubtitleTrack?> _synthesizeSubtitles(
-  _AudioPlaybackController c,
-  String itemId, {
-  required int generation,
-}) async {
-  if (c.request.sourceLoader != null ||
-      c.request.playerFactory != null ||
-      c._offline) {
-    return null;
+/// 字幕、时长和时间点到达顺序不固定。仅在同一次开章的三项都已
+/// 就绪时消费一次缺轨标记，避免从零时长生成空轨或重复读取正文。
+void _tryEstimateSubtitles(_AudioPlaybackController c, int generation) {
+  final pending = c._missingSubtitles;
+  if (pending == null ||
+      pending.generation != generation ||
+      !c._current(generation) ||
+      !c._timeTrackReady ||
+      c._duration <= Duration.zero ||
+      // Leave the initial decoder and first audio buffer the I/O budget.
+      (c.request.offlineTextCache != null && c._wantPlay && !c._hasPlayed) ||
+      c._subtitles.isNotEmpty) {
+    return;
   }
-  final duration = c._duration;
-  if (duration <= Duration.zero) return null;
-  final String text;
-  try {
-    text = await ApiClient.instance.contentText(itemId);
-  } catch (_) {
-    return null;
-  }
-  if (text.trim().isEmpty || !c._current(generation)) return null;
-  return SubtitleSynthesis.buildAsync(
-    text: text,
-    duration: duration,
-    anchors: c._timeTrack,
+  c._missingSubtitles = null;
+  final itemId = c._chapters[c._index].itemId;
+  unawaited(
+    _synthesizeSubtitles(
+      c,
+      itemId,
+      generation,
+      pending.recognize,
+      pending.serverAnswered,
+    ),
   );
+}
+
+Future<void> _synthesizeSubtitles(
+  _AudioPlaybackController c,
+  String itemId,
+  int generation,
+  CachedAudioChapter? recognize,
+  bool serverAnswered,
+) async {
+  final cancel = c._trackCancellation;
+  bool current() =>
+      c._current(generation) &&
+      c._subtitles.isEmpty &&
+      cancel?.isCompleted != true;
+  final offline = c._offline;
+  final sameText =
+      c._mode == 'tts' &&
+      c._ttsBookId == c._bookId &&
+      (!offline ||
+          (c._bookId == c.request.bookId &&
+              c._toneId != '0' &&
+              c._toneId == c.request.sourceLoaderToneId));
+  final cache = offline
+      ? c.request.offlineTextCache
+      : ChapterCacheStore.instance;
+  try {
+    if (offline && (!sameText || cache == null)) return;
+    SubtitleTrack? result;
+    if (sameText && cache != null) {
+      try {
+        final raw = await cache.read(bookId: c._bookId, chapterId: itemId);
+        if (!current()) return;
+        if (raw != null && raw.trim().isNotEmpty) {
+          result = await SubtitleSynthesis.fromChapter(
+            ChapterContent.fromCacheText(raw),
+            chapterId: itemId,
+            duration: c._duration,
+            anchors: c._timeTrack,
+          );
+        }
+      } catch (_) {
+        // A damaged text cache must never affect audio playback.
+      }
+    }
+    if (!current()) return;
+    if (!offline && (result == null || result.isEmpty)) {
+      final request = BackendRequest();
+      unawaited(cancel?.future.then((_) => request.cancel()));
+      final text = await ApiClient.instance.withCancellation(
+        request,
+        () => ApiClient.instance.contentText(itemId),
+      );
+      if (!current() || text.trim().isEmpty) return;
+      result = await SubtitleSynthesis.buildAsync(
+        text: text,
+        duration: c._duration,
+        anchors: c._timeTrack,
+      );
+    }
+    // A recovered server track or a newer chapter always wins.
+    if (!current() || result == null || result.isEmpty) return;
+    c._subtitles = result;
+    c._subtitlesEstimated = true;
+    c._detectRepeats();
+    c._publishReadAlong();
+    c._publishListeningSession(playing: c._player?.playing ?? false);
+  } catch (_) {
+    // Optional text is unavailable. The player remains usable.
+  } finally {
+    // Estimate first. Only enable on-device speech if no subtitle source won.
+    if (serverAnswered && current() && OfflineTranscript.isSupported()) {
+      c._autoSpeechEligible = recognize == null
+          ? c._player?.transcriptPlayerId != null
+          : recognize.keyHex.isEmpty;
+      if (c._autoSpeechEligible) {
+        if (recognize == null) {
+          c._scheduleAutoSpeech();
+        } else {
+          unawaited(c._recognizeLocal(generation, recognize, automatic: true));
+        }
+      }
+    }
+  }
 }

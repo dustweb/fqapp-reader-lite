@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/app_theme.dart';
-import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
@@ -47,10 +46,7 @@ void main() {
               ),
               onChanged: changes.add,
               onPickFont: () async => null,
-              onPickBackgroundImage: () async => const ReaderBackgroundImage(
-                path: '/private/bg.png',
-                name: 'bg.png',
-              ),
+              backgroundLibrary: TestBackgroundLibrary('/private/bg.png'),
               deviceAvailable: false,
               systemBrightness: null,
               onBrightness: (_) {},
@@ -68,6 +64,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('reader-theme-customImage')));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byTooltip('导入图片'));
+      await tester.pumpAndSettle();
       expect(changes, isNotEmpty);
       final latest = changes.last;
       expect(latest.themePreset, ReaderThemePreset.light);

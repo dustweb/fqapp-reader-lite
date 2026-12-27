@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/fakes.dart';
@@ -145,6 +146,25 @@ void main() {
       // 白字落在浅灰格上（2026-09-27 真机截图复现过）。
       expect(tileText(10).style?.color, const Color(0xFF000000));
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Expressive episode grid keeps the active episode and selection',
+    (t) async {
+      final theme = AppTheme.createTheme(
+        Brightness.dark,
+        style: AppThemeStyle.expressive,
+      );
+      final fixture = await _mount(t, theme: theme);
+      await openEpisodes(t);
+      final active = t.widget<Material>(
+        find.descendant(of: _episode(0), matching: find.byType(Material)).first,
+      );
+      expect(active.color, theme.colorScheme.primaryContainer);
+      await t.tap(_episode(1));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(fixture.selected, contains(1));
     },
   );
 

@@ -58,6 +58,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
 
   @override
   void dispose() {
+    for (final controller in _gridControllers.values) {
+      controller.dispose();
+    }
     _tabRowCollapsed.dispose();
     super.dispose();
   }
@@ -103,10 +106,59 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     },
   );
 
+  bool _showShelfMenu(int tab) =>
+      tab == 0 &&
+      !_editing &&
+      !_shelfSearchOpen &&
+      !_importingBook &&
+      expressiveControls(context) &&
+      MediaQuery.viewInsetsOf(context).bottom == 0;
+
+  double _listClearance(int tab) {
+    final base = _classicContentBottomInset(context);
+    return base + (_showShelfMenu(tab) ? 72 : 0);
+  }
+
   Widget _classicPage(BuildContext context) {
     final palette = HomePalette.of(context);
     return Scaffold(
       backgroundColor: palette.canvas,
+      floatingActionButton: _showShelfMenu(_tab)
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: isWindowsDesktop || TabletLayout.activeOf(context)
+                    ? 0
+                    : _classicRootDockHeight +
+                          _classicRootDockBottomGap +
+                          ShellDockSpacing.of(context),
+              ),
+              child: Tooltip(
+                message: '书架快捷操作',
+                child: M3EFabMenu(
+                  key: const Key('shelf-quick-menu'),
+                  size: M3EFabSize.regular,
+                  icon: const Icon(LucideIcons.plus),
+                  items: [
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.download),
+                      label: '离线缓存',
+                      onPressed: _openCachedBooks,
+                    ),
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.search),
+                      label: '书城搜索',
+                      onPressed: _openSearch,
+                    ),
+                    M3EFabMenuItem(
+                      icon: const Icon(LucideIcons.book_plus),
+                      label: '导入图书',
+                      onPressed: _importLocalBook,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: ThemeBackdrop(
         child: SafeArea(
           bottom: false,
@@ -149,6 +201,13 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     return Column(
       children: [
         if (!_editing && tab != 1) _classicToolbar(palette, tab),
+        if (_insideFolderForTab(tab) && !_editing)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: _folderBackButton(
+              showName: _classicHeaderStyle == ClassicShelfHeaderStyle.pills,
+            ),
+          ),
         if (_classicHasFiltersForTab(tab)) _classicFilterStatus(palette, tab),
         if (tab != 1 &&
             ShelfViewStore.instance.state.source == ShelfSourceFilter.cached)
@@ -159,7 +218,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             child: _cacheStatus(),
           ),
         Expanded(
-          child: RefreshIndicator(
+          child: AppRefreshIndicator(
             onRefresh: () => _refreshUpdates(force: true),
             child: _classicContent(context, tab),
           ),
@@ -169,7 +228,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   }
 
   Widget _classicContent(BuildContext context, int tab) {
-    final entries = _visibleEntriesForTab(tab);
+    final entries = _contentForTab(tab).cells;
     if (entries.isEmpty) {
       // Shrink the scroll viewport itself so its clipped content cannot paint
       // behind the root dock. The inner sliver remains scrollable for large
@@ -282,6 +341,81 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
+  /// extendBody 把底栏实际高度写入 padding，并扣掉 viewPadding 的安全区。
+  /// 独立页面则从系统安全区和自定义底栏间距计算，取较大值避免重复留白。
+  double _classicDockExtraInset(BuildContext context) {
+    final measured =
+        MediaQuery.paddingOf(context).bottom -
+        _classicRootDockHeight -
+        _classicRootDockBottomGap;
+    // The root body has the actual height even for a non-floating theme.
+    if (context.dependOnInheritedWidgetOfExactType<ShellDockSpacing>() !=
+        null) {
+      return measured;
+    }
+    final fallback =
+        MediaQuery.viewPaddingOf(context).bottom + ShellDockSpacing.of(context);
+    return measured > fallback ? measured : fallback;
+  }
+
+  final _gridControllers = <(int, BookshelfLayout), ShelfGridController>{};
+  final _expandedHeights = <int, (Record, double)>{};
+
+  // Keep the smallest (header expanded) viewport across the header animation.
+  // A resize, font change or toolbar change starts a new measurement.
+  double _cardHeightBudget(
+    BuildContext context,
+    BoxConstraints bounds,
+    int tab,
+    double bottom,
+  ) {
+    final key = (
+      MediaQuery.sizeOf(context),
+      bounds.maxWidth,
+      MediaQuery.textScalerOf(context),
+      _classicHeaderStyle,
+      _classicDynamicHeaderHeight(tab),
+      _editing,
+      bottom,
+    );
+    final available = bounds.maxHeight - bottom - ShelfTokens.spaceXS;
+    final old = _expandedHeights[tab];
+    if (old != null && old.$1 == key && old.$2 <= available) return old.$2;
+    _expandedHeights[tab] = (key, available);
+    return available;
+  }
+
+  ShelfGridController _gridController(
+    int tab,
+    BookshelfLayout layout,
+    List<Object> entries,
+    int columns,
+    double stride,
+  ) {
+    final controller = _gridControllers.putIfAbsent((
+      tab,
+      layout,
+    ), ShelfGridController.new);
+    return controller.configure(
+      columns: columns,
+      stride: stride,
+      count: entries.length,
+      keyAt: (index) {
+        final entry = entries[index];
+        return entry is _ShelfEntry ? entry.selectionKey : entry;
+      },
+    );
+  }
+
+  double _classicContentBottomInset(BuildContext context) {
+    // The non-extended inner Scaffold already excludes the editing toolbar.
+    if (_editing) return 16;
+    if (isWindowsDesktop || TabletLayout.activeOf(context)) {
+      return MediaQuery.paddingOf(context).bottom + 24;
+    }
+    return ShelfTokens.contentBottomInset + _classicDockExtraInset(context);
+  }
+
   /// The classic root shell has a 56dp dock plus an 8dp gap and safe-area inset.
   /// Only Windows uses the standalone desktop tabs without [ShellDock]; other
   /// platforms retain the root dock. Edit mode also has its own bottom bar.
@@ -292,12 +426,11 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     if (!hasRootDock) return 0;
     return _classicRootDockHeight +
         _classicRootDockBottomGap +
-        MediaQuery.viewPaddingOf(context).bottom +
         _classicRootDockBreathingRoom +
-        ShellDockSpacing.of(context);
+        _classicDockExtraInset(context);
   }
 
-  Widget _classicGrid(List<_ShelfEntry> entries, int tab) {
+  Widget _classicGrid(List<_ShelfCell> entries, int tab) {
     final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
     // Capture one delegate per parent build. The collapsing header changes
     // only the viewport height, which the GridView handles during layout.
@@ -305,26 +438,33 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     Widget? grid;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 168)
-                  .floor()
-                  .clamp(ShelfTokens.gridColumns, 8)
-            : ShelfTokens.gridColumns;
-        final bottom = isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context);
-        final aspect = shelfGridChildAspectRatio(
-          context,
-          availableWidth: constraints.maxWidth,
+        final columns = shelfGridColumnCount(context, constraints.maxWidth);
+        final bottom = _listClearance(tab);
+        final width = shelfGridCellWidth(
+          constraints.maxWidth,
           columns: columns,
-          showInfo: !unread,
         );
-        final key = (constraints.maxWidth, columns, bottom, aspect);
+        final textHeight = shelfGridTextHeight(context, !unread);
+        final budget = _cardHeightBudget(context, constraints, tab, bottom);
+        final coverWidth = ((budget - textHeight) / ShelfTokens.gridCoverRatio)
+            .clamp(width.clamp(0.0, 64.0), width);
+        final height = coverWidth * ShelfTokens.gridCoverRatio + textHeight;
+        final gap = shelfWideLayout(context)
+            ? ShelfTokens.gridSpacing
+            : ShelfTokens.gridRunSpacing;
+        final key = (constraints.maxWidth, columns, bottom, height, gap);
         if (previous == key) return grid!;
         previous = key;
         return grid = GridView.builder(
+          controller: _gridController(
+            tab,
+            BookshelfLayout.grid,
+            entries,
+            columns,
+            height + gap,
+          ),
           physics: const AlwaysScrollableScrollPhysics(),
-          key: PageStorageKey('classic-shelf-grid-$tab'),
+          key: PageStorageKey(_folderScrollKey('classic-shelf-grid-$tab', tab)),
           padding: EdgeInsets.fromLTRB(
             ShelfTokens.screenPadding,
             ShelfTokens.spaceXS,
@@ -334,12 +474,14 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: ShelfTokens.gridSpacing,
-            mainAxisSpacing: ShelfTokens.gridRunSpacing,
-            childAspectRatio: aspect,
+            mainAxisSpacing: gap,
+            mainAxisExtent: height,
           ),
           itemCount: entries.length,
           itemBuilder: (context, index) {
             final entry = entries[index];
+            if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+            entry as _ShelfEntry;
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
               item: entry.item,
@@ -358,42 +500,45 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     );
   }
 
-  Widget _classicDoubleGrid(
-    List<_ShelfEntry> entries,
-    int tab,
-  ) => LayoutBuilder(
+  Widget _classicDoubleGrid(List<_ShelfCell> entries, int tab) => LayoutBuilder(
     builder: (context, constraints) {
       final unread = tab == 0 && ShelfViewStore.instance.state.showUnreadCount;
-      final columns = isWindowsDesktop || TabletLayout.activeOf(context)
-          ? ((constraints.maxWidth - ShelfTokens.screenPadding * 2) / 340)
-                .floor()
-                .clamp(2, 4)
-          : 2;
+      final bottom = _listClearance(tab);
+      final available = _cardHeightBudget(context, constraints, tab, bottom);
+      final layout = shelfDoubleLayout(
+        context,
+        constraints.maxWidth,
+        available,
+      );
       return GridView.builder(
+        controller: _gridController(
+          tab,
+          BookshelfLayout.doubleColumn,
+          entries,
+          layout.columns,
+          layout.height + ShelfTokens.gridSpacing,
+        ),
         physics: const AlwaysScrollableScrollPhysics(),
-        key: PageStorageKey('classic-shelf-double-$tab'),
+        key: PageStorageKey(_folderScrollKey('classic-shelf-double-$tab', tab)),
         padding: EdgeInsets.fromLTRB(
           ShelfTokens.screenPadding,
           ShelfTokens.spaceXS,
           ShelfTokens.screenPadding,
-          isWindowsDesktop || TabletLayout.activeOf(context)
-              ? MediaQuery.paddingOf(context).bottom + 24
-              : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+          bottom,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
+          crossAxisCount: layout.columns,
           crossAxisSpacing: ShelfTokens.gridSpacing,
           mainAxisSpacing: ShelfTokens.gridSpacing,
-          childAspectRatio: shelfDoubleChildAspectRatio(
-            context,
-            availableWidth: constraints.maxWidth,
-            columns: columns,
-          ),
+          mainAxisExtent: layout.height,
         ),
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
+          if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+          entry as _ShelfEntry;
           return BookshelfDoubleCard(
+            horizontal: layout.horizontal,
             key: ValueKey('shelf-double-${entry.selectionKey}'),
             item: entry.item,
             badgeText: unread ? null : entry.badgeText,
@@ -410,26 +555,26 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     },
   );
 
-  Widget _classicList(List<_ShelfEntry> entries, int tab) {
+  Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
-    final minimal = palette.isMinimal;
+    final separatedCards = palette.isMinimal || palette.isExpressive;
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
-      key: PageStorageKey('classic-shelf-list-$tab'),
+      key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
       padding: EdgeInsets.only(
-        left: minimal || isWindowsDesktop ? 16 : 0,
-        right: minimal || isWindowsDesktop ? 16 : 0,
-        top: minimal ? 8 : ShelfTokens.spaceXS,
-        bottom: isWindowsDesktop || TabletLayout.activeOf(context)
-            ? MediaQuery.paddingOf(context).bottom + 24
-            : ShelfTokens.contentBottomInset + ShellDockSpacing.of(context),
+        left: separatedCards || isWindowsDesktop ? 16 : 0,
+        right: separatedCards || isWindowsDesktop ? 16 : 0,
+        top: separatedCards ? 8 : ShelfTokens.spaceXS,
+        bottom: _listClearance(tab),
       ),
       itemCount: entries.length,
-      separatorBuilder: (context, index) => minimal
+      separatorBuilder: (context, index) => separatedCards
           ? const SizedBox(height: 8)
           : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
         final entry = entries[index];
+        if (entry is _ShelfFolder) return _folderTile(entry, grid: false);
+        entry as _ShelfEntry;
         final card = BookshelfListCard(
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,
@@ -443,20 +588,55 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           onTap: () => _tap(entry),
           onLongPress: () => _longPress(entry),
         );
-        if (!minimal) return card;
-        return Material(
-          color: palette.surface,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(
-              palette.custom != null ? HomePalette.panelRadiusOf(context) : 16,
+        if (!separatedCards) return card;
+        return ExpressiveSlide(
+          key: ValueKey('slide-$tab-${entry.selectionKey}'),
+          inPager: true,
+          enabled: !_editing && _tab == tab,
+          destructiveLast: true,
+          commands: tab == 1
+              ? [
+                  (
+                    label: '删除',
+                    icon: LucideIcons.trash,
+                    run: () => _deleteHistoryEntries([entry]),
+                  ),
+                ]
+              : [
+                  (
+                    label: entry.pinned ? '取消置顶' : '置顶',
+                    icon: entry.pinned ? LucideIcons.pin_off : LucideIcons.pin,
+                    run: () => _togglePinSingle(entry),
+                  ),
+                  (
+                    label: '分类',
+                    icon: LucideIcons.folder,
+                    run: () => _moveSingleToCategory(entry),
+                  ),
+                  (
+                    label: '移出',
+                    icon: LucideIcons.trash,
+                    run: () => _removeSingleFromShelf(entry),
+                  ),
+                ],
+          child: Material(
+            color: palette.surface,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(
+                palette.custom != null || palette.isExpressive
+                    ? HomePalette.panelRadiusOf(context)
+                    : 16,
+              ),
+              side: palette.isExpressive && !palette.eink
+                  ? BorderSide.none
+                  : BorderSide(
+                      color: palette.line,
+                      width: palette.eink ? 1 : 0.6,
+                    ),
             ),
-            side: BorderSide(
-              color: palette.line,
-              width: palette.eink ? 1 : 0.6,
-            ),
+            child: card,
           ),
-          child: card,
         );
       },
     );

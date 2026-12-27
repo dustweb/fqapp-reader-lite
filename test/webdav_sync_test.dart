@@ -959,6 +959,67 @@ void main() {
     });
 
     test(
+      'WebDAV applies remote folder pins without writing them back',
+      () async {
+        final service = MultiDeviceSyncService.instance;
+        final groups = ShelfGroupStore.instance;
+        service.resetForTesting();
+        await groups.init();
+        final id = await groups.addGroup('待看');
+        final key = 'gp|$id';
+        try {
+          await http.runWithClient(() async {
+            await service.initialize();
+            final connection = {
+              'provider': 'webdav',
+              'enabled': 'true',
+              'endpoint': config.directory,
+              'username': config.username,
+              'password': config.password,
+            };
+            final preview = await service.previewWebDav(connection);
+            await service.configure({
+              ...connection,
+              'webdavPreview': preview.revision,
+            });
+            await service.sync();
+            expect(service.status, '同步完成');
+            await service.setAutoSync(false);
+
+            for (final pinned in [true, false]) {
+              final peer = await exchange.sync(SyncDocument());
+              final record = peer.visible[key]!;
+              final at = (record['at'] as int) + 1;
+              peer.change(
+                key,
+                {
+                  'name': record['name'],
+                  'deleted': false,
+                  'at': at,
+                  if (pinned) 'pinnedAt': at,
+                },
+                actor: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                wall: at,
+              );
+              await exchange.sync(peer);
+              await service.sync();
+              expect(service.status, '同步完成');
+              expect(groups.pinnedAt(id), pinned ? at : null);
+
+              final writes = (dav.public.writes, dav.journal.writes);
+              await service.sync();
+              expect(service.status, '同步完成');
+              expect((dav.public.writes, dav.journal.writes), writes);
+            }
+          }, dav.client);
+        } finally {
+          await service.shutdown();
+          service.resetForTesting();
+        }
+      },
+    );
+
+    test(
       'real capture persists read time on subsequent book changes only',
       () async {
         final service = MultiDeviceSyncService.instance;

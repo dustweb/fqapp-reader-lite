@@ -7,7 +7,7 @@ typedef _ShelfChapterPosition = ({String id, int sourceIndex, int total});
 /// 实现 [ShelfProjectable]，排序 / 阅读状态 / 来源筛选由
 /// [ShelfProjection] 统一完成；[contentKey] 与 `ShelfStore.keyOf`、
 /// 分组 assignment、立体书架 identity 同源（design §1.3 #5）。
-class _ShelfEntry implements ShelfProjectable {
+class _ShelfEntry implements ShelfProjectable, _ShelfCell {
   final MediaItem item;
 
   /// 历史 / 删除 API 用的内容标识（`kind:contentId` 的 contentId 部分）：

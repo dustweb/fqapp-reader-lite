@@ -124,6 +124,10 @@ ImportedBook? _importedBookFromManifest(
     sourceSha256: optionalString('sourceSha256'),
     sourceByteLength: rawLen is num && rawLen.isFinite ? rawLen.toInt() : null,
     sourceFileName: optionalString('sourceFileName'),
+    sourceToken: optionalString('sourceToken'),
+    txtEncoding: TxtEncoding.values
+        .where((encoding) => encoding.name == raw['txtEncoding'])
+        .firstOrNull,
     chapters: chapters,
     chapterFiles: files,
   );

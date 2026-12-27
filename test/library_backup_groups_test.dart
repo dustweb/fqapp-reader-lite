@@ -12,6 +12,8 @@ import 'package:fqapp/services/library_backup_service.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/sync/sync_capture_work.dart';
+import 'package:fqapp/services/sync/sync_snapshot.dart';
 
 import '../scripts/convert_fanqie_capture.dart' as converter;
 
@@ -75,6 +77,105 @@ void main() {
     expect(utf8.decode(empty.encode()), isNot(contains('"groups"')));
   });
 
+  test('置顶随备份恢复，但不覆盖同名本机分组或已取消的置顶', () async {
+    await groups.init();
+    final local = await groups.addGroup('本机');
+    final organization = _organization(
+      groups: {
+        'g1-abc': {..._group('本机'), 'pinnedAt': 10},
+        'g2-def': {..._group('待看'), 'pinnedAt': 20},
+      },
+      assignments: {'book:123': _assignment('g1-abc')},
+    );
+    final backup = LibraryBackup.capture(
+      shelf: [],
+      history: [],
+      watched: {},
+      groups: organization,
+    );
+    final restored = LibraryBackup.decode(backup.encode());
+    await groups.mergeBackup(restored.groups);
+    await groups.reload();
+    expect(groups.groupOfKey('book:123'), local);
+    expect(groups.pinnedAt(local), isNull);
+    expect(groups.pinnedAt('g2-def'), 20);
+    await groups.setPinned('g2-def', false);
+    await groups.mergeBackup(restored.groups);
+    expect(groups.pinnedAt('g2-def'), isNull);
+    final before = groups.exportOrganization();
+    expect(
+      () => groups.mergeBackup(
+        _organization(
+          groups: {
+            'g3-abc': {..._group('坏数据'), 'pinnedAt': 'yes'},
+          },
+          assignments: {},
+        ),
+      ),
+      throwsFormatException,
+    );
+    expect(groups.exportOrganization(), before);
+  });
+
+  test('同 ID 分组同步置顶和取消置顶后，再次采集不会回传旧状态', () async {
+    await groups.init();
+    final id = await groups.addGroup('待看');
+    await groups.assignKeys(['book:old'], id);
+    SyncSnapshot snapshot() => SyncSnapshot.fromBackup(
+      LibraryBackup.capture(
+        shelf: [],
+        history: [],
+        watched: {},
+        groups: groups.backupOrganization(),
+      ),
+    );
+
+    for (final pinned in [true, false]) {
+      final initial = groups.exportOrganization();
+      final baseline = snapshot();
+      await groups.setPinned(id, pinned);
+      final desired = snapshot();
+      final expected = groups.pinnedAt(id);
+      await groups.replaceOrganizationForRollback(initial);
+
+      final incoming = await prepareMergedSyncApply(desired, baseline);
+      await groups.mergeSynced(
+        incoming!.groups,
+        baselineGroups: baseline.groupRecords,
+      );
+      baseline.replaceDomain(desired, 'gp|');
+      await groups.reload();
+      expect(groups.pinnedAt(id), expected);
+      expect(groups.groupOfKey('book:old'), id);
+      final capture = await diffLocalSyncCapture(snapshot(), baseline, null);
+      expect(capture.changes, isEmpty);
+    }
+  });
+
+  test('同步期间本机重新置顶或删除的分组不被远端覆盖', () async {
+    await groups.init();
+    final id = await groups.addGroup('待看');
+    final removed = await groups.addGroup('已读');
+    await groups.setPinned(id, true);
+    final baseline = SyncSnapshot.fromBackup(
+      LibraryBackup.capture(
+        shelf: [],
+        history: [],
+        watched: {},
+        groups: groups.backupOrganization(),
+      ),
+    );
+    final remote = groups.backupOrganization();
+    remote['groups'][id].remove('pinnedAt');
+    remote['groups'][removed]['pinnedAt'] = 1;
+    await groups.setPinned(id, false);
+    await groups.setPinned(id, true);
+    await groups.removeGroup(removed);
+    final before = groups.exportOrganization();
+    await groups.mergeSynced(remote, baselineGroups: baseline.groupRecords);
+    expect(groups.exportOrganization(), before);
+  });
+
   test('a backup without a groups field decodes as no groups', () {
     final bytes = LibraryBackup.capture(
       shelf: [],
@@ -124,6 +225,18 @@ void main() {
       'negative at': _organization(
         groups: {
           'g1-a': {'name': '想读', 'at': -1, 'deleted': false},
+        },
+      ),
+      for (final field in ['at', 'pinnedAt'])
+        'oversized group $field': _organization(
+          groups: {
+            'g1-a': {..._group('想读'), field: 0x7fffffffffffffff},
+          },
+        ),
+      'oversized assignment timestamp': _organization(
+        groups: {'g1-a': _group('想读')},
+        assignments: {
+          'book:1': {'group': 'g1-a', 'at': 0x7fffffffffffffff},
         },
       ),
       'bad deleted': _organization(

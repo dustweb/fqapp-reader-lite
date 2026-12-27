@@ -1,6 +1,7 @@
 import '../widgets/app_popup_menu.dart';
 import '../widgets/desktop_volume_control.dart';
 import '../widgets/tablet_layout.dart';
+import '../widgets/shell_dock_spacing.dart';
 import '../widgets/video_player_chrome.dart';
 import '../widgets/windows_hongguo_home.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -26,6 +27,7 @@ import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
+import '../services/app_log.dart';
 import 'drama_calendar_page.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_channel_preferences.dart';
@@ -52,10 +54,12 @@ import '../services/user_facing_error.dart';
 import '../services/media_history_store.dart';
 import '../widgets/book_source_error.dart';
 import '../widgets/book_source_switcher.dart';
+import '../widgets/app_refresh_indicator.dart';
 import '../widgets/drama_pull_refresh_hint.dart';
 import '../widgets/home/classic_home_tab_bar.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_media_card.dart';
+import '../widgets/home/poster_grid.dart';
 import '../widgets/player/drama_feed_orientation.dart';
 import '../widgets/player/playlet_comment_panel.dart';
 import '../widgets/player/playlet_danmaku_layer.dart';
@@ -129,6 +133,9 @@ class DramaChannel {
   });
 
   bool get isFeed => source == DramaChannelSource.feed;
+
+  // 频道表回包会重建对象，刷新归属与列表沿用同一个分类下标。
+  (DramaChannelSource, int) get _refreshKey => (source, tabIndex);
 
   // Note: 海报格曾在背后起播，播放资格按渲染形态收口 — 见
   // .agents/notes/implemented/bug-fix/2026-09-28-drama-grid-background-audio.md
@@ -548,6 +555,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
   /// 值先置空列表占位防止重复请求。
   final Map<String, List<PlayletComment>> _feedHotComments = {};
 
+  final _refreshRequests = <(DramaChannelSource, int), Object>{};
+
   /// Downward overscroll on the first card, in logical pixels. Official
   /// `aq0.xml` shows 「下拉刷新内容」 (`@string/dhk`) while this is in flight.
   /// A notifier, because the hint follows the drag every frame: a page-wide
@@ -769,6 +778,10 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 这里对齐为"只加载选中频道的流"。
       if (mounted && !(isWindowsDesktop && _windowsOrbit)) {
         final channel = _current;
+        AppLog.i(
+          'drama-tab',
+          '短剧页首帧 visibleTab=${shellVisibleTab.value} channel=${channel.tabIndex}',
+        );
         if (_isPluginMode) {
           if (channel.isFeed) {
             unawaited(_loadPluginFeed(channel));
@@ -799,6 +812,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (oldWidget.pluginSource?.id != widget.pluginSource?.id ||
         oldWidget.pluginSource?.version != widget.pluginSource?.version) {
       _pluginGeneration++;
+      _refreshRequests.clear();
       _pluginStates.clear();
       _pluginErrors.clear();
       _pluginOffsets.clear();
@@ -1111,13 +1125,13 @@ class _DramaPageState extends ConsumerState<DramaPage>
     }
     // The session sets its target synchronously, so a card that is already
     // playing (or starting) is never kicked off again.
-    if (_inline.activeId.value == item.id) return;
-    unawaited(_inline.activate(item));
+    final changed = _inline.activeId.value != item.id;
+    if (changed) unawaited(_inline.activate(item));
+    if (_isPluginMode || widget.directoryLoader != null) return;
     final items = _visibleItems(_readChannelState(_current));
-    if (!_isPluginMode &&
-        widget.directoryLoader == null &&
-        _screenIndex + 1 < items.length) {
-      unawaited(_inline.prefetchNextDrama(items[_screenIndex + 1]));
+    // 分页可能只改变后续卡片。同步预取列表不需要重启正在播放的卡片。
+    _inline.prepareUpcoming(items.skip(_screenIndex + 1));
+    if (changed && _screenIndex + 1 < items.length) {
       // 一屏 5 部剧的详情一次批量取回（官方 `multi_video_detail/v1`，核心
       // `/api/v1/series/batch`）。只有列表级字段，播放页 band 仍走单条。
       unawaited(
@@ -1307,7 +1321,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (notification is ScrollStartNotification) {
       _paging = true;
       _screenChanged = false;
-      unawaited(_inline.pause());
+      unawaited(_inline.pause(swiping: true));
     } else if (notification is ScrollEndNotification) {
       final shouldRefresh = _pullDistance.value >= kDramaPullRefreshTrigger;
       if (_pullDistance.value > 0) _pullDistance.value = 0;
@@ -1330,7 +1344,30 @@ class _DramaPageState extends ConsumerState<DramaPage>
     return false;
   }
 
-  Future<void> _refresh() {
+  Future<void> _refresh() async {
+    final channel = _current;
+    final before = _readChannelState(channel);
+    if (before.isLoading || before.isLoadMore) return;
+    final key = channel._refreshKey;
+    final request = _refreshRequests[key] = Object();
+    try {
+      await _reloadFeed();
+      if (!mounted ||
+          _refreshRequests[key] != request ||
+          _current._refreshKey != key) {
+        return;
+      }
+      final next = _readChannelState(channel);
+      if (next.error != null && next.items.isNotEmpty) {
+        showRefreshFailure(context);
+      }
+    } finally {
+      // 同一分类切走又切回时，旧请求不能清掉下一次刷新的标记。
+      if (_refreshRequests[key] == request) _refreshRequests.remove(key);
+    }
+  }
+
+  Future<void> _reloadFeed() {
     _gridAutoFillForCount.clear();
     if (_current.source == DramaChannelSource.realDrama) {
       return ref.read(realDramaProvider.notifier).refresh();
@@ -1339,6 +1376,26 @@ class _DramaPageState extends ConsumerState<DramaPage>
       return _loadPluginFeed(_current, refresh: true);
     }
     return ref.read(dramaProvider.notifier).load(manualRefresh: true);
+  }
+
+  Future<void> _retryPage(DramaChannel channel) async {
+    if (channel._refreshKey != _current._refreshKey) return;
+    final state = _readChannelState(channel);
+    final pagination = state.pagination;
+    if (pagination is! HomePaginationFailed) return;
+    if (pagination.stage == HomeLoadStage.initial) {
+      await _refresh();
+      return;
+    }
+    if (!_isPluginMode) {
+      await ref.read(dramaProvider.notifier).retryLoadMore();
+      return;
+    }
+    // 插件分页失败时保留了原游标，只有用户明确重试才重新开放分页。
+    _pluginStates[channel.tabIndex] = state.copyWith(
+      pagination: const HomePaginationReady(),
+    );
+    await _loadPluginFeed(channel, loadMore: true);
   }
 
   Future<void> _loadMoreCurrent() {
@@ -1507,8 +1564,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             onOpenQuality: _inline.variants.length > 1
                 ? () => _pendingFeedQuality = true
                 : null,
-            // feed 没有画面撑满，行随回调缺省隐藏。
-            fillScreen: false,
             defaultMute: _inline.muted.value,
             onDefaultMuteChanged: (_) => unawaited(_inline.toggleMute()),
             danmakuEnabled: _feedDanmakuEnabled,
@@ -2051,9 +2106,15 @@ class _DramaPageState extends ConsumerState<DramaPage>
               top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
               left: 0,
               right: 0,
-              child: DramaPullRefreshHint(
-                distance: _pullDistance,
-                color: lightPage ? palette.ink : Colors.white,
+              child: IgnorePointer(
+                child: DramaPullRefreshHint(
+                  distance: _pullDistance,
+                  refreshing:
+                      _refreshRequests.containsKey(channel._refreshKey) &&
+                      state.tabIndex == channel.tabIndex &&
+                      state.isLoading &&
+                      state.items.isNotEmpty,
+                ),
               ),
             ),
             // 浅色页的顶栏背板：官方上滑时卡片从一条奶白渐变后面穿过，
@@ -2082,6 +2143,27 @@ class _DramaPageState extends ConsumerState<DramaPage>
                           stops: const [0.0, 0.5, 1.0],
                         ),
                       ),
+                    ),
+                  ),
+                ),
+              ),
+            if (state.pagination is HomePaginationFailed &&
+                channel.isFeed &&
+                state.tabIndex == channel.tabIndex &&
+                state.items.any((item) => _matchesChannelKind(channel, item)))
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + _topChromeHeight + 8,
+                left: 0,
+                right: 0,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _pullDistance,
+                  builder: (_, distance, child) =>
+                      distance > 0 ? const SizedBox.shrink() : child!,
+                  child: Center(
+                    child: FilledButton.tonal(
+                      key: const Key('drama_retry_page'),
+                      onPressed: () => _retryPage(channel),
+                      child: const Text('加载失败，点击重试'),
                     ),
                   ),
                 ),
@@ -2279,7 +2361,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required int titleMaxLines,
     required bool active,
   }) {
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(
@@ -2339,12 +2421,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
           wide && isWindowsDesktop ? 20 : 12,
           isWindowsDesktop ? 24 : bottomInset + 20,
         ),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
-          crossAxisSpacing: wide && isWindowsDesktop ? 12 : 8,
-          mainAxisSpacing: 16,
+        gridDelegate: PosterGrid.dramaDelegate(
+          context,
+          side: wide && isWindowsDesktop ? 20 : 12,
+          columns: columns,
+          gap: wide && isWindowsDesktop ? 12 : 8,
+          rowGap: 16,
           // 海报约 5:7 + 片名 + 「分类·集数」；两列格片名可占两行。
-          childAspectRatio: wide
+          aspect: wide
               ? .58
               : columns == 2
               ? 0.56
@@ -2424,7 +2508,12 @@ class _DramaPageState extends ConsumerState<DramaPage>
     required DramaChannel channel,
     required bool active,
   }) {
-    if (isWindowsDesktop && state.error == null && items.isNotEmpty) {
+    // 刷新期间仍能翻页。新列表变短时 PageView 会校正像素位置，
+    // 但布局校正不触发 onPageChanged，播放层与桌面页码也要同步收回。
+    if (active && _screenIndex >= items.length) {
+      _screenIndex = items.isEmpty ? 0 : items.length - 1;
+    }
+    if (isWindowsDesktop && items.isNotEmpty) {
       return active
           ? _desktopFeed(items)
           : _previewFeedPoster(
@@ -2434,7 +2523,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
               )],
             );
     }
-    if (state.error != null) {
+    if (state.error != null && items.isEmpty) {
       if (_isPluginMode) {
         return Padding(
           padding: EdgeInsets.only(
@@ -2478,7 +2567,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
         // 默认 PageScrollPhysics 的弹簧收尾起步猛、收尾硬。
         // Note: 物理对齐依据 — 见
         // .agents/notes/implemented/feature/2026-09-28-series-pager-physics.md
-        physics: const SeriesPagerScrollPhysics(),
+        physics: const SeriesPagerScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         itemCount: items.length,
         onPageChanged: (index) {
           if (!active) return;
@@ -3807,9 +3898,21 @@ class _DramaFeedCard extends StatelessWidget {
                     builder: (_, muted, _) => Material(
                       color: Colors.black54,
                       shape: const CircleBorder(),
-                      child: DesktopVideoVolumeButton(
-                        muted: muted,
-                        onChanged: playback!.setVolume,
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          playback!.textureId,
+                          playback!.playing,
+                        ]),
+                        builder: (_, _) => DesktopVideoVolumeButton(
+                          muted: muted,
+                          playing:
+                              playback!.playing.value &&
+                              playback!.textureId.value != null,
+                          boost: DesktopPlatform.instance.videoVolumeBoost(
+                            playback!.player?.playerId,
+                          ),
+                          onChanged: playback!.setVolume,
+                        ),
                       ),
                     ),
                   )
@@ -5315,98 +5418,96 @@ class _HistoryCard extends StatelessWidget {
               ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
-                      ),
-                    ),
-                    Center(
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(
-                          color: Color(0x66000000),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Center(
-                          child: Padding(
-                            padding: EdgeInsets.only(left: 2),
-                            child: Icon(
-                              LucideIcons.play,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (selected) const ColoredBox(color: Color(0x33000000)),
-                    if (tagText != null)
-                      Positioned(
-                        top: 10,
-                        left: 10,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0x66000000),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 2,
-                            ),
-                            child: Text(
-                              tagText!,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                                height: 1.1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    // 官方勾选框在封面右下（右 8dp/下 6dp），不是右上角。
-                    if (editing)
-                      Positioned(
-                        right: 8,
-                        bottom: 6,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: selected
-                                ? const Color(0xFFFA6725)
-                                : Colors.transparent,
-                            border: selected
-                                ? null
-                                : Border.all(color: Colors.white, width: 1.5),
-                          ),
-                          child: SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: selected
-                                ? const Icon(
-                                    Icons.check,
-                                    size: 18,
-                                    color: Colors.white,
-                                  )
-                                : null,
-                          ),
-                        ),
-                      ),
-                  ],
+          child: PosterCard(
+            gap: 0,
+            cover: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => StoryCover(
+                    item: item,
+                    cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
+                    alignment: Alignment.topCenter,
+                  ),
                 ),
-              ),
+                Center(
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: const BoxDecoration(
+                      color: Color(0x66000000),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Center(
+                      child: Padding(
+                        padding: EdgeInsets.only(left: 2),
+                        child: Icon(
+                          LucideIcons.play,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (selected) const ColoredBox(color: Color(0x33000000)),
+                if (tagText != null)
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0x66000000),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          tagText!,
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // 官方勾选框在封面右下（右 8dp/下 6dp），不是右上角。
+                if (editing)
+                  Positioned(
+                    right: 8,
+                    bottom: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: selected
+                            ? const Color(0xFFFA6725)
+                            : Colors.transparent,
+                        border: selected
+                            ? null
+                            : Border.all(color: Colors.white, width: 1.5),
+                      ),
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: selected
+                            ? const Icon(
+                                Icons.check,
+                                size: 18,
+                                color: Colors.white,
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            details: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
                 child: Column(
@@ -5414,7 +5515,7 @@ class _HistoryCard extends StatelessWidget {
                   children: [
                     Text(
                       item.title,
-                      maxLines: 2,
+                      maxLines: PosterGrid.shortWithLargeText(context) ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 14,
@@ -5490,81 +5591,77 @@ class _BrowseCard extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x0A000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 2),
-                  ),
-                ],
+      child: PosterCard(
+        cover: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => StoryCover(
+                    item: item,
+                    cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
+                    alignment: Alignment.topCenter,
+                  ),
+                ),
+                if (showAiBadge && item.isManjuOrAi)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      key: ValueKey('drama_browse_ai_badge_${item.id}'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
                       ),
-                    ),
-                    if (showAiBadge && item.isManjuOrAi)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          key: ValueKey('drama_browse_ai_badge_${item.id}'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.eink
-                                ? Colors.black
-                                : const Color(0xCC18181B),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: const Color(0x40FFFFFF),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Text(
-                            item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    DecoratedBox(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
+                        color: palette.eink
+                            ? Colors.black
+                            : const Color(0xCC18181B),
+                        borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: palette.dark
-                              ? palette.line
-                              : const Color(0x0F000000),
+                          color: const Color(0x40FFFFFF),
                           width: 0.5,
                         ),
                       ),
+                      child: Text(
+                        item.aiGenerated ? 'AI漫剧' : '漫剧/AI',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                          height: 1.2,
+                        ),
+                      ),
                     ),
-                  ],
+                  ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: palette.dark
+                          ? palette.line
+                          : const Color(0x0F000000),
+                      width: 0.5,
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
-          const SizedBox(height: 7),
+        ),
+        details: [
           Text(
             item.title,
             maxLines: titleMaxLines,
@@ -5815,16 +5912,17 @@ class _LocalListState extends State<_LocalList> {
                     desktopGrid && isWindowsDesktop ? 20 : 12,
                     8,
                     desktopGrid && isWindowsDesktop ? 20 : 12,
-                    isWindowsDesktop || TabletLayout.activeOf(context)
-                        ? MediaQuery.paddingOf(context).bottom + 24.0
-                        : MediaQuery.paddingOf(context).bottom + 72.0 + 20,
+                    ShellDockSpacing.scrollPaddingOf(context, spacing: 20),
                   ),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: columns,
-                    crossAxisSpacing: desktopGrid && isWindowsDesktop ? 12 : 8,
-                    mainAxisSpacing: desktopGrid ? 16 : 8,
+                  gridDelegate: PosterGrid.dramaDelegate(
+                    context,
+                    history: true,
+                    side: desktopGrid && isWindowsDesktop ? 20 : 12,
+                    columns: columns,
+                    gap: desktopGrid && isWindowsDesktop ? 12 : 8,
+                    rowGap: desktopGrid ? 16 : 8,
                     // 官方封面 10:14 + 粗体两行标题 + 进度行。
-                    childAspectRatio: desktopGrid ? .58 : 0.47,
+                    aspect: desktopGrid ? .58 : 0.47,
                   ),
                   // 尾部页脚「已显示全部内容」（官方 `u4.a()`）。
                   itemCount: filtered.length + 1,

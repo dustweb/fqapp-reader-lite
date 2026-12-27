@@ -10,6 +10,7 @@ import '../services/reader_preferences.dart';
 import 'app_ui/app_ui_scope.dart';
 import 'home/home_sheet.dart';
 import 'missing_illustration_chapters.dart';
+import 'missing_text_chapters.dart';
 import 'reader/reader_theme.dart';
 import 'reader/settings/reader_settings_widgets.dart';
 
@@ -256,11 +257,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
         ),
       ],
       if (message != null) ...[const SizedBox(height: 12), Text(message)],
-      if (!running && state.missingIllustrationChapters.isNotEmpty)
-        MissingIllustrationChapters(
-          chapters: state.missingIllustrationChapters,
-          onRetry: () => unawaited(_batch.retryMissingIllustrations()),
-        ),
+      ..._retryActions(state),
       const SizedBox(height: 12),
       Text(
         '关闭此面板会停止下载。「全部下载」的章节会一直保留；自动缓存的章节最多保留 '
@@ -270,6 +267,31 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
       if (widget.extraSection != null) widget.extraSection!,
     ];
   }
+
+  List<Widget> _retryActions(ChapterDownloadState state) => [
+    if (state.failed)
+      OutlinedButton(
+        onPressed: () => unawaited(_batch.retry()),
+        child: const Text('重试'),
+      ),
+    if ((state.incomplete || state.failed) &&
+        state.missingTextChapters.isNotEmpty)
+      MissingTextChapters(
+        chapters: state.missingTextChapters,
+        onRetry: state.incomplete
+            ? (chapter) => unawaited(_batch.retryMissingText(chapter))
+            : null,
+        onRetryAll: state.incomplete
+            ? () => unawaited(_batch.retryMissingText())
+            : null,
+      ),
+    if ((state.isCompleted || state.incomplete) &&
+        state.missingIllustrationChapters.isNotEmpty)
+      MissingIllustrationChapters(
+        chapters: state.missingIllustrationChapters,
+        onRetry: () => unawaited(_batch.retryMissingIllustrations()),
+      ),
+  ];
 
   Widget _classicContent({
     required ChapterDownloadState state,
@@ -423,12 +445,7 @@ class _ChapterCacheSheetState extends State<ChapterCacheSheet> {
                 const SizedBox(height: 12),
                 Semantics(liveRegion: true, child: Text(message)),
               ],
-              if (!state.running &&
-                  state.missingIllustrationChapters.isNotEmpty)
-                MissingIllustrationChapters(
-                  chapters: state.missingIllustrationChapters,
-                  onRetry: () => unawaited(_batch.retryMissingIllustrations()),
-                ),
+              ..._retryActions(state),
               const SizedBox(height: 16),
               Text(_description, style: secondary),
               const SizedBox(height: 8),

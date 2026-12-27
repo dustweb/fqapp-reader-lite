@@ -1,13 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/media_item.dart';
 import 'chapter_text_formatter.dart';
 import 'imported_book_store.dart';
 
 part 'epub_chapter_index.dart';
+part 'reader_epub_verification.dart';
 
 @immutable
 class ReaderEpubSection {
@@ -93,6 +96,16 @@ class ParsedReaderEpubSection {
       );
 }
 
+int? _directoryCount(
+  EpubChapterIndex? outline,
+  int sections,
+  int placeholders,
+) =>
+    outline?.count ??
+    (placeholders > 0 && placeholders < sections
+        ? sections - placeholders
+        : null);
+
 class ParsedReaderEpubPublication {
   ParsedReaderEpubPublication({
     required this.sourceHash,
@@ -100,6 +113,7 @@ class ParsedReaderEpubPublication {
     required List<ParsedReaderEpubSection> sections,
     List<ReaderEpubNavigationNode> navigation = const [],
     this.outline,
+    this.placeholders = const [],
   }) : resources = Map.unmodifiable(resources),
        sections = List.unmodifiable(sections),
        navigation = List.unmodifiable(navigation);
@@ -108,9 +122,13 @@ class ParsedReaderEpubPublication {
   final List<ParsedReaderEpubSection> sections;
   final List<ReaderEpubNavigationNode> navigation;
   final EpubChapterIndex? outline;
+  final List<int> placeholders;
+  int? get directoryCount =>
+      _directoryCount(outline, sections.length, placeholders.length);
 
   Map<String, Object?> toTransfer() => {
     'outline': outline?.toJson(),
+    'placeholders': placeholders,
     'sourceHash': sourceHash,
     'resources': resources,
     'sections': sections.map((section) => section.toTransfer()).toList(),
@@ -120,6 +138,7 @@ class ParsedReaderEpubPublication {
       ParsedReaderEpubPublication(
         sourceHash: data['sourceHash'] as String,
         outline: EpubChapterIndex.decode(data['outline']),
+        placeholders: (data['placeholders'] as List?)?.cast<int>() ?? const [],
         resources: (data['resources'] as Map).cast<String, Uint8List>(),
         sections: [
           for (final section in data['sections'] as List)
@@ -200,8 +219,39 @@ class ReaderEpubDocument {
     required this.sections,
     this.navigation = const [],
     this.outline,
+    this.placeholders = const {},
+    this._verification,
   });
+  final ReaderEpubVerification? _verification;
   final EpubChapterIndex? outline;
+  final Set<String> placeholders;
+  int get directoryCount =>
+      _directoryCount(outline, sections.length, placeholders.length) ??
+      sections.length;
+
+  /// Keep file IDs and source offsets intact for bookmarks and old history.
+  /// A saved separator resumes at the next readable file in reading order.
+  ({List<Chapter> chapters, String id}) readingOrder(
+    List<Chapter> ordered,
+    String id,
+  ) {
+    if (placeholders.isEmpty) return (chapters: ordered, id: id);
+    final chapters = <Chapter>[];
+    String? resume;
+    var found = false;
+    for (final chapter in ordered) {
+      if (chapter.itemId == id) found = true;
+      if (placeholders.contains(chapter.itemId)) continue;
+      chapters.add(chapter);
+      if (found) resume ??= chapter.itemId;
+    }
+    if (chapters.isEmpty) return (chapters: ordered, id: id);
+    return (
+      chapters: List<Chapter>.unmodifiable(chapters),
+      id: found ? resume ?? chapters.last.itemId : id,
+    );
+  }
+
   final String bookId, title;
 
   /// Original resources, retaining the ZIP-relative CSS/font/image hierarchy.
@@ -210,7 +260,33 @@ class ReaderEpubDocument {
   final List<ReaderEpubSection> sections;
   final List<ReaderEpubNavigationNode> navigation;
 
+  /// Full preparation already checked every saved chapter. A reading session
+  /// instead checks each new physical chapter before using its coordinates.
+  Future<void> verifyChapter(String chapterId) async {
+    final check = _verification;
+    if (check != null) await check._verifyId(chapterId);
+  }
+
+  bool isChapterVerified(String chapterId) {
+    final check = _verification;
+    return check == null ||
+        check._checked.contains(check._book.chapterIndex(chapterId));
+  }
+
+  Future<void> verifyRemaining() async {
+    final check = _verification;
+    if (check != null) await check._verifyRemaining();
+  }
+
+  void pauseVerification(bool paused) => _verification?._pause(paused);
+
+  void stopVerification() {
+    _verification?._stopped = true;
+    pauseVerification(false);
+  }
+
   Future<String> readSection(String chapterId) async {
+    await verifyChapter(chapterId);
     final section = sections.where((s) => s.chapterId == chapterId).firstOrNull;
     if (section == null || !isReaderEpubResourcePath(section.path)) {
       throw const FormatException('EPUB章节没有对应的原书文档');
@@ -234,14 +310,107 @@ class ReaderEpubDocument {
   };
 }
 
+// A malformed derived index must never silently hide a readable section.
+List<int> _readPlaceholders(Map data, int count, EpubChapterIndex? outline) {
+  final indices = (data['placeholders'] as List).cast<int>();
+  var previous = -1;
+  for (final i in indices) {
+    if (i <= previous ||
+        i >= count ||
+        (outline?.section(i).isNotEmpty ?? false)) {
+      throw const FormatException('EPUB 占位章节索引与原书目录不一致');
+    }
+    previous = i;
+  }
+  return indices;
+}
+
+Set<String> _placeholderIds(
+  List<ReaderEpubSection> sections,
+  List<int> indices,
+) {
+  if (indices.isEmpty || sections.any((s) => s.legacySource)) return const {};
+  return Set.unmodifiable([
+    for (final i in indices)
+      if (i >= 0 && i < sections.length) sections[i].chapterId,
+  ]);
+}
+
 class ReaderEpubDocumentStore {
   ReaderEpubDocumentStore._();
   static final instance = ReaderEpubDocumentStore._();
   static const _version = 2;
   final _pending = <String, Future<ReaderEpubDocument>>{};
+  final _opening = <(String, String, int), Future<_CachedPublication?>>{};
 
-  Future<ReaderEpubDocument?> prepare(String bookId) =>
-      ImportedBookStore.instance.epubDocument(bookId);
+  Future<ReaderEpubDocument?> prepare(String bookId, {String? chapterId}) =>
+      ImportedBookStore.instance.epubDocument(bookId, chapterId: chapterId);
+
+  /// Start with the chapter chosen by history, even in a reversed directory.
+  /// Only share the immutable publication, never the page's cancellation state.
+  Future<ReaderEpubDocument?> prepareBook(
+    ImportedBook book, {
+    String? chapterId,
+  }) async {
+    if (book.format != 'epub') return null;
+    final source = File(
+      '${book.directory}${Platform.pathSeparator}source.epub',
+    );
+    if (!await source.exists()) return null;
+    final index = chapterId == null ? -1 : book.chapterIndex(chapterId);
+    final hash = book.sourceSha256;
+    final size = book.sourceByteLength;
+    if (index >= 0 &&
+        hash != null &&
+        size != null &&
+        !_pending.containsKey(source.path)) {
+      final key = (source.path, hash, size);
+      final cached = await _share(
+        _opening,
+        key,
+        () => compute(_readCachedPublication, key),
+      );
+      try {
+        if (cached != null) {
+          final document = await cached.open(book, index);
+          if (document != null) return document;
+        }
+      } catch (_) {
+        // An incomplete window needs the original rebuild/legacy checks below.
+        // Do not change the saved text or positions in the fast path.
+      }
+    }
+    return _share(_pending, source.path, () async {
+      final chapters = [
+        for (var i = 0; i < book.chapters.length; i++)
+          (
+            chapterId: book.chapters[i].itemId,
+            title: book.chapters[i].title,
+            text: await _savedEpubChapter(book, i).readAsString(),
+          ),
+      ];
+      return _prepare(
+        book.id,
+        source,
+        book.title,
+        chapters,
+        null,
+        expectedHash: hash,
+        expectedSize: size,
+      );
+    });
+  }
+
+  Future<T> _share<K, T>(
+    Map<K, Future<T>> jobs,
+    K key,
+    Future<T> Function() start,
+  ) {
+    final task = jobs.putIfAbsent(key, start);
+    return task.whenComplete(() {
+      if (identical(jobs[key], task)) jobs.remove(key);
+    });
+  }
 
   Future<ReaderEpubDocument> prepareSource({
     required String bookId,
@@ -250,18 +419,20 @@ class ReaderEpubDocumentStore {
     required List<({String chapterId, String title, String text})> chapters,
     ParsedReaderEpubPublication? publication,
   }) {
-    final pending = _pending.putIfAbsent(
-      bookId,
+    return _share(
+      _pending,
+      source.path,
       () => _prepare(bookId, source, title, chapters, publication),
     );
-    return pending.whenComplete(() {
-      if (identical(_pending[bookId], pending)) _pending.remove(bookId);
-    });
   }
 
   // Older books retain their original marker and all physical chapter IDs.
   Future<
-    ({List<ReaderEpubNavigationNode> navigation, EpubChapterIndex? outline})
+    ({
+      List<ReaderEpubNavigationNode> navigation,
+      EpubChapterIndex? outline,
+      List<int> placeholders,
+    })
   >
   _upgradeOutline(
     Directory directory,
@@ -277,12 +448,14 @@ class ReaderEpubDocumentStore {
         final data = jsonDecode(await cache.readAsString()) as Map;
         if (data['sourceHash'] == hash &&
             listEquals((data['hashes'] as List).cast<String>(), hashes)) {
+          final outline = EpubChapterIndex.decode(data['outline']);
           return (
             navigation: [
               for (final node in data['navigation'] as List)
                 ReaderEpubNavigationNode.fromJson(node as Map),
             ],
-            outline: EpubChapterIndex.decode(data['outline']),
+            outline: outline,
+            placeholders: _readPlaceholders(data, hashes.length, outline),
           );
         }
       }
@@ -298,6 +471,7 @@ class ReaderEpubDocumentStore {
       parsed.sections.map((s) => s.canonicalHash).toList(),
     );
     final outline = same ? parsed.outline : null;
+    final placeholders = same ? parsed.placeholders : const <int>[];
     try {
       await cache.writeAsString(
         jsonEncode({
@@ -305,13 +479,18 @@ class ReaderEpubDocumentStore {
           'hashes': hashes,
           'navigation': parsed.navigation.map((e) => e.toJson()).toList(),
           'outline': outline?.toJson(),
+          'placeholders': placeholders,
         }),
         flush: true,
       );
     } on FileSystemException {
       // A read-only book can still use the computed navigation.
     }
-    return (navigation: parsed.navigation, outline: outline);
+    return (
+      navigation: parsed.navigation,
+      outline: outline,
+      placeholders: placeholders,
+    );
   }
 
   Future<ReaderEpubDocument> _prepare(
@@ -319,10 +498,16 @@ class ReaderEpubDocumentStore {
     File source,
     String title,
     List<({String chapterId, String title, String text})> chapters,
-    ParsedReaderEpubPublication? publication,
-  ) async {
+    ParsedReaderEpubPublication? publication, {
+    String? expectedHash,
+    int? expectedSize,
+  }) async {
     final bytes = await source.readAsBytes();
     final sourceHash = readerEpubSourceHash(bytes);
+    if ((expectedHash != null && sourceHash != expectedHash) ||
+        (expectedSize != null && bytes.length != expectedSize)) {
+      throw const FormatException('保留的 EPUB 原书文档与导入记录不匹配');
+    }
     final hashes = [
       for (final chapter in chapters) readerEpubCanonicalHash(chapter.text),
     ];
@@ -332,68 +517,48 @@ class ReaderEpubDocumentStore {
     final resources = Directory(
       '${directory.path}${Platform.pathSeparator}resources',
     );
-    final marker = File(
-      '${directory.path}${Platform.pathSeparator}publication.json',
-    );
-    if (publication == null && await marker.exists()) {
+    if (publication == null) {
       try {
-        final data = jsonDecode(await marker.readAsString()) as Map;
-        if (data['version'] == _version && data['sourceHash'] == sourceHash) {
-          final sections = [
-            for (final raw in data['sections'] as List)
-              ReaderEpubSection.fromJson(raw as Map),
-          ];
-          final paths = (data['resources'] as List).cast<String>();
-          var complete = sections.length == chapters.length && paths.isNotEmpty;
-          for (var i = 0; complete && i < sections.length; i++) {
-            complete =
-                sections[i].chapterId == chapters[i].chapterId &&
-                sections[i].title == chapters[i].title &&
-                sections[i].canonicalHash == hashes[i] &&
-                isReaderEpubResourcePath(sections[i].path) &&
-                paths.contains(sections[i].path);
-          }
-          for (final path in paths) {
-            if (!complete) break;
-            complete =
-                isReaderEpubResourcePath(path) &&
-                await File(
-                  '${resources.path}${Platform.pathSeparator}${path.replaceAll('/', Platform.pathSeparator)}',
-                ).exists();
-          }
-          if (complete && sections.isNotEmpty) {
-            final storedNavigation = data['navigation'];
-            List<ReaderEpubNavigationNode>? parsedNavigation;
-            if (storedNavigation is List) {
-              try {
-                parsedNavigation = [
-                  for (final entry in storedNavigation)
-                    ReaderEpubNavigationNode.fromJson(entry as Map),
-                ];
-              } catch (_) {
-                // Ignore a damaged navigation extension and rebuild it from
-                // the original source below.
-              }
+        final cached = await _CachedPublication.read(directory, sourceHash);
+        if (cached != null && cached.sections.length == chapters.length) {
+          final sections = cached.sections;
+          var complete = true;
+          for (var i = 0; i < sections.length; i++) {
+            final section = sections[i];
+            if (section.chapterId != chapters[i].chapterId ||
+                section.title != chapters[i].title ||
+                section.canonicalHash != hashes[i]) {
+              complete = false;
+              break;
             }
-            // Older derived manifests predate publisher navigation. Parse it
-            // from the source without changing chapters or their coordinates.
-            final rebuild =
-                parsedNavigation == null ||
-                data['outlineVersion'] != EpubChapterIndex.version;
-            final upgraded = rebuild
+          }
+          for (final path in cached.paths) {
+            if (!complete) break;
+            complete = await _epubResource(cached.root, path).exists();
+          }
+          if (complete) {
+            final navigation = cached.navigation();
+            // Older manifests can be upgraded without moving source offsets.
+            final upgraded = navigation == null
                 ? await _upgradeOutline(directory, bytes, sourceHash, hashes)
                 : null;
-            final navigation = upgraded?.navigation ?? parsedNavigation!;
             final outline = upgraded == null
-                ? EpubChapterIndex.decode(data['outline'])
+                ? EpubChapterIndex.decode(cached.data['outline'])
                 : upgraded.outline;
+            final placeholders =
+                upgraded?.placeholders ??
+                _readPlaceholders(cached.data, sections.length, outline);
             return ReaderEpubDocument(
+              placeholders: _placeholderIds(sections, placeholders),
               bookId: bookId,
               title: title,
-              directory: resources.path,
+              directory: cached.root,
               sourceHash: sourceHash,
-              sections: List.unmodifiable(sections),
-              navigation: _bindEpubNavigation(navigation, sections),
+              sections: sections,
+              navigation: _bindEpubNavigation(
+                upgraded?.navigation ?? navigation!,
+                sections,
+              ),
               outline: outline?.bind(sections),
             );
           }
@@ -464,6 +629,7 @@ class ReaderEpubDocumentStore {
           'sections': sections.map((section) => section.toJson()).toList(),
           'outlineVersion': EpubChapterIndex.version,
           'outline': parsed.outline?.toJson(),
+          'placeholders': parsed.placeholders,
           'navigation': parsed.navigation
               .map((entry) => entry.toJson())
               .toList(),
@@ -482,6 +648,7 @@ class ReaderEpubDocumentStore {
       if (await temporary.exists()) await temporary.delete(recursive: true);
     }
     return ReaderEpubDocument(
+      placeholders: _placeholderIds(sections, parsed.placeholders),
       bookId: bookId,
       title: title,
       directory: resources.path,
@@ -531,8 +698,10 @@ String readerEpubSourceHash(List<int> bytes) =>
     sha256.convert(bytes).toString();
 
 /// Cache bookkeeping can change without changing the source coordinate space.
-String readerEpubCanonicalHash(String cacheText) {
-  final content = ChapterContent.fromCacheText(cacheText);
+String readerEpubCanonicalHash(String cacheText) =>
+    _epubContentHash(ChapterContent.fromCacheText(cacheText));
+
+String _epubContentHash(ChapterContent content) {
   return readerEpubSourceHash(
     utf8.encode(
       ChapterContent(
@@ -541,6 +710,24 @@ String readerEpubCanonicalHash(String cacheText) {
       ).toCacheText(),
     ),
   );
+}
+
+String? readerEpubLocalResourcePath(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      uri.scheme != 'epub-resource' ||
+      uri.hasAuthority ||
+      !uri.path.startsWith('/') ||
+      uri.hasQuery ||
+      uri.hasFragment) {
+    return null;
+  }
+  try {
+    final path = Uri.decodeComponent(uri.path.substring(1));
+    return isReaderEpubResourcePath(path) ? path : null;
+  } on FormatException {
+    return null;
+  }
 }
 
 bool isReaderEpubResourcePath(String path) =>

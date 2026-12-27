@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_feedback.dart';
 
 /// 详情页「整本下载」确认弹窗。
 ///
@@ -15,10 +16,10 @@ Future<bool?> showDetailDownloadConfirmDialog(
   return showDialog<bool>(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
-      builder: (dialogContext, setDialogState) => AlertDialog(
+      builder: (dialogContext, setDialogState) => AppConfirmDialog(
         key: const Key('detail_download_confirm_dialog'),
         scrollable: true,
-        title: const Text('整本下载'),
+        title: '整本下载',
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,

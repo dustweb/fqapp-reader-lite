@@ -81,6 +81,9 @@ extension _DesktopReaderHistory on _ReaderPageState {
     });
   }
 
+  bool get _desktopNavigationBusy =>
+      _desktopRestoring || _changingChapter || _bookmarkNavigationTask != null;
+
   bool _travelDesktopHistory({required bool forward}) {
     if (!isMediaDesktop ||
         !_routeCurrent ||
@@ -88,9 +91,7 @@ extension _DesktopReaderHistory on _ReaderPageState {
         _findSheetOpen ||
         _progressPreviewActive ||
         _settingsPreviewActive ||
-        _desktopRestoring ||
-        _changingChapter ||
-        _bookmarkNavigationTask != null) {
+        _desktopNavigationBusy) {
       return false;
     }
     final from = forward ? _desktopForward : _desktopBack;

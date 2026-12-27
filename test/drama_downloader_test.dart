@@ -381,6 +381,53 @@ void main() {
     expect(await store.isDownloaded('ep0'), isTrue, reason: '继续之后必须真的把这一集下完');
   });
 
+  test('按剧暂停和恢复只通知一次，保留同剧的自动预加载', () async {
+    final gate = Completer<void>();
+    final engine = buildDownloader(
+      concurrency: 1,
+      resolve: (_) async {
+        await gate.future;
+        return EpisodeSource(cdn.url, 'abcd', const []);
+      },
+    );
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete();
+      await engine.clearAllAndWait(removeStore: () async {});
+    });
+    final series = drama(3);
+    await engine.enqueue(
+      drama: series,
+      episodes: [series.episodes.first],
+      auto: true,
+    );
+    await engine.enqueue(drama: series, episodes: series.episodes.sublist(1));
+    final manager = DownloadManager(
+      dramaDownloader: engine,
+      includeGlobalNovels: false,
+    );
+    final task = manager.tasks.single;
+    var notices = 0;
+    engine.addListener(() => notices++);
+    manager.pause(task);
+    expect(notices, 1);
+    expect(engine.value.map((entry) => entry.status), [
+      DramaDownloadStatus.downloading,
+      DramaDownloadStatus.paused,
+      DramaDownloadStatus.paused,
+    ]);
+    await manager.resume(task);
+    expect(notices, 2);
+    gate.complete();
+    await settle(engine);
+    expect(
+      engine.value.every(
+        (entry) => entry.status == DramaDownloadStatus.completed,
+      ),
+      isTrue,
+    );
+    expect(cdn.requests, 3);
+  });
+
   test('断网/计费链路自动暂停全部任务', () async {
     final barrier = Completer<void>();
     final downloader = buildDownloader(
@@ -395,7 +442,10 @@ void main() {
         (task) => task.status == DramaDownloadStatus.downloading,
       ),
     );
+    var notices = 0;
+    downloader.addListener(() => notices++);
     downloader.updateConnectivity(online: true, metered: true);
+    expect(notices, 1);
     await _waitFor(
       () => downloader.value.every(
         (task) => task.status == DramaDownloadStatus.paused,

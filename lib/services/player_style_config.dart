@@ -26,7 +26,6 @@ class PlayerStyleConfig {
     this.padNewBottomStyle = false,
     this.reverseClearScreen = false,
     this.landscapeLockEnabled = false,
-    this.defaultVideoSizeAspectFit = false,
     this.relateBookInEpisodesDialog = false,
     this.morePanelStyle,
   });
@@ -51,11 +50,6 @@ class PlayerStyleConfig {
   final bool reverseClearScreen;
   final bool landscapeLockEnabled;
 
-  /// 官方 `short_video_setting_opt_v679.default_video_size_aspect_fit`
-  /// （默认 false）。它只决定「画面撑满」的缺省值
-  /// （`FillScreenDataManager.java:32`）。
-  final bool defaultVideoSizeAspectFit;
-
   /// 官方 `series_relate_book_config_v659.relate_book_in_episodes_dialog`
   /// （**默认 false**）：选集面板里的「关联原著」条（`a1.java:1819-1828`）。
   /// 官方默认关，所以本地也默认关——不会在官方未显示的配置下强制添加。
@@ -79,7 +73,6 @@ class PlayerStyleConfig {
     final bottom = json['player_bottom_style_config'];
     final reverse = json['func_reverse_of_clear_screen_v691'];
     final landscape = json['landscape_func_config_v705'];
-    final fill = json['short_video_setting_opt_v679'];
     final panel = json['play_control_panel_style_v681'];
     return PlayerStyleConfig(
       useNewPlayerBottomStyle: _bool(bottom, 'use_new_player_bottom_style'),
@@ -87,7 +80,6 @@ class PlayerStyleConfig {
       padNewBottomStyle: json['pad_new_player_bottom_style'] == true,
       reverseClearScreen: _bool(reverse, 'reverse'),
       landscapeLockEnabled: _bool(landscape, 'enable_lock'),
-      defaultVideoSizeAspectFit: _bool(fill, 'default_video_size_aspect_fit'),
       relateBookInEpisodesDialog: _bool(
         json['series_relate_book_config_v659'],
         'relate_book_in_episodes_dialog',

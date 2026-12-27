@@ -28,6 +28,8 @@ import '../services/shelf_store.dart';
 import '../services/shelf_toggle.dart';
 import '../services/user_facing_error.dart';
 import '../widgets/comic/comic_chapter_bar.dart';
+import '../widgets/comic/comic_scrubber.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/comic/comic_chrome_button.dart';
 import '../widgets/comic/comic_directory_sheet.dart';
 import '../widgets/comic/comic_image_viewer.dart';
@@ -36,6 +38,7 @@ import '../widgets/comic/comic_reader_viewport.dart';
 import 'comic_download_sheet.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_sheet.dart';
 

@@ -17,6 +17,14 @@ import 'detail_style.dart';
 /// deliberately has no `maxLines` so it always wraps in full rather than
 /// truncating.
 class DetailHero extends StatelessWidget {
+  final Object? coverTag;
+  final ScrollController? collapseController;
+
+  // An animated style switch can briefly attach both layouts to the controller.
+  static double collapseProgress(ScrollController controller) =>
+      controller.positions.length == 1 && controller.position.hasPixels
+      ? (controller.offset / 120).clamp(0.0, 1.0)
+      : 0.0;
   final MediaItem item;
   final BookDetail? detail;
 
@@ -43,6 +51,8 @@ class DetailHero extends StatelessWidget {
   final bool card;
 
   const DetailHero({
+    this.coverTag,
+    this.collapseController,
     super.key,
     required this.item,
     this.detail,
@@ -99,13 +109,26 @@ class DetailHero extends StatelessWidget {
         ],
       ],
     );
-    final cover = DetailCoverTile(
+    final tile = DetailCoverTile(
       item: item,
       desktop: desktop,
       compact: compactDesktop,
       horizontalDesktop: horizontalDesktop,
     );
 
+    final image = coverTag == null ? tile : Hero(tag: coverTag!, child: tile);
+    final controller = collapseController;
+    final cover = controller == null
+        ? image
+        : AnimatedBuilder(
+            animation: controller,
+            child: image,
+            builder: (context, child) => Transform.scale(
+              scale: 1 - .28 * collapseProgress(controller),
+              alignment: Alignment.bottomCenter,
+              child: child,
+            ),
+          );
     final masthead = (stacked || centered)
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.start,

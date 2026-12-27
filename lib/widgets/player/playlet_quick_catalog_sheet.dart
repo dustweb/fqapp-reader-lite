@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
@@ -466,6 +467,8 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
       itemCount: _episodes.length,
       itemBuilder: (context, index) {
         final isCurrent = index == _currentIndex;
+        final highlight = isCurrent && expressiveControls(context);
+        final c = Theme.of(context).colorScheme;
         final episodeNum = index + 1;
 
         return GestureDetector(
@@ -477,12 +480,16 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
           child: Container(
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: isCurrent
+              color: highlight
+                  ? c.primary
+                  : isCurrent
                   ? const Color(0x33FA6725)
                   : const Color(0x14FFFFFF),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(highlight ? 26 : 8),
               border: Border.all(
-                color: isCurrent
+                color: highlight
+                    ? c.primary
+                    : isCurrent
                     ? const Color(0xFFFA6725)
                     : const Color(0x14FFFFFF),
                 width: 1,
@@ -493,7 +500,11 @@ class _PlayletQuickCatalogSheetState extends State<PlayletQuickCatalogSheet> {
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: isCurrent ? FontWeight.bold : FontWeight.w500,
-                color: isCurrent ? const Color(0xFFFA6725) : Colors.white,
+                color: highlight
+                    ? c.onPrimary
+                    : isCurrent
+                    ? const Color(0xFFFA6725)
+                    : Colors.white,
               ),
             ),
           ),

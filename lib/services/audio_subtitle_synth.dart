@@ -2,6 +2,7 @@ import 'dart:isolate';
 
 import '../models/audio_extra.dart';
 import '../models/audio_time_track.dart';
+import 'chapter_text_formatter.dart';
 
 /// 在没有服务端文稿时，用章节正文 + 已有时轴反推一条**近似**字幕轨。
 ///
@@ -28,8 +29,7 @@ class SubtitleSynthesis {
 
   /// 句末标点（中英文）对应的 UTF-16 code unit。
   ///
-  /// 旧实现每个 rune 都要 `String.fromCharCode` 再跑两次正则；改成查表后
-  /// 整章扫描才能安全地丢进 [Isolate.run]（见 [splitSentencesAsync]）。
+  /// 切句和上游偏移都按 UTF-16 code unit 计数。
   static const Set<int> _sentenceEndUnits = {
     0x3002, // 。
     0xFF01, // ！
@@ -61,6 +61,79 @@ class SubtitleSynthesis {
     0xFF1A, // ：
     0x003A, // :
   };
+
+  /// 结构化缓存保留了上游段号。只在每个段号都能唯一对应正文时按
+  /// 段号重排，避免把跳号的 idx 当行号。无在线轨时优先用缓存的段首时间。
+  static Future<SubtitleTrack> fromChapter(
+    ChapterContent content, {
+    required String chapterId,
+    required Duration duration,
+    required AudioTimeTrack anchors,
+  }) async {
+    final paragraphs = content.blocks
+        .whereType<ChapterParagraph>()
+        .where((p) => !p.isImageCaption && p.text.trim().isNotEmpty)
+        .toList();
+    if (paragraphs.isEmpty) return SubtitleTrack.empty;
+    final text = paragraphs.map((p) => p.text).join('\n');
+    final ids = <int, int>{
+      for (var i = 0; i < paragraphs.length; i++) ?paragraphs[i].paraIndex: i,
+    };
+    final points = <AudioSyncPoint>[];
+    if (anchors.isNotEmpty &&
+        (anchors.novelItemId.isEmpty || anchors.novelItemId == chapterId) &&
+        (anchors.textItemId.isEmpty || anchors.textItemId == chapterId) &&
+        (ids.isEmpty || ids.length == paragraphs.length)) {
+      for (final point in anchors.points) {
+        if (!point.isBody) continue;
+        final index = ids.isEmpty ? point.startPara : ids[point.startPara];
+        if (index == null ||
+            index < 0 ||
+            index >= paragraphs.length ||
+            (point.novelItemId.isNotEmpty && point.novelItemId != chapterId) ||
+            point.startTime < 0 ||
+            point.startTime >= duration.inMilliseconds) {
+          points.clear();
+          break;
+        }
+        points.add(
+          AudioSyncPoint(
+            startTime: point.startTime,
+            startPara: index,
+            startParaOff: point.startParaOff,
+            endPara: index,
+            endParaOff: paragraphs[index].text.length,
+          ),
+        );
+      }
+    }
+    if (points.isEmpty) {
+      for (var i = 0; i < paragraphs.length; i++) {
+        final ms = paragraphs[i].startMs;
+        if (ms == null ||
+            ms < 0 ||
+            ms >= duration.inMilliseconds ||
+            (points.isNotEmpty && ms <= points.last.startTime)) {
+          points.clear();
+          break;
+        }
+        points.add(
+          AudioSyncPoint(
+            startTime: ms,
+            startPara: i,
+            startParaOff: 0,
+            endPara: i,
+            endParaOff: paragraphs[i].text.length,
+          ),
+        );
+      }
+    }
+    return buildAsync(
+      text: text,
+      duration: duration,
+      anchors: AudioTimeTrack(points),
+    );
+  }
 
   /// 用 [text] 和 [duration] 合成一条字幕轨。
   ///
@@ -102,31 +175,31 @@ class SubtitleSynthesis {
     if (sentences.isEmpty || duration <= Duration.zero) {
       return SubtitleTrack.empty;
     }
-    // 每句在整篇里的起始字符偏移，供锚点插值使用。
-    final offsets = <int>[];
-    var cursor = 0;
-    for (final sentence in sentences) {
-      offsets.add(cursor);
-      cursor += sentence.length;
-    }
-    final totalChars = cursor;
-    if (totalChars <= 0) return SubtitleTrack.empty;
-
-    final anchorPairs = _anchorPairs(text, anchors);
     final durationMs = duration.inMilliseconds;
-
-    final cues = <SubtitleCue>[];
-    var lastMs = -1;
-    for (var i = 0; i < sentences.length; i++) {
-      final startMs = anchorPairs.isEmpty
-          ? (durationMs * offsets[i] / totalChars).round()
-          : _msAtOffset(anchorPairs, offsets[i], durationMs, totalChars);
-      // 单调递增：锚点插值理论上已保证，这里再兜一道，避免时间轴倒流。
-      final clamped = startMs < lastMs ? lastMs : startMs;
-      cues.add(SubtitleCue(startMs: clamped, text: sentences[i]));
-      lastMs = clamped;
+    if (anchors == null || anchors.isEmpty) {
+      return _evenlyTimed(sentences, durationMs);
     }
-    return SubtitleTrack(cues);
+    final source = text.contains('\r')
+        ? text.replaceAll('\r\n', '\n').replaceAll('\r', '\n')
+        : text;
+    return _anchored(source, sentences, anchors, durationMs) ??
+        _evenlyTimed(sentences, durationMs);
+  }
+
+  // 没有可靠锚点时沿用朗读字数，换行和句间空白不占用播放时间。
+  static SubtitleTrack _evenlyTimed(List<String> sentences, int durationMs) {
+    final total = sentences.fold<int>(
+      0,
+      (sum, sentence) => sum + sentence.length,
+    );
+    var spoken = 0;
+    return SubtitleTrack(
+      List.generate(sentences.length, (i) {
+        final startMs = (durationMs * spoken / total).round();
+        spoken += sentences[i].length;
+        return SubtitleCue(startMs: startMs, text: sentences[i]);
+      }),
+    );
   }
 
   /// 按句末标点切句；过长的句子在次要标点处再切。
@@ -135,13 +208,13 @@ class SubtitleSynthesis {
   /// 否则 `……` 会被拆成两段、`」` 会跑到下一句开头。
   static List<String> splitSentences(String text) {
     final out = <String>[];
-    final buffer = StringBuffer();
+    var start = 0;
     var pendingEnd = false;
 
-    void flush() {
-      final value = buffer.toString().trim();
-      buffer.clear();
+    void flush(int end) {
       pendingEnd = false;
+      if (start == end) return;
+      final value = text.substring(start, end).trim();
       if (value.isEmpty) return;
       _splitLong(value, out);
     }
@@ -149,21 +222,18 @@ class SubtitleSynthesis {
     for (var i = 0; i < text.length; i++) {
       final ch = text.codeUnitAt(i);
       if (ch == 0x0A || ch == 0x0D) {
-        // \n / \r
-        flush();
+        flush(i);
+        start = i + 1;
         continue;
       }
-      if (pendingEnd) {
-        if (_sentenceEndUnits.contains(ch) || _closingQuoteUnits.contains(ch)) {
-          buffer.writeCharCode(ch);
-          continue;
-        }
-        flush();
+      final isEnd = _sentenceEndUnits.contains(ch);
+      if (pendingEnd && !isEnd && !_closingQuoteUnits.contains(ch)) {
+        flush(i);
+        start = i;
       }
-      buffer.writeCharCode(ch);
-      if (_sentenceEndUnits.contains(ch)) pendingEnd = true;
+      if (isEnd) pendingEnd = true;
     }
-    flush();
+    flush(text.length);
     return out;
   }
 
@@ -206,84 +276,86 @@ class SubtitleSynthesis {
     if (tail.isNotEmpty) out.add(tail);
   }
 
-  /// 把 `/timepoints` 的「段落 + 段内偏移」换算成「整篇字符偏移 → 毫秒」。
+  /// 顺序合并句首和时间点，只保留当前段及相邻的两个锚点。
   ///
   /// `AudioSyncPoint.startPara` 是上游 `<p idx>` 的段号，**不是**显示行序；
   /// 而 `contentText` 会丢掉空段落。所以只有段号恰好铺满 `0..段数-1` 时才敢
-  /// 按行序使用，否则返回空表（调用方退回均摊）——错位的时间轴比没有更糟。
-  static List<({int offset, int ms})> _anchorPairs(
+  /// 按行序使用，否则返回 null 让调用方退回均摊。
+  static SubtitleTrack? _anchored(
     String text,
-    AudioTimeTrack? anchors,
-  ) {
-    if (anchors == null || anchors.isEmpty) return const [];
-    final paragraphs = text.replaceAll('\r\n', '\n').split('\n');
-    final starts = <int>[];
-    var acc = 0;
-    for (final paragraph in paragraphs) {
-      starts.add(acc);
-      // +1 补回被切掉的换行，保证偏移落在同一篇文本上。
-      acc += paragraph.length + 1;
-    }
-    final body = [
-      for (final point in anchors.points)
-        if (!point.isTitle) point,
-    ];
-    if (body.isEmpty) return const [];
-    // 双射检查：锚点覆盖的段号集合必须恰好是 `0..段数-1`。只比最大值不够——
-    // `contentText` 丢掉一个空段后段号会出现洞（如 0,2），按行序用仍会错位。
-    final paras = body.map((point) => point.startPara).toSet();
-    if (paras.length != paragraphs.length || !paras.contains(0)) {
-      return const [];
-    }
-
-    final pairs = <({int offset, int ms})>[];
-    for (final point in body) {
-      final para = point.startPara;
-      if (para < 0 || para >= starts.length) continue;
-      // 段内偏移夹到本段长度，避免越界后静默落进后一段。
-      final offset =
-          starts[para] + point.startParaOff.clamp(0, paragraphs[para].length);
-      if (offset < 0 || offset > text.length) continue;
-      final previous = pairs.isEmpty ? null : pairs.last;
-      if (previous != null &&
-          (offset <= previous.offset || point.startTime < previous.ms)) {
-        continue;
-      }
-      pairs.add((offset: offset, ms: point.startTime));
-    }
-    return pairs;
-  }
-
-  /// 在锚点之间线性插值；落在首/尾锚点之外则按均摊比例外推。
-  static int _msAtOffset(
-    List<({int offset, int ms})> pairs,
-    int offset,
+    List<String> sentences,
+    AudioTimeTrack anchors,
     int durationMs,
-    int totalChars,
   ) {
-    if (pairs.isEmpty) return (durationMs * offset / totalChars).round();
-    final first = pairs.first;
-    if (offset <= first.offset) {
-      final ratio = first.offset == 0 ? 0.0 : offset / first.offset;
-      return (first.ms * ratio).round().clamp(0, durationMs);
+    final cues = List<SubtitleCue>.filled(
+      sentences.length,
+      const SubtitleCue(startMs: 0, text: ''),
+      growable: true,
+    );
+    var written = 0;
+    var sentenceStart = text.indexOf(sentences.first);
+    var left = 0;
+    var leftMs = 0;
+
+    void emitThrough(int right, int rightMs) {
+      while (sentenceStart >= 0 && sentenceStart <= right) {
+        // 原文偏移 0 也可能在片头之后才开口，精确命中时直接用锚点时间。
+        var ms = rightMs;
+        if (sentenceStart < right) {
+          final ratio = (sentenceStart - left) / (right - left);
+          ms = (leftMs + (rightMs - leftMs) * ratio).round();
+        }
+        final sentence = sentences[written];
+        cues[written++] = SubtitleCue(
+          startMs: ms.clamp(0, durationMs),
+          text: sentence,
+        );
+        if (written == sentences.length) {
+          sentenceStart = -1;
+          break;
+        }
+        // 切句只去掉句间空白。从上一句末尾继续找，保留换行及缩进的
+        // UTF-16 偏移，也能区分原文中重复出现的句子。
+        sentenceStart = text.indexOf(
+          sentences[written],
+          sentenceStart + sentence.length,
+        );
+      }
+      left = right;
+      leftMs = rightMs;
     }
-    for (var i = 1; i < pairs.length; i++) {
-      final previous = pairs[i - 1];
-      final current = pairs[i];
-      if (offset > current.offset) continue;
-      final span = current.offset - previous.offset;
-      if (span <= 0) return current.ms;
-      final ratio = (offset - previous.offset) / span;
-      return (previous.ms + (current.ms - previous.ms) * ratio).round();
+
+    var para = -1;
+    var start = 0;
+    var end = -1;
+    var chapterId = '';
+    for (final point in anchors.points) {
+      if (!point.isBody) continue;
+      // 一条录音可能对应多章，不能把不同原著章节的同名段号拼成一章。
+      if (point.novelItemId.isNotEmpty) {
+        if (chapterId.isNotEmpty && chapterId != point.novelItemId) {
+          return null;
+        }
+        chapterId = point.novelItemId;
+      }
+      if (point.startPara < 0) return null;
+      if (point.startPara < para || point.startTime < leftMs) continue;
+      final newParagraph = point.startPara != para;
+      if (newParagraph) {
+        // 必须逐段覆盖，跳号或越界都不能用于插值。
+        if (point.startPara != para + 1 || end == text.length) return null;
+        para++;
+        start = end + 1;
+        end = text.indexOf('\n', start);
+        if (end < 0) end = text.length;
+      }
+      final offset = start + point.startParaOff.clamp(0, end - start);
+      // 同一段重复或倒序的锚点保留首次出现的时间。
+      if (!newParagraph && offset <= left) continue;
+      emitThrough(offset, point.startTime);
     }
-    // 超过最后一个锚点：从它按剩余字符比例外推到总时长。
-    final last = pairs.last;
-    final remainingChars = totalChars - last.offset;
-    final remainingMs = durationMs - last.ms;
-    if (remainingChars <= 0 || remainingMs <= 0) {
-      return last.ms.clamp(0, durationMs);
-    }
-    final ratio = (offset - last.offset) / remainingChars;
-    return (last.ms + remainingMs * ratio).round().clamp(0, durationMs);
+    if (end != text.length) return null;
+    emitThrough(text.length, durationMs);
+    return written == sentences.length ? SubtitleTrack(cues) : null;
   }
 }

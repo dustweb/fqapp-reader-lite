@@ -11,6 +11,7 @@ import 'api_client.dart';
 Future<String> loadChapterForDownload(Chapter chapter) async {
   final content = await ApiClient.instance.chapterContent(
     chapter.itemId,
+    chapterTitle: chapter.title,
     allowPlainTextFallback: false,
   );
   return content.toCacheText();

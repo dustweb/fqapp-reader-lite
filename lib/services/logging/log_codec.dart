@@ -4,86 +4,113 @@ import 'log_models.dart';
 class LogCodec {
   LogCodec._();
 
-  /// Redacts secrets from one log line before it is buffered or written.
-  ///
-  /// Capture-layer filter: every path into the application logger — errors,
-  /// the debugPrint passthrough, business logs — funnels through [sanitizeText],
-  /// so a stray URL or token in an exception or a debug print cannot land
-  /// in the buffer, the log file, or an export. Deliberately narrow so
-  /// the log viewer stays useful: only the per-launch loopback capability
-  /// path, bearer/authorization/cookie credentials, and values of
-  /// known-secret keys are replaced; routes, ids, timings and ordinary
-  /// text pass through untouched.
-  ///
-  /// A `Cookie:` header value is redacted to end of line: the whole header
-  /// is credential material (`a=b; c=d`), and splitting it would leak the
-  /// tail. Standalone long hex/base64 blobs are *not* redacted — without
-  /// a sensitive key around them they are indistinguishable from ids.
+  // mpv and the desktop player can echo entire stream addresses in errors.
+  // Even the path may be a signed credential. Keep status/decoder text but
+  // never try to enumerate every CDN's query keys for these messages.
+  static const playbackTags = {
+    'mpv',
+    'desktop-player',
+    'player-native',
+    'player-decoder',
+    'player-load',
+    'player-awake',
+    'desktop-autoplay',
+    'player-quality',
+    'windows-audio',
+    'drama',
+    'drama-inline',
+  };
+  // Files can contain spaces. Stop at the closing quote or end of line.
+  static final _mediaLocation = RegExp(
+    r'''(?:https?|rtsp|rtmps?):(?:\\?/){2}[^\s"']+|'''
+    r'''(?:file:(?:\\?/){2}|\b[a-z]:[\\/]|\\\\[^\s\\/]+[\\/])[^\r\n"|]*''',
+    caseSensitive: false,
+  );
+
+  static String sanitizeMessage(String tag, String message) => sanitizeText(
+    playbackTags.contains(tag.toLowerCase())
+        ? message.replaceAll(_mediaLocation, '<redacted>')
+        : message,
+  );
+
+  /// Capture, history and export use the same rules. Keep diagnostic fields
+  /// such as episode IDs and timings, including long standalone hex IDs.
   static String sanitizeText(String input) {
-    var out = input;
-    out = out.replaceAllMapped(
+    var out = input.replaceAllMapped(
       _sessionPathPattern,
       (_) => '/_session/<redacted>',
     );
-    out = out.replaceAllMapped(_authorizationPattern, (match) {
-      final bearer = match.group(2);
-      return bearer == null
-          ? '${match.group(1)}<redacted>'
-          : '${match.group(1)}Bearer <redacted>';
-    });
-    out = out.replaceAllMapped(
-      _bareBearerPattern,
-      (match) => '${match.group(1)}<redacted>',
-    );
-    out = out.replaceAllMapped(
-      _cookiePattern,
-      (match) => '${match.group(1)}<redacted>',
-    );
-    out = out.replaceAllMapped(
-      _sensitiveQueryPattern,
-      (match) => '${match.group(1)}<redacted>',
-    );
-    out = out.replaceAllMapped(
-      _sensitiveAssignmentPattern,
-      (match) => '${match.group(1)}<redacted>',
-    );
+    for (final pattern in _redactions) {
+      out = out.replaceAllMapped(pattern, (match) {
+        final prefix = match.group(1);
+        final quote = match.groupCount > 1 ? match.group(2) : null;
+        return quote == null
+            ? '$prefix<redacted>'
+            : '$prefix$quote<redacted>$quote';
+      });
+    }
     return out;
   }
 
-  /// `/_session/<capability>/…` — the per-launch loopback capability.
-  static final _sessionPathPattern = RegExp(r'''/_session/[^/\s?#'"<>]+''');
+  static final _redactions = [
+    _windowsUser,
+    _urlUserInfo,
+    _header,
+    _bareBearer,
+    _sensitiveQueryPattern,
+    _sensitiveAssignmentPattern,
+  ];
 
-  /// `Authorization: [Bearer ]<credential>` (case-insensitive).
-  static final _authorizationPattern = RegExp(
-    r'''([Aa]uthorization\s*[:=]\s*["']?)(Bearer\s+)?[^\s"'\n,;]+''',
+  static final _sessionPathPattern = RegExp(r'''/_session/[^/\s?#'"<>]+''');
+  static final _windowsUser = RegExp(
+    r'''([a-z]:[\\/]{1,2}(?:Users|Documents and Settings)[\\/]{1,2})[^\\/:\r\n"<>|?*]+''',
+    caseSensitive: false,
+  );
+  static final _urlUserInfo = RegExp(
+    r'''(\b[a-z][a-z0-9+.-]{0,15}://)[^/\s@?#"']+(?=@)''',
+    caseSensitive: false,
   );
 
-  /// Bare `Bearer <credential>` without an `Authorization:` prefix.
-  static final _bareBearerPattern = RegExp(r'''([Bb]earer\s+)[^\s"'\n,;]+''');
+  // Cookie and Digest credentials can contain spaces, commas or semicolons.
+  // Remove whole headers through the end of the line. Quoted map keys
+  // are handled with other assignments so the next JSON field survives.
+  static final _header = RegExp(
+    r'''((?:^|[\s{(,;|<:\[\]])(?:(?:proxy-)?authorization|(?:set-)?cookie)[ \t]*[:=][ \t]*(?:Bearer[ \t]+)?)\S[^\r\n]*''',
+    caseSensitive: false,
+  );
 
-  /// `Cookie: <whole header value>` — redacted to end of line.
-  static final _cookiePattern = RegExp(r'([Cc]ookie\s*[:=]\s*)[^\n]*');
+  // A quoted value can contain whitespace and escaped quotes. An incomplete
+  // final line after an interrupted write must not expose the partial value.
+  // Group 1 is always the prefix; group 2, if present, is the delimiter.
+  static const _quoted = r'''(["'])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*\2?''';
 
-  /// Keys whose values are secret material (query `?key=value` and
-  /// free-text/JSON `key: value` / `key=value` share this set).
+  static const _value =
+      '(?:$_quoted|'
+      r'''[^"'\s,}\]]+)''';
+
+  static final _bareBearer = RegExp(
+    r'(\bBearer[ \t]+)' + _value,
+    caseSensitive: false,
+  );
+
   static const _sensitiveKeys =
-      'token|access_token|refresh_token|id_token|auth|authorization|'
-      'password|passwd|pwd|secret|client_secret|api_key|apikey|key|'
-      'key_hex|secret_key|access_key|capability|session|session_id|'
-      'sessionid|cookie|sign|signature|credential|credentials|'
-      'private_key|spade_a|device_token';
+      'token|access[_-]?token|refresh[_-]?token|id[_-]?token|auth|authorization|'
+      'password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|key|'
+      'key[_-]?hex|secret[_-]?key|access[_-]?key|capability|session|session[_-]?id|'
+      'cookie|sign|signature|credential|credentials|private[_-]?key|spade_a|'
+      'device[_-]?token|cdn[_-]?url|decryption[_-]?key|x-api-key|'
+      'proxy-authorization|set-cookie';
 
   static final _sensitiveQueryPattern = RegExp(
-    '([?&](?:$_sensitiveKeys)=)[^&\\s"\'#]*',
+    '([?&](?:$_sensitiveKeys)=)(?:$_quoted|[^&\\s"\'#]*)',
     caseSensitive: false,
   );
 
   static final _sensitiveAssignmentPattern = RegExp(
-    '((?:^|[\\s{"\'\\(,\\[])(?:$_sensitiveKeys)\\s*["\']?\\s*[:=]\\s*["\']?)'
-    // 不吃 `Bearer …`：`Authorization: Bearer <token>` 由上面的
-    // Authorization/Bearer 轮次处理，这里再匹配会把 `Bearer` 一词
-    // 当成值、留下裸 token（或把已脱敏的占位符再包一层）。
-    '(?!Bearer\\s)[^"\'\\s,}\\]]+',
+    r'''((?:^|[\s{"'(,\[])'''
+    '(?:$_sensitiveKeys)'
+    r'''["']?[ \t]*[:=][ \t]*)(?!Bearer[ \t])'''
+    '$_value',
     caseSensitive: false,
   );
 
@@ -109,7 +136,7 @@ class LogCodec {
           time: t,
           level: l,
           tag: sanitizeText(g),
-          message: sanitizeText(message.toString()),
+          message: sanitizeMessage(g, message.toString()),
         ),
       );
     }
@@ -195,7 +222,7 @@ String formatLogLines(List<LogEntry> entries, {int? maxLines}) {
       : 0;
   final lines = entries
       .skip(omitted)
-      .map((entry) => LogCodec.sanitizeText(entry.format()));
+      .map((entry) => LogCodec.sanitizeMessage(entry.tag, entry.format()));
   final text = lines.join('\n');
   return omitted == 0 ? text : '... 省略 $omitted 条 ...\n$text';
 }

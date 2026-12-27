@@ -1,8 +1,16 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3ENavigationRail,
+        M3ENavigationRailType,
+        M3ENavigationRailSection,
+        M3ENavigationRailDestination;
 import 'package:material_ui/material_ui.dart';
+import 'expressive/expressive_motion.dart';
 
 import '../services/shell_layout.dart';
 import '../services/app_theme_style.dart';
+import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
 
 class TabletLayout extends InheritedNotifier<ValueNotifier<bool>> {
@@ -59,13 +67,16 @@ class TabletNavigation extends StatelessWidget {
     final eink = palette.eink;
     final navAccent =
         palette.custom?.accent ??
-        (palette.isStudy
+        (palette.isStudy || palette.isExpressive
             ? Theme.of(context).colorScheme.primary
             : HomePalette.accent);
     final bgColor = palette.isArchive ? palette.canvas : palette.surface;
     final indicatorColor = eink
         ? Colors.black
         : switch (palette.style) {
+            AppThemeStyle.expressive => Theme.of(
+              context,
+            ).colorScheme.secondaryContainer,
             AppThemeStyle.minimal => palette.accentText.withValues(
               alpha: palette.dark ? 0.16 : 0.10,
             ),
@@ -84,7 +95,8 @@ class TabletNavigation extends StatelessWidget {
       AppThemeStyle.minimal => RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
       ),
-      AppThemeStyle.classic => const StadiumBorder(),
+      AppThemeStyle.classic ||
+      AppThemeStyle.expressive => const StadiumBorder(),
       AppThemeStyle.archive => RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(4),
         side: BorderSide(color: palette.line, width: 0.6),
@@ -96,6 +108,8 @@ class TabletNavigation extends StatelessWidget {
     };
     final selectedIconColor = eink
         ? Colors.white
+        : palette.isExpressive
+        ? Theme.of(context).colorScheme.onSecondaryContainer
         : palette.isArchive && palette.custom == null
         ? palette.ink
         : navAccent;
@@ -111,6 +125,29 @@ class TabletNavigation extends StatelessWidget {
       (LucideIcons.circle_user_round, '我的'),
     ];
     final indexes = layout.visibleIds(showDrama);
+    if (useExpressiveControls(context, palette) && indexes.length > 1) {
+      return SafeArea(
+        right: false,
+        child: M3ENavigationRail(
+          key: const Key('tablet-navigation'),
+          type: M3ENavigationRailType.alwaysCollapse,
+          background: bgColor,
+          selectedIndex: indexes.indexOf(selected).clamp(0, indexes.length - 1),
+          onDestinationSelected: (i) => onSelected(indexes[i]),
+          sections: [
+            M3ENavigationRailSection(
+              destinations: [
+                for (final id in indexes)
+                  M3ENavigationRailDestination(
+                    icon: Icon(destinations[id].$1),
+                    label: destinations[id].$2,
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     return DecoratedBox(
       decoration: BoxDecoration(
         color: bgColor,
@@ -145,8 +182,12 @@ class TabletNavigation extends StatelessWidget {
           destinations: [
             for (final index in indexes)
               NavigationRailDestination(
-                icon: Icon(destinations[index].$1),
-                selectedIcon: Icon(destinations[index].$1),
+                icon: palette.isExpressive
+                    ? ExpressiveNavIcon(
+                        selected: selected == index,
+                        icon: Icon(destinations[index].$1),
+                      )
+                    : Icon(destinations[index].$1),
                 label: Text(destinations[index].$2),
               ),
           ],

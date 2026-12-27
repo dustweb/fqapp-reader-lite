@@ -9,6 +9,7 @@ import '../services/playback_hotkey_service.dart';
 import '../services/platform_capabilities.dart';
 import '../widgets/settings/desktop_hotkey_recorder.dart';
 import '../widgets/settings/settings_archive_rows.dart';
+import '../widgets/settings/settings_presentation.dart' show SettingsItemId;
 import 'settings_category_page.dart';
 
 class PlaybackHotkeySettingsPage extends StatefulWidget {
@@ -59,6 +60,7 @@ class _PlaybackHotkeySettingsPageState
         code: 'SYSTEM / PLAYBACK HOTKEY',
         items: [
           SettingsItem(
+            id: SettingsItemId.playbackToggle,
             icon: CupertinoIcons.playpause,
             title: '启用全局播放/暂停',
             rowBuilder: (_) => SettingsToggleRow(
@@ -76,6 +78,7 @@ class _PlaybackHotkeySettingsPageState
             ),
           ),
           SettingsItem(
+            id: SettingsItemId.playbackKey,
             icon: CupertinoIcons.keyboard,
             title: '自定义快捷键',
             subtitle: '与老板键及其他应用冲突时会提示，并保留原快捷键',
@@ -91,6 +94,7 @@ class _PlaybackHotkeySettingsPageState
                   ),
           ),
           SettingsItem(
+            id: SettingsItemId.playbackReset,
             icon: CupertinoIcons.arrow_counterclockwise,
             title: '恢复默认快捷键',
             subtitle: PlaybackHotkeyPreferences.defaultShortcut.formatLabel(),
@@ -103,6 +107,7 @@ class _PlaybackHotkeySettingsPageState
                   ),
           ),
           SettingsItem(
+            id: SettingsItemId.playbackHelp,
             icon: CupertinoIcons.info,
             title: '使用说明',
             rowBuilder: (_) => SettingsHint(

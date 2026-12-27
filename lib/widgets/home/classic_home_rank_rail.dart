@@ -1,10 +1,20 @@
 import 'dart:math' as math;
+import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3ECarousel,
+        M3ECarouselItem,
+        M3ECarouselType,
+        M3EShapeContainer,
+        M3EShapeKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
+import '../expressive/expressive_motion.dart';
 import 'home_design.dart';
+import 'home_loading_indicator.dart';
 import 'home_media_card.dart';
 import 'home_shelf.dart';
 
@@ -90,13 +100,47 @@ class ClassicHomeRankRail extends StatelessWidget {
             SizedBox(
               height: railHeight,
               child: Center(
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: HomePalette.accentOf(context),
-                  ),
+                child: HomeLoadingIndicator(
+                  diameter: 20,
+                  expressiveSize: 44,
+                  color: HomePalette.accentOf(context),
+                ),
+              ),
+            )
+          else if (books.length > 1 &&
+              useExpressiveControls(context, HomePalette.of(context)) &&
+              scaler.scale(13) <= 18)
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: gutter - math.min(4, gutter),
+              ),
+              child: _RankPages(
+                key: ValueKey((
+                  'rank-carousel',
+                  selectedIndex,
+                  books.first.kind,
+                  books.first.id,
+                )),
+                child: M3ECarousel(
+                  type: M3ECarouselType.uncontained,
+                  height: railHeight,
+                  freeScroll: true,
+                  uncontainedItemExtent: 148,
+                  uncontainedShrinkExtent: 54,
+                  itemPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  childElementBorderRadius: 22,
+                  children: [
+                    for (final (i, book) in books.indexed)
+                      M3ECarouselItem(
+                        image: _ExpressiveRankCover(
+                          key: ValueKey('rank:${book.kind}:${book.id}'),
+                          item: book,
+                          rank: i + 1,
+                        ),
+                        semanticLabel: '${i + 1} ${book.title}',
+                        onTap: () => onOpen(book),
+                      ),
+                  ],
                 ),
               ),
             )
@@ -122,6 +166,78 @@ class ClassicHomeRankRail extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+/// One dot per viewport rather than per book. The last card can be
+/// fully visible without reaching the leading edge of a free-scrolling rail.
+class _RankPages extends StatefulWidget {
+  const _RankPages({super.key, required this.child});
+  final Widget child;
+  @override
+  State<_RankPages> createState() => _RankPagesState();
+}
+
+class _RankPagesState extends State<_RankPages> {
+  final _pages = ValueNotifier((0, 1));
+  bool _update(ScrollMetrics m) {
+    if (m.axis == Axis.horizontal &&
+        m.viewportDimension > 0 &&
+        m.maxScrollExtent.isFinite) {
+      final span = m.maxScrollExtent - m.minScrollExtent;
+      final steps = (span / m.viewportDimension).ceil();
+      _pages.value = steps <= 0
+          ? (0, 1)
+          : (
+              ((m.pixels - m.minScrollExtent) / span * steps).round().clamp(
+                0,
+                steps,
+              ),
+              steps + 1,
+            );
+    }
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (n) => _update(n.metrics),
+          child: NotificationListener<ScrollUpdateNotification>(
+            onNotification: (n) => _update(n.metrics),
+            child: widget.child,
+          ),
+        ),
+        ValueListenableBuilder(
+          valueListenable: _pages,
+          builder: (_, pages, _) => pages.$2 < 2
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: AnimatedSmoothIndicator(
+                    activeIndex: pages.$1,
+                    count: pages.$2,
+                    effect: ScrollingDotsEffect(
+                      dotHeight: 6,
+                      dotWidth: 6,
+                      spacing: 6,
+                      activeDotColor: c.primary,
+                      dotColor: c.surfaceContainerHighest,
+                    ),
+                  ),
+                ),
+        ),
+      ],
     );
   }
 }
@@ -235,6 +351,11 @@ class _BoardChips extends StatelessWidget {
                               duration: duration,
                               curve: Curves.easeOutCubic,
                               style: TextStyle(
+                                fontFamily: palette.isExpressive
+                                    ? DefaultTextStyle.of(
+                                        context,
+                                      ).style.fontFamily
+                                    : null,
                                 fontSize: 13,
                                 height: 1.2,
                                 fontWeight: index == selectedIndex
@@ -260,6 +381,131 @@ class _BoardChips extends StatelessWidget {
   }
 }
 
+class _ExpressiveRankCover extends StatelessWidget {
+  const _ExpressiveRankCover({
+    super.key,
+    required this.item,
+    required this.rank,
+  });
+  final MediaItem item;
+  final int rank;
+
+  Widget _rankPlaceholder(ColorScheme scheme) {
+    final (shape, color, ink) = switch (rank % 3) {
+      1 => (M3EShapeKind.cookie9Sided, scheme.primary, scheme.onPrimary),
+      2 => (M3EShapeKind.clover4Leaf, scheme.tertiary, scheme.onTertiary),
+      _ => (M3EShapeKind.gem, scheme.secondary, scheme.onSecondary),
+    };
+    return ColoredBox(
+      color: color,
+      child: Align(
+        alignment: const Alignment(0, -.22),
+        child: M3EShapeContainer(
+          kind: shape,
+          width: 80,
+          height: 80,
+          color: ink.withValues(alpha: .18),
+          child: Center(
+            child: Icon(homeKindIcon(item.kind), color: ink, size: 32),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final meta = _rankMeta(item);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (item.cover.isEmpty && !needsBookCoverPipeline(context, item))
+          _rankPlaceholder(scheme)
+        else
+          StoryCover(item: item, cacheWidth: 360),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                Color(0x26000000),
+                Color(0xED000000),
+              ],
+              stops: [0, .36, 1],
+            ),
+          ),
+        ),
+        PositionedDirectional(
+          start: 18,
+          top: 12,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: rank <= 3
+                  ? scheme.primaryContainer
+                  : const Color(0xB3000000),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              child: Text(
+                '$rank',
+                style: TextStyle(
+                  color: rank <= 3 ? scheme.onPrimaryContainer : Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ),
+        PositionedDirectional(
+          start: 19,
+          end: 19,
+          bottom: 14,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  height: 1.3,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (meta.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  meta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xFFECECEC),
+                    fontSize: 12,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _rankMeta(MediaItem item) {
+  if (item.rankTags.isNotEmpty) return item.rankTags.first;
+  if (item.author.isNotEmpty) return item.author;
+  return item.score == null ? '' : homeScoreText(item.score!);
+}
+
 class _RankCard extends StatelessWidget {
   const _RankCard({
     super.key,
@@ -276,14 +522,7 @@ class _RankCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final scaler = MediaQuery.textScalerOf(context);
-    final score = item.score;
-    final meta = item.rankTags.isNotEmpty
-        ? item.rankTags.first
-        : item.author.isNotEmpty
-        ? item.author
-        : score != null
-        ? homeScoreText(score)
-        : '';
+    final meta = _rankMeta(item);
     return HomePressable(
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),

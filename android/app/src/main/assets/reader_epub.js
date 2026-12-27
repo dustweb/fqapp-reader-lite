@@ -13,6 +13,7 @@
   const paintImages = new Map();
   const publisherViewportStyles = new Map(), publisherViewportMedia = new Map();
   let pointerDown = false, downX = 0, downY = 0, downAt = 0, moved = false, suppressClick = false;
+  let downWindowScroll = null;
   let lastTapAt = 0, lastTapX = 0, lastTapY = 0, applyTimer;
   const byText = new Map();
   const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -61,9 +62,15 @@
     for(const item of projection.nodes||[])for(const value of item.styles||[])collect(value.style);
     for(const piece of titleMetadata.pieces||[]){collect(piece.style);for(const value of piece.styles||[])collect(value.style);}
   }
+  // Android WebView before Chromium 86 lacks Element.replaceChildren().
+  // Preserve the original nodes so source projections survive style changes.
+  function resetChildren(element, children) {
+    element.textContent = '';
+    if (children) element.append(...children);
+  }
   function restoreProjectedStyles() {
     for(const value of bubbleRestore.reverse())value.wrapper.replaceWith(value.node);bubbleRestore=[];
-    if (titleRestore) { titleRestore.element.replaceChildren(...titleRestore.children); titleRestore = null; }
+    if (titleRestore) { resetChildren(titleRestore.element, titleRestore.children); titleRestore = null; }
     for (const entry of baseEntries) if (entry.wrapper) { entry.wrapper.replaceWith(entry.node); entry.wrapper = null; }
     entries = baseEntries.slice(); byText.clear(); entries.forEach(entry => byText.set(entry.node, entry));
   }
@@ -118,7 +125,7 @@
         if (Array.isArray(titleMetadata.pieces) && titleMetadata.pieces.length) {
           const removed=new Set(entries.filter(entry=>element.contains(entry.node)));
           entries=entries.filter(entry=>!removed.has(entry));
-          titleRestore={element,children:Array.from(element.childNodes)};element.replaceChildren();
+          titleRestore={element,children:Array.from(element.childNodes)};resetChildren(element);
           for (const [index,piece] of titleMetadata.pieces.entries()) {
             const part=document.createElement('span'), text=String(piece.text||''), from=number(piece.start,0), to=number(piece.end,from);
             for (const [key,value] of Object.entries(piece.style||{})) if(key!=='font-src')part.style.setProperty(key,String(value),'important');
@@ -247,17 +254,51 @@
     const right = Math.max(...rects.map(rect => rect.right)), bottom = Math.max(...rects.map(rect => rect.bottom));
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   }
+  // Index the rects already read on the first pass. Include partially visible
+  // neighbours (fractional scroll, two columns, last page clamped to maxScroll).
+  // Long runs stay in a shared list so memory is bounded by the node count.
+  // Publisher positioning and continuous scrolling still use live geometry.
+  let pageEntries = null, movingPage = false, deferredMove = null;
+  function indexEntry(index, entry, boxes) {
+    let left = Infinity, right = -Infinity;
+    for (const box of boxes) if (usable(box)) {
+      left = Math.min(left, box.left);
+      right = Math.max(right, box.right);
+    }
+    if (left === Infinity) return;
+    const first = Math.max(0, Math.floor((left + pageX()) / width) - 1);
+    const last = Math.min(pages - 1, Math.floor((right + pageX()) / width) + 1);
+    if (last - first > 6) { index.shared.push(entry); return; }
+    for (let i = first; i <= last; i++) {
+      if (!index.byPage.has(i)) index.byPage.set(i, []);
+      index.byPage.get(i).push(entry);
+    }
+  }
   function visibleBounds() {
     let first = null, last = null;
-    for (const entry of entries) {
-      if (!(entry.node.length ? Array.from(nodeRange(entry.node, 0, entry.node.length).getClientRects()) : pointRects(entry.node,0)).some(visible)) continue;
+    // With an odd column count the last spread is clamped to maxScroll.
+    // Its left column belongs to the preceding spread. A resume anchor
+    // taken there would turn a style change or a reopen into a reverse turn.
+    const overlap = options.paged && number(options.columns, 1) === 2 && page === pages - 1
+      ? Math.max(0, page * width - pageX()) : 0;
+    const onPage = overlap ? rect => visible(rect) && rect.right > overlap : visible;
+    const canIndex = options.paged && !options.embedded && entries.length >= 64 &&
+      !(options.features && options.features.publisher) && !busy;
+    const key = canIndex ? signature() : null;
+    const cached = canIndex && pageEntries && pageEntries.key === key;
+    const building = canIndex && !cached ? {key, byPage:new Map(), shared:[]} : null;
+    const candidates = cached ? (pageEntries.byPage.get(page) || []).concat(pageEntries.shared) : entries;
+    for (const entry of candidates) {
+      const boxes = entry.node.length ? Array.from(nodeRange(entry.node, 0, entry.node.length).getClientRects()) : pointRects(entry.node,0);
+      if (building) indexEntry(building, entry, boxes);
+      if (!boxes.some(onPage)) continue;
       for (const run of entry.runs) {
-        if (run.a === run.b) { if(pointRects(entry.node,run.a).some(visible)){first=first===null?run.from:Math.min(first,run.from);last=last===null?run.to:Math.max(last,run.to);}continue; }
-        if (!Array.from(nodeRange(entry.node, run.a, run.b).getClientRects()).some(visible)) continue;
+        if (run.a === run.b) { if(pointRects(entry.node,run.a).some(onPage)){first=first===null?run.from:Math.min(first,run.from);last=last===null?run.to:Math.max(last,run.to);}continue; }
+        if (!Array.from(nodeRange(entry.node, run.a, run.b).getClientRects()).some(onPage)) continue;
         let low = run.a, high = run.b;
         while (low < high) {
           const mid = Math.floor((low + high) / 2), rect = nodeRange(entry.node, mid, Math.min(entry.node.length, mid + 1)).getBoundingClientRect();
-          if (options.paged ? rect.right <= 0 : rect.bottom <= (options.embedded ? clipTop : 0)) low = mid + 1; else high = mid;
+          if (options.paged ? rect.right <= overlap : rect.bottom <= (options.embedded ? clipTop : 0)) low = mid + 1; else high = mid;
         }
         const from = toSource(entry, low, 'start');
         low = run.a; high = run.b;
@@ -270,18 +311,29 @@
         if (to !== null) last = last === null ? to : Math.max(last, to);
       }
     }
-    for (const item of media) if (visible(item.el.getBoundingClientRect())) {
+    if (building) pageEntries = building;
+    for (const item of media) if (onPage(item.el.getBoundingClientRect())) {
       first = first === null ? item.from : Math.min(first, item.from); last = last === null ? item.to : Math.max(last, item.to);
     }
     return [first === null ? savedOffset : first, last === null ? savedOffset : last];
   }
+  // Keep the Android WebView's root viewport stationary. Its native scroll
+  // position can be replayed independently of the JS/bitmap commit. Only the
+  // inner column scroller owns the current page, including during a reflow.
+  function pageX() { return options.paged ? document.body.scrollLeft : 0; }
+  function scrollReaderTo(x, y) {
+    if (options.paged) document.body.scrollLeft = x;
+    else window.scrollTo(0, y);
+  }
   function dimensions() {
     width = Math.max(1, innerWidth); height = viewportHeight();
-    const scrolling = document.scrollingElement || document.documentElement;
+    const scrolling = options.paged ? document.body : document.scrollingElement || document.documentElement;
     const maxScroll = Math.max(0, options.embedded ? contentHeight() - height : options.paged ? scrolling.scrollWidth - width : scrolling.scrollHeight - height);
     pages = Math.max(1, Math.ceil((maxScroll - .5) / (options.paged ? width : height)) + 1);
-    const scrollPos = options.embedded ? clipTop : scrollY;
-    page = clamp(options.paged ? Math.round(scrollX / width) : (maxScroll > 0 && scrollPos >= maxScroll - 1 ? pages - 1 : Math.floor(scrollPos / height)), 0, pages - 1);
+    const scrollPos = options.embedded ? clipTop : options.paged ? pageX() : scrollY;
+    // An odd last column in two-column mode can stop half a screen early.
+    const atEnd = maxScroll > 0 && scrollPos >= maxScroll - 1;
+    page = clamp(atEnd ? pages - 1 : options.paged ? Math.round(scrollPos / width) : Math.floor(scrollPos / height), 0, pages - 1);
     return maxScroll;
   }
   function contentHeight() {
@@ -304,7 +356,7 @@
     }
     const top=options.embedded?clipTop:0,bottom=options.embedded?Math.min(clipBottom,contentHeight()):height,body=document.body.getBoundingClientRect(),ratio=Math.min(2,devicePixelRatio||1);
     const h=Math.max(1,bottom-top);
-    Object.assign(backPaint.style,{position:'absolute',pointerEvents:'none',zIndex:'-1',left:(-body.left-document.body.clientLeft)+'px',top:(top-body.top-document.body.clientTop)+'px',width:width+'px',height:h+'px'});
+    Object.assign(backPaint.style,{position:'absolute',pointerEvents:'none',zIndex:'-1',left:(pageX()-body.left-document.body.clientLeft)+'px',top:(top-body.top-document.body.clientTop)+'px',width:width+'px',height:h+'px'});
     backPaint.width=Math.ceil(width*ratio);backPaint.height=Math.ceil(h*ratio);
     const canvas=backPaint.getContext('2d');canvas.scale(ratio,ratio);canvas.translate(0,-top);return canvas;
   }
@@ -363,7 +415,7 @@
   }
   function renderPaint() {
     if (!paint) return;
-    paint.replaceChildren();if(backPaint)backPaint.getContext('2d').clearRect(0,0,backPaint.width,backPaint.height);
+    resetChildren(paint);if(backPaint)backPaint.getContext('2d').clearRect(0,0,backPaint.width,backPaint.height);
     const resolved=ranges.map(item=>({item,rects:rectsFor(item.start,item.end).filter(visible)}));
     const hasBackground=resolved.some(value=>value.rects.length&&(value.item.backgroundColor||value.item.backgroundImage||!value.item.deletion&&!value.item.underline&&!['underline','readerUnderline','ruleDecoration'].includes(value.item.type)));
     const canvas=hasBackground?backgroundContext():null;
@@ -393,34 +445,37 @@
       }
     }
   }
+  function rememberVisibleOffset(bounds) {
+    // Keep the requested character across reflows until navigation leaves that range.
+    if (options.embedded || savedOffset < bounds[0] || savedOffset >= bounds[1]) savedOffset = bounds[0];
+  }
   function report(type, moving, id) {
     if (busy) return null;
     const maxScroll = dimensions(), bounds = visibleBounds();
-    // Keep the requested character across reflows; a page start only replaces it after navigation leaves that range.
-    if (options.embedded || savedOffset < bounds[0] || savedOffset >= bounds[1]) savedOffset = bounds[0];
+    rememberVisibleOffset(bounds);
     renderPaint();
-    return send({ type: type || 'position', offset: savedOffset, endOffset: bounds[1], pageIndex: page, pageCount: pages, textLength: sourceLength, sourceLength, contentHeight: contentHeight(), scroll: options.embedded ? clipTop : options.paged ? scrollX : scrollY, maxScroll, viewportHeight: height, viewportWidth: width, moving: !!moving, requestId: id || null });
+    return send({ type: type || 'position', offset: savedOffset, endOffset: bounds[1], pageIndex: page, pageCount: pages, textLength: sourceLength, sourceLength, contentHeight: contentHeight(), scroll: options.embedded ? clipTop : options.paged ? pageX() : scrollY, maxScroll, viewportHeight: height, viewportWidth: width, moving: !!moving, requestId: id || null });
   }
   function go(offset) {
     dimensions();
     if (options.embedded) return;
     savedOffset = offset;
-    if (offset < 0) { scrollTo(options.paged ? (pages - 1) * width : 0, options.paged ? 0 : dimensions()); return; }
+    if (offset < 0) { scrollReaderTo(options.paged ? (pages - 1) * width : 0, options.paged ? 0 : dimensions()); return; }
     const rects = rectsFor(offset, offset), rect = rects.find(usable);
     if (rect) {
-      if (options.paged) scrollTo(Math.max(0, Math.floor((rect.left + scrollX + .5) / width)) * width, 0);
+      if (options.paged) scrollReaderTo(Math.max(0, Math.floor((rect.left + pageX() + .5) / width)) * width, 0);
       else scrollTo(0, Math.max(0, rect.top + scrollY - number(options.paddingTop, 0)));
     } else if (!entries.length && media.length) {
       const item = media.reduce((best, value) => Math.abs(value.from - offset) < Math.abs(best.from - offset) ? value : best, media[0]);
       const box = item.el.getBoundingClientRect();
-      scrollTo(options.paged ? Math.floor((box.left + scrollX) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY));
-    } else if (offset === 0 || sourceLength === 0) scrollTo(0, 0);
+      scrollReaderTo(options.paged ? Math.floor((box.left + pageX()) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY));
+    } else if (offset === 0 || sourceLength === 0) scrollReaderTo(0, 0);
     else {
       const point = pointForSource(offset, 'start');
       if (!point) throw new Error('该源位置没有可验证的 DOM 投影');
       const box = nodeRange(point[0], Math.max(0, point[1] - (point[1] === point[0].length ? 1 : 0)), Math.min(point[0].length, point[1] + 1)).getBoundingClientRect();
       if (!usable(box)) throw new Error('该源位置当前不可见');
-      scrollTo(options.paged ? Math.floor((box.left + scrollX) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY - number(options.paddingTop, 0)));
+      scrollReaderTo(options.paged ? Math.floor((box.left + pageX()) / width) * width : 0, options.paged ? 0 : Math.max(0, box.top + scrollY - number(options.paddingTop, 0)));
     }
   }
   function readerStyles() {
@@ -473,12 +528,17 @@
         for (const key of ['float','font-size','font-family','font-weight','line-height','color','margin','padding']) set(el, key, key === 'float' ? 'none' : key === 'margin' || key === 'padding' ? '0' : 'inherit');
       }
     }
+    // A full-width figure must not inherit the app's first-line indent from its section.
+    if (off('paragraph')) css += 'body figure{text-indent:0!important}';
     css += `body img,body svg{max-width:100%!important;max-height:${Math.max(1, viewportHeight()-number(o.paddingTop,0)-number(o.paddingBottom,0))}px!important;object-fit:contain}`;
     if(off('color'))css+=`a{color:${o.accentColor||'#5577bb'}!important}`;
     if (o.paged) {
       set(root, 'height', `${innerHeight}px`); set(root, 'overflow', 'hidden');
       set(body, 'height', `${innerHeight}px`); set(body, 'width', `${innerWidth}px`);
-      set(body, 'column-count', number(o.columns, 1) === 2 ? 2 : 1); set(body, 'column-gap', `${number(o.paddingLeft,0)+number(o.paddingRight,0)}px`); set(body, 'column-fill', 'auto'); set(body, 'overflow', 'visible');
+      set(body, 'column-count', number(o.columns, 1) === 2 ? 2 : 1); set(body, 'column-gap', `${number(o.paddingLeft,0)+number(o.paddingRight,0)}px`); set(body, 'column-fill', 'auto');
+      set(body, 'overflow', 'hidden');
+      set(body, 'scroll-behavior', 'auto'); set(body, 'scroll-snap-type', 'none');
+      set(body, 'overflow-anchor', 'none');
       css += 'body p,body li{orphans:2;widows:2}';
     } else {
       set(root, 'height', 'auto'); set(root, 'overflow-x', 'hidden'); set(root, 'overflow-y', o.embedded ? 'hidden' : 'auto');
@@ -510,9 +570,19 @@
     for(const value of Array.from(document.styleSheets))sheet(value);
     for(const element of document.querySelectorAll('[style]'))if(!element.closest('[data-fq-reader-runtime]'))declaration(element.style,false);
   }
-  function signature() { const s = document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
-  async function settle(target, reason) {
+  function signature() { const s = options.paged ? document.body : document.scrollingElement || document.documentElement; return [innerWidth,viewportHeight(),s.scrollWidth,options.embedded ? contentHeight() : s.scrollHeight].join('/'); }
+  async function settle(target, reason, nextOptions) {
+    // A paged scroll is synchronous, but its tagged report waits two frames.
+    // Anchor a concurrent reflow in the destination using the old layout.
+    if (movingPage && !busy) {
+      dimensions();
+      rememberVisibleOffset(visibleBounds());
+      target = savedOffset;
+      movingPage = false;
+    }
+    if (nextOptions) options = nextOptions;
     const mine = ++generation; busy = true; layoutRevision++;
+    pageEntries = null; clearTimeout(scrollTimer);
     send({ type: 'layout', moving: true, reason });
     try {
       readerStyles();adaptPublisherViewport();applyProjectedStyles();applyBubbles();
@@ -524,11 +594,27 @@
       await raf(); await raf(); if (mine !== generation) return;
       go(target); await raf(); await raf(); if (mine !== generation) return;
       busy = false; layoutSignature = signature();
-      report('ready', false, requestId); report('position', false, requestId); requestId = null;
-      selectionChanged();
-    } catch (error) { if (mine === generation) { busy = false; fail('LAYOUT_FAILED', error.message); requestId = null; } }
+      const ready = report('ready', false, requestId);
+      const pending = deferredMove;
+      deferredMove = null;
+      requestId = null;
+      if (pending) {
+        move(pending);
+      } else {
+        send(Object.assign({}, ready, {type:'position'}));
+        selectionChanged();
+      }
+    } catch (error) {
+      if (mine === generation) {
+        busy = false;
+        fail('LAYOUT_FAILED', error.message, deferredMove && deferredMove.requestId);
+        deferredMove = null;
+        requestId = null;
+      }
+    }
   }
   function scheduleReflow(reason) {
+    pageEntries = null;
     clearTimeout(reflowTimer); reflowTimer = setTimeout(() => { if (signature() !== layoutSignature || reason === 'font'||reason==='stylesheet') settle(savedOffset, reason); }, 70);
   }
   function gesture(active) {
@@ -620,18 +706,22 @@
     else send(payload);
   }
   async function move(command) {
+    // Android serializes navigation. One command can be in transit when
+    // layout starts; run it after go(target) restores the reflow anchor.
+    if (busy) { deferredMove = command; return; }
+    if (options.paged) clearTimeout(scrollTimer);
     requestId = command.requestId || null;
     const id = requestId, max = dimensions();
     const name = command.name;
     try {
       if (name === 'next' || name === 'previous') {
-        const direction = name === 'next' ? 1 : -1, current = options.paged ? scrollX : scrollY;
+        const direction = name === 'next' ? 1 : -1, current = options.paged ? pageX() : scrollY;
         if (direction > 0 ? current >= max - 1 : current <= 1) { send({type:'boundary',direction,requestId:id,offset:savedOffset}); requestId=null; return; }
-        scrollTo(options.paged ? clamp((page+direction)*width,0,max) : 0, options.paged ? 0 : clamp(scrollY+direction*height*.85,0,max));
+        scrollReaderTo(options.paged ? clamp((page+direction)*width,0,max) : 0, options.paged ? 0 : clamp(scrollY+direction*height*.85,0,max));
       } else if (name === 'page') {
-        const target = clamp(Math.floor(number(command.index,0)),0,pages-1); scrollTo(options.paged ? target*width : 0,options.paged ? 0 : Math.min(max,target*height));
+        const target = clamp(Math.floor(number(command.index,0)),0,pages-1); scrollReaderTo(options.paged ? target*width : 0,options.paged ? 0 : Math.min(max,target*height));
       } else if (name === 'fraction') {
-        const fraction = clamp(number(command.fraction,0),0,1); scrollTo(options.paged ? Math.round(fraction*(pages-1))*width : 0,options.paged ? 0 : max*fraction);
+        const fraction = clamp(number(command.fraction,0),0,1); scrollReaderTo(options.paged ? Math.round(fraction*(pages-1))*width : 0,options.paged ? 0 : max*fraction);
       } else if (name === 'scrollAdvance') {
         if (options.paged) throw new Error('scrollAdvance 仅支持滚动排版');
         const delta = number(command.delta,number(command.amount,height*.1));
@@ -642,8 +732,13 @@
         if(offset===null)throw new Error('链接锚点没有可验证的源位置: '+command.fragment);
         go(offset);
       }
+      const revision = generation;
+      movingPage = !!options.paged;
       await raf(); await raf();
-      if (id === requestId && !busy) { report('position',false,id); requestId=null; selectionChanged(); }
+      if (revision === generation && id === requestId && !busy) {
+        movingPage = false;
+        report('position',false,id); requestId=null; selectionChanged();
+      }
     } catch(error) { fail('NAVIGATION_FAILED',error.message,id); if(requestId===id)requestId=null; }
   }
   function command(value) {
@@ -673,9 +768,16 @@
       style=document.createElement('style');style.id='fq-reader-runtime';document.head.appendChild(style);
       paint=document.createElement('div');paint.id='fq-reader-paint';paint.setAttribute('aria-hidden','true');
       Object.assign(paint.style,{position:'fixed',inset:'0',pointerEvents:'none',zIndex:'2147483646',overflow:'hidden'});document.documentElement.appendChild(paint);
+      // Interactive chapters can reveal runs without changing the column count.
+      // Observe only content attributes, never the reader's highlight layers.
+      const invalidatePages = () => { pageEntries = null; };
+      new MutationObserver(invalidatePages).observe(document.body, {
+        subtree:true, attributes:true, attributeFilter:['open','hidden']
+      });
+      document.addEventListener('change', invalidatePages, true);
       document.addEventListener('selectionchange',selectionChanged);
       addEventListener('scroll',()=>{
-        if(busy)return;
+        if (busy || options.paged) return;
         if(userGesture){clearTimeout(gestureTimer);if(!pointerDown)gestureTimer=setTimeout(()=>gesture(false),140);}
         report('position',true,null);clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{report('position',false,null);selectionChanged();},100);
       },{passive:true});
@@ -684,23 +786,42 @@
       document.addEventListener('error',event=>{if(event.target instanceof HTMLImageElement)scheduleReflow('image-error');},true);
       if(document.fonts&&document.fonts.addEventListener)document.fonts.addEventListener('loadingdone',()=>scheduleReflow('font'));
       if(window.ResizeObserver)new ResizeObserver(()=>{if(!busy&&signature()!==layoutSignature)scheduleReflow('resize-observer');}).observe(document.body);
-      document.addEventListener('touchstart',event=>{if(!event.touches.length)return;pointerDown=true;moved=false;suppressClick=false;downX=event.touches[0].clientX;downY=event.touches[0].clientY;downAt=Date.now();},{passive:true});
+      document.addEventListener('touchstart',event=>{
+        if(!event.touches.length)return;
+        downWindowScroll=options.embedded&&event.touches.length===1?parent.scrollY:null;
+        pointerDown=true;moved=false;suppressClick=false;downX=event.touches[0].clientX;downY=event.touches[0].clientY;downAt=Date.now();
+      },{passive:true});
       document.addEventListener('touchmove',event=>{if(!event.touches.length)return;if(Math.hypot(event.touches[0].clientX-downX,event.touches[0].clientY-downY)>number(options.pageTouchSlop,8)){moved=true;gesture(true);}},{passive:true});
       document.addEventListener('touchend',event=>{
         pointerDown=false;if(userGesture)gestureTimer=setTimeout(()=>gesture(false),140);
         if (!moved && event.changedTouches.length && Date.now()-downAt<450 && Math.hypot(event.changedTouches[0].clientX-downX,event.changedTouches[0].clientY-downY)<=number(options.pageTouchClick,12)) {
           const touch=event.changedTouches[0], now=Date.now();
-          if (now-lastTapAt<300 && Math.hypot(touch.clientX-lastTapX,touch.clientY-lastTapY)<30) {
+          const doubleTap = options.doubleTap || (String(options.imageClickWay) === '4' &&
+            event.target instanceof Element && event.target.closest('img,svg'));
+          if (doubleTap && now-lastTapAt<300 && Math.hypot(touch.clientX-lastTapX,touch.clientY-lastTapY)<30) {
             clearTimeout(clickTimer);lastTapAt=0;
             clickAt({clientX:touch.clientX,clientY:touch.clientY,target:event.target},'doubleTap');
             getSelection().removeAllRanges();suppressClick=true;setTimeout(()=>{suppressClick=false;},350);return;
           }
           lastTapAt=now;lastTapX=touch.clientX;lastTapY=touch.clientY;
         }
-        const selected=getSelection();if(!options.paged||!event.changedTouches.length||selected&&!selected.isCollapsed||Date.now()-downAt>800)return;
+        const selected=getSelection();if(!event.changedTouches.length||selected&&!selected.isCollapsed||Date.now()-downAt>800)return;
         const dx=event.changedTouches[0].clientX-downX,dy=event.changedTouches[0].clientY-downY;
-        if(moved&&Math.abs(dx)>Math.max(24,number(options.pageTouchSlop,8)*3)&&Math.abs(dx)>Math.abs(dy)*1.5){suppressClick=true;send({type:'turnRequest',direction:dx<0?1:-1});setTimeout(()=>{suppressClick=false;},350);}
-      },{passive:true});
+        if(!options.paged){
+          if(downWindowScroll!==null&&moved&&!event.touches.length&&Math.abs(dy)>Math.max(24,number(options.pageTouchSlop,8)*3,Math.abs(dx)*1.5)){
+            send({type:'edgeSwipe',direction:dy<0?1:-1,startScroll:downWindowScroll});
+          }
+          return;
+        }
+        if (moved && Math.abs(dx) > Math.max(24,number(options.pageTouchSlop,8)*3) && Math.abs(dx) > Math.abs(dy)*1.5) {
+          // A compatibility click lands in the opposite tap zone after a swipe.
+          // Cancel it at the source, even if the next touch starts immediately.
+          if (event.cancelable) event.preventDefault();
+          suppressClick = true;
+          setTimeout(() => { suppressClick = false; }, 350);
+          send({type:'turnRequest',direction:dx<0?1:-1});
+        }
+      },{passive:false});
       document.addEventListener('touchcancel',()=>{pointerDown=false;gesture(false);},{passive:true});
       document.addEventListener('click',event=>{const target=event.target instanceof Element?event.target:null;if(target&&target.closest('a[href]'))event.preventDefault();clearTimeout(clickTimer);if(options.doubleTap)clickTimer=setTimeout(()=>clickAt(event,'tap'),310);else clickAt(event,'tap');});
       document.addEventListener('dblclick',event=>{event.preventDefault();clearTimeout(clickTimer);clickAt(event,'doubleTap');});
@@ -727,7 +848,7 @@
     if(windowController){windowController.prepare(value);return;}
     const state={documents:[],options:value.options||{},busy:true,revision:0,token:0,anchor:null,lastAnchor:null,activeKey:value.activeDocKey,
       hasPrevious:false,hasNext:false,edgeKey:'',edges:new Set(),scrollTimer:null,gestureTimer:null,userGesture:false,waiters:[],layoutRequestId:null,lockedKey:null};
-    const container=document.createElement('main');container.id='fq-reader-window';document.body.replaceChildren(container);
+    const container=document.createElement('main');container.id='fq-reader-window';resetChildren(document.body, [container]);
     const windowStyle=document.createElement('style');windowStyle.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;overflow-x:hidden!important;overflow-anchor:none!important}#fq-reader-window{display:block!important;margin:0!important;padding:0!important}#fq-reader-window>div{display:block!important;margin:0!important;padding:0!important;border:0!important;width:100%!important;overflow:hidden!important}#fq-reader-window iframe{display:block!important;border:0!important;width:100%!important;margin:0!important;padding:0!important}';document.head.appendChild(windowStyle);
     const active=()=>state.documents.find(item=>item.docKey===state.activeKey)||state.documents[0];
     const child=item=>item&&item.frame.contentWindow&&item.frame.contentWindow.__fqEpub;
@@ -814,6 +935,14 @@
       }
       if(event.type==='error'){emit(Object.assign({},event,{layoutRevision:state.revision}),item);return;}
       if(state.busy)return;
+      if(event.type==='edgeSwipe'){
+        // A failed preload leaves no scrollable content beyond this edge.
+        // Only a new swipe starting there may advance to the saved chapter.
+        const direction=event.direction,edge=direction<0?0:maxScroll();
+        if((direction<0?state.hasPrevious:state.hasNext)||Math.abs(event.startScroll-edge)>1||Math.abs(scrollY-edge)>1)return;
+        emit({type:'boundary',direction,swipe:true},direction<0?state.documents[0]:state.documents[state.documents.length-1]);
+        return;
+      }
       const interaction=['tap','doubleTap','link','image','paragraphComment'].includes(event.type)||event.type==='selection'&&!event.collapsed;
       if(event.type==='selection'){
         if(event.collapsed){if(state.lockedKey===item.docKey)state.lockedKey=null;}
@@ -927,8 +1056,8 @@
     apply(next){
       if(windowController)windowController.apply(next);
       else{
-        options=next||options;clearTimeout(applyTimer);
-        applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,'style');},24);
+        clearTimeout(applyTimer);
+        applyTimer=setTimeout(()=>{applyTimer=null;settle(savedOffset,'style',next);},24);
       }
     },
     command(value){if(windowController)windowController.command(value);else command(value);}};

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../pages/audio_page.dart' show AudioPlaybackScope;
 import '../../services/listening_session.dart';
 import '../../services/reader_preferences.dart';
+import '../app_motion.dart';
 import 'reader_player_style.dart';
 import 'reader_sync_pill.dart';
 
@@ -39,49 +40,54 @@ class ReaderPlayerPill extends StatelessWidget {
     final motion =
         animate &&
         preset != ReaderThemePreset.eink &&
-        !MediaQuery.disableAnimationsOf(context);
+        AppMotion.enabled(context);
     return Semantics(
       button: true,
       label: label,
       onTap: onTap,
       excludeSemantics: true,
-      child: Material(
-        key: ValueKey(weak ? 'reader-player-text' : 'reader-player-indicator'),
-        color: preset.playerBackground,
-        borderRadius: BorderRadius.circular(height / 2),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: const ValueKey('reader_player_pill'),
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: height),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 18, right: 20),
-              child: AnimatedSwitcher(
-                duration: motion
-                    ? const Duration(milliseconds: 200)
-                    : Duration.zero,
-                child: Row(
-                  key: ValueKey(playing),
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      playing ? Icons.pause : Icons.play_arrow,
-                      size: MediaQuery.textScalerOf(context).scale(14),
-                      color: foreground,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        label,
-                        key: const ValueKey('reader_player_pill_label'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: foreground, fontSize: 14),
+      child: JellyPress(
+        enabled: motion,
+        child: Material(
+          key: ValueKey(
+            weak ? 'reader-player-text' : 'reader-player-indicator',
+          ),
+          color: preset.playerBackground,
+          borderRadius: BorderRadius.circular(height / 2),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('reader_player_pill'),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: height),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 18, right: 20),
+                child: AnimatedSwitcher(
+                  duration: motion
+                      ? const Duration(milliseconds: 200)
+                      : Duration.zero,
+                  child: Row(
+                    key: ValueKey(playing),
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        playing ? Icons.pause : Icons.play_arrow,
+                        size: MediaQuery.textScalerOf(context).scale(14),
+                        color: foreground,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          label,
+                          key: const ValueKey('reader_player_pill_label'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: foreground, fontSize: 14),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -317,7 +323,7 @@ class ReaderPlayerPillHostState extends State<ReaderPlayerPillHost> {
     final motion =
         widget.animate &&
         widget.preset != ReaderThemePreset.eink &&
-        !MediaQuery.disableAnimationsOf(context);
+        AppMotion.enabled(context);
     return IgnorePointer(
       ignoring: !show,
       child: ExcludeSemantics(

@@ -695,8 +695,13 @@ void main() {
       }
 
       // 本章还没有字幕时，先通过播放器进度条明确选择片尾位置。
-      if (!bookmark) await seek(109000);
-      expect(next.calls, contains('seek:109000ms'));
+      if (bookmark) {
+        expect(next.createdStartMs, [109000]);
+      } else {
+        await seek(109000);
+        expect(next.calls, contains('seek:109000ms'));
+      }
+      expect(next.position, const Duration(seconds: 109));
       delayed.complete(track('2'));
       await _flush(tester);
       next.emitPosition(const Duration(seconds: 110));
@@ -797,7 +802,8 @@ void main() {
     await openList();
     await tester.tap(find.text('下一章内容'));
     await settle();
-    expect(next.calls, contains('seek:45000ms'));
+    expect(next.createdStartMs, [45000]);
+    expect(next.position, const Duration(seconds: 45));
     await openList();
     await tester.tap(find.byTooltip('删除书签').first);
     await tester.pumpAndSettle();

@@ -1,9 +1,12 @@
 import '../widgets/app_popup_menu.dart';
+import '../widgets/expressive/expressive_button_group.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../services/drama_feature_preferences.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/theme_backdrop.dart';
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 
@@ -12,10 +15,25 @@ import '../services/sync/multi_device_sync_service.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EFabMenu,
+        M3EFabMenuItem,
+        M3EFabSize,
+        M3EToolbar,
+        M3EToolbarWidget,
+        M3EButton,
+        M3EButtonSize,
+        M3EButtonStyle,
+        M3EChip,
+        M3EChipType;
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_slide.dart';
+import '../widgets/expressive/expressive_status.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../models/shelf_categories.dart';
 import '../models/shelf_identity.dart';
@@ -36,6 +54,8 @@ import '../services/classic_shelf_layout.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/connectivity_status.dart';
 import '../services/desktop_platform.dart';
+import '../services/linux_platform.dart';
+import 'fanqie_shelf_update_page.dart';
 import '../services/imported_book_store.dart';
 import '../services/last_read_launcher.dart';
 import '../services/legado_reader_bridge.dart';
@@ -54,6 +74,7 @@ import '../services/shelf_store.dart';
 import '../services/shelf_view_store.dart';
 import '../services/txt_text_pipeline.dart';
 import '../services/update_check_gate.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/book_export_dialog.dart';
 import '../widgets/bookshelf_card.dart';
 import '../widgets/desktop_shell_scope.dart';
@@ -64,11 +85,13 @@ import '../widgets/shelf/book_collection_tiles.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_collection_view.dart';
 import '../widgets/shelf/shelf_design.dart';
+import '../widgets/shelf/shelf_grid_controller.dart';
 import '../widgets/shelf/shelf_empty.dart';
 import '../widgets/shelf/shelf_group_strip.dart';
 import '../widgets/shelf/shelf_groups_sheet.dart';
 import '../widgets/shelf/shelf_kind_filter.dart';
 import '../widgets/shelf/shelf_performance_scope.dart';
+import '../widgets/shelf/shelf_removal_notice.dart';
 import '../widgets/wenku/src/performance_preferences.dart';
 import '../widgets/shelf/shelf_search_bar.dart';
 import '../widgets/tab_swipe_area.dart';
@@ -100,6 +123,7 @@ part 'library_classic_widgets.dart';
 part 'library_page_actions.dart';
 part 'library_shelf_chrome.dart';
 part 'library_shelf_entry.dart';
+part 'library_shelf_folders.dart';
 part 'library_shelf_views.dart';
 part 'library_shelf_widgets.dart';
 
@@ -118,6 +142,7 @@ bool _isVideoKind(String kind) => kind == 'video' || kind == 'manju';
 /// （design §1.3 #10），菜单不再承载 switchGrid/switchDouble/switchList。
 enum _MenuAction {
   importBook('导入图书', CupertinoIcons.arrow_down_doc),
+  updateFanqie('更新番茄书架', CupertinoIcons.arrow_clockwise),
   cachedBooks('离线缓存', CupertinoIcons.tray_arrow_down),
   clearHistory('清空历史', CupertinoIcons.trash);
 
@@ -170,6 +195,14 @@ class LibraryPage extends StatefulWidget {
   /// 独立页面/测试把它设成宿主的下标即可；默认按主壳层的顺序取 2。
   final int shellIndex;
 
+  /// Offstage warm-up reads local records only. Covers, update checks and
+  /// cache scans still wait for the first visible visit.
+  final bool prepareLocalRecords;
+
+  /// Only defer the cache scan while the shell is sliding into the shelf.
+  /// Cover and progress animations must not delay offline filter results.
+  final Animation<double>? shellTransition;
+
   /// Optional cache-miss counter for focused large-shelf widget tests.
   @visibleForTesting
   final ValueNotifier<int>? debugVisibleProjectionBuildCount;
@@ -194,6 +227,8 @@ class LibraryPage extends StatefulWidget {
     this.updateSnapshotLoader,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
+    this.prepareLocalRecords = false,
+    this.shellTransition,
     this.debugVisibleProjectionBuildCount,
     this.debugRecentReaderBuilder,
   });
@@ -267,8 +302,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       textScaler: MediaQuery.textScalerOf(context),
       maxLines: 1,
     )..layout();
-    // 2dp of padding on each side.
-    final width = painter.width + 2;
+    // 宽屏给标签两侧各留 10dp，点击区域与下划线共用同一份测量。
+    final width = painter.width + (shelfWideLayout(context) ? 20 : 2);
     painter.dispose();
     return width;
   }
@@ -291,7 +326,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   /// Measure the classic tab buttons so the underline can sit on them.
   ///
-  /// 宽度只跟文案 + 字体缩放有关，缓存下来：下划线宽度在横滑期间是逐帧
+  /// 宽度跟文案、字体缩放和窗口宽度有关，缓存下来：下划线宽度在横滑期间是逐帧
   /// 求值的，每次重排全部 `TextPainter` 等于每帧做几次文本布局。
   ///
   /// 测量结果变了要 `setState`：标签按**实时**字号排版、下划线读的是这份
@@ -377,6 +412,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   void _setEditing(bool editing) {
     if (_editing == editing) return;
+    _backCoordinator?.resetExit();
     _editing = editing;
     widget.onEditingChanged?.call(editing);
   }
@@ -468,7 +504,42 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   late final ValueNotifier<bool> _shelfDirectReader;
   RootBackCoordinatorController? _backCoordinator;
 
-  bool _editBackBlocker() => _visible && _editing;
+  bool _insideFolderForTab(int tab) {
+    final view = ShelfViewStore.instance.state;
+    return tab == 0 &&
+        view.showFolders &&
+        !view.category.startsWith('_') &&
+        ShelfGroupStore.instance.resolveCategory(view.category) ==
+            view.category;
+  }
+
+  List<_ShelfEntry> get _visibleEntries;
+
+  bool get _folderMode =>
+      _tab == 0 && ShelfViewStore.instance.state.showFolders;
+
+  // In folder mode a search can expose books that will disappear into a
+  // folder again. Never carry those selections into another projection.
+  List<_ShelfEntry> get _selectionSource => switch (_tab) {
+    1 => _browseHistory,
+    2 => _collection,
+    _ => _folderMode ? _visibleEntries : _shelf,
+  };
+
+  void _pruneSelection() {
+    if (_selected.isEmpty) return;
+    _selected.retainAll({
+      for (final entry in _selectionSource) entry.selectionKey,
+    });
+  }
+
+  void _pruneFolderSelection() {
+    if (_folderMode) _pruneSelection();
+  }
+
+  bool get _insideFolder => _insideFolderForTab(_tab);
+
+  bool _shelfBackBlocker() => _visible && (_editing || _insideFolder);
 
   @override
   void initState() {
@@ -483,6 +554,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _readTimeChanges = LibraryStore.instance.readTimeListenable
       ..addListener(_readTimeChanged);
     _shelfChanges = ShelfStore.instance.listenable..addListener(_shelfChanged);
+    if (widget.prepareLocalRecords) _readShelfRecords();
     _viewChanges = ShelfViewStore.instance..addListener(_presentationChanged);
     _classicLayout = ClassicShelfLayout.instance
       ..addListener(_presentationChanged);
@@ -503,9 +575,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     super.didChangeDependencies();
     final coordinator = RootBackCoordinator.maybeOf(context);
     if (!identical(_backCoordinator, coordinator)) {
-      _backCoordinator?.removeBlocker(_editBackBlocker);
+      _backCoordinator?.removeBlocker(_shelfBackBlocker);
       _backCoordinator = coordinator;
-      _backCoordinator?.addBlocker(_editBackBlocker);
+      _backCoordinator?.addBlocker(_shelfBackBlocker);
     }
     // 可见性由壳层的 [shellVisibleTab] 通知，不再读 `TickerMode`：后者会让
     // 整页在每次底部切页时 `didChangeDependencies` → 重建。
@@ -551,6 +623,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   /// Retained pages stay off the rebuild path while hidden: a write only marks
   /// them dirty and the snapshot is reloaded on the next visit.
   void _onDramaChanged() {
+    final previousTab = _tab;
     final wasCached = _tab == _classicTabKeys.length - 1;
     if (!DramaFeaturePreferences.visible) {
       if (_tab == 2) _tab = 0;
@@ -563,6 +636,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _tabProgress.value = 0;
     }
     if (wasCached) _tab = _cachedTabIndex;
+    if (_tab != previousTab) _backCoordinator?.resetExit();
     _syncClassicTabKeys();
     _scheduleClassicMeasure();
     _presentationChanged();
@@ -598,7 +672,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _presentationDirty = true;
     if (!_visible || !mounted) return;
     _presentationDirty = false;
-    setState(() {});
+    setState(_pruneFolderSelection);
   }
 
   void _refreshDeferredPresentation() {
@@ -609,7 +683,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _todayMinutesDirty = false;
     _presentationDirty = false;
     if (minutesChanged || presentationChanged) {
-      setState(() {});
+      setState(_pruneFolderSelection);
     }
   }
 
@@ -639,27 +713,26 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       return;
     }
     _cacheScanScheduled = true;
-    final binding = WidgetsBinding.instance;
-    binding.addPostFrameCallback((_) {
+    _afterTransition(() {
       _cacheScanScheduled = false;
       if (mounted && _visible && !_cacheScanComplete) unawaited(_scanCache());
-    });
-    binding.ensureVisualUpdate();
+    }, shellOnly: true);
   }
 
   /// Wait for transition frames without polling the event loop. An idle
   /// scheduler task retries with zero-delay timers while animations run,
   /// which can spin forever when a widget test advances its fake clock.
-  /// Bound the frame wait so a persistent animation cannot starve the
-  /// background update sweep.
-  void _afterTransition(VoidCallback callback) {
+  /// Bound the wait for unrelated animations during background updates.
+  /// The finite shell transition can exceed 30 frames on high-refresh screens.
+  void _afterTransition(VoidCallback callback, {bool shellOnly = false}) {
     var frames = 0;
     final binding = WidgetsBinding.instance;
     void afterFrame(Duration _) {
       if (mounted &&
           _visible &&
-          binding.transientCallbackCount > 0 &&
-          frames++ < 30) {
+          (shellOnly
+              ? widget.shellTransition?.isAnimating == true
+              : binding.transientCallbackCount > 0 && frames++ < 30)) {
         binding.addPostFrameCallback(afterFrame);
         return;
       }
@@ -778,20 +851,34 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       final item = books[index];
       final key = ShelfIdentity.contentKeyOf(item);
       try {
-        final book = await cache.savedCatalogue(
-          historyStorageKeyFor(item.id, 'book', source: item.source),
+        final bookId = historyStorageKeyFor(
+          item.id,
+          'book',
+          source: item.source,
         );
-        if (!mounted) return;
         final id = _historyByIdentity[key]?['chapterId']?.toString();
-        _ShelfChapterPosition? position;
-        if (book != null && id != null && id.isNotEmpty) {
-          final chapters = book.chapters;
-          final index = chapters.indexWhere((c) => c.itemId == id);
-          if (index >= 0 && chapters[index].hasKnownIndex) {
-            position = (id: id, sourceIndex: index, total: chapters.length);
+        final int total;
+        int? sourceIndex;
+        if (cache is ChapterCacheStore) {
+          final info = await cache.shelfCatalogueInfo(bookId, id);
+          total = info.total;
+          sourceIndex = info.sourceIndex;
+        } else {
+          final book = await cache.savedCatalogue(bookId);
+          total = book?.chapters.length ?? 0;
+          if (book != null && id != null && id.isNotEmpty) {
+            final index = book.chapters.indexWhere((c) => c.itemId == id);
+            if (index >= 0 && book.chapters[index].hasKnownIndex) {
+              sourceIndex = index;
+            }
           }
         }
-        if (_cachedPositions[key] != position) {
+        if (!mounted) return;
+        final position = sourceIndex != null && id != null
+            ? (id: id, sourceIndex: sourceIndex, total: total)
+            : null;
+        if (_historyByIdentity[key]?['chapterId']?.toString() == id &&
+            _cachedPositions[key] != position) {
           if (position == null) {
             _cachedPositions.remove(key);
           } else {
@@ -799,9 +886,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
           }
           changed = true;
         }
-        if (book != null &&
-            book.chapters.length > (_latestChapterCounts[key] ?? 0)) {
-          _latestChapterCounts[key] = book.chapters.length;
+        if (total > (_latestChapterCounts[key] ?? 0)) {
+          _latestChapterCounts[key] = total;
           changed = true;
         }
       } catch (_) {}
@@ -987,24 +1073,26 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     }
   }
 
+  void _readShelfRecords() {
+    final records = ShelfStore.instance.records();
+    final collection = [
+      for (final record in records)
+        if (_isVideoKind(record.item.kind)) record,
+    ];
+    if (!_sameShelfRecords(_shelfRecordSnapshot, records)) {
+      _shelfDirty = true;
+    }
+    if (!_sameShelfRecords(_collectionRecordSnapshot, collection)) {
+      _collectionDirty = true;
+    }
+    _shelfRecordSnapshot = records;
+    _collectionRecordSnapshot = collection;
+    _shelfRecordsDirty = false;
+  }
+
   void _load() {
     if (!mounted || !_visible) return;
-    if (_shelfRecordsDirty) {
-      final records = ShelfStore.instance.records();
-      final collection = [
-        for (final record in records)
-          if (_isVideoKind(record.item.kind)) record,
-      ];
-      if (!_sameShelfRecords(_shelfRecordSnapshot, records)) {
-        _shelfDirty = true;
-      }
-      if (!_sameShelfRecords(_collectionRecordSnapshot, collection)) {
-        _collectionDirty = true;
-      }
-      _shelfRecordSnapshot = records;
-      _collectionRecordSnapshot = collection;
-      _shelfRecordsDirty = false;
-    }
+    if (_shelfRecordsDirty) _readShelfRecords();
 
     var historyChanged = false;
     if (_historySnapshot == null) {
@@ -1071,17 +1159,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       _todayMinutesDirty = false;
       // 选中集合随数据回真：条目在别处被移出 / 删除后，它的键不该继续占着
       // 「已选择 N 本」，也不该把全选判定带偏。
-      if (_selected.isNotEmpty) {
-        final available = {
-          for (final entry in switch (_tab) {
-            1 => _browseHistory,
-            2 => _collection,
-            _ => _shelf,
-          })
-            entry.selectionKey,
-        };
-        _selected.removeWhere((key) => !available.contains(key));
-      }
+      _pruneSelection();
     }
 
     if (rebuildShelf || rebuildCollection || rebuildPage || todayChanged) {
@@ -1194,7 +1272,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     ShellLayoutStore.instance.removeListener(_presentationChanged);
     _groupChanges.removeListener(_presentationChanged);
     _shelfDirectReader.removeListener(_presentationChanged);
-    _backCoordinator?.removeBlocker(_editBackBlocker);
+    _backCoordinator?.removeBlocker(_shelfBackBlocker);
     _backCoordinator = null;
     _shelfSearchController.dispose();
     _shelfSearchFocusNode.dispose();
@@ -1251,7 +1329,7 @@ class _LibraryPageState extends State<LibraryPage>
               enabled: !_editing,
               child: _tab == _cachedTabIndex
                   ? _cachedView()
-                  : RefreshIndicator(
+                  : AppRefreshIndicator(
                       onRefresh: () async {
                         await _refreshUpdates(force: true);
                         await MultiDeviceSyncService.instance.sync();
@@ -1264,13 +1342,18 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
     return PopScope<Object?>(
-      // 编辑态拦下系统返回 / 侧滑：先退出编辑态，而不是把整页 pop 掉。
+      // 系统返回 / 侧滑先退出编辑态，再从文件夹回到书架。
       // 书架页是 RootShell 保活容器（移动端 Stack+Offstage / 桌面
       // LazyIndexedStack）的一个 child、不是独立路由，
       // 不拦的话返回事件会一路冒泡到根路由 —— 表现就是「侧滑直接退出应用」。
-      canPop: !(_visible && _editing),
+      canPop: !_shelfBackBlocker(),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _visible && _editing) _exitEdit();
+        if (didPop || !_visible) return;
+        if (_editing) {
+          _exitEdit();
+        } else if (_insideFolder) {
+          unawaited(_selectCategory(ShelfCategory.all));
+        }
       },
       child: classic
           ? _classicPage(context)

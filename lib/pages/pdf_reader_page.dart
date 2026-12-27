@@ -8,6 +8,7 @@ import '../services/library_store.dart';
 import '../services/local_pdf_document.dart';
 import '../services/reader_history.dart';
 import '../services/renderer_capabilities.dart';
+import '../widgets/app_motion.dart';
 
 /// Dedicated local PDF viewer preserving physical page identity and progress.
 ///
@@ -277,6 +278,8 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
   @override
   Widget build(BuildContext context) {
     final rendered = _pageCache[_visiblePage];
+    final palette = Theme.of(context).colorScheme;
+    final motion = AppMotion.enabled(context);
     return Scaffold(
       backgroundColor: const Color(0xFF1F2124),
       appBar: _chromeVisible
@@ -307,7 +310,7 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
         onTap: () => setState(() => _chromeVisible = !_chromeVisible),
         child: Center(
           child: _error != null
-              ? Padding(
+              ? SingleChildScrollView(
                   padding: const EdgeInsets.all(24),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -327,6 +330,10 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                       const SizedBox(height: 16),
                       OutlinedButton(
                         key: const ValueKey('pdf-retry-button'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white60),
+                        ),
                         onPressed: () =>
                             unawaited(_openAndRender(_currentPage)),
                         child: const Text('重试'),
@@ -335,7 +342,13 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                   ),
                 )
               : _loading && rendered == null
-              ? const CircularProgressIndicator()
+              ? Semantics(
+                  label: '正在加载 PDF 页面',
+                  liveRegion: true,
+                  child: motion
+                      ? const CircularProgressIndicator(color: Colors.white)
+                      : const Icon(Icons.hourglass_empty, color: Colors.white),
+                )
               : rendered == null
               ? const SizedBox.shrink()
               : InteractiveViewer(
@@ -401,9 +414,27 @@ class _PdfReaderPageState extends State<PdfReaderPage> {
                           ),
                         ],
                       ),
-                      Text(
-                        '第 ${(_preview ?? _currentPage) + 1} / $_pageCount 页 · 原版面 PDF（不支持文本选区与检索）',
+                      Text.rich(
+                        TextSpan(
+                          text:
+                              '第 ${(_preview ?? _currentPage) + 1} / $_pageCount 页',
+                          style: TextStyle(
+                            color: palette.onSurface,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                          children: [
+                            TextSpan(
+                              text: ' · 原版面 PDF（不支持文本选区与检索）',
+                              style: TextStyle(
+                                color: palette.onSurfaceVariant,
+                                fontWeight: FontWeight.w400,
+                              ),
+                            ),
+                          ],
+                        ),
                         key: const ValueKey('pdf-page-indicator'),
+                        textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],

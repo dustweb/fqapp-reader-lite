@@ -190,58 +190,168 @@ class CachedBookSummary {
   });
 }
 
-/// The on-disk book record includes every chapter. Keep only one full record
-/// for consecutive reads/downloads and small summaries for shelf and budget
-/// scans. Stores using the same open Hive box must see each other's writes.
+/// Keep a complete book snapshot and, for long catalogues, a small progress
+/// record in the same box. Legacy snapshots can still be read on their own.
+/// Stores using the same open Hive box must see each other's writes.
 class _ChapterCatalog {
   _ChapterCatalog(this.box);
 
+  // Small directories are cheap to rewrite and need only one Hive read.
+  static const _splitAt = 64;
+  static String _progressKey(String key) => 'meta:${key.substring(5)}';
+  static String _revisionKey(String key) => 'rev:${key.substring(5)}';
+  static const _progressFields = [
+    'cachedChapterCount',
+    'cachedByteCount',
+    'offlineImageByteCount',
+    'pinned',
+    'cachedAt',
+    'lastAccessedAt',
+  ];
+
   final LazyBox<dynamic> box;
   final _summaries = <String, Map<String, dynamic>>{};
+  // Keep only the last lookup per book. A shelf refresh revisits many books
+  // while typically only one reading position has changed.
+  final _positions = <String, ({String id, int total, int? index})>{};
   String? _recentKey;
   Map? _recent;
 
   Iterable<dynamic> get keys => box.keys;
 
-  Map<String, dynamic> _summaryOf(Map record) {
+  int _chapterCount(Map record) {
     final chapters = record['chapters'];
+    if (chapters is! List || record['id'] is! String) return 0;
+    var count = 0;
+    for (final row in chapters) {
+      if (row is Map && CachedBook._hasChapterId(row)) count++;
+    }
+    return count;
+  }
+
+  // Count only valid rows, just like CachedBook.fromMap. A shelf lookup
+  // must not replace the recent record used by a running download.
+  Future<({int total, int? sourceIndex})> shelfInfo(
+    String key,
+    String? chapterId,
+  ) async {
+    if (chapterId == null || chapterId.isEmpty) {
+      final info = await summary(key);
+      return (total: info?['catalogueCount'] as int? ?? 0, sourceIndex: null);
+    }
+    final previous = _positions[key];
+    if (previous != null && previous.id == chapterId) {
+      return (total: previous.total, sourceIndex: previous.index);
+    }
+    final raw = key == _recentKey ? _recent : await box.get(key);
+    if (raw is! Map || raw['id'] is! String || raw['chapters'] is! List) {
+      return (total: 0, sourceIndex: null);
+    }
+    final knownCount = _summaries[key]?['catalogueCount'] as int?;
+    int? position;
+    var count = 0;
+    for (final row in raw['chapters'] as List) {
+      if (row is! Map || !CachedBook._hasChapterId(row)) continue;
+      if (position == null && row['itemId'] == chapterId) {
+        position = count;
+        if (knownCount != null) break;
+      }
+      count++;
+    }
+    if (knownCount == null && !box.containsKey(_progressKey(key))) {
+      _summaries[key] = _summaryOf(raw, count);
+    }
+    final total = knownCount ?? count;
+    _positions[key] = (id: chapterId, total: total, index: position);
+    return (total: total, sourceIndex: position);
+  }
+
+  Map<String, dynamic> _summaryOf(Map record, int count) {
     return {
-      if (record['id'] is String &&
-          chapters is List &&
-          chapters.any((row) => row is Map && CachedBook._hasChapterId(row)))
-        'id': record['id'],
-      for (final field in const [
-        'cachedChapterCount',
-        'cachedByteCount',
-        'offlineImageByteCount',
-        'pinned',
-        'cachedAt',
-        'lastAccessedAt',
-      ])
-        field: record[field],
+      if (count > 0) 'id': record['id'],
+      'catalogueCount': count,
+      for (final field in _progressFields) field: record[field],
     };
   }
 
-  void _remember(String key, Map record) {
+  void _remember(String key, Map record, Map<String, dynamic> summary) {
     _recentKey = key;
     _recent = record;
-    _summaries[key] = _summaryOf(record);
+    _summaries[key] = summary;
   }
 
   Future<dynamic> read(String key) async {
     if (_recentKey == key) return _recent;
     final raw = await box.get(key);
-    if (raw is Map) _remember(key, raw);
+    if (raw is! Map) return raw;
+    final progress = await _progress(key);
+    final record = progress != null && _matchesSnapshot(raw, progress)
+        ? {
+            ...raw,
+            for (final field in _progressFields) field: progress[field],
+            'cachedChapterIds': progress['cachedChapterIds'],
+          }
+        : raw;
+    _remember(key, record, _summaryOf(record, _chapterCount(record)));
+    return record;
+  }
+
+  Future<Map?> _progress(String key) async {
+    final progressKey = _progressKey(key);
+    if (!box.containsKey(progressKey)) return null;
+    final raw = await box.get(progressKey);
+    if (raw is! Map ||
+        raw['id'] != key.substring(5) ||
+        raw.containsKey('chapters')) {
+      return null;
+    }
+    final ids = raw['cachedChapterIds'];
+    if (ids is! List ||
+        ids.length != raw['cachedChapterCount'] ||
+        ids.any((id) => id is! String || id.isEmpty) ||
+        (raw['pinned'] != null && raw['pinned'] is! bool)) {
+      return null;
+    }
+    for (final field in const [
+      'catalogueRevision',
+      'catalogueCount',
+      'cachedChapterCount',
+      'cachedByteCount',
+    ]) {
+      final value = raw[field];
+      if (value is! int || value < 0) return null;
+    }
+    final images = raw['offlineImageByteCount'];
+    if (images != null && (images is! int || images < 0)) return null;
     return raw;
   }
+
+  // A legacy book has revision zero until its directory is refreshed.
+  bool _matchesSnapshot(Map book, Map progress) =>
+      book['id'] == progress['id'] &&
+      (book['catalogueRevision'] ?? 0) == progress['catalogueRevision'];
 
   // A budget or shelf scan must not evict the active download's directory.
   Future<Map<String, dynamic>?> summary(String key) async {
     final cached = _summaries[key];
     if (cached != null) return cached;
+    if (!box.containsKey(key)) return null;
+    final progress = await _progress(key);
+    if (progress != null) {
+      final revision = await box.get(_revisionKey(key), defaultValue: 0);
+      if (revision == progress['catalogueRevision']) {
+        return _summaries[key] = _summaryOf(
+          progress,
+          progress['catalogueCount'] as int,
+        );
+      }
+    }
     final raw = await box.get(key);
     if (raw is! Map) return null;
-    return _summaries[key] = _summaryOf(raw);
+    final latest = progress != null && _matchesSnapshot(raw, progress)
+        ? progress
+        : raw;
+    return _summaries[key] = _summaryOf(latest, _chapterCount(raw));
   }
 
   int sortKey(String key) {
@@ -251,18 +361,61 @@ class _ChapterCatalog {
   }
 
   Future<void> put(String key, Map record, {String? sizeKey}) async {
-    if (sizeKey == null) {
-      await box.put(key, record);
-    } else {
-      await box.putAll({key: record, sizeKey: record['cachedByteCount']});
+    final chapters = record['chapters'];
+    // Progress updates copy the outer map but reuse the immutable row list.
+    // Refreshes and word-count changes replace the list.
+    final sameRows =
+        key == _recentKey && identical(chapters, _recent?['chapters']);
+    final count = sameRows
+        ? _summaries[key]!['catalogueCount'] as int
+        : _chapterCount(record);
+    final summary = _summaryOf(record, count);
+    final progressKey = _progressKey(key);
+    final split =
+        (chapters is List && chapters.length >= _splitAt) ||
+        box.containsKey(progressKey);
+    // Hive recovers complete frames in order. Write the revision before
+    // changing the snapshot so an interrupted refresh forces a cold summary
+    // to check which version of the book actually reached disk.
+    if (split && !sameRows) {
+      final previous = key == _recentKey
+          ? (_recent?['catalogueRevision'])
+          : null;
+      record['catalogueRevision'] = previous is int ? previous + 1 : 1;
     }
-    _remember(key, record);
+    final writes = <String, dynamic>{
+      if (split && !sameRows) _revisionKey(key): record['catalogueRevision'],
+      if (!split || !sameRows) key: record,
+      if (split)
+        progressKey: {
+          ...summary,
+          'id': record['id'],
+          'catalogueRevision': record['catalogueRevision'] ?? 0,
+          'cachedChapterIds': record['cachedChapterIds'],
+        },
+      ?sizeKey: record['cachedByteCount'],
+    };
+    if (writes.length == 1) {
+      await box.put(writes.keys.single, writes.values.single);
+    } else {
+      await box.putAll(writes);
+    }
+    if (!sameRows) _positions.remove(key);
+    _remember(key, record, summary);
   }
 
   Future<void> deleteAll(Iterable<dynamic> keys) async {
-    await box.deleteAll(keys);
+    await box.deleteAll([
+      ...keys,
+      for (final key in keys)
+        if (key is String && key.startsWith('book:')) ...[
+          _progressKey(key),
+          _revisionKey(key),
+        ],
+    ]);
     for (final key in keys) {
       _summaries.remove(key);
+      _positions.remove(key);
       if (key == _recentKey) {
         _recentKey = null;
         _recent = null;
@@ -273,6 +426,7 @@ class _ChapterCatalog {
   Future<void> clear() async {
     await box.clear();
     _summaries.clear();
+    _positions.clear();
     _recentKey = null;
     _recent = null;
   }
@@ -1004,6 +1158,48 @@ class ChapterCacheStore
     return books;
   });
 
+  /// Recheck a book from [verifiedBooks] without enumerating other books or
+  /// their chapter keys. A stale inventory needs the full reconciliation again.
+  Future<({CachedBook book, int index})?> verifiedBookStart(
+    String bookId, {
+    required Set<String> expectedIds,
+    required bool reversed,
+  }) {
+    if (bookId.isEmpty || expectedIds.isEmpty) return Future.value(null);
+    final token = writeToken(bookId);
+    return _serialize((data) async {
+      if (!_isWriteTokenCurrent(token)) return null;
+      final catalog = await _catalogBox();
+      final raw = await catalog.read('book:$bookId');
+      if (raw is! Map ||
+          raw['id'] != bookId ||
+          raw['cachedChapterCount'] != expectedIds.length) {
+        return null;
+      }
+      final ids = raw['cachedChapterIds'];
+      if (ids is! List || ids.length != expectedIds.length) return null;
+      final unlisted = ids.toSet();
+      if (!setEquals(unlisted, expectedIds)) return null;
+      final book = CachedBook.fromMap(raw);
+      if (book == null) return null;
+      // A refreshed catalogue can drop a downloaded chapter. The full scan
+      // restores such chapters from their bodies before choosing the start.
+      unlisted.removeAll(book.chapters.map((chapter) => chapter.itemId));
+      if (unlisted.isNotEmpty) return null;
+      bool available(Chapter chapter) => expectedIds.contains(chapter.itemId);
+      final index = reversed
+          ? book.chapters.lastIndexWhere(available)
+          : book.chapters.indexWhere(available);
+      final chapterId = book.chapters[index].itemId;
+      final body = await data.get(_key(bookId, chapterId));
+      if (!_matchesChapter(body, bookId, chapterId) ||
+          !_isWriteTokenCurrent(token)) {
+        return null;
+      }
+      return (book: book, index: index);
+    });
+  }
+
   /// Reconcile the catalogue against stored bodies without loading the whole
   /// chapter box into memory. Only the aggregate tab pays for this scan.
   Future<List<CachedBookSummary>> verifiedBooks() => _serializeCatalog((
@@ -1103,6 +1299,13 @@ class ChapterCacheStore
         if (bookId.isEmpty) return null;
         return CachedBook.fromMap(await box.read('book:$bookId'));
       });
+
+  /// Directory length and optional reading position, independent of how
+  /// many chapter bodies are currently cached.
+  Future<({int total, int? sourceIndex})> shelfCatalogueInfo(
+    String bookId,
+    String? chapterId,
+  ) => _serializeCatalog((box) => box.shelfInfo('book:$bookId', chapterId));
 
   Future<Uint8List?> offlineIllustration(
     String bookId,

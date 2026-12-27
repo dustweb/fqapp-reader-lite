@@ -9,7 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -18,14 +19,14 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
-import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.MalformedURLException
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 // androidx.media:media 1.7.0 把这三个类只发在 android.support.v4.media 下
 // （androidx/media/session/ 里只有 MediaButtonReceiver）。写成 androidx.media.session
@@ -43,17 +44,15 @@ import java.util.concurrent.Executors
  * Note: 通知走 MediaStyle + MediaSessionCompat，不是普通通知——普通通知在 Android 12+
  * 折叠态不显示动作按钮，也不会进系统媒体卡片 / 锁屏媒体控制 / 耳机按键路由。
  *
- * 通知大图保留作品原封面。小米锁屏单独适配媒体会话封面，
+ * 通知与媒体会话共用清晰书封。小米设备在
  * 无图时使用品牌渐变，其他设备仍由系统回退到应用图标。
  */
 class ListenKeepAliveService : Service() {
 
     private var currentTitle: String = ""
-    private var currentCoverUrl: String = ""
 
     /** 通知大图的缓存（同一张封面只下载 + 解码一次）。 */
-    private data class Cover(val original: Bitmap, val artwork: Bitmap)
-    private val coverCache = CoverBitmapCache<Cover>()
+    private val coverCache = CoverBitmapCache<Bitmap>()
     private val fallbackArtwork by lazy {
         val size = 160
         Bitmap.createBitmap(defaultArtworkPixels(size), size, size, Bitmap.Config.ARGB_8888)
@@ -63,6 +62,11 @@ class ListenKeepAliveService : Service() {
     private val coverLoader = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "fqapp-listen-cover").apply { isDaemon = true }
     }
+
+    // A blocked socket must be disconnected outside both the main thread
+    // and the single worker currently waiting for its response.
+    private val coverConnection = AtomicReference<HttpURLConnection?>()
+    private val coverCloser = Executors.newSingleThreadExecutor()
 
     private var currentEpisode: String = ""
     private var owner: String = ""
@@ -80,7 +84,7 @@ class ListenKeepAliveService : Service() {
         val chapterId: String,
         val title: String,
         val subtitle: String,
-        val cover: Cover?,
+        val cover: Bitmap?,
         val durationMs: Long,
         val showPause: Boolean,
         val hasPrev: Boolean,
@@ -154,7 +158,9 @@ class ListenKeepAliveService : Service() {
             .cancel(NOTIFICATION_ID)
         mediaSession?.release()
         mediaSession = null
+        ensureCover("", CoverNetwork.OFFLINE)
         coverLoader.shutdownNow()
+        coverCloser.shutdown()
         super.onDestroy()
     }
 
@@ -210,7 +216,6 @@ class ListenKeepAliveService : Service() {
             ?: getString(R.string.listen_notification_title)
         val episode = intent?.getStringExtra(EXTRA_EPISODE)
             ?: currentEpisode
-        val coverUrl = intent?.getStringExtra(EXTRA_COVER_URL) ?: currentCoverUrl
         val playing = intent?.getBooleanExtra(EXTRA_PLAYING, false) == true
         val now = SystemClock.elapsedRealtime()
         progress = ListenProgress(
@@ -230,8 +235,14 @@ class ListenKeepAliveService : Service() {
         hasPrev = intent?.getBooleanExtra(EXTRA_HAS_PREV, true) == true
         hasNext = intent?.getBooleanExtra(EXTRA_HAS_NEXT, true) == true
         seekSupported = intent?.getBooleanExtra(EXTRA_SEEK_SUPPORTED, false) == true
-        currentCoverUrl = coverUrl
-        ensureCover(coverUrl)
+        if (intent != null) {
+            val policy = when {
+                intent.getBooleanExtra(EXTRA_COVER_OFFLINE_ONLY, false) -> CoverNetwork.OFFLINE
+                intent.getBooleanExtra(EXTRA_COVER_WIFI_ONLY, false) -> CoverNetwork.WIFI
+                else -> CoverNetwork.ANY
+            }
+            ensureCover(intent.getStringExtra(EXTRA_COVER_URL).orEmpty(), policy)
+        }
         // Position corrections still reach the system clock even when none
         // of the visible notification fields have changed.
         refreshNotification(now)
@@ -274,7 +285,7 @@ class ListenKeepAliveService : Service() {
 
         // 大图 = 当前作品封面。没封面（或还没下载完）时不设，系统会用应用
         // 图标补位——这正是 issue #123 里「一大一小两个应用图标」的现状。
-        coverCache.value?.let { builder.setLargeIcon(it.original) }
+        coverCache.value?.let { builder.setLargeIcon(it) }
 
         // 上一章 / 上一集
         val prevIntent = PendingIntent.getService(
@@ -343,25 +354,46 @@ class ListenKeepAliveService : Service() {
         return builder.build()
     }
 
-    /**
-     * 取当前封面的 Bitmap。只在 URL 变了的时候真的去下载；同一个 URL 只解码一次。
-     *
-     * 取到之后刷一次通知与媒体元数据——系统把大图缓存在通知对象里，只 setLargeIcon
-     * 而不重新 notify 是不会更新的（官方 `dn2/i.java` 的 `FMPlayerSDK.updateNotification`
-     * 就是这一步）。
-     */
-    private fun ensureCover(url: String) {
-        if (!coverCache.select(url)) return
-        // 没有封面：`select` 已经把缓存清空了，下一次 buildNotification 自然不
-        // 带大图，不会把上一本的封面留在通知上；此刻也不需要提前 notify。
-        if (url.isBlank()) return
+    private fun ensureCover(url: String, policy: CoverNetwork) {
+        val previous = coverCache.pending
+        val next = coverCache.select(url, policy)
+        if (previous != null && !coverCache.isCurrent(previous)) {
+            coverConnection.getAndSet(null)?.let { stale ->
+                coverCloser.execute { runCatching { stale.disconnect() } }
+            }
+        }
+        if (next != null) loadCover(next)
+    }
+
+    private fun loadCover(request: CoverBitmapCache.Request) {
+        if (!coverCache.isCurrent(request) || coverLoader.isShutdown) return
         coverLoader.execute {
-            val cover = downloadCover(url)?.let { Cover(it, listenArtwork(it)) }
-            // 回到主线程再动通知 / 媒体会话。
+            val result = try {
+                fetchListenCover(
+                    current = { coverCache.isCurrent(request) },
+                    open = { openCover(request)?.also { coverConnection.set(it) } },
+                    decode = ::decodeListenCover
+                )
+            } finally {
+                coverConnection.set(null)
+            }
             mainHandler.post {
-                // 下载期间又换了书：丢掉这份结果（官方用 URL 比较做同一件事）。
-                if (mediaSession == null || !coverCache.accept(url, cover)) return@post
-                refreshNotification()
+                if (mediaSession == null || !coverCache.isCurrent(request)) return@post
+                when (result) {
+                    is CoverFetch.Loaded -> {
+                        if (coverCache.accept(request, result.value)) refreshNotification()
+                    }
+                    CoverFetch.Retry -> {
+                        val next = coverCache.retry(request)
+                        if (next == null) {
+                            coverCache.accept(request, null)
+                        } else {
+                            mainHandler.postDelayed({ loadCover(next) }, next.delayMs)
+                        }
+                    }
+                    CoverFetch.Blocked -> coverCache.select(request.url, CoverNetwork.OFFLINE)
+                    CoverFetch.Rejected -> coverCache.accept(request, null, permanent = true)
+                }
             }
         }
     }
@@ -395,32 +427,29 @@ class ListenKeepAliveService : Service() {
         published = content
     }
 
-    /** 下载 + 解码封面。失败一律返回 null，调用方按「没有封面」处理。 */
-    private fun downloadCover(url: String): Bitmap? {
-        return try {
-            val source = URL(url)
-            if (source.protocol != "https" && source.protocol != "http") return null
-            val connection = source.openConnection() as? HttpURLConnection ?: return null
-            connection.connectTimeout = COVER_TIMEOUT_MS
-            connection.readTimeout = COVER_TIMEOUT_MS
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "fqapp")
-            try {
-                // 通知大图最大也就 256dp@3x 上下，按 512px 采样解码，别把整张
-                // 原图读进内存。
-                val options = BitmapFactory.Options().apply { inSampleSize = 2 }
-                connection.inputStream.use { BitmapFactory.decodeStream(it, null, options) }
-            } finally {
-                connection.disconnect()
+    private fun openCover(request: CoverBitmapCache.Request): HttpURLConnection? {
+        val source = URL(request.url)
+        if (source.protocol != "https" && source.protocol != "http") throw MalformedURLException()
+        // Check each attempt and pin it to that network. The device can
+        // switch transports while a retry waits for its backoff timer.
+        val connection = when (request.network) {
+            CoverNetwork.OFFLINE -> return null
+            CoverNetwork.WIFI -> {
+                val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+                val network = manager.activeNetwork ?: return null
+                val caps = manager.getNetworkCapabilities(network) ?: return null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !isWifiOnlyCoverNetwork(caps::hasTransport)
+                ) return null
+                network.openConnection(source)
             }
-        } catch (error: IOException) {
-            Log.w(TAG, "listen cover download failed", error)
-            null
-        } catch (error: SecurityException) {
-            // 缺少 INTERNET 权限或明文 HTTP 被禁：当作没有封面处理。
-            Log.w(TAG, "listen cover blocked", error)
-            null
-        }
+            CoverNetwork.ANY -> source.openConnection()
+        } as? HttpURLConnection ?: throw MalformedURLException()
+        connection.connectTimeout = COVER_TIMEOUT_MS
+        connection.readTimeout = COVER_TIMEOUT_MS
+        connection.instanceFollowRedirects = true
+        connection.setRequestProperty("User-Agent", "fqapp")
+        return connection
     }
 
     /** 点击通知卡片 / 系统媒体卡片都拉起主界面。 */
@@ -487,7 +516,7 @@ class ListenKeepAliveService : Service() {
         if (progress.durationMs > 0) {
             metadata.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, progress.durationMs)
         }
-        val artwork = coverCache.value?.artwork ?: if (useListenArtwork) fallbackArtwork else null
+        val artwork = coverCache.value ?: if (useFallbackArtwork) fallbackArtwork else null
         artwork?.let { metadata.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
         session.setMetadata(metadata.build())
     }
@@ -536,6 +565,8 @@ class ListenKeepAliveService : Service() {
         const val EXTRA_DURATION_MS = "durationMs"
         const val EXTRA_SPEED = "speed"
         const val EXTRA_COVER_URL = "coverUrl"
+        const val EXTRA_COVER_WIFI_ONLY = "coverWifiOnly"
+        const val EXTRA_COVER_OFFLINE_ONLY = "coverOfflineOnly"
 
         private const val ACTION_PLAY = "com.fqapp.fqapp.ACTION_PLAY"
         private const val ACTION_PAUSE = "com.fqapp.fqapp.ACTION_PAUSE"
@@ -550,8 +581,6 @@ class ListenKeepAliveService : Service() {
         private const val REQUEST_STOP = 104
 
         private const val MEDIA_SESSION_TAG = "fqapp-listen"
-
-        private const val TAG = "fqapp-listen"
 
         /** 封面下载的建连 / 读超时：后台服务里不能挂住太久。 */
         private const val COVER_TIMEOUT_MS = 8_000

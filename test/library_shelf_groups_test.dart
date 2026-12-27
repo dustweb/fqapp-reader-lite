@@ -7,6 +7,9 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/shelf_view_state.dart';
+import 'package:fqapp/services/app_style_tokens.dart';
+import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
@@ -43,6 +46,310 @@ void main() {
       // Temp directory cleanup is noise.
     }
   });
+
+  final groups = ShelfGroupStore.instance;
+  final view = ShelfViewStore.instance;
+
+  Future<String> seed(WidgetTester tester) async {
+    view.resetForTest();
+    late String folder;
+    await tester.binding.setSurfaceSize(const Size(390, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      await ShelfStore.instance.add(_item('a', title: '山中来信'));
+      await ShelfStore.instance.add(_item('b', title: '独立小说'));
+      await ShelfStore.instance.add(_item('c', title: '另一部小说'));
+      await ShelfStore.instance.togglePin(_item('b'));
+      await groups.importGroups(
+        names: ['在读', '空文件夹'],
+        assignments: {'book:a': '在读'},
+      );
+      folder = groups.groups.keys.first;
+    });
+    return folder;
+  }
+
+  Finder cell(String id) => find.byKey(ValueKey('shelf-folder-$id'));
+  Finder book(String id) => find.byKey(ValueKey('shelf-book-book:$id'));
+  Future<void> tap(WidgetTester tester, String key) async {
+    await tester.tap(find.byKey(ValueKey(key)));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('默认平铺，分类开关持久化；同屏不重复，置顶只调整文件夹', (tester) async {
+    final id = await seed(tester);
+    final empty = groups.groups.keys.last;
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+    expect(cell(id), findsNothing);
+    await tap(tester, 'shelf-category');
+    await tap(tester, 'shelf-folder-toggle');
+    await view.whenIdle();
+    await view.load();
+    expect(view.state.showFolders, isTrue);
+    expect(cell(id), findsOneWidget);
+    expect(cell(empty), findsOneWidget);
+    expect(book('a'), findsNothing);
+    expect(book('b'), findsOneWidget);
+    expect(
+      tester.getTopLeft(cell(empty)).dy,
+      greaterThan(tester.getTopLeft(book('b')).dy),
+    );
+    for (final target in [id, empty, empty]) {
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(ValueKey('shelf-folder-pin-$target')));
+        await groups.whenIdle();
+      });
+      await tester.pumpAndSettle();
+      final first = groups.pinnedAt(empty) != null ? empty : id;
+      expect(
+        tester.getTopLeft(cell(first)).dy,
+        lessThan(tester.getTopLeft(book('b')).dy),
+      );
+    }
+    expect(groups.pinnedAt(id), isNotNull);
+    expect(groups.pinnedAt(empty), isNull);
+    expect(
+      ShelfStore.instance.records().singleWhere((e) => e.item.id == 'b').pinned,
+      isTrue,
+    );
+    await tap(tester, 'shelf-category');
+    await tap(tester, 'shelf-folder-toggle');
+    expect(book('a'), findsOneWidget);
+    expect(cell(id), findsNothing);
+  });
+
+  testWidgets('多选只操作当前层；返回先退编辑，再退文件夹；空组可进可退', (tester) async {
+    final id = await seed(tester);
+    await view.setShowFolders(true);
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tester.longPress(book('b'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'shelf-select-all');
+    expect(find.text('已选择 2 本'), findsOneWidget);
+    await tester.tap(cell(id));
+    await tester.pumpAndSettle();
+    expect(book('a'), findsNothing);
+    await tap(tester, 'shelf-edit-done');
+    await tester.tap(cell(id));
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+    expect(book('b'), findsNothing);
+    await tester.longPress(book('a'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+    expect(find.byKey(const Key('shelf-edit-done')), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(cell(id), findsOneWidget);
+    await tester.tap(cell(groups.groups.keys.last));
+    await tester.pumpAndSettle();
+    expect(find.text('文件夹暂无书籍'), findsOneWidget);
+    await tap(tester, 'shelf-folder-back');
+    expect(cell(id), findsOneWidget);
+  });
+
+  for (final style in ['minimal', 'channel']) {
+    testWidgets('经典 $style 的文件夹计数跟随当前结果，清除筛选留在组内', (tester) async {
+      final id = await seed(tester);
+      setSingleChapterPrefs({
+        'shelfShowFolders': true,
+        'classic_shelf_header_style': style,
+        'classic_bookshelf_layout': 2,
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(extensions: [const AppStyleTokens.classic()]),
+          home: const LibraryPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder count(int n) => find.descendant(
+        of: find.byKey(const Key('shelf-group-chip')),
+        matching: find.text('$n'),
+      );
+      expect(count(3), findsOneWidget);
+      await tester.tap(cell(id));
+      await tester.pumpAndSettle();
+      expect(count(1), findsOneWidget);
+      await view.setFilter(ShelfReadingFilter.finished);
+      await tester.pumpAndSettle();
+      expect(count(0), findsOneWidget);
+      await tap(tester, 'classic-shelf-clear-filters');
+      expect(view.state.category, id);
+      expect(count(1), findsOneWidget);
+      expect(find.text('山中来信'), findsOneWidget);
+      await tap(tester, 'shelf-folder-back');
+      await tester.tap(cell(groups.groups.keys.last));
+      await tester.pumpAndSettle();
+      expect(count(0), findsOneWidget);
+    });
+  }
+
+  testWidgets('收起搜索后全选和移出只处理根目录可见的小说', (tester) async {
+    final id = await seed(tester);
+    await view.setShowFolders(true);
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tap(tester, 'shelf-in-search-toggle');
+    await tester.enterText(find.byKey(const Key('shelf-search-input')), '山中');
+    await tester.pumpAndSettle();
+    await tester.longPress(book('a'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'shelf-in-search-toggle');
+    expect(book('a'), findsNothing);
+    expect(cell(id), findsOneWidget);
+    expect(find.text('已选择 0 本'), findsOneWidget);
+    await tap(tester, 'shelf-select-all');
+    expect(find.text('已选择 2 本'), findsOneWidget);
+    await tester.runAsync(() async {
+      final removed = Completer<void>();
+      final changes = ShelfStore.instance.listenable;
+      void onChanged() => removed.complete();
+      changes.addListener(onChanged);
+      try {
+        await tester.tap(find.byKey(const Key('shelf-remove-action')));
+        await removed.future.timeout(const Duration(seconds: 5));
+      } finally {
+        changes.removeListener(onChanged);
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(ShelfStore.instance.records().map((r) => r.item.id), ['a']);
+    expect(groups.groupOfKey('book:a'), id);
+  });
+
+  testWidgets('编辑时切换分类或筛选会清理不可见的选择', (tester) async {
+    final id = await seed(tester);
+    await view.setShowFolders(true);
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tester.tap(cell(id));
+    await tester.pumpAndSettle();
+    await tester.longPress(book('a'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'shelf-category');
+    await tap(tester, 'shelf-category-option-_all');
+    expect(find.text('已选择 0 本'), findsOneWidget);
+    await tap(tester, 'shelf-select-all');
+    expect(find.text('已选择 2 本'), findsOneWidget);
+    await view.setFilter(ShelfReadingFilter.finished);
+    await tester.pumpAndSettle();
+    await view.setFilter(ShelfReadingFilter.all);
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 0 本'), findsOneWidget);
+  });
+
+  testWidgets('搜索直达组内小说，筛选隐藏空组，历史页不折叠，删除分组后恢复平铺', (tester) async {
+    final id = await seed(tester);
+    await view.setShowFolders(true);
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tap(tester, 'shelf-in-search-toggle');
+    await tester.enterText(find.byKey(const Key('shelf-search-input')), '山中');
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+    expect(book('b'), findsNothing);
+    expect(cell(id), findsNothing);
+    await tap(tester, 'shelf-search-close');
+    await view.setFilter(ShelfReadingFilter.unread);
+    await tester.pumpAndSettle();
+    expect(cell(groups.groups.keys.last), findsNothing);
+    expect(cell(id), findsOneWidget);
+    await tester.tap(find.text('浏览历史'));
+    await tester.pumpAndSettle();
+    expect(cell(id), findsNothing);
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byKey(const Key('library-tabs')),
+            matching: find.text('书架'),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(cell(id));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => groups.removeGroup(id));
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+    expect(book('b'), findsOneWidget);
+    expect(find.byKey(const Key('shelf-folder-back')), findsNothing);
+  });
+
+  testWidgets('只有空文件夹的书架在窄屏墨水屏固定宫格仍可打开和返回', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final before = einkModeNotifier.value;
+    addTearDown(() => einkModeNotifier.value = before);
+    einkModeNotifier.value = true;
+    setSingleChapterPrefs({
+      'shelfShowFolders': true,
+      'shelfLayout': 'grid',
+      'shelfGridDensity': '3x4',
+    });
+    await tester.runAsync(
+      () => groups.importGroups(names: ['长' * 30], assignments: {}),
+    );
+    final id = groups.groups.keys.single;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.createTheme(Brightness.light, einkMode: true),
+        home: const LibraryPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: cell(id), matching: find.text('0 本')),
+      findsOneWidget,
+    );
+    await tester.tap(cell(id));
+    await tester.pumpAndSettle();
+    expect(find.text('文件夹暂无书籍'), findsOneWidget);
+    await tap(tester, 'shelf-folder-back');
+    expect(cell(id), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (style, layout, mode) in [
+    (const AppStyleTokens.classic(), 0, 'list'),
+    (const AppStyleTokens.minimal(), 1, 'list'),
+    (const AppStyleTokens.study(), 2, 'list'),
+    for (final mode in ['grid', 'shelfGrid', 'shelfList'])
+      (const AppStyleTokens.archive(), 0, mode),
+  ]) {
+    testWidgets('同屏布局 ${style.style.name} / $layout / $mode', (tester) async {
+      final id = await seed(tester);
+      await tester.runAsync(() => groups.setPinned(id, true));
+      setSingleChapterPrefs({
+        'shelfShowFolders': true,
+        'classic_bookshelf_layout': layout,
+        'classic_shelf_header_style': ['minimal', 'channel', 'pills'][layout],
+        'shelfLayout': mode,
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark().copyWith(extensions: [style]),
+          home: const LibraryPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(cell(id), findsOneWidget);
+      expect(find.text('山中来信'), findsNothing);
+      await tester.ensureVisible(cell(id));
+      await tester.pumpAndSettle();
+      await tester.tap(cell(id));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('shelf-folder-back')), findsOneWidget);
+      await tap(tester, 'shelf-folder-back');
+      expect(cell(id), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('分组作用于书架 / 浏览历史 / 收藏三个 tab', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));

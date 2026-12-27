@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/logging/log_viewer_controller.dart';
@@ -43,6 +44,31 @@ void main() {
     expect(logs.displayEntries.single.tag, 'player-load');
     logs.setFilters(const LogFilterSelection(level: LogLevel.info));
     expect(logs.displayEntries, isEmpty);
+  });
+
+  test('Windows playback filter includes episode, window and decoder tags', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const tags = [
+      'player-load',
+      'drama',
+      'drama-inline',
+      'desktop-player',
+      'mpv',
+      'player-decoder',
+      'player-native',
+      'windows-audio',
+      'desktop-autoplay',
+      'player-awake',
+      'player-quality',
+    ];
+    for (final tag in tags) {
+      AppLog.i(tag, 'step');
+    }
+    AppLog.i('api', 'mpv');
+    final logs = LogViewerController()..setPlayerOnly(true);
+    addTearDown(logs.dispose);
+    expect(logs.displayEntries.map((entry) => entry.tag), tags);
   });
 
   test('stale Rust completion cannot overwrite application source', () async {

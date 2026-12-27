@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -86,6 +88,78 @@ void main() {
       expect(PluginManager.instance.activePlugin, isNull);
     },
   );
+
+  testWidgets('Legado 空频道下拉时保留刷新组件和空态，完成后展示新书', (tester) async {
+    final gate = Completer<List<LegadoBookItem>>();
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LegadoSourceHomeBody(
+            source: searchOnlyLegado.copyWith(exploreUrl: '甲频道::/a'),
+            exploreLoader: (source, url) async {
+              if (++calls == 1) return [];
+              return gate.future;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('该频道暂无书籍'), findsOneWidget);
+    final indicator = tester.state<RefreshIndicatorState>(
+      find.byType(RefreshIndicator),
+    );
+    final refresh = indicator.show();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(calls, 2);
+    expect(indicator.mounted, isTrue);
+    expect(find.textContaining('该频道暂无书籍'), findsOneWidget);
+    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    gate.complete([
+      LegadoBookItem(
+        sourceUrl: searchOnlyLegado.bookSourceUrl,
+        sourceName: searchOnlyLegado.bookSourceName,
+        bookUrl: '/book',
+        name: '新作品',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(find.text('新作品'), findsOneWidget);
+  });
+
+  testWidgets('切换 Legado 频道失败后不展示上个频道的书', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LegadoSourceHomeBody(
+            source: searchOnlyLegado.copyWith(exploreUrl: '甲频道::/a&&乙频道::/b'),
+            exploreLoader: (source, url) async {
+              if (url == '/b') throw StateError('offline');
+              return [
+                LegadoBookItem(
+                  sourceUrl: source.bookSourceUrl,
+                  sourceName: source.bookSourceName,
+                  bookUrl: '/book',
+                  name: '甲作品',
+                ),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('甲作品'), findsOneWidget);
+    await tester.tap(find.text('乙频道'));
+    await tester.pumpAndSettle();
+    expect(find.text('甲作品'), findsNothing);
+    expect(find.text('重试'), findsOneWidget);
+  });
 
   testWidgets(
     'LegadoSourceHomeBody shows explicit degradation when source has no exploreUrl',

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/playlet_comment.dart';
 import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/episode_source_cache.dart';
@@ -238,7 +239,7 @@ void main() {
             hotComments: [comment],
           ),
           panel: const PlayerPanelChromeBinding(
-            fillScreen: true,
+            videoFit: VideoFit.fillFrame,
             defaultMute: false,
             qualityVariants: [variant],
             currentQualityUrl: 'https://cdn.example/1080.mp4',
@@ -272,7 +273,7 @@ void main() {
     expect(chrome.danmakuSettings.alpha, 180);
     expect(chrome.commentCount, 42);
     expect(chrome.hotComments, [comment]);
-    expect(chrome.fillScreen, isTrue);
+    expect(chrome.videoFit, VideoFit.fillFrame);
     expect(chrome.defaultMute, isFalse);
     expect(chrome.qualityVariants, [variant]);
     expect(chrome.currentQualityUrl, 'https://cdn.example/1080.mp4');

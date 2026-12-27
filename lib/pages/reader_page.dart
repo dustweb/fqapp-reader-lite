@@ -16,6 +16,7 @@ import 'system_tts_settings_page.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' show ColorFilter, ImageFilter;
@@ -56,6 +57,7 @@ import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_request_tracker.dart';
+import '../services/ai_reading/ai_book_proofread.dart';
 import '../services/ai_reading/ai_chapter_snapshot.dart';
 import '../services/ai_reading/ai_comment_hints.dart';
 import '../services/ai_reading/ai_controller.dart';
@@ -161,6 +163,7 @@ import '../widgets/ai_reading/ai_ui.dart';
 import '../widgets/reader/reader_status_bar.dart';
 import '../widgets/reader/reader_text_selection.dart';
 import '../widgets/reader/reader_theme.dart';
+import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/reader/reader_custom_background.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/wenku/wenku_ui.dart';
@@ -209,6 +212,35 @@ typedef ParagraphCommentResolver =
       String? cursor,
     );
 
+/// Resolves the reply page for one comment in a paragraph's idea sheet when
+/// the source supplies its own reply rule (Legado `ruleComment.replies`).
+typedef ParagraphReplyResolver =
+    Future<CommentReplyPage> Function(
+      String itemId,
+      int paraIndex,
+      String commentId,
+      String? cursor,
+    );
+
+/// Text-based sources resolve both comments and replies against the same
+/// accepted body as the bubbles, even while another chapter is loading.
+class ReaderTextIdeas extends ChapterIdeas {
+  ReaderTextIdeas({
+    required ChapterIdeas ideas,
+    required String textVersion,
+    required this.comments,
+    this.replies,
+  }) : super(
+         paragraphs: ideas.paragraphs,
+         chapterEndParaIndex: ideas.chapterEndParaIndex,
+         hasUncountedChapterComments: ideas.hasUncountedChapterComments,
+         itemVersion: '${ideas.itemVersion}:$textVersion',
+       );
+
+  final ParagraphCommentResolver comments;
+  final ParagraphReplyResolver? replies;
+}
+
 class ReaderPage extends StatefulWidget {
   final String bookId;
   final String title;
@@ -248,8 +280,20 @@ class ReaderPage extends StatefulWidget {
   /// driving its own data).
   final ChapterIdeasLoader? ideasLoader;
 
+  /// Reads the body via the reader's shared chapter request and bounded cache.
+  final Future<ChapterIdeas> Function(String itemId, ChapterContent content)?
+  textIdeasLoader;
+
+  /// Text-only sources have no upstream `<p idx>` paragraph ids; when true,
+  /// paragraph comment buckets are keyed by the body paragraph ordinal.
+  final bool ordinalParagraphIdeas;
+
   /// Resolves one paragraph's comment bodies. See [ParagraphCommentResolver].
   final ParagraphCommentResolver? commentResolver;
+
+  /// Resolves one comment's replies for injected comment data. See
+  /// [ParagraphReplyResolver].
+  final ParagraphReplyResolver? replyResolver;
 
   /// 加入书架时用的条目（issue #103）。详情页传入原 `MediaItem`，书架卡片因此
   /// 保留作者/徽标等字段；其他入口省略，按 [bookId]/[title]/[cover] 兜底成小说。
@@ -274,7 +318,10 @@ class ReaderPage extends StatefulWidget {
     this.readerDevice,
     this.imageProviderFactory,
     this.ideasLoader,
+    this.textIdeasLoader,
+    this.ordinalParagraphIdeas = false,
     this.commentResolver,
+    this.replyResolver,
     this.shelfItem,
     this.bookDetail,
     this.bookDetailLoader,
@@ -360,7 +407,7 @@ class _ReaderPageState extends State<ReaderPage>
     setState(() {
       _content = text;
       _chapterContent = content;
-      _replacement = result;
+      _applyChapterReplacement(result);
       _savedPosition = position;
       _narrationRange = null;
       _locationHighlight = null;
@@ -551,6 +598,7 @@ class _ReaderPageState extends State<ReaderPage>
       nextUnderlineStore.changes.addListener(_underlineStoreChangedListener);
     }
     if (oldWidget.bookId != widget.bookId) {
+      _releaseEpubDocument();
       _desktopComments = null;
       _resetDesktopNavigation();
       _stopAutoTurn();
@@ -594,6 +642,7 @@ class _ReaderPageState extends State<ReaderPage>
     });
     if (_routeCurrent != current) {
       _routeCurrent = current;
+      _epubDocument?.pauseVerification(!current || !_appActive);
       if (!current) {
         ++_chapterPrefetchGeneration;
         _pauseAutoTurn();
@@ -727,6 +776,8 @@ class _ReaderPageState extends State<ReaderPage>
     _settleReadTime();
     _sessionActive = false;
     unawaited(_persistProgress(lifecycleFlush: true));
+    // The last progress snapshot still needs the logical EPUB anchor.
+    _releaseEpubDocument();
     EinkRefreshService.instance.flashRequest.removeListener(
       _onEinkFlashRequest,
     );
@@ -766,9 +817,11 @@ class _ReaderPageState extends State<ReaderPage>
       _settleReadTime();
       _sessionActive = false;
       _appActive = false;
+      _epubDocument?.pauseVerification(true);
       unawaited(_persistProgress(lifecycleFlush: true));
     } else if (resumed && !_appActive) {
       _appActive = true;
+      _epubDocument?.pauseVerification(!_routeCurrent);
       if (!_loading && _content.isNotEmpty) {
         _readStart = DateTime.now();
         _sessionActive = true;

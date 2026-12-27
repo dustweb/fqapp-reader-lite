@@ -727,6 +727,36 @@ void main() {
     }
   });
 
+  test('旧版时长按 Hive 键和处理顺序归属，重复别名不重复计入', () async {
+    await store.init();
+    await Hive.box('history').putAll({
+      7: {'id': 'stale', 'kind': 'audio'},
+      '': {'kind': 'audio'},
+      '7': {'kind': 'manga'},
+      'audio:7': {'kind': 'manga'},
+      'audio:8': {'kind': 'audio', 'contentId': '8'},
+      'unused': {'id': 'stale', 'kind': 'manga'},
+      'damaged': 123,
+    });
+    expect(store.readTimeSnapshot(), isEmpty);
+
+    const day = '2026-9-8';
+    await Hive.box('read_time').putAll({
+      '': {day: 1.0},
+      '7': {day: 60.0},
+      'audio:8': {day: 15.0},
+      'stale': {day: 30.0},
+      'damaged': {day: 45.0},
+    });
+    expect(store.readTimeSnapshot(), {
+      '': {day: 1.0},
+      'manga:audio:7': {day: 60.0},
+      'audio:8': {day: 15.0},
+      'stale': {day: 30.0},
+      'damaged': {day: 45.0},
+    });
+  });
+
   test(
     'novel time is isolated while its first full history save still needs retry',
     () async {

@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+import 'expressive_player_option.dart';
 
 import '../../services/episode_source_cache.dart';
 import '../../services/playback_format.dart';
@@ -64,7 +66,15 @@ Future<T?> _showOptionSheet<T>(
   useSafeArea: true,
   backgroundColor: dark ? const Color(0xFF1C1C1C) : const Color(0xFFFAFAFA),
   shape: RoundedRectangleBorder(
-    borderRadius: BorderRadius.vertical(top: Radius.circular(dark ? 12 : 16)),
+    borderRadius: BorderRadius.vertical(
+      top: Radius.circular(
+        expressiveControls(context)
+            ? 28
+            : dark
+            ? 12
+            : 16,
+      ),
+    ),
   ),
   builder: (_) => child,
 );
@@ -141,6 +151,15 @@ class PlayletOptionSheet<T> extends StatelessWidget {
             itemBuilder: (context, index) {
               final option = options[index];
               final selected = isSelected(option.value);
+              if (expressiveControls(context)) {
+                return ExpressivePlayerOption(
+                  key: ValueKey('$sheetKey-$index'),
+                  label: option.label,
+                  selected: selected,
+                  dark: dark,
+                  onTap: () => Navigator.pop(context, option.value),
+                );
+              }
               return InkWell(
                 key: ValueKey('$sheetKey-$index'),
                 onTap: () => Navigator.pop(context, option.value),

@@ -1,6 +1,8 @@
 import 'dart:convert';
-import 'dart:ui' show Tristate;
+import 'dart:ui' show SemanticsAction, Tristate;
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ETabs, M3ESwitch, M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -838,9 +840,207 @@ void main() {
       expect(back.$2, closeTo(before.$2, 8));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('Expressive 目录支持开关整行点击、书签徽标、滑动和即时换肤', (tester) async {
+      final store = await _style(AppThemeStyle.expressive);
+      final marks = _PanelStore([_mark(1)]);
+      final reversals = <bool>[];
+      addTearDown(marks.changes.dispose);
+      await _launch<int>(
+        tester,
+        store,
+        ReaderDirectorySheet(
+          chapters: [
+            Chapter(itemId: 'chapter', title: '第一章', volumeName: ''),
+            Chapter(itemId: 'next', title: '第二章', volumeName: ''),
+          ],
+          currentIndex: 0,
+          cachedIds: const {},
+          bookId: 'book',
+          aiStatuses: const [],
+          aiController: AiReadingController.instance,
+          bookmarkStore: marks,
+          onReverseToc: (value) async => reversals.add(value),
+        ),
+      );
+      final progress = find.byType(M3EProgressIndicator);
+      expect(tester.widget<M3EProgressIndicator>(progress).value, 0.5);
+      final tabs = tester.widget<M3ETabs>(find.byType(M3ETabs));
+      expect(tabs.tabs.last.badgeCount, 1);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.tap(find.byTooltip('目录菜单'));
+      await tester.pumpAndSettle();
+      expect(find.byType(M3ESwitch), findsNWidgets(3));
+      await tester.tapAt(tester.getCenter(find.byType(M3ESwitch).first));
+      await tester.pumpAndSettle();
+      expect(reversals, [true]);
+      expect(tester.widget<M3EProgressIndicator>(progress).value, 1.0);
+
+      await tester.tap(find.text('书签').hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('共 1 个书签'), findsOneWidget);
+      expect(tester.widget<M3EProgressIndicator>(progress).value, 1.0);
+      await tester.drag(find.byType(TabBarView), const Offset(330, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<M3ETabs>(find.byType(M3ETabs)).selectedIndex, 0);
+      expect(progress, findsOneWidget);
+      await store.select(AppThemeStyle.classic);
+      await tester.pumpAndSettle();
+      expect(find.byType(TabBar), findsOneWidget);
+      expect(find.byType(M3ETabs), findsNothing);
+      await tester.tap(find.byTooltip('目录菜单'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('目录反序'));
+      await tester.pumpAndSettle();
+      expect(reversals, [true, false]);
+    });
+
+    testWidgets('Expressive 内嵌目录在墨水屏和大字号下保留原控件', (tester) async {
+      final store = await _style(AppThemeStyle.expressive);
+      for (final (preset, scale) in [
+        (ReaderThemePreset.eink, 1.0),
+        (ReaderThemePreset.light, 1.5),
+      ]) {
+        await _pumpEmbeddedDirectory(
+          tester,
+          store: store,
+          chapters: _volumes,
+          preset: preset,
+          textScale: scale,
+        );
+        expect(find.byType(TabBar), findsOneWidget);
+        expect(find.byType(M3ETabs), findsNothing);
+        expect(find.byType(M3EProgressIndicator), findsNothing);
+        await tester.tap(find.byTooltip('目录菜单'));
+        await tester.pumpAndSettle();
+        expect(find.byType(M3ESwitch), findsNothing);
+        expect(find.text('显示字数'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
+    });
   });
 
   group('章内查找', () {
+    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+      testWidgets('章内查找桌面按钮按当前匹配位置前后翻找 ${style.name}', (tester) async {
+        final store = await _style(style);
+        final launched = await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          const ReaderFindPanel(
+            paragraphs: [ReaderFindParagraph(start: 40, text: '😀 中文内容中文')],
+            preset: ReaderThemePreset.light,
+            autofocus: true,
+          ),
+          size: const Size(330, 580),
+          textScale: 1.3,
+        );
+        final field = find.byKey(const ValueKey('reader-find-field'));
+        final previous = find.byKey(const ValueKey('reader-find-previous'));
+        final next = find.byKey(const ValueKey('reader-find-next'));
+        expect(tester.widget<IconButton>(previous).onPressed, isNull);
+        await tester.enterText(field, '中文');
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pumpAndSettle();
+        expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+        final backwards = style == AppThemeStyle.classic;
+        await tester.tap(backwards ? previous : next);
+        await tester.pumpAndSettle();
+        final session = launched.value!;
+        expect(session.selectedIndex, backwards ? 1 : 0);
+        expect(
+          session.matches[session.selectedIndex].start,
+          backwards ? 47 : 43,
+        );
+        expect(tester.takeException(), isNull);
+      }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+    }
+
+    testWidgets('章内查找不接管输入法选字、组合快捷键或无匹配的回车', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      final launched = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 10, text: '中文内容')],
+          preset: ReaderThemePreset.light,
+          autofocus: true,
+        ),
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final controller = tester.widget<TextField>(field).controller!;
+      controller.value = const TextEditingValue(
+        text: '中文',
+        composing: TextRange(start: 0, end: 2),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('完成输入后查找'), findsOneWidget);
+      await tester.enterText(field, '找不到');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('本章没有匹配文字'), findsOneWidget);
+
+      final regex = find.byKey(const ValueKey('reader-search-regex'));
+      await tester.tap(regex);
+      await tester.enterText(field, '[');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('正则表达式无效'), findsOneWidget);
+      await tester.tap(regex);
+      await tester.enterText(field, '中文');
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump();
+      for (final key in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.altLeft,
+      ]) {
+        await tester.sendKeyDownEvent(key);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(key);
+      }
+      await tester.pumpAndSettle();
+      expect(launched.closed, isFalse);
+      expect(find.text('1 处匹配'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(launched.value!.selectedIndex, 0);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+    testWidgets('章内查找改词后取消旧的回车跳转', (tester) async {
+      final store = await _style(AppThemeStyle.classic);
+      final launched = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 10, text: '山水之间')],
+          preset: ReaderThemePreset.light,
+        ),
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      await tester.enterText(field, '山');
+      final input = tester.widget<TextField>(field);
+      // The first search has started, but its Future has not resolved yet.
+      final focus = input.focusNode!;
+      focus.onKeyEvent!(
+        focus,
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.enter,
+          logicalKey: LogicalKeyboardKey.enter,
+          timeStamp: Duration.zero,
+        ),
+      );
+      input.controller!.text = '水';
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pumpAndSettle();
+      expect(launched.closed, isFalse);
+      expect(find.text('1 处匹配'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(launched.value!.matches.single.start, 11);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
     testWidgets(
       'classic result list keeps UTF-16 offsets and returns a match',
       (tester) async {
@@ -1507,6 +1707,132 @@ void main() {
   });
 
   group('阅读设置', () {
+    testWidgets(
+      'expressive brightness ignores cancelled presses and scrolling but previews horizontal drags',
+      (tester) async {
+        final store = await _style(AppThemeStyle.expressive);
+        final brightnesses = <double>[];
+        var ends = 0;
+        await _openSettings(
+          tester,
+          store,
+          brightnesses: brightnesses,
+          onBrightnessEnd: () => ends++,
+        );
+        final brightness = find.byKey(const ValueKey('reader-brightness'));
+        final point = tester.getCenter(brightness) + const Offset(20, 0);
+        final cancelled = await tester.startGesture(point);
+        await cancelled.moveBy(const Offset(2, 1));
+        await tester.pump(const Duration(milliseconds: 150));
+        await cancelled.cancel();
+        await tester.pumpAndSettle();
+
+        final scroll = await tester.startGesture(point);
+        await tester.pump(const Duration(milliseconds: 150));
+        await scroll.moveBy(const Offset(0, -28));
+        await scroll.moveBy(const Offset(0, -25));
+        await scroll.up();
+        await tester.pumpAndSettle();
+        expect(brightnesses, isEmpty);
+        expect(ends, 0);
+
+        await tester.ensureVisible(brightness);
+        await tester.pumpAndSettle();
+        final drag = await tester.startGesture(tester.getCenter(brightness));
+        await drag.moveBy(const Offset(22, 0));
+        await tester.pump();
+        await drag.moveBy(const Offset(30, 0));
+        await tester.pump();
+        expect(brightnesses, isNotEmpty);
+        expect(ends, 0);
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(ends, 1);
+        await tester.tap(brightness);
+        await tester.pumpAndSettle();
+        expect(ends, 2);
+        await _closeSettings(tester);
+      },
+    );
+
+    testWidgets('expressive discrete sliders ignore cancelled taps', (
+      tester,
+    ) async {
+      final store = await _style(AppThemeStyle.expressive);
+      final changes = <ReaderPreferences>[];
+      await _openSettings(tester, store, changes: changes);
+      for (final key in ['reader-negative-brightness', 'reader-font-size']) {
+        final slider = find.byKey(ValueKey(key));
+        await tester.ensureVisible(slider);
+        await tester.pumpAndSettle();
+        final press = await tester.startGesture(
+          tester.getCenter(slider) + const Offset(31, 0),
+        );
+        await tester.pump(const Duration(milliseconds: 150));
+        await press.cancel();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(changes, isEmpty, reason: key);
+      }
+      await _closeSettings(tester);
+    });
+
+    testWidgets(
+      'expressive reading sliders support screen reader actions and keyboard adjustment',
+      (tester) async {
+        final store = await _style(AppThemeStyle.expressive);
+        final changes = <ReaderPreferences>[];
+        final brightnesses = <double>[];
+        var ends = 0;
+        await _openSettings(
+          tester,
+          store,
+          changes: changes,
+          brightnesses: brightnesses,
+          onBrightnessEnd: () => ends++,
+        );
+        Future<void> adjust(String key, SemanticsAction action) async {
+          final slider = find.byKey(ValueKey(key));
+          await tester.ensureVisible(slider);
+          await tester.pumpAndSettle();
+          final node = tester.getSemantics(slider);
+          expect(node.getSemanticsData().hasAction(action), isTrue);
+          node.owner!.performAction(node.id, action);
+          await tester.pumpAndSettle();
+        }
+
+        await adjust('reader-brightness', SemanticsAction.increase);
+        expect(brightnesses.last, greaterThan(.45));
+        expect(ends, 1);
+        final focus = tester
+            .widget<Focus>(
+              find
+                  .descendant(
+                    of: find.byKey(const ValueKey('reader-brightness')),
+                    matching: find.byWidgetPredicate(
+                      (w) => w is Focus && w.focusNode != null,
+                    ),
+                  )
+                  .first,
+            )
+            .focusNode!;
+        focus.requestFocus();
+        await tester.pump();
+        final previous = brightnesses.last;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(brightnesses.last, lessThan(previous));
+        expect(ends, 2);
+        await adjust('reader-negative-brightness', SemanticsAction.increase);
+        expect(changes.last.negativeBrightness, greaterThan(0));
+        await adjust('reader-font-size', SemanticsAction.increase);
+        expect(changes.last.fontSize, 19);
+        await adjust('reader-font-size', SemanticsAction.decrease);
+        expect(changes.last.fontSize, 18);
+        await _closeSettings(tester);
+      },
+    );
+
     testWidgets('classic one-screen panel drives the same preferences', (
       tester,
     ) async {

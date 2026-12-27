@@ -4,6 +4,8 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 
+import '../app_motion.dart';
+import '../dock_liquid_mark.dart';
 import 'src/app_text.dart';
 import 'src/dock_layout.dart';
 import 'src/performance_preferences.dart';
@@ -104,7 +106,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
     _membership,
   ]);
   late final _foregroundMotion = Listenable.merge([_position, _membership]);
-  late int _targetIndex = widget.selectedIndex;
+  late int _targetIndex;
   double _segmentWidth = 1;
   double _lastX = 0;
   Duration _lastTime = Duration.zero;
@@ -118,6 +120,9 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    // Seed before the first parent-driven tab change. A lazy initializer
+    // would read the new selection from didUpdateWidget and skip the spring.
+    _targetIndex = widget.selectedIndex;
     _slots = [
       for (final item in widget.items) _DockSlot(item, widget.itemWidth, true),
     ];
@@ -126,16 +131,22 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
-    if (_reduceMotion && _membership.isAnimating) _membership.value = 1;
+    _syncMotion();
+  }
+
+  void _syncMotion() {
+    _reduceMotion = widget.reduceMotion || !AppMotion.enabled(context);
+    if (!_reduceMotion) return;
+    _restTimer?.cancel();
+    if (_position.isAnimating) _position.value = _targetIndex.toDouble();
+    _press.value = _stretch.value = 0;
+    _membership.value = 1;
   }
 
   @override
   void didUpdateWidget(GlassDock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _reduceMotion =
-        widget.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    _syncMotion();
     final membershipChanged =
         oldWidget.items.length != widget.items.length ||
         oldWidget.items.indexed.any(
@@ -194,11 +205,6 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
           (item) => item.identity == slot.item.identity,
         );
       }
-    }
-    if (_reduceMotion) {
-      _press.value = 0;
-      _stretch.value = 0;
-      _membership.value = 1;
     }
   }
 
@@ -469,8 +475,12 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
   Widget _foreground(double progress, {required bool compact}) {
     var left = 0.0;
     final children = <Widget>[];
+    // Keep visual lanes aligned to the pointer grid on narrow windows.
+    final itemWidth = _membership.isCompleted
+        ? _segmentWidth
+        : widget.itemWidth;
     for (final slot in _slots) {
-      final width = slot.width(progress, widget.itemWidth);
+      final width = slot.width(progress, itemWidth);
       if (width <= .001) continue;
       children.add(
         Positioned(
@@ -480,13 +490,11 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
           bottom: 0,
           width: width,
           child: ClipRect(
-            clipBehavior: width >= widget.itemWidth - .001
-                ? Clip.none
-                : Clip.hardEdge,
+            clipBehavior: width >= itemWidth - .001 ? Clip.none : Clip.hardEdge,
             child: OverflowBox(
               alignment: Alignment.centerRight,
-              minWidth: widget.itemWidth,
-              maxWidth: widget.itemWidth,
+              minWidth: itemWidth,
+              maxWidth: itemWidth,
               child: ExcludeSemantics(
                 excluding: !slot.present,
                 child: _nav(
@@ -503,7 +511,15 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
       );
       left += width;
     }
-    return Stack(clipBehavior: Clip.none, children: children);
+    return DockLiquidMark(
+      followDrag: true,
+      position: _position.value,
+      count: widget.items.length,
+      color: Theme.of(
+        context,
+      ).colorScheme.onSurface.withValues(alpha: progress),
+      child: Stack(clipBehavior: Clip.none, children: children),
+    );
   }
 
   Widget _nav(int index, GlassDockItem item, {required bool compact}) {
@@ -526,7 +542,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
         color: color,
         active: widget.selectedIndex == index,
         animate:
-            !widget.reduceMotion &&
+            !_reduceMotion &&
             !PerformanceScope.reduceMotionOf(context) &&
             (widget.animateInactiveIcons || widget.selectedIndex == index),
       ),
@@ -578,16 +594,7 @@ class _GlassDockState extends State<GlassDock> with TickerProviderStateMixin {
                       child: FittedBox(fit: BoxFit.scaleDown, child: label),
                     ),
                   ],
-                  const SizedBox(height: 3),
-                  ExcludeSemantics(
-                    child: SizedBox(
-                      width: 12,
-                      height: 1.5,
-                      child: ColoredBox(
-                        color: scheme.onSurface.withValues(alpha: proximity),
-                      ),
-                    ),
-                  ),
+                  const SizedBox(height: 6),
                 ],
               ),
             ),

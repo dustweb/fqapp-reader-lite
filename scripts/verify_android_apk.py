@@ -6,7 +6,8 @@ Usage:
         --build-tools /opt/android-sdk/build-tools/36.0.0 \
         --report-dir build/ci-artifacts/verification
 
-Only the APK's own native libraries are inspected. This does not run Gradle,
+--updates enabled/disabled also checks the packaged manifest with the Android
+SDK build-tools aapt. This does not run Gradle,
 sign or modify the APK, or read a signing keystore. Node.js and Java must be
 available; all Python dependencies are from the standard library.
 """
@@ -315,6 +316,95 @@ def version_name_argument(value: str) -> str:
     return version
 
 
+def xml_nodes(tree: str) -> dict:
+    """Parse aapt's binary XML dump, preserving parent/child relationships."""
+    stack = []
+    root = {}
+    for line in tree.expandtabs().splitlines():
+        text = line.lstrip()
+        depth = len(line) - len(text)
+        if text.startswith('E: '):
+            while stack and stack[-1][0] >= depth:
+                stack.pop()
+            parent = stack[-1][1] if stack else root
+            node = {}
+            parent.setdefault(text.split()[1], []).append(node)
+            stack.append((depth, node))
+        elif text.startswith('A: ') and stack:
+            key, _, value = text[3:].partition('=')
+            name = key.partition('(')[0].strip()
+            stack[-1][1][name] = value.partition(' (Raw:')[0].strip().strip('"')
+    return root
+
+
+def update_paths_resource(resources: str) -> str:
+    # Resource shrinking can rename the packaged XML. Reject ambiguous variants.
+    entries = re.findall(r'(?m)^\s*resource\s+0x[\da-f]+\s+\S+:xml/update_paths:[^\n]*\n'
+                         r'\s*\(string(?:8|16)?\) "(res/[^"\n]+)"', resources, re.I)
+    if len(entries) != 1:
+        raise VerificationError('Cannot resolve unique update_paths XML')
+    return entries[0]
+
+
+def verify_update_paths(tree: str) -> None:
+    if xml_nodes(tree) != {'paths': [{'cache-path': [{'name': 'updates', 'path': 'apk-updates/'}]}]}:
+        raise VerificationError('Unexpected FileProvider directory mapping')
+
+
+def verify_update_manifest(tree: str, resources: str, enabled: bool) -> None:
+    root = xml_nodes(tree)
+    manifests = root.get('manifest', [])
+    if len(manifests) != 1:
+        raise VerificationError('Cannot parse APK manifest')
+    manifest = manifests[0]
+    permission = any(p.get('android:name') == 'android.permission.REQUEST_INSTALL_PACKAGES'
+                     for kind in ('uses-permission', 'uses-permission-sdk-23')
+                     for p in manifest.get(kind, []))
+    updates = [p for app in manifest.get('application', []) for p in app.get('provider', [])
+               if p.get('android:authorities', '').endswith('.updates')]
+    services = [s for app in manifest.get('application', []) for s in app.get('service', [])
+                if s.get('android:name') in ('.UpdateDownloadService', 'com.fqapp.fqapp.UpdateDownloadService')]
+    if len(services) != int(enabled):
+        raise VerificationError('Unexpected APK update download service')
+    if permission != enabled or len(updates) != int(enabled):
+        raise VerificationError('Unexpected APK install permission or update provider')
+    if not enabled:
+        return
+    required = {'INTERNET', 'ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE',
+                'FOREGROUND_SERVICE_DATA_SYNC', 'WAKE_LOCK', 'POST_NOTIFICATIONS',
+                'REQUEST_INSTALL_PACKAGES'}
+    declared = {p.get('android:name') for kind in ('uses-permission', 'uses-permission-sdk-23')
+                for p in manifest.get(kind, []) if 'android:maxSdkVersion' not in p}
+    missing = sorted(name for name in required if 'android.permission.' + name not in declared)
+    if missing:
+        raise VerificationError('Missing Android update permissions: ' + ', '.join(missing))
+    provider = updates[0]
+
+    def flag(key, node=provider):
+        value = re.sub(r'^\(type 0x12\)\s*', '', node.get('android:' + key, '')).lower()
+        if value in ('true', '0xffffffff', '0x1', '1', '-1'):
+            return True
+        if value in ('false', '0x0', '0'):
+            return False
+        return None
+
+    service = services[0]
+    kind = re.sub(r'^\(type 0x1[01]\)\s*', '', service.get('android:foregroundServiceType', ''))
+    if (flag('exported', service) is not False or flag('stopWithTask', service) is not True
+            or kind not in ('dataSync', '0x1', '1')):
+        raise VerificationError('Invalid APK update download service configuration')
+
+    paths = re.search(r'resource\s+(0x[\da-f]+)\s+[^\s]+:xml/update_paths:', resources, re.I)
+    metadata = [m.get('android:resource') for m in provider.get('meta-data', [])
+                if m.get('android:name') == 'android.support.FILE_PROVIDER_PATHS']
+    if (manifest.get('package') != 'com.fqapp.fqapp'
+            or provider.get('android:name') != 'androidx.core.content.FileProvider'
+            or provider.get('android:authorities') != 'com.fqapp.fqapp.updates'
+            or flag('exported') is not False or flag('grantUriPermissions') is not True
+            or not paths or metadata not in (['@' + paths[1]], ['@xml/update_paths'])):
+        raise VerificationError('Invalid APK update FileProvider configuration')
+
+
 def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
     apk = Path(args.apk).expanduser().resolve(strict=True)
     build_tools = Path(args.build_tools).expanduser().resolve(strict=True)
@@ -412,6 +502,17 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
     badging = run_logged([aapt, "dump", "badging", str(apk)], report_dir, "aapt-badging.log")
     report["application"] = application_metadata(badging)
     report["checks"]["application_metadata"] = "passed"
+    if args.updates:
+        tree = run_logged([aapt, 'dump', 'xmltree', str(apk), 'AndroidManifest.xml'],
+                          report_dir, 'update-manifest.log')
+        resources = run_logged([aapt, 'dump', '--values', 'resources', str(apk)], report_dir,
+                               'update-resources.log') if args.updates == 'enabled' else ''
+        verify_update_manifest(tree, resources, args.updates == 'enabled')
+        if args.updates == 'enabled':
+            path = update_paths_resource(resources)
+            verify_update_paths(run_logged([aapt, 'dump', 'xmltree', str(apk), path],
+                                           report_dir, 'update-paths.log'))
+        report['checks']['android_updates'] = args.updates
     if args.expected_version_name is not None:
         report["application"]["expected_version_name"] = args.expected_version_name
         if report["application"]["version_name"] != args.expected_version_name:
@@ -429,6 +530,7 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apk", required=True, help="Built APK to verify without modifying it")
+    parser.add_argument('--updates', choices=('enabled', 'disabled'))
     parser.add_argument("--abi", choices=sorted(REQUIRED_LIBRARIES_BY_ABI),
                         default="arm64-v8a",
                         help="Native ABI the APK must contain (default: arm64-v8a). "

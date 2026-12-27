@@ -25,5 +25,12 @@ xcrun lipo "$sim_intel" -verify_arch x86_64
 mkdir -p "$ROOT/ios/Frameworks/iphoneos" "$ROOT/ios/Frameworks/iphonesimulator"
 cp "$device" "$ROOT/ios/Frameworks/iphoneos/libfqapi_core.a"
 # Only simulator slices may share a fat archive; device arm64 has a different platform.
-xcrun lipo -create "$sim_arm" "$sim_intel" -output "$ROOT/ios/Frameworks/iphonesimulator/libfqapi_core.a"
-xcrun lipo "$ROOT/ios/Frameworks/iphonesimulator/libfqapi_core.a" -verify_arch arm64 x86_64
+sim_library="$ROOT/ios/Frameworks/iphonesimulator/libfqapi_core.a"
+xcrun lipo -create "$sim_arm" "$sim_intel" -output "$sim_library"
+# Xcode 27's lipo can interpret a second architecture as another input file.
+for arch in arm64 x86_64; do
+  xcrun lipo "$sim_library" -verify_arch "$arch" || {
+    echo "Failed to verify $arch in $sim_library" >&2
+    exit 1
+  }
+done

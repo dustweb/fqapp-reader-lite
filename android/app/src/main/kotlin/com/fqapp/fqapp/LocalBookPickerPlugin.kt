@@ -14,6 +14,8 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -40,6 +42,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private data class AuthorizedEntry(
         val uri: Uri,
         val name: String,
+        val grant: Uri = uri,
     )
 
     private lateinit var appContext: android.content.Context
@@ -48,12 +51,16 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     private var pending: Pending? = null
     private val nextRequestCode = AtomicInteger(REQUEST_CODE_BASE)
     private val authorizedTokens = ConcurrentHashMap<String, AuthorizedEntry>()
-    private val persistedBatchUris = ConcurrentHashMap.newKeySet<Uri>()
+    private var persistedBatchUris = emptySet<Uri>()
+    private val limitedBatchUris = mutableSetOf<Uri>()
+    private val grants by lazy { LocalBookGrants.get(appContext) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val sourceReads = BookSourceReads(mainHandler)
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
+        ioExecutor.execute { LocalBookGrants.get(appContext) }
         channel = MethodChannel(binding.binaryMessenger, "fqapp/local_books")
         channel.setMethodCallHandler(this)
     }
@@ -80,10 +87,10 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         cancelPending("应用已关闭")
-        releasePersistedBatchUris()
-        authorizedTokens.clear()
+        ioExecutor.execute(::releaseBatch)
         channel.setMethodCallHandler(null)
-        ioExecutor.shutdownNow()
+        ioExecutor.shutdown()
+        sourceReads.close()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -92,10 +99,42 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             "pickBookFiles" -> launchPicker(PickKind.MULTIPLE, result)
             "pickBookFolder" -> launchPicker(PickKind.FOLDER, result)
             "readPickedBook" -> readPickedBook(call, result)
-            "releasePickedBooks" -> {
-                releasePersistedBatchUris()
-                authorizedTokens.clear()
-                result.success(null)
+            "readBookSource" -> {
+                val token = call.argument<String>("token").orEmpty()
+                val hash = call.argument<String>("sha256")
+                sourceReads.read(token, hash, { readBookSource(token, it) }) { value ->
+                    value.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = { result.error("BOOK_SOURCE_FAILED", "无法访问原文件", null) },
+                    )
+                }
+            }
+            "retainPickedBook", "confirmPickedBook", "releaseBookSource", "releasePickedBooks" -> {
+                val token = call.argument<String>("token").orEmpty()
+                if (call.method == "releaseBookSource") sourceReads.forget(token)
+                ioExecutor.execute {
+                    val value = runCatching {
+                        when (call.method) {
+                            "retainPickedBook" -> retainPickedBook(
+                                token,
+                                call.argument<String>("bookId").orEmpty(),
+                                call.argument<String>("previousToken"),
+                            )
+                            "confirmPickedBook" -> grants.confirm(token)
+                            "releaseBookSource" -> grants.release(token)
+                            else -> {
+                                releaseBatch()
+                                null
+                            }
+                        }
+                    }
+                    mainHandler.post {
+                        value.fold(
+                            onSuccess = { result.success(it) },
+                            onFailure = { result.error("BOOK_SOURCE_FAILED", "无法访问原文件", null) },
+                        )
+                    }
+                }
             }
             else -> result.notImplemented()
         }
@@ -123,7 +162,9 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                 activity = activity,
                 intents = intents,
                 grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                persistable = kind != PickKind.SINGLE,
+                // Take the persistent grant on our I/O thread after recording
+                // ownership and before the proxy finishes via Outcome.release().
+                persistable = false,
             ) { outcome ->
                 handleOutcome(current, outcome)
             }
@@ -141,7 +182,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             return
         }
         ioExecutor.execute {
-            val loaded = runCatching { readDocument(entry.uri, fallbackName = entry.name) }
+            val loaded = runCatching { readForImport(token, entry) }
             mainHandler.post {
                 loaded.fold(
                     onSuccess = { result.success(it) },
@@ -149,6 +190,36 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                         result.error("BOOK_IMPORT_READ_FAILED", it.message ?: "读取书籍文件失败", null)
                     },
                 )
+            }
+        }
+    }
+
+    private fun readForImport(token: String, entry: AuthorizedEntry): Map<String, Any?> {
+        val payload = readDocument(entry.uri, entry.name)
+        // GET_CONTENT and some providers only grant access for this import.
+        return when (entry.grant) {
+            in persistedBatchUris -> payload + ("sourceToken" to token)
+            in limitedBatchUris -> payload + ("sourceGrantLimit" to true)
+            else -> payload
+        }
+    }
+
+    // Only picker-issued tokens can be retained. No URI or path is accepted
+    // from Flutter, including when opening a book restored from disk.
+    private fun retainPickedBook(token: String, bookId: String, previousToken: String?): Boolean {
+        val entry = authorizedTokens[token] ?: return false
+        if (entry.grant !in persistedBatchUris) return false
+        return grants.retain(token, entry.uri, entry.grant, bookId, previousToken)
+    }
+
+    private fun readBookSource(token: String, read: BookSourceReads.Read): Map<String, Any?>? {
+        val uri = Uri.parse(grants.document(token) ?: return null)
+        return read.fromProvider(uri.authority ?: return null) {
+            // A typo fix may preserve size and the provider may omit dates.
+            val digest = MessageDigest.getInstance("SHA-256")
+            val length = readChunks(uri, read) { buffer, count -> digest.update(buffer, 0, count) }
+            read.verifiedPayload(digest.digest()) {
+                readDocument(uri, expectedLength = length, read = read)
             }
         }
     }
@@ -179,122 +250,64 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
             current.result.success(null)
             return
         }
-        when (current.kind) {
-            PickKind.SINGLE -> {
-                val uri = DocumentPickerBridge.extractSingleUri(data)
-                if (uri == null) {
-                    pending = null
-                    outcome.release()
-                    current.result.success(null)
-                    return
-                }
-                ioExecutor.execute {
-                    val loaded = try {
-                        runCatching { readDocument(uri) }
-                    } finally {
-                        outcome.release()
-                    }
-                    mainHandler.post {
-                        if (pending !== current) return@post
-                        pending = null
-                        loaded.fold(
-                            onSuccess = { current.result.success(it) },
-                            onFailure = {
-                                current.result.error(
-                                    "BOOK_IMPORT_READ_FAILED",
-                                    it.message ?: "读取书籍文件失败",
-                                    null,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-            PickKind.MULTIPLE -> {
-                val uris = DocumentPickerBridge.extractMultipleUris(data)
-                if (uris.isEmpty()) {
-                    pending = null
-                    outcome.release()
-                    current.result.success(null)
-                    return
-                }
-                ioExecutor.execute {
-                    val descriptors = try {
-                        releasePersistedBatchUris()
-                        persistedBatchUris.addAll(outcome.persistedUris)
-                        runCatching { registerBatchUris(uris) }
-                    } finally {
-                        outcome.release()
-                    }
-                    mainHandler.post {
-                        if (pending !== current) return@post
-                        pending = null
-                        descriptors.fold(
-                            onSuccess = { current.result.success(it) },
-                            onFailure = {
-                                current.result.error(
-                                    "BOOK_IMPORT_READ_FAILED",
-                                    it.message ?: "读取文件列表失败",
-                                    null,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-            PickKind.FOLDER -> {
-                val treeUri = DocumentPickerBridge.extractSingleUri(data)
-                if (treeUri == null) {
-                    pending = null
-                    outcome.release()
-                    current.result.success(null)
-                    return
-                }
-                ioExecutor.execute {
-                    val scanned = try {
-                        releasePersistedBatchUris()
-                        persistedBatchUris.addAll(outcome.persistedUris)
-                        runCatching { scanFolderTree(treeUri) }
-                    } finally {
-                        outcome.release()
-                    }
-                    mainHandler.post {
-                        if (pending !== current) return@post
-                        pending = null
-                        scanned.fold(
-                            onSuccess = { current.result.success(it) },
-                            onFailure = {
-                                current.result.error(
-                                    "BOOK_FOLDER_SCAN_FAILED",
-                                    it.message ?: "扫描文件夹失败",
-                                    null,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
+        val uris = if (current.kind == PickKind.MULTIPLE) {
+            DocumentPickerBridge.extractMultipleUris(data).take(MAX_BATCH_FILES)
+        } else {
+            listOfNotNull(DocumentPickerBridge.extractSingleUri(data))
         }
-    }
-
-    private fun releasePersistedBatchUris() {
-        val uris = persistedBatchUris.toList()
-        persistedBatchUris.clear()
-        for (uri in uris) {
-            runCatching {
-                appContext.contentResolver.releasePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        if (uris.isEmpty()) {
+            pending = null
+            outcome.release()
+            current.result.success(null)
+            return
+        }
+        ioExecutor.execute {
+            val loaded = try {
+                runCatching {
+                    releaseBatch()
+                    persistedBatchUris = grants.beginBatch(uris) { limitedBatchUris.add(it) }
+                    when (current.kind) {
+                        PickKind.SINGLE -> {
+                            val token = UUID.randomUUID().toString()
+                            val entry = AuthorizedEntry(uris.first(), "book")
+                            authorizedTokens[token] = entry
+                            readForImport(token, entry)
+                        }
+                        PickKind.MULTIPLE -> registerBatchUris(uris)
+                        PickKind.FOLDER -> scanFolderTree(uris.first())
+                    }
+                }.onFailure { releaseBatch() }
+            } finally {
+                outcome.release()
+            }
+            mainHandler.post {
+                if (pending !== current) return@post
+                pending = null
+                loaded.fold(
+                    onSuccess = { current.result.success(it) },
+                    onFailure = {
+                        if (current.kind == PickKind.FOLDER) {
+                            current.result.error("BOOK_FOLDER_SCAN_FAILED", it.message ?: "扫描文件夹失败", null)
+                        } else {
+                            current.result.error("BOOK_IMPORT_READ_FAILED", it.message ?: "读取书籍文件失败", null)
+                        }
+                    },
                 )
             }
         }
     }
 
-    private fun registerBatchUris(uris: List<Uri>): List<Map<String, Any?>> {
+    private fun releaseBatch() {
         authorizedTokens.clear()
+        grants.endBatch(persistedBatchUris)
+        persistedBatchUris = emptySet()
+        limitedBatchUris.clear()
+    }
+
+    private fun registerBatchUris(uris: List<Uri>): List<Map<String, Any?>> {
         val resolver = appContext.contentResolver
         val items = ArrayList<Map<String, Any?>>(uris.size)
-        for (uri in uris.take(MAX_BATCH_FILES)) {
+        for (uri in uris) {
             var name = "book"
             var size = -1L
             resolver.query(
@@ -324,7 +337,6 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
     }
 
     private fun scanFolderTree(treeUri: Uri): Map<String, Any?> {
-        authorizedTokens.clear()
         val resolver = appContext.contentResolver
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
@@ -381,7 +393,7 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
                     }
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                     val token = UUID.randomUUID().toString()
-                    authorizedTokens[token] = AuthorizedEntry(docUri, name)
+                    authorizedTokens[token] = AuthorizedEntry(docUri, name, treeUri)
                     files.add(
                         mapOf(
                             "token" to token,
@@ -401,32 +413,68 @@ class LocalBookPickerPlugin : FlutterPlugin, ActivityAware,
         )
     }
 
-    private fun readDocument(uri: Uri, fallbackName: String = "book"): Map<String, Any?> {
+    private fun readDocument(
+        uri: Uri,
+        fallbackName: String = "book",
+        expectedLength: Int? = null,
+        read: BookSourceReads.Read? = null,
+    ): Map<String, Any?> {
         val resolver = appContext.contentResolver
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        val name = resolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, read?.signal,
+        )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0)?.take(240) else null
         } ?: fallbackName
-        val bytes = resolver.openInputStream(uri)?.use { input ->
+        val bytes = if (expectedLength != null) {
+            // The hash pass already counted bytes. Avoid a second full-size
+            // ByteArrayOutputStream copy when several sources are open.
+            val data = ByteArray(expectedLength)
+            var offset = 0
+            readChunks(uri, read) { buffer, count ->
+                check(offset + count <= data.size)
+                buffer.copyInto(data, offset, 0, count)
+                offset += count
+            }
+            check(offset == data.size)
+            data
+        } else {
             val output = ByteArrayOutputStream()
+            readChunks(uri) { buffer, count -> output.write(buffer, 0, count) }
+            output.toByteArray()
+        }
+        // Dart owns strict BOM/UTF-8 detection and the legacy encoding picker.
+        return mapOf("name" to name, "byteLength" to bytes.size, "bytes" to bytes)
+    }
+
+    private fun readChunks(
+        uri: Uri,
+        read: BookSourceReads.Read? = null,
+        consume: (ByteArray, Int) -> Unit,
+    ): Int {
+        fun chunks(input: InputStream): Int {
             val buffer = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                read?.signal?.throwIfCanceled()
                 val count = input.read(buffer)
                 if (count < 0) break
                 total += count
                 require(total <= MAX_FILE_BYTES) { "请选择小于 32 MB 的 TXT、EPUB、PDF、MOBI 或 AZW3 文件" }
-                output.write(buffer, 0, count)
+                consume(buffer, count)
             }
-            output.toByteArray()
+            return total
+        }
+        val resolver = appContext.contentResolver
+        if (read == null) return resolver.openInputStream(uri)?.use(::chunks) ?: error("无法读取所选文件")
+        return resolver.openAssetFileDescriptor(uri, "r", read.signal)?.use { descriptor ->
+            descriptor.createInputStream().use { read.reading(it, ::chunks) }
         } ?: error("无法读取所选文件")
-        // Return source bytes for TXT too. Dart owns strict BOM/UTF-8 detection
-        // and asks the user when a legacy code page cannot be inferred safely.
-        return mapOf("name" to name, "byteLength" to bytes.size, "bytes" to bytes)
     }
 
     private fun cancelPending(message: String) {
         val current = pending ?: return
         DocumentPickerBridge.cancel(current.token)
+        ioExecutor.execute(::releaseBatch)
         pending = null
         current.result.error("PICKER_CANCELED", message, null)
     }

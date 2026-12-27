@@ -1,6 +1,9 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'platform_channel.dart';
 import 'theme_package.dart';
 
 enum ComponentMaterial {
@@ -18,6 +21,46 @@ class AppearancePreferences extends ChangeNotifier {
   static final instance = AppearancePreferences();
   static const _fontKey = 'appearance_font';
   static const _scaleKey = 'appearance_scale';
+  static const _systemColorKey = 'appearance_system_color';
+  static const _seedKey = 'appearance_expressive_seed';
+  Color? _seed;
+  Color? get expressiveSeed => _seed;
+  bool get hasSystemColor => useSystemColor && systemAccent != null;
+
+  Future<void> setExpressiveSeed(Color? color) {
+    final rgb = color == null ? null : color.toARGB32() & 0xffffff;
+    return _write(
+      (sp) => rgb == null ? sp.remove(_seedKey) : sp.setInt(_seedKey, rgb),
+      () => _seed = rgb == null ? null : Color(0xff000000 | rgb),
+    );
+  }
+
+  static const _channel = AppMethodChannel('fqapp/appearance');
+  bool _useSystemColor = true;
+  Color? _systemAccent;
+  bool get useSystemColor => _useSystemColor;
+  Color? get systemAccent => _systemAccent;
+
+  Future<void> refreshSystemAccent() async {
+    if (defaultTargetPlatform != TargetPlatform.android || kIsWeb) return;
+    try {
+      final value = await _channel.invokeMethod<int>('systemAccent');
+      final next = value == null ? null : Color(value);
+      if (next == _systemAccent) return;
+      _systemAccent = next;
+      notifyListeners();
+    } on MissingPluginException {
+      // Tests and hosts without Android system colors use the brand palette.
+    } on PlatformException {
+      // Keep the last usable color if Android cannot resolve the resource.
+    }
+  }
+
+  Future<void> setUseSystemColor(bool value) => _write(
+    (sp) => sp.setBool(_systemColorKey, value),
+    () => _useSystemColor = value,
+  );
+
   static const _materialKey = 'appearance_material';
   static const fonts = {
     'theme': '跟随主题',
@@ -35,6 +78,11 @@ class AppearancePreferences extends ChangeNotifier {
   ComponentMaterial get material => _material;
 
   void load(SharedPreferences prefs) {
+    _useSystemColor = prefs.get(_systemColorKey) != false;
+    final rgb = prefs.get(_seedKey);
+    _seed = rgb is int && rgb >= 0 && rgb <= 0xffffff
+        ? Color(0xff000000 | rgb)
+        : null;
     final font = prefs.get(_fontKey);
     final scale = prefs.get(_scaleKey);
     _font = font is String && fonts.containsKey(font) ? font : 'theme';

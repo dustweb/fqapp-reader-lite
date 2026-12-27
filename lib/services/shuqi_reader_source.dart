@@ -38,7 +38,11 @@ Future<String> loadShuqiChapter(
   final data = payload['data'];
   final text = data is Map ? data['content'] : null;
   if (text is! String || text.trim().isEmpty) {
-    throw StateError('这一章没有取到正文（${chapter.title}）');
+    final message = '这一章没有取到正文（${chapter.title}）';
+    if (text is String && (payload['code'] == 0 || payload['code'] == 200)) {
+      throw EmptyChapterException(message);
+    }
+    throw StateError(message);
   }
   return text;
 }

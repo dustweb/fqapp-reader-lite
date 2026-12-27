@@ -25,6 +25,25 @@ TextReplacementResult _text(String text) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('跨章搜索使用隐藏异体标题前保存的正文位置', () async {
+    const title = '第21章 圣洞';
+    const heading = '第二十一章 圣洞';
+    final replacement = _text('$heading\n甲\n乙');
+    final controller = ReaderFullSearchController(
+      chapters: [_chapter('21', title)],
+      loadChapter: (_) async => replacement,
+    );
+    addTearDown(controller.dispose);
+    await controller.search('甲');
+    final hit = controller.state.groups.single.hits.single;
+    expect(hit.sourceStart, '$title\n$heading\n'.length);
+    final layout = _layout(title, replacement.source);
+    expect(
+      layout.displayOffsetForSource(hit.sourceStart),
+      layout.blocks[1].start,
+    );
+  });
+
   test('full-book regex and case options use the display text', () async {
     final controller = ReaderFullSearchController(
       chapters: [_chapter('regex')],

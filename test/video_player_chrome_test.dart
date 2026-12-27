@@ -582,6 +582,60 @@ void main() {
     await player.dispose();
   });
 
+  testWidgets('旧底栏窄屏大字下，画面、清晰度与倍速、进度和选集互不遮挡', (tester) async {
+    const screen = Size(280, 600);
+    tester.view.display.size = tester.view.physicalSize = screen;
+    addTearDown(tester.view.display.resetSize);
+    final player = FakeNativePlayer(width: 1080, height: 1920)
+      ..isPlaying = true;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await player.dispose();
+    });
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        newPlayerBottomStyle: false,
+        reverseClearScreen: true,
+        textScaler: const TextScaler.linear(2.5),
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        qualityVariants: const [
+          EpisodeVariant(
+            name: '1080P',
+            url: 'u1080',
+            keyHex: 'k',
+            height: 1080,
+          ),
+          EpisodeVariant(name: '720P', url: 'u720', keyHex: 'k', height: 720),
+        ],
+        currentQualityUrl: 'u1080',
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    Rect target(String key) {
+      final action = find.byKey(ValueKey(key));
+      expect(action.hitTestable(), findsOneWidget);
+      return tester.getRect(action);
+    }
+
+    final frame = tester.getRect(find.byKey(const ValueKey('video-frame')));
+    final quality = target('player-quality-text');
+    final rate = target('player-rate-text');
+    final seek = target('video-seek');
+    final catalog = target('player-catalog-bar');
+    expect(quality.right, lessThanOrEqualTo(rate.left));
+    for (final action in [quality, rate]) {
+      expect(action.shortestSide, greaterThanOrEqualTo(48));
+      expect(action.top, greaterThanOrEqualTo(frame.bottom));
+      expect(action.bottom, lessThanOrEqualTo(seek.top));
+    }
+    expect(seek.bottom, lessThanOrEqualTo(catalog.top));
+    expect(catalog.bottom, lessThanOrEqualTo(screen.height - 24));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('旧底栏 reverse 配置下不自动清屏', (tester) async {
     // FuncReverseOfClearScreen.reverse = true（O1() 为假）→ W7 第一道门挡下。
     final player = FakeNativePlayer()..isPlaying = true;
@@ -641,9 +695,12 @@ void main() {
       );
     }
     // 行集按官方布局对齐后按拍板裁剪（举报/投屏/不感兴趣移除）；取消/
-    // 画面撑满/默认静音是深色 V2 布局的内容，浅色布局里没有。
+    // 默认静音是深色 V2 布局的内容。画幅入口需要宿主提供回调。
     expect(find.text('取消'), findsNothing);
-    expect(find.byKey(const ValueKey('player-more-fill-row')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('player-more-video-fit-row')),
+      findsNothing,
+    );
     expect(find.byKey(const ValueKey('player-more-mute-row')), findsNothing);
     expect(find.text('举报'), findsNothing);
     expect(find.text('投屏'), findsNothing);
@@ -1730,6 +1787,47 @@ void main() {
     await player.dispose();
   });
 
+  testWidgets('竖版画中画利用整窗完整显示，退出后恢复自动适配', (tester) async {
+    // 进入画中画时仅窗口缩小，物理屏幕一直是竖屏手机的尺寸。
+    tester.view.display.size = tester.view.physicalSize;
+    addTearDown(tester.view.display.resetSize);
+    final pip = ValueNotifier(false);
+    final player = FakeNativePlayer(width: 1080, height: 1920)
+      ..isPlaying = true;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      pip.dispose();
+      await player.dispose();
+    });
+    await tester.pumpWidget(
+      _app(player, shortSeries: true, pictureInPictureMode: pip),
+    );
+    await tester.pumpAndSettle();
+    final frame = find.byKey(const ValueKey('video-frame'));
+    // 400×888 预留底栏后不到裁切上限，自动适配能占满剩余高度。
+    expect(tester.getSize(frame), const Size(798 * 9 / 16, 798));
+    const screen = Size(400, 914);
+    tester.view.display.size = tester.view.physicalSize = screen;
+    await tester.pumpAndSettle();
+    final original = tester.getRect(frame);
+    // 这块长屏如果直接铺满会超过自动适配的上限，应保留 88% 的原图宽度。
+    expect(screen.width / original.width, closeTo(.88, .0001));
+    expect(original.center, const Offset(200, 412));
+
+    pip.value = true;
+    tester.view.physicalSize = const Size(160, 300);
+    await tester.pumpAndSettle();
+    final small = tester.getRect(frame);
+    expect(small.center, const Offset(80, 150));
+    expect(small.width, closeTo(160, .01));
+    expect(small.height, closeTo(160 * 16 / 9, .01));
+
+    tester.view.physicalSize = screen;
+    pip.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.getRect(frame), original);
+  });
+
   testWidgets('PiP keeps video and hides player overlays and controls', (
     tester,
   ) async {
@@ -1952,7 +2050,61 @@ void main() {
     await player.dispose();
   });
 
-  testWidgets('横屏上下滑调亮度/音量并出 HUD', (tester) async {
+  testWidgets('Android 横屏短剧左右两侧均可上下切集，首尾不越界，锁屏不切集', (tester) async {
+    final player = FakeNativePlayer()..isPlaying = true;
+    final selected = <int>[];
+    Widget app(int index) => _app(
+      player,
+      shortSeries: true,
+      selected: selected,
+      currentIndex: index,
+      landscapeLockEnabled: true,
+    );
+    await tester.pumpWidget(app(0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+    await tester.pump();
+    await _rotateToLandscape(tester);
+    await tester.pumpAndSettle();
+
+    Future<void> swipe(double x, double dy) async {
+      await tester.dragFrom(Offset(x, 300), Offset(0, dy));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-gesture-label')), findsNothing);
+    }
+
+    await swipe(200, 420);
+    expect(selected, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('landscape-lock')));
+    await tester.pumpAndSettle();
+    await swipe(200, -420);
+    expect(selected, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('landscape-lock')));
+    await tester.pumpAndSettle();
+    await swipe(200, -420);
+    expect(selected, [1]);
+    await tester.pumpWidget(app(1));
+    await tester.pumpAndSettle();
+    await swipe(600, -420);
+    expect(selected, [1]);
+    await swipe(600, 420);
+    expect(selected, [1, 0]);
+    expect(player.calls.where((call) => call.startsWith('seek:')), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await player.dispose();
+  });
+
+  Future<void> checkLevelGestures(WidgetTester tester) async {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      for (final session in const [
+        MethodChannel('fqapp/audio_session'),
+        MethodChannel('fqapp/audio_session/events'),
+      ]) {
+        messenger.setMockMethodCallHandler(session, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(session, null));
+      }
+    }
     final calls = <MethodCall>[];
     const channel = MethodChannel('fqapp/native_player');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -1972,7 +2124,15 @@ void main() {
     );
 
     final player = FakeNativePlayer()..isPlaying = true;
-    await tester.pumpWidget(_app(player, shortSeries: true));
+    await tester.pumpWidget(
+      _app(
+        player,
+        shortSeries: true,
+        episodes: defaultTargetPlatform == TargetPlatform.iOS
+            ? null
+            : [Chapter(itemId: 'only', title: '全集', volumeName: '')],
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
     await tester.pump();
@@ -2025,7 +2185,16 @@ void main() {
     // 让双击识别器的 40ms 倒计时与 HUD 计时器在测试结束前走完。
     await tester.pump(const Duration(milliseconds: 400));
     await player.dispose();
-  });
+  }
+
+  testWidgets(
+    'Android 单集和 iOS 多集短剧横屏上下滑仍调亮度/音量并出 HUD',
+    checkLevelGestures,
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
   testWidgets('横屏弹幕开关/设置收进更多面板，面板与选集抽屉同宽', (tester) async {
     var toggles = 0;

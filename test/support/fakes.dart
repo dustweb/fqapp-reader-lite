@@ -16,13 +16,16 @@ import 'package:fqapp/services/drama_download_store.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/services/ai_reading/ai_settings.dart';
 import 'package:fqapp/services/reader_ai_features.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_characters.dart';
 import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_highlight_rules.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_style_store.dart';
+import 'package:fqapp/services/reader_underline_store.dart';
 
 Directory? _readerPortDirectory;
 final _readerPortBoxes = <Box<dynamic>>[];
@@ -47,7 +50,10 @@ Future<void> pumpReaderWidget(WidgetTester tester, Widget widget) async {
   }
 }
 
-Future<void> prepareReaderPortTestConfiguration(WidgetTester tester) async {
+Future<void> prepareReaderPortTestConfiguration(
+  WidgetTester tester, {
+  bool localBookUpdates = false,
+}) async {
   if (!_readerPortCleanupRegistered) {
     _readerPortCleanupRegistered = true;
     addTearDown(() async {
@@ -60,6 +66,11 @@ Future<void> prepareReaderPortTestConfiguration(WidgetTester tester) async {
         // Close them while it can still run, before postTest discards it.
         await completeReaderIo(tester, () async {
           await ChapterCacheStore.instance.drainWritesForTesting();
+          if (localBookUpdates) {
+            await ReaderBookmarkStore.instance.drainWritesForTesting();
+            await ReaderUnderlineStore.instance.drainWritesForTesting();
+            await AiReadingController.instance.drainStatusWritesForTesting();
+          }
           await Hive.close();
         });
       } finally {
@@ -67,7 +78,14 @@ Future<void> prepareReaderPortTestConfiguration(WidgetTester tester) async {
       }
     });
   }
-  await completeReaderIo(tester, _prepareReaderPortTestConfiguration);
+  await completeReaderIo(tester, () async {
+    await _prepareReaderPortTestConfiguration();
+    if (localBookUpdates) {
+      // Source refresh opens AI boxes to invalidate old proofreading results.
+      // Reopen them after Hive.close even if this test reads an unchanged book.
+      await AiReadingController.instance.store.init();
+    }
+  });
 }
 
 /// Complete real file I/O while also advancing callbacks in the widget zone.

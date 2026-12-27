@@ -19,6 +19,7 @@ import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/widgets/reader/reader_ideas_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_illustration.dart';
 
 import 'support/fakes.dart';
@@ -95,6 +96,156 @@ void main() {
     SharedPreferences.setMockInitialValues({'reader_page_mode': 'paged'});
     TestWidgetsFlutterBinding.instance.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
+    );
+  });
+
+  testWidgets('章节重入后正文未变但段评计数已变，重新加载评论首页', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var count = 17;
+    final requests = <int>[];
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: 'legado:test',
+          title: '测试小说',
+          startIndex: 0,
+          chapters: [
+            Chapter(itemId: 'A', title: '第一章', volumeName: ''),
+            Chapter(itemId: 'B', title: '第二章', volumeName: ''),
+          ],
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          localOnly: true,
+          canRefreshChapter: true,
+          ordinalParagraphIdeas: true,
+          chapterLoader: (c) async => c.itemId == 'A' ? '正文' : '这是第二章。',
+          textIdeasLoader: (id, content) async => id == 'B'
+              ? ChapterIdeas.empty
+              : ReaderTextIdeas(
+                  ideas: ChapterIdeas(
+                    chapterEndParaIndex: 1000000,
+                    paragraphs: [ParagraphIdeas(paraIndex: 0, count: count)],
+                  ),
+                  textVersion: 'unchanged',
+                  comments: (_, p, cursor) async {
+                    requests.add(count);
+                    return BookCommentPage(
+                      totalCount: count,
+                      comments: [BookComment(id: 'c', text: '更新到$count')],
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('17'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('17条评论'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('reader-ideas-close')));
+    await pumpReaderAndSettle(tester);
+    count = 18;
+    for (final label in ['下一章', '上一章']) {
+      if (find.byTooltip(label).hitTestable().evaluate().isEmpty) {
+        await tester.tapAt(const Offset(200, 400));
+        await pumpReaderAndSettle(tester);
+      }
+      await tester.tap(find.byTooltip(label));
+      await pumpReaderAndSettle(tester);
+    }
+    expect(find.text('18'), findsOneWidget);
+    if (find
+        .byKey(const ValueKey('reader-header-more'))
+        .hitTestable()
+        .evaluate()
+        .isNotEmpty) {
+      await tester.tapAt(const Offset(200, 400));
+      await pumpReaderAndSettle(tester);
+    }
+    await tester.pump(const Duration(seconds: 5));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.text('18'));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('18条评论'), findsOneWidget);
+    expect(find.text('更新到18'), findsOneWidget);
+    expect(requests, [17, 18]);
+  });
+
+  testWidgets('翻页时正文先刷新，旧段评后完成，不应写回旧气泡', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final refresh = Completer<String>();
+    final oldIdeas = Completer<ChapterIdeas>();
+    final newIdeas = Completer<ChapterIdeas>();
+    final ideaBodies = <String>[];
+    var fetches = 0;
+    String body(String prefix) => [
+      for (var i = 0; i < 60; i++) '$prefix 第 $i 段，保持翻页时可以看到多页正文。',
+    ].join('\n\n');
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: 'legado:test',
+          title: '测试小说',
+          startIndex: 0,
+          chapters: [Chapter(itemId: 'c1', title: '第一章', volumeName: '')],
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          localOnly: true,
+          canRefreshChapter: true,
+          ordinalParagraphIdeas: true,
+          chapterLoader: (_) async =>
+              ++fetches == 1 ? body('旧版') : refresh.future,
+          textIdeasLoader: (_, content) {
+            final marker = content.legacyText.substring(0, 2);
+            ideaBodies.add(marker);
+            return marker == '旧版' ? oldIdeas.future : newIdeas.future;
+          },
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    final pager = find.byType(ReaderPagedView);
+    final surface = find.byKey(const ValueKey('reader-page-surface'));
+    expect(ideaBodies, ['旧版']);
+    await tester.tapAt(tester.getCenter(surface));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-header-more')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-refresh-chapter')));
+    await pumpReaderAndSettle(tester);
+    expect(fetches, 2);
+    final gesture = await tester.startGesture(tester.getCenter(surface));
+    await gesture.moveBy(const Offset(-60, 0));
+    await tester.pump();
+    expect(tester.state<ReaderPagedViewState>(pager).isTurning, isTrue);
+    refresh.complete(body('新版'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(ideaBodies, ['旧版']);
+    oldIdeas.complete(
+      const ChapterIdeas(paragraphs: [ParagraphIdeas(paraIndex: 0, count: 17)]),
+    );
+    await tester.pump();
+    expect(tester.state<ReaderPagedViewState>(pager).isTurning, isTrue);
+    await gesture.up();
+    await pumpReaderAndSettle(tester);
+    expect(ideaBodies, ['旧版', '新版']);
+    final layout = tester.widget<ReaderPagedView>(pager).layout;
+    final first = layout.blocks.firstWhere((b) => b.text.startsWith('新版'));
+    expect(first.bubbleCount, isNull, reason: '新版段评仍未返回，不能使用旧版的 17 条段评');
+    newIdeas.complete(
+      const ChapterIdeas(paragraphs: [ParagraphIdeas(paraIndex: 0, count: 3)]),
+    );
+    await pumpReaderAndSettle(tester);
+    final updated = tester.widget<ReaderPagedView>(pager).layout;
+    expect(
+      updated.blocks.firstWhere((b) => b.text.startsWith('新版')).bubbleCount,
+      3,
     );
   });
 

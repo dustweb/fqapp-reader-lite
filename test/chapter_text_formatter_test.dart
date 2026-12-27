@@ -134,6 +134,50 @@ void main() {
     },
   );
 
+  test('plain text preserves UTF-16 positions through display cleanup', () {
+    const text =
+        '\uFEFF 甲\u0000😀\u007F乙\u0084\u0085\u0086丙\u009F丁\uFEFF戊\r\n'
+        '己\u00a0庚\t辛\f壬\u2029\u0002\uFEFF\n癸';
+    const expected = ['甲\u200B😀\u200B乙', '丙\u200B丁\u200B戊', '己 庚\t辛\f壬', '癸'];
+    final chapter = ChapterContent.fromCacheText(text);
+    expect(chapter.blocks.map((p) => p.readerText), expected);
+    expect(chapter.legacyText, expected.join('\n'));
+    final cached = ChapterContent.fromCacheText(chapter.toCacheText());
+    expect(cached.toCacheText(), chapter.toCacheText());
+  });
+
+  test('only the outer run of markers is removed between whitespace trims', () {
+    expect(
+      splitChapterParagraphs(
+        '　\u0001\uFEFF \u200B正文\u200B　\u200B \r\n'
+        '\u200B\u200B\n\u200B甲\u200B\u200B乙\u200B',
+      ),
+      ['\u200B正文\u200B', '甲\u200B\u200B乙'],
+    );
+  });
+
+  test(
+    'mixed cached lines retain first paragraph metadata and legacy offsets',
+    () {
+      final source = ChapterContent(
+        blocks: const [
+          ChapterParagraph(
+            '\u200B\r\n甲\u000B乙\u2028\uFEFF 丙',
+            paraIndex: 7,
+            startMs: 120,
+          ),
+        ],
+        legacyText: '原始偏移',
+      );
+      final result = ChapterContent.fromCacheText(source.toCacheText());
+      final lines = result.blocks.cast<ChapterParagraph>();
+      expect(lines.map((p) => p.text), ['甲\u200B乙', '丙']);
+      expect(lines.map((p) => p.paraIndex), [7, null]);
+      expect(lines.map((p) => p.startMs), [120, 120]);
+      expect(result.legacyText, '原始偏移');
+    },
+  );
+
   test(
     'only an exact leading chapter title is removed from body paragraphs',
     () {

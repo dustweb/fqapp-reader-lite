@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESegmentedButton, M3ESegment, M3ESegmentedButtonDensity;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 
 import '../home/home_design.dart';
 
@@ -32,6 +35,30 @@ class ClassicSearchSourceSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (useExpressiveControls(context, palette) &&
+        MediaQuery.textScalerOf(context).scale(14) <= 16) {
+      return SizedBox(
+        width: 124,
+        height: tapHeight,
+        child: Center(
+          child: M3ESegmentedButton<bool>(
+            density: M3ESegmentedButtonDensity.compact,
+            semanticLabel: '搜索来源',
+            showSelectedIcon: false,
+            segments: const [
+              M3ESegment(value: false, label: '番茄'),
+              M3ESegment(value: true, label: '书旗'),
+            ],
+            selected: {shuqi},
+            onSelectionChanged: (values) {
+              if (values.isNotEmpty && values.single != shuqi) {
+                onChanged(values.single);
+              }
+            },
+          ),
+        ),
+      );
+    }
     // 默认字号下就是 26 / 30；大字体时随文字长高，避免 12.5sp 被裁掉。
     final segmentHeight = math.max(
       ClassicSearchSourceSwitch.segmentHeight,

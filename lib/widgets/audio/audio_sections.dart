@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -9,8 +8,9 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/audio_extra.dart';
 import '../../services/audio_page_theme.dart';
 import '../../services/playback_format.dart';
-import '../../services/poster_cache.dart';
+import '../expressive/expressive_wavy_slider.dart';
 import '../home/home_design.dart';
+import 'audio_cover_card.dart';
 import 'audio_tone_chip.dart';
 
 /// Listening page header.
@@ -242,30 +242,26 @@ class _AudioBookCardState extends State<AudioBookCard> {
     // 翻转的两面必须同尺寸：背面是填充式卡片，没有固有高度，所以由外层
     // 给出封面的确定尺寸，避免 AnimatedSwitcher 在无界高度下排版失败。
     // 高度必须与 [_cover] 的画幅一致，否则翻面时两面尺寸不等会跳。
-    final height = width * _coverAspect;
     return Center(
-      child: SizedBox(
-        width: width,
-        height: height,
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          child: KeyedSubtree(
-            key: ValueKey<bool>(_showIntro),
-            child: _showIntro
-                ? _IntroSide(onBack: _flip, child: intro)
-                : _cover(palette),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: width),
+        child: AspectRatio(
+          aspectRatio: _coverAspect,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: KeyedSubtree(
+              key: ValueKey<bool>(_showIntro),
+              child: _showIntro
+                  ? _IntroSide(onBack: _flip, child: intro)
+                  : _cover(palette),
+            ),
           ),
         ),
       ),
     );
   }
 
-  /// 封面画幅：书封本身就是竖版，框也用竖版，`BoxFit.cover` 才不裁图。
-  ///
-  /// 所有调用方传的都是同一张竖版 `MediaItem.cover`（仓库里没有单独的方形
-  /// 听书图），而详情页封面 3:4、信息流 5:7 用的也是这张图。原先的
-  /// 293/313 近正方形框把竖版图上下裁掉约两成，对应 issue #85
-  /// 「书籍封面显示不完整」。
+  /// 与详情页保持 3:4，其他比例的原图在框内等比完整显示（#85）。
   static const double _coverAspect = 3 / 4;
 
   Widget _cover(HomePalette palette) {
@@ -278,8 +274,13 @@ class _AudioBookCardState extends State<AudioBookCard> {
           builder: (context, constraints) => Stack(
             fit: StackFit.expand,
             children: [
-              _CoverImage(
+              AudioCoverImage(
                 url: widget.cover,
+                decodeWidth:
+                    (constraints.maxWidth *
+                            MediaQuery.devicePixelRatioOf(context))
+                        .ceil()
+                        .clamp(640, 1024),
                 placeholder: palette.soft,
                 iconColor: palette.muted,
               ),
@@ -524,47 +525,6 @@ class _IntroSide extends StatelessWidget {
   }
 }
 
-class _CoverImage extends StatelessWidget {
-  final String url;
-
-  /// 占位底色与图标色由调用方给：旧卡片用 HomePalette，简介卡用取色主题。
-  final Color placeholder;
-  final Color iconColor;
-
-  const _CoverImage({
-    required this.url,
-    required this.placeholder,
-    required this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    if (url.isEmpty) {
-      return Container(
-        color: placeholder,
-        alignment: Alignment.center,
-        child: Icon(LucideIcons.book_open, color: iconColor, size: 36),
-      );
-    }
-    return CachedNetworkImage(
-      cacheManager: PosterCache.instance,
-      imageUrl: url,
-      fit: BoxFit.cover,
-      // The big cover renders at ~293 logical px; decode at 2× instead of the
-      // original resolution (typically 600-1000px wide).
-      memCacheWidth: 640,
-      fadeInDuration: Duration.zero,
-      fadeOutDuration: Duration.zero,
-      placeholder: (context, _) => Container(color: placeholder),
-      errorWidget: (context, _, _) => Container(
-        color: placeholder,
-        alignment: Alignment.center,
-        child: Icon(LucideIcons.book_open, color: iconColor, size: 36),
-      ),
-    );
-  }
-}
-
 /// Two-line opening excerpt of the current chapter.
 class AudioExcerpt extends StatelessWidget {
   final String text;
@@ -650,31 +610,12 @@ class AudioRelatedRow extends StatelessWidget {
                     child: SizedBox(
                       width: 44,
                       height: 58,
-                      child: work.cover.isEmpty
-                          ? ColoredBox(
-                              color: theme.card,
-                              child: Icon(
-                                work.kind == 'video'
-                                    ? LucideIcons.clapperboard
-                                    : LucideIcons.book,
-                                size: 18,
-                                color: theme.muted,
-                              ),
-                            )
-                          : Image.network(
-                              work.cover,
-                              fit: BoxFit.cover,
-                              // 44x58 logical thumbnail; decode at 2×.
-                              cacheWidth: 96,
-                              errorBuilder: (context, _, _) => ColoredBox(
-                                color: theme.card,
-                                child: Icon(
-                                  LucideIcons.book,
-                                  size: 18,
-                                  color: theme.muted,
-                                ),
-                              ),
-                            ),
+                      child: AudioCoverImage(
+                        url: work.cover,
+                        video: work.kind == 'video',
+                        iconSize: 18,
+                        decodeWidth: 96,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 9),
@@ -952,6 +893,7 @@ class AudioProgressRow extends StatelessWidget {
   final Duration duration;
   final double? preview;
   final bool enabled;
+  final bool playing;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
   final VoidCallback? onBack15;
@@ -963,6 +905,7 @@ class AudioProgressRow extends StatelessWidget {
     required this.duration,
     this.preview,
     this.enabled = true,
+    this.playing = false,
     this.onChanged,
     this.onChangeEnd,
     this.onBack15,
@@ -988,24 +931,41 @@ class AudioProgressRow extends StatelessWidget {
           onTap: onBack15,
         ),
         Expanded(
-          child: SliderTheme(
-            data: SliderTheme.of(context).copyWith(
-              trackHeight: 2,
-              activeTrackColor: palette.accentText,
-              inactiveTrackColor: palette.line,
-              thumbColor: palette.accentText,
-              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4.5),
-            ),
-            child: Slider(
-              key: const ValueKey('audio-seek'),
-              value: value,
-              max: maximum > 0 ? maximum : 1,
-              label: time(Duration(milliseconds: value.round())),
-              onChanged: active ? onChanged : null,
-              onChangeEnd: active ? onChangeEnd : null,
-            ),
-          ),
+          child:
+              palette.isExpressive &&
+                  !palette.eink &&
+                  !AudioPageThemeScope.einkOf(context)
+              ? ExpressiveWavySlider(
+                  value: value,
+                  max: maximum > 0 ? maximum : 1,
+                  playing: playing && preview == null,
+                  accent: palette.accentText,
+                  line: palette.line,
+                  onChanged: active ? onChanged : null,
+                  onChangeEnd: active ? onChangeEnd : null,
+                )
+              : SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 2,
+                    activeTrackColor: palette.accentText,
+                    inactiveTrackColor: palette.line,
+                    thumbColor: palette.accentText,
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 12,
+                    ),
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 4.5,
+                    ),
+                  ),
+                  child: Slider(
+                    key: const ValueKey('audio-seek'),
+                    value: value,
+                    max: maximum > 0 ? maximum : 1,
+                    label: time(Duration(milliseconds: value.round())),
+                    onChanged: active ? onChanged : null,
+                    onChangeEnd: active ? onChangeEnd : null,
+                  ),
+                ),
         ),
         _SkipIcon(
           icon: LucideIcons.rotate_cw,
@@ -1499,30 +1459,12 @@ class _AudioIntroCardState extends State<AudioIntroCard> {
                       child: SizedBox(
                         width: 28,
                         height: 40,
-                        child: related.cover.isEmpty
-                            ? ColoredBox(
-                                color: theme.card,
-                                child: Icon(
-                                  related.kind == 'video'
-                                      ? LucideIcons.clapperboard
-                                      : LucideIcons.book,
-                                  size: 14,
-                                  color: theme.muted,
-                                ),
-                              )
-                            : Image.network(
-                                related.cover,
-                                fit: BoxFit.cover,
-                                cacheWidth: 64,
-                                errorBuilder: (context, _, _) => ColoredBox(
-                                  color: theme.card,
-                                  child: Icon(
-                                    LucideIcons.book,
-                                    size: 14,
-                                    color: theme.muted,
-                                  ),
-                                ),
-                              ),
+                        child: AudioCoverImage(
+                          url: related.cover,
+                          video: related.kind == 'video',
+                          iconSize: 14,
+                          decodeWidth: 64,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1572,7 +1514,7 @@ class _AudioIntroCardState extends State<AudioIntroCard> {
           child: SizedBox(
             width: 36,
             height: 54,
-            child: _CoverImage(
+            child: AudioCoverImage(
               url: widget.cover,
               placeholder: theme.card,
               iconColor: theme.muted,

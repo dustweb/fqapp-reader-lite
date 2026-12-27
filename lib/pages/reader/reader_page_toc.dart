@@ -3,19 +3,34 @@ part of '../reader_page.dart';
 final _tocWordSpacePattern = RegExp(r'[\s\u200B-\u200F\uFEFF]');
 
 extension _ReaderToc on _ReaderPageState {
+  ({List<Chapter> chapters, String id}) _readerOrderFor(String id) {
+    final ordered = ReaderChapterOrder.instance.chapters(
+      widget.bookId,
+      _sourceChapters,
+    );
+    return _epubDocument?.readingOrder(ordered, id) ??
+        (chapters: ordered, id: id);
+  }
+
   Future<void> _initializeChapterOrder() async {
     final chapterId = _chapter.itemId;
     try {
       final order = ReaderChapterOrder.instance;
       await order.load();
+      // The EPUB metadata determines which physical sections are readable.
+      // Resolve it before the very first fetch, including a saved separator.
+      if (ImportedBookStore.isLocalBookId(widget.bookId)) {
+        await _preferencesFuture;
+      }
       if (!mounted) return;
       _unsubscribeChapterOrder = order.subscribe(
         widget.bookId,
         _applyChapterOrder,
       );
       _setState(() {
-        _chapters = order.chapters(widget.bookId, _sourceChapters);
-        _index = order.indexOfChapter(_chapters, chapterId, fallback: _index);
+        final reading = _readerOrderFor(chapterId);
+        _chapters = reading.chapters;
+        _index = order.indexOfChapter(_chapters, reading.id, fallback: _index);
       });
       await _load();
     } catch (error) {
@@ -62,10 +77,7 @@ extension _ReaderToc on _ReaderPageState {
       _settleReadTime();
       await _persistProgress();
       if (!mounted) return;
-      final chapters = ReaderChapterOrder.instance.chapters(
-        widget.bookId,
-        _sourceChapters,
-      );
+      final chapters = _readerOrderFor(chapterId).chapters;
       if (chapters.isEmpty) return;
       final matched = chapters.indexWhere((c) => c.itemId == chapterId);
       final next = matched < 0
@@ -84,6 +96,13 @@ extension _ReaderToc on _ReaderPageState {
         if (matched < 0) _desktopComments = null;
         _chapters = chapters;
         _index = next;
+        // A reversal can leave the middle chapter at its old index while
+        // swapping both neighbours. Invalidate pending projections as well.
+        if (_nativeEpub) {
+          ++_epubWindowGeneration;
+          _epubPreparedChapters.clear();
+          _epubProjectionLayout = null;
+        }
         // Joined scroll caches use numeric indices; recreate them after remapping.
         _joinedKey = GlobalKey<ReaderJoinedScrollState>();
       });
@@ -211,7 +230,9 @@ extension _ReaderToc on _ReaderPageState {
     currentEpubEntry: _currentEpubEntry,
     epubNavigation:
         _epubOutline?.roots ??
-        (_nativeEpub ? _epubDocument?.navigation : null) ??
+        (_nativeEpub && _epubDocument!.placeholders.isEmpty
+            ? _epubDocument?.navigation
+            : null) ??
         const [],
     onEpubNavigationSelected:
         onEpubNavigation ?? (entry) => unawaited(_openEpubNavigation(entry)),
@@ -227,6 +248,7 @@ extension _ReaderToc on _ReaderPageState {
     );
     if (!mounted || choice == null) return;
     _changingChapter = true;
+    _replacementCancellation?.cancel();
     try {
       _stopAutoTurn();
       _pauseListenFollow();
@@ -248,6 +270,7 @@ extension _ReaderToc on _ReaderPageState {
         currentTextOffset: currentSourceOffset,
         readerStore: _readerStore,
         bookmarkStore: _bookmarkStore,
+        underlineStore: widget.underlineStore,
       );
       if (!mounted) return;
       final order = ReaderChapterOrder.instance;
@@ -381,10 +404,11 @@ extension _ReaderToc on _ReaderPageState {
           if (layout == null) return;
           ReaderContentBlock? target;
           for (final block in layout.blocks) {
-            if (block.isTitle || block.isImage) continue;
-            if (mark.paraIndex != null
+            if (block.textId == null) continue;
+            final matches = mark.paraIndex != null
                 ? block.paraIndex == mark.paraIndex
-                : block.index == mark.blockIndex + 1) {
+                : layout.storedIndexForDisplay(block.start) == mark.blockIndex;
+            if (matches) {
               target = block;
               break;
             }

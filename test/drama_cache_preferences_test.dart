@@ -1,7 +1,21 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:fqapp/services/drama_cache_preferences.dart';
+
+class _RejectFirstPreload extends InMemorySharedPreferencesStore {
+  _RejectFirstPreload() : super.withData({});
+  bool failed = false;
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (!failed && key.endsWith('drama_preload_enabled')) {
+      failed = true;
+      return false;
+    }
+    return super.setValue(valueType, key, value);
+  }
+}
 
 void main() {
   setUp(() {
@@ -14,6 +28,33 @@ void main() {
     await prefs.load();
     expect(prefs.ahead.value, 5);
     expect(prefs.wifiOnly.value, isTrue);
+  });
+
+  test('短时预加载默认开启，开关与整集缓存的网络设置分别保存', () async {
+    final prefs = DramaCachePreferences.instance;
+    await prefs.load();
+    expect(prefs.preload.value, isTrue);
+    expect(prefs.preloadWifiOnly.value, isTrue);
+    await prefs.setPreloadWifiOnly(false);
+    await prefs.setPreload(false);
+    prefs.resetForTest();
+    await prefs.load();
+    expect(prefs.preload.value, isFalse);
+    expect(prefs.preloadWifiOnly.value, isFalse);
+    expect(prefs.wifiOnly.value, isTrue);
+    expect(prefs.ahead.value, 5);
+  });
+
+  test('关闭预加载保存失败时本次仍关闭，可用相同值重试并落盘', () async {
+    SharedPreferencesStorePlatform.instance = _RejectFirstPreload();
+    final prefs = DramaCachePreferences.instance;
+    expect(await prefs.setPreload(false), isFalse);
+    expect(prefs.preload.value, isFalse);
+    expect(await prefs.setPreload(false), isTrue);
+    await (await SharedPreferences.getInstance()).reload();
+    prefs.resetForTest();
+    await prefs.load();
+    expect(prefs.preload.value, isFalse);
   });
 
   test('关掉后写回 0，重新加载仍是关', () async {

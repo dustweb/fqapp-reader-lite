@@ -1,3 +1,7 @@
+import 'package:material_3_expressive/components/lists/components/m3e_list_interaction.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EShapeContainer, M3EShapeKind, M3EList, M3EListItem;
+import '../expressive/expressive_motion.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -19,6 +23,8 @@ class SettingsHomeList extends StatelessWidget {
     required this.onOpen,
     this.selectedTitle,
     this.selectedId,
+    this.header,
+    this.scrollController,
   });
 
   final List<SettingsCategory> categories;
@@ -27,6 +33,8 @@ class SettingsHomeList extends StatelessWidget {
   final void Function(SettingsCategory category, String? itemTitle) onOpen;
   final String? selectedTitle;
   final String? selectedId;
+  final Widget? header;
+  final ScrollController? scrollController;
 
   bool _isSelected(SettingsCategory category) {
     if (selectedId != null) return category.stableId == selectedId;
@@ -71,41 +79,154 @@ class SettingsHomeList extends StatelessWidget {
         }
       }
     }
+    final material = isMaterialSettings(palette);
+    final fieldPadding = polished
+        ? const EdgeInsets.fromLTRB(16, 8, 16, 12)
+        : const EdgeInsets.fromLTRB(12, 12, 12, 10);
+    final input = TextField(
+      key: const ValueKey('settings-search'),
+      controller: search,
+      onChanged: onSearchChanged,
+      textInputAction: TextInputAction.search,
+      style: TextStyle(
+        fontSize: polished ? 15 : 13.5,
+        height: polished ? 1.3 : null,
+        color: palette.ink,
+      ),
+      decoration: material
+          ? _materialSearchDecoration(palette, polished)
+          : polished
+          ? _polishedSearchDecoration(palette)
+          : _desktopSearchDecoration(palette),
+    );
+    final field = material
+        ? _materialSearchField(context, fieldPadding, input)
+        : Padding(padding: fieldPadding, child: input);
+    final empty = query.isNotEmpty && results.isEmpty;
+    final noResults = Center(
+      child: Text('未找到匹配的设置项', style: TextStyle(color: palette.muted)),
+    );
+    final padding = EdgeInsets.fromLTRB(
+      16,
+      4,
+      16,
+      MediaQuery.paddingOf(context).bottom + 24,
+    );
+    final listKey = ValueKey(query.isEmpty ? 'categories' : 'search');
+    if (header case final bar?) {
+      return CustomScrollView(
+        controller: scrollController,
+        slivers: [
+          bar,
+          PinnedHeaderSliver(
+            child: ColoredBox(color: palette.canvas, child: field),
+          ),
+          if (empty)
+            SliverFillRemaining(hasScrollBody: false, child: noResults)
+          else
+            SliverPadding(
+              padding: padding,
+              sliver: SliverList.list(
+                key: listKey,
+                children: _mobileRows(context, palette, query, results),
+              ),
+            ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: polished
-              ? const EdgeInsets.fromLTRB(16, 8, 16, 12)
-              : const EdgeInsets.fromLTRB(12, 12, 12, 10),
-          child: TextField(
-            key: const ValueKey('settings-search'),
-            controller: search,
-            onChanged: onSearchChanged,
-            textInputAction: TextInputAction.search,
-            style: TextStyle(
-              fontSize: polished ? 15 : 13.5,
-              height: polished ? 1.3 : null,
-              color: palette.ink,
-            ),
-            decoration: polished
-                ? _polishedSearchDecoration(palette)
-                : _desktopSearchDecoration(palette),
-          ),
-        ),
+        field,
         Expanded(
-          child: query.isNotEmpty && results.isEmpty
-              ? Center(
-                  child: Text(
-                    '未找到匹配的设置项',
-                    style: TextStyle(color: palette.muted),
-                  ),
-                )
-              : polished
-              ? _buildMobileList(context, palette, query, results)
-              : _buildDesktopList(context, palette, query, results),
+          child: empty
+              ? noResults
+              : !polished
+              ? _buildDesktopList(context, palette, query, results)
+              : palette.isArchive
+              ? _buildArchiveList(context, palette, query, results)
+              : ListView(
+                  key: listKey,
+                  padding: padding,
+                  children: _mobileRows(context, palette, query, results),
+                ),
         ),
       ],
+    );
+  }
+
+  Widget _materialSearchField(
+    BuildContext context,
+    EdgeInsets padding,
+    TextField input,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final animate = expressiveMotionEnabled(context);
+    return Focus(
+      canRequestFocus: false,
+      child: Builder(
+        builder: (context) {
+          final focused = Focus.of(context).hasFocus;
+          return AnimatedContainer(
+            duration: animate
+                ? const Duration(milliseconds: 180)
+                : Duration.zero,
+            curve: Curves.easeOutCubic,
+            margin: focused && animate
+                ? padding.copyWith(
+                    left: padding.left - 4,
+                    right: padding.right - 4,
+                  )
+                : padding,
+            decoration: ShapeDecoration(
+              shape: const StadiumBorder(),
+              color: focused
+                  ? Color.alphaBlend(
+                      scheme.primary.withValues(alpha: .12),
+                      scheme.surfaceContainerHigh,
+                    )
+                  : scheme.surfaceContainerHigh,
+            ),
+            child: input,
+          );
+        },
+      ),
+    );
+  }
+
+  InputDecoration _materialSearchDecoration(HomePalette palette, bool mobile) {
+    final size = mobile ? 48.0 : 40.0;
+    final constraints = BoxConstraints(minWidth: size, minHeight: size);
+    return InputDecoration(
+      hintText: '搜索设置项…',
+      hintStyle: TextStyle(fontSize: mobile ? 15 : 13.5, color: palette.muted),
+      isDense: true,
+      filled: false,
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: InputBorder.none,
+      contentPadding: EdgeInsets.symmetric(
+        vertical: mobile ? 12 : 10,
+        horizontal: 16,
+      ),
+      prefixIconConstraints: constraints,
+      prefixIcon: Icon(
+        Icons.search_rounded,
+        color: palette.muted,
+        size: mobile ? 23 : 20,
+      ),
+      suffixIconConstraints: constraints,
+      suffixIcon: search.text.isEmpty
+          ? null
+          : IconButton(
+              tooltip: '清空搜索',
+              constraints: constraints,
+              icon: Icon(Icons.close_rounded, size: 20, color: palette.muted),
+              onPressed: () {
+                search.clear();
+                onSearchChanged('');
+              },
+            ),
     );
   }
 
@@ -114,6 +235,7 @@ class SettingsHomeList extends StatelessWidget {
       AppThemeStyle.classic => 24.0,
       AppThemeStyle.minimal => 16.0,
       AppThemeStyle.study => 12.0,
+      AppThemeStyle.expressive => 28.0,
       AppThemeStyle.archive => 4.0,
     };
     final baseBorder = OutlineInputBorder(
@@ -170,6 +292,7 @@ class SettingsHomeList extends StatelessWidget {
     final radius = switch (palette.style) {
       AppThemeStyle.classic => 12.0,
       AppThemeStyle.minimal => 14.0,
+      AppThemeStyle.expressive => 24.0,
       AppThemeStyle.study => 10.0,
       AppThemeStyle.archive => 4.0,
     };
@@ -214,80 +337,88 @@ class SettingsHomeList extends StatelessWidget {
     );
   }
 
-  Widget _buildMobileList(
+  Widget _mobileGroup(
+    BuildContext context,
+    HomePalette palette, {
+    required double indent,
+    required List<SettingsCategoryRow> children,
+  }) {
+    // Keep the existing wrapping rows when readers request large type.
+    if (!useExpressiveControls(context, palette) ||
+        MediaQuery.textScalerOf(context).scale(16) > 20 ||
+        (children.any((row) => row.showValue) && _stackValues(context))) {
+      return SettingsGroupCard(indent: indent, children: children);
+    }
+    return M3EList(
+      margin: EdgeInsets.zero,
+      outerRadius: SettingsGroupCard.outerRadius,
+      innerRadius: SettingsGroupCard.innerRadius,
+      gap: SettingsGroupCard.gap,
+      color: settingsGroupSurface(context, palette),
+      itemCount: children.length,
+      onTap: (i) => children[i].onTap(),
+      itemBuilder: (context, i) =>
+          children[i]._expressiveItem(context, palette),
+    );
+  }
+
+  List<Widget> _mobileRows(
     BuildContext context,
     HomePalette palette,
     String query,
     List<(SettingsCategory, SettingsItem?)> results,
   ) {
-    if (palette.isArchive) {
-      return _buildArchiveList(context, palette, query, results);
-    }
     final isClassicStyle = palette.style == AppThemeStyle.classic;
     final dividerIndent = isClassicStyle
         ? SettingsGroupCard.dividerIndent
         : 48.0;
-    final bottom = MediaQuery.paddingOf(context).bottom + 24;
     if (query.isNotEmpty) {
-      return ListView(
-        key: const ValueKey('search'),
-        padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
-        children: [
-          SettingsGroupCard(
-            indent: dividerIndent,
-            children: [
-              for (final (category, item) in results)
-                SettingsCategoryRow(
-                  category: category,
-                  title: item?.title,
-                  subtitle: item == null
-                      ? category.subtitle
-                      : '${category.title}${item.subtitle == null ? '' : ' · ${item.subtitle}'}',
-                  showValue: false,
-                  onTap: () => onOpen(category, item?.title),
-                ),
-            ],
-          ),
-        ],
-      );
+      return [
+        _mobileGroup(
+          context,
+          palette,
+          indent: dividerIndent,
+          children: [
+            for (final (category, item) in results)
+              SettingsCategoryRow(
+                category: category,
+                title: item?.title,
+                subtitle: item == null
+                    ? category.subtitle
+                    : '${category.title}${item.subtitle == null ? '' : ' · ${item.subtitle}'}',
+                showValue: false,
+                onTap: () => onOpen(category, item?.title),
+              ),
+          ],
+        ),
+      ];
     }
     final groups = _groupCategories(categories);
-    return ListView(
-      key: const ValueKey('categories'),
-      padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
-      children: [
-        for (var i = 0; i < groups.length; i++) ...[
-          if (_groupLabel(context, groups[i].first.group) case final label?)
-            Padding(
-              padding: EdgeInsets.fromLTRB(6, i == 0 ? 2 : 16, 6, 6),
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.3,
-                  fontWeight: FontWeight.w600,
-                  color: palette.muted,
-                ),
+    return [
+      for (var i = 0; i < groups.length; i++) ...[
+        if (_groupLabel(context, groups[i].first.group) case final label?)
+          SettingsGroupLabel(title: label, first: i == 0, inset: 6)
+        else if (i > 0)
+          const SizedBox(height: 14),
+        _mobileGroup(
+          context,
+          palette,
+          indent: dividerIndent,
+          children: [
+            for (final category in groups[i])
+              SettingsCategoryRow(
+                key: ValueKey('settings-entry-${category.title}'),
+                category: category,
+                subtitle: isClassicStyle || palette.isExpressive
+                    ? category.subtitle
+                    : null,
+                selected: _isSelected(category),
+                onTap: () => onOpen(category, null),
               ),
-            )
-          else if (i > 0)
-            const SizedBox(height: 14),
-          SettingsGroupCard(
-            indent: dividerIndent,
-            children: [
-              for (final category in groups[i])
-                SettingsCategoryRow(
-                  key: ValueKey('settings-entry-${category.title}'),
-                  category: category,
-                  subtitle: isClassicStyle ? category.subtitle : null,
-                  selected: _isSelected(category),
-                  onTap: () => onOpen(category, null),
-                ),
-            ],
-          ),
-        ],
+          ],
+        ),
       ],
-    );
+    ];
   }
 
   /// 档案主题：温润纸面无大圆角外框，按分组小标题 + 发丝缩进线切分层级。
@@ -471,6 +602,12 @@ class SettingsHomeList extends StatelessWidget {
   }
 }
 
+// Make room for status labels without squeezing the title into one or two
+// characters. Search results have no trailing value and can keep M3EList.
+bool _stackValues(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 360 ||
+    MediaQuery.textScalerOf(context).scale(14) > 16;
+
 class SettingsCategoryRow extends StatelessWidget {
   const SettingsCategoryRow({
     super.key,
@@ -494,23 +631,99 @@ class SettingsCategoryRow extends StatelessWidget {
     settingsPresentationIcon(category.title, category.icon),
   );
 
-  Widget? _buildValueWidget(BuildContext context, HomePalette palette) {
+  Widget _categoryIcon(
+    BuildContext context,
+    HomePalette palette, {
+    required bool desktop,
+    required Color color,
+  }) {
+    if (!isMaterialSettings(palette)) {
+      return Icon(_resolvedIcon(), size: desktop ? 18 : 20, color: color);
+    }
+    final scheme = Theme.of(context).colorScheme;
+    // Stable accents keep categories recognizable across search and locales.
+    // Match optical weight: a shield or headphones need more room than a disc.
+    final (glyph, accent, glyphSize) = switch (category.id) {
+      'appearance' => (Icons.palette_rounded, scheme.primary, 24.0),
+      'reading' => (Icons.auto_stories_rounded, const Color(0xFF009866), 23.0),
+      'media' => (Icons.headphones_rounded, const Color(0xFF8051E6), 27.0),
+      'general' => (Icons.verified_user_rounded, const Color(0xFF2476E0), 25.0),
+      'data' => (Icons.cloud_sync_rounded, const Color(0xFF008BA2), 24.0),
+      'extensions' => (Icons.extension_rounded, const Color(0xFFEA7900), 23.0),
+      'network' => (Icons.public_rounded, const Color(0xFF515ADF), 24.0),
+      'about' => (Icons.info_rounded, scheme.secondary, 23.0),
+      _ => (_resolvedIcon(), scheme.primary, 24.0),
+    };
+    final dark = scheme.brightness == Brightness.dark;
+    final background = selected
+        ? scheme.primary
+        : Color.lerp(scheme.surface, accent, dark ? .31 : .15)!;
+    final foreground = selected
+        ? scheme.onPrimary
+        : Color.lerp(scheme.onSurface, accent, dark ? .30 : .66)!;
+    final size = desktop ? 32.0 : 42.0;
+    final icon = Icon(
+      glyph,
+      size: desktop ? glyphSize * .8 : glyphSize,
+      color: foreground,
+    );
+    final badge = M3EShapeContainer(
+      kind: M3EShapeKind.cookie9Sided,
+      width: size,
+      height: size,
+      color: background,
+      child: Center(
+        child: category.id == 'media'
+            ? Stack(
+                alignment: Alignment.center,
+                children: [
+                  icon,
+                  Icon(
+                    Icons.play_arrow_rounded,
+                    size: desktop ? 10 : 12,
+                    color: foreground,
+                  ),
+                ],
+              )
+            : icon,
+      ),
+    );
+    if (!expressiveMotionEnabled(context)) return badge;
+    // Observe the row's existing press state without adding a competing gesture.
+    return Builder(
+      builder: (context) {
+        final pressed =
+            M3EListInteractionScope.maybeOf(context)?.state.pressed ?? false;
+        return AnimatedScale(
+          scale: pressed
+              ? .88
+              : selected
+              ? 1.07
+              : 1,
+          duration: pressed
+              ? const Duration(milliseconds: 80)
+              : ExpressiveSpring.duration,
+          curve: pressed ? Curves.easeOut : const ExpressiveSpring(),
+          child: badge,
+        );
+      },
+    );
+  }
+
+  Widget _valueText(String text, HomePalette palette) => Text(
+    text,
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: TextStyle(fontSize: 12.5, color: palette.muted),
+  );
+
+  Widget? _buildValueWidget(HomePalette palette) {
     if (!showValue || title != null) return null;
     if (category.valueBuilder case final builder?) {
-      return DefaultTextStyle.merge(
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 12.5, color: palette.muted),
-        child: builder(context),
-      );
+      return builder((text) => _valueText(text, palette));
     }
     if (category.value case final text? when text.isNotEmpty) {
-      return Text(
-        text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(fontSize: 12.5, color: palette.muted),
-      );
+      return _valueText(text, palette);
     }
     return null;
   }
@@ -526,100 +739,184 @@ class SettingsCategoryRow extends StatelessWidget {
   }
 
   Widget _buildDesktopRow(BuildContext context, HomePalette palette) {
+    final material = isMaterialSettings(palette);
+    final animate = material && expressiveMotionEnabled(context);
+    final stack = material && _stackValues(context);
     final radius = BorderRadius.circular(switch (palette.style) {
       AppThemeStyle.classic => 10.0,
       AppThemeStyle.minimal => 12.0,
+      AppThemeStyle.expressive => material && !selected ? 12.0 : 20.0,
       AppThemeStyle.study => 10.0,
       AppThemeStyle.archive => 4.0,
     });
-    final selectedBg = palette.isArchive ? palette.soft : palette.surface;
+    final selectedBg = palette.isExpressive && !palette.eink
+        ? Theme.of(context).colorScheme.secondaryContainer
+        : palette.isArchive
+        ? palette.soft
+        : palette.surface;
     final selectedColor = palette.eink
         ? palette.ink
         : palette.isArchive
         ? palette.ink
         : palette.accentText;
-    final valueWidget = _buildValueWidget(context, palette);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Material(
-        color: selected ? selectedBg : Colors.transparent,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: selected
-              ? BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6)
-              : BorderSide.none,
-        ),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: radius,
-          splashColor: palette.accentText.withValues(alpha: 0.08),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: subtitle == null ? 42 : 54),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(
-                    _resolvedIcon(),
-                    size: 18,
-                    color: selected ? selectedColor : palette.muted,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+    final valueWidget = _buildValueWidget(palette);
+    final duration = material && !animate
+        ? Duration.zero
+        : kThemeChangeDuration;
+    final tile = Material(
+      color: selected && !material ? selectedBg : Colors.transparent,
+      animationDuration: duration,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: selected && !material
+            ? BorderSide(color: palette.line, width: palette.eink ? 1 : 0.6)
+            : BorderSide.none,
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: radius,
+        hoverColor: material ? palette.accentText.withValues(alpha: .08) : null,
+        hoverDuration: material
+            ? (animate ? const Duration(milliseconds: 120) : Duration.zero)
+            : null,
+        focusColor: material ? palette.accentText.withValues(alpha: .14) : null,
+        splashColor: palette.accentText.withValues(alpha: 0.08),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: subtitle == null ? 42 : 54),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                _categoryIcon(
+                  context,
+                  palette,
+                  desktop: true,
+                  color: selected ? selectedColor : palette.muted,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title ?? category.title,
+                        maxLines: material ? 2 : 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 14,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                      if (stack && valueWidget != null) valueWidget,
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
                         Text(
-                          title ?? category.title,
-                          maxLines: 1,
+                          subtitle!,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: palette.ink,
-                            fontSize: 14,
-                            fontWeight: selected
-                                ? FontWeight.w600
-                                : FontWeight.w400,
+                            fontSize: 11.5,
+                            height: 1.35,
+                            color: palette.muted,
                           ),
                         ),
-                        if (subtitle != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.35,
-                              color: palette.muted,
-                            ),
-                          ),
-                        ],
                       ],
-                    ),
+                    ],
                   ),
-                  if (valueWidget != null) ...[
-                    const SizedBox(width: 8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 84),
-                      child: valueWidget,
-                    ),
-                  ],
+                ),
+                if (!stack && valueWidget != null) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 84),
+                    child: valueWidget,
+                  ),
                 ],
-              ),
+              ],
             ),
           ),
         ),
       ),
     );
+    // A shaped Material animates its corners, but not the fill behind the ink.
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: material
+          ? Semantics(
+              selected: selected,
+              child: AnimatedContainer(
+                duration: duration,
+                curve: Curves.fastOutSlowIn,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? selectedBg
+                      : selectedBg.withValues(alpha: 0),
+                  borderRadius: radius,
+                ),
+                child: tile,
+              ),
+            )
+          : tile,
+    );
+  }
+
+  Widget _expressiveItem(BuildContext context, HomePalette palette) {
+    Widget buildItem(String? summary) {
+      final item = M3EListItem(
+        key: key,
+        headline: title ?? category.title,
+        supportingText: subtitle,
+        leading: _categoryIcon(
+          context,
+          palette,
+          desktop: false,
+          color: palette.accentText,
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (summary != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * .21,
+                ),
+                child: _valueText(summary, palette),
+              ),
+            Icon(
+              Icons.keyboard_arrow_right_rounded,
+              size: 24,
+              color: palette.muted,
+            ),
+          ],
+        ),
+      );
+      if (summary == null || summary.isEmpty) return item;
+      // An embedded M3EListItem drops its trailing widget from the spoken
+      // label. Replace only the item's text semantics; the parent M3EList
+      // surface still owns the single tap action and keyboard focus.
+      return Semantics(
+        excludeSemantics: true,
+        label: item.spokenLabel,
+        value: summary,
+        child: item,
+      );
+    }
+
+    if (!showValue || title != null) return buildItem(null);
+    return category.valueBuilder?.call(buildItem) ?? buildItem(category.value);
   }
 
   Widget _buildPolishedRow(BuildContext context, HomePalette palette) {
     if (palette.style == AppThemeStyle.classic) {
       return _buildClassicRow(context, palette);
     }
-    final valueWidget = _buildValueWidget(context, palette);
+    final material = isMaterialSettings(palette);
+    final stack = material && _stackValues(context);
+    final valueWidget = _buildValueWidget(palette);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -634,10 +931,15 @@ class SettingsCategoryRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                Icon(
-                  _resolvedIcon(),
-                  size: 20,
-                  color: palette.eink ? palette.ink : palette.muted,
+                _categoryIcon(
+                  context,
+                  palette,
+                  desktop: false,
+                  color: palette.eink
+                      ? palette.ink
+                      : palette.isExpressive
+                      ? palette.accentText
+                      : palette.muted,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -654,6 +956,7 @@ class SettingsCategoryRow extends StatelessWidget {
                           fontWeight: FontWeight.w500,
                         ),
                       ),
+                      if (stack && valueWidget != null) valueWidget,
                       if (subtitle != null) ...[
                         const SizedBox(height: 2),
                         Text(
@@ -670,7 +973,7 @@ class SettingsCategoryRow extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (valueWidget != null) ...[
+                if (!stack && valueWidget != null) ...[
                   const SizedBox(width: 8),
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 112),
@@ -679,8 +982,10 @@ class SettingsCategoryRow extends StatelessWidget {
                 ],
                 const SizedBox(width: 8),
                 Icon(
-                  LucideIcons.chevron_right,
-                  size: 18,
+                  material
+                      ? Icons.keyboard_arrow_right_rounded
+                      : LucideIcons.chevron_right,
+                  size: material ? 24 : 18,
                   color: palette.eink
                       ? palette.ink
                       : palette.muted.withValues(alpha: 0.65),
@@ -696,7 +1001,7 @@ class SettingsCategoryRow extends StatelessWidget {
   /// 经典主题设置行：与经典二级页 `SettingsRow(iconTile: true)` 同款的
   /// 40dp soft 图标砖 + 强调色图标 + w600 标题 + 精简单行副标题 + 可选状态值。
   Widget _buildClassicRow(BuildContext context, HomePalette palette) {
-    final valueWidget = _buildValueWidget(context, palette);
+    final valueWidget = _buildValueWidget(palette);
     return Material(
       color: Colors.transparent,
       child: InkWell(

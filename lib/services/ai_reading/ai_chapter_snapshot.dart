@@ -79,19 +79,7 @@ class AiChapterSnapshotBuilder {
   ) {
     // 保留原始正文块下标：AiApply 按块下标把修改写回正文，剔除标题不能
     // 重新编号其余块。
-    final titleKey = chapterTitle.replaceAll(RegExp(r'\s+'), '');
-    var titleIndex = -1;
-    if (titleKey.isNotEmpty) {
-      for (var i = 0; i < content.blocks.length; i++) {
-        final block = content.blocks[i];
-        if (block is! ChapterParagraph || block.isImageCaption) continue;
-        if (block.text.replaceAll(RegExp(r'\s+'), '') == titleKey) {
-          titleIndex = i;
-        }
-        break;
-      }
-    }
-
+    final titleIndex = content.leadingTitleIndex(chapterTitle);
     final paragraphs = <String>[];
     final blockIndices = <int>[];
     for (var i = 0; i < content.blocks.length; i++) {

@@ -10,6 +10,9 @@ import 'package:path_provider/path_provider.dart';
 import 'reader_config_values.dart';
 import 'reader_highlight_rules.dart';
 
+String portraitImagePath(Map<String, dynamic> image) =>
+    '${image['uri'] ?? image['path'] ?? image['imageUri'] ?? ''}';
+
 @immutable
 class ReaderCharacterProfile {
   ReaderCharacterProfile(Map<String, dynamic> values)
@@ -209,6 +212,18 @@ class ReaderCharacterStore extends ChangeNotifier {
     return raw is Map
         ? ReaderCharacterProfile(Map<String, dynamic>.from(raw))
         : null;
+  }
+
+  /// Include inactive works and disabled characters when checking deletions.
+  Iterable<String> get imagePaths sync* {
+    for (final raw in _characters!.values.whereType<Map>()) {
+      final character = ReaderCharacter(Map<String, dynamic>.from(raw));
+      yield character.config.text('avatarUri');
+      yield character.config.text('portraitUri');
+      for (final image in character.portraits) {
+        yield portraitImagePath(image);
+      }
+    }
   }
 
   List<ReaderCharacter> characters(String workKey) {

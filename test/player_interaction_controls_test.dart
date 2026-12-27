@@ -216,11 +216,8 @@ void main() {
   });
 
   testWidgets(
-    'landscape vertical swipes adjust the device, not episode or playback',
+    'regular landscape video keeps vertical brightness and volume gestures',
     (tester) async {
-      // 横屏竖直翻页本来就没开（`canPage == false`），空出来的上下滑按
-      // B站 补成「左半屏亮度 / 右半屏音量」：设备档位变，画面、选集与
-      // 播放状态都不动。
       final player = FakeNativePlayer()..isPlaying = true;
       final selected = <int>[];
       // 默认的通道只记账不回档位：手势需要真档位才能起手，进横屏那一下

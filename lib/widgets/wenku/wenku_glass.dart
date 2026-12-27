@@ -5,6 +5,7 @@ import 'package:liquid_glass_easy/liquid_glass_easy.dart' as easy;
 
 import '../../services/app_style_tokens.dart';
 import '../theme_backdrop.dart';
+import '../app_motion.dart';
 
 import 'src/app_haptics.dart';
 import 'src/app_text.dart';
@@ -427,7 +428,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final disableAnimations = !AppMotion.enabled(context);
     final appearance = GlassAppearance.of(context);
     final settings = PerformanceScope.of(context);
     final highContrast = MediaQuery.highContrastOf(context);
@@ -517,7 +518,7 @@ class _LiquidGlassState extends State<LiquidGlass> {
           : _pressed
           ? WenkuMotion.contact
           : WenkuMotion.enter,
-      curve: WenkuMotion.settle,
+      curve: _pressed ? WenkuMotion.settle : Curves.easeOutBack,
       child: material,
     );
   }
@@ -778,56 +779,63 @@ class GlassPillButton extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: action != null,
-      child: LiquidGlass(
+      child: FlowBorder(
+        active: loading,
         radius: height / 2,
-        thickness: 16,
-        elevated: false,
-        onTap: action,
-        semanticLabel: label,
-        child: SizedBox(
-          width: 196,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: height),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              child: loading
-                  ? SizedBox(
-                      width: 128,
-                      height: 18,
-                      child: Center(
-                        child: SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: color,
-                          ),
-                        ),
-                      ),
-                    )
-                  : ArchivePart(
-                      start: .58,
-                      end: 1,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          ArchiveIcon(icon, size: iconSize, color: color),
-                          const SizedBox(width: 9),
-                          Flexible(
-                            child: AppText(
-                              label,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: color,
-                                fontSize: fontSize,
-                                fontWeight: FontWeight.w600,
-                              ),
+        child: LiquidGlass(
+          radius: height / 2,
+          thickness: 16,
+          elevated: false,
+          onTap: action,
+          semanticLabel: label,
+          child: SizedBox(
+            width: 196,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: height),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: loading
+                    ? SizedBox(
+                        width: 128,
+                        height: 18,
+                        child: Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: color,
                             ),
                           ),
-                        ],
+                        ),
+                      )
+                    : ArchivePart(
+                        start: .58,
+                        end: 1,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            ArchiveIcon(icon, size: iconSize, color: color),
+                            const SizedBox(width: 9),
+                            Flexible(
+                              child: AppText(
+                                label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: color,
+                                  fontSize: fontSize,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+              ),
             ),
           ),
         ),
@@ -975,7 +983,7 @@ class _ContentPanelState extends State<ContentPanel> {
   @override
   Widget build(BuildContext context) {
     final style = AppStyleTokens.of(context);
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = !AppMotion.enabled(context);
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .975 : 1,
       duration: reduceMotion
@@ -983,7 +991,7 @@ class _ContentPanelState extends State<ContentPanel> {
           : _pressed
           ? WenkuMotion.contact
           : WenkuMotion.enter,
-      curve: WenkuMotion.settle,
+      curve: _pressed ? WenkuMotion.settle : Curves.easeOutBack,
       child: Material(
         color: widget.backgroundColor ?? Theme.of(context).colorScheme.surface,
         shape: RoundedRectangleBorder(
@@ -1051,7 +1059,7 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotion = !AppMotion.enabled(context);
     return AnimatedScale(
       scale: _pressed && !reduceMotion ? .985 : 1,
       duration: reduceMotion || _cancelledPress
@@ -1059,7 +1067,7 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
           : _pressed
           ? WenkuMotion.contact
           : WenkuMotion.enter,
-      curve: WenkuMotion.settle,
+      curve: _pressed ? WenkuMotion.settle : Curves.easeOutBack,
       child: Material(
         color: Colors.transparent,
         child: InkWell(

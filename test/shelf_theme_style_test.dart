@@ -280,6 +280,18 @@ void main() {
         expect(classic.editing, isTrue);
         expect(classic.selected, isTrue);
         expect(classic.infoText, '第5章 · 共20章');
+        style.value = const AppStyleTokens.expressive();
+        await tester.pumpAndSettle();
+        expect(tester.state(find.byType(LibraryPage)), same(state));
+        expect(find.text('已选择 1 本'), findsOneWidget);
+        expect(
+          tester
+              .widget<BookshelfGridCard>(
+                find.byKey(const ValueKey('shelf-grid-book:123')),
+              )
+              .selected,
+          isTrue,
+        );
         expect(tester.takeException(), isNull);
 
         style.value = const AppStyleTokens.archive();

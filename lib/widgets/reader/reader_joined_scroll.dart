@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/chapter_ideas.dart';
@@ -177,7 +178,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   final _chapters = <int, JoinedReaderChapter>{};
   final _pending = <int, Completer<void>>{};
   final _errors = <int>{};
-  final _heights = Expando<double>();
+  final _measuredRows = Expando<_ChapterRows>();
   int _generation = 0;
   bool _adjusting = false;
   bool _scheduled = false;
@@ -194,40 +195,18 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   bool get nextChapterLoadFailed =>
       _chapters.isNotEmpty && _errors.contains(_indices.last + 1);
 
-  List<({int index, ReaderContentBlock? block, double height})> _rows(
-    int index,
-    JoinedReaderChapter chapter,
-  ) {
+  _ChapterRows _rows(JoinedReaderChapter chapter) {
     final layout = chapter.layout;
-    final spec = layout.spec;
-    return [
-      (index: index, block: null, height: spec.verticalPadding),
-      for (final block in layout.blocks)
-        (
-          index: index,
-          block: block,
-          height: block.lines.isEmpty
-              ? 0
-              : block.height + spec.spacingAfter(block),
-        ),
-      (
-        index: index,
-        block: null,
-        height: spec.verticalPadding + _endHeight(chapter),
-      ),
-    ];
+    final cached = _measuredRows[layout];
+    final footer = ReaderJoinedChapterEnd.height(
+      layout.spec.textScaler,
+      chapter.ideas.canOpenChapterComments,
+    );
+    if (cached != null && cached.footer == footer) return cached;
+    return _measuredRows[layout] = _ChapterRows(layout, footer);
   }
 
-  double _height(JoinedReaderChapter chapter) => _heights[chapter] ??= _rows(
-    0,
-    chapter,
-  ).fold<double>(0, (sum, row) => sum + row.height);
-
-  double _endHeight(JoinedReaderChapter chapter) =>
-      ReaderJoinedChapterEnd.height(
-        chapter.layout.spec.textScaler,
-        chapter.ideas.isNotEmpty,
-      );
+  double _height(JoinedReaderChapter chapter) => _rows(chapter).offsets.last;
 
   double chapterStart(int index) {
     var start = 0.0;
@@ -479,6 +458,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
           final unchanged =
               fresh.displayRevision == current.displayRevision &&
               fresh.sceneRevision == current.sceneRevision &&
+              identical(fresh.ideas, current.ideas) &&
               !_joinedRulesDiffer(fresh.layout, current.layout) &&
               _sameJoinedMarks(fresh, current);
           if (unchanged) continue;
@@ -630,15 +610,23 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       if (current == null) return;
       widget.onPosition(current);
       final indices = _indices;
-      final viewport = widget.controller.position.viewportDimension;
+      final metrics = widget.controller.position;
+      final viewport = metrics.viewportDimension;
       final offset = widget.controller.offset;
-      if (indices.first == current.index ||
-          offset - chapterStart(indices.first) < viewport * 2) {
+      // When a short target is the entire list, prepending first would clamp
+      // its scroll correction and make the previous chapter the new anchor.
+      final next = indices.last + 1;
+      final fillingViewport =
+          metrics.maxScrollExtent <= 0 &&
+          next < widget.chapterCount &&
+          !_errors.contains(next);
+      if (!fillingViewport &&
+          (indices.first == current.index ||
+              offset - chapterStart(indices.first) < viewport * 2)) {
         unawaited(_load(indices.first - 1));
       }
-      if (indices.last == current.index ||
-          widget.controller.position.extentAfter < viewport * 2) {
-        unawaited(_load(indices.last + 1));
+      if (indices.last == current.index || metrics.extentAfter < viewport * 2) {
+        unawaited(_load(next));
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -708,6 +696,8 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         _pending.remove(index);
         _errors.add(index);
       });
+      // A failed forward load must also release any deferred prepend.
+      _schedulePosition();
     } finally {
       if (!pending.isCompleted) pending.complete();
     }
@@ -736,30 +726,25 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     );
   }
 
-  Widget _buildRow(
-    ({int index, ReaderContentBlock? block, double height}) row,
-    ReaderLayoutSpec spec,
-  ) {
-    if (row.height == 0) return const SizedBox.shrink();
-    if (row.block case final block?) {
+  Widget _buildRow(int index, _ChapterRows rows, int row) {
+    if (row == 0) return const SizedBox.shrink();
+    final spec = rows.layout.spec;
+    if (row <= rows.layout.blocks.length) {
+      final block = rows.layout.blocks[row - 1];
+      if (block.lines.isEmpty) return const SizedBox.shrink();
       return Padding(
         padding: EdgeInsets.only(bottom: spec.spacingAfter(block)),
-        child: widget.blockBuilder(
-          row.index,
-          _chapters[row.index]!.layout,
-          block,
-        ),
+        child: widget.blockBuilder(index, rows.layout, block),
       );
     }
-    if (row.height == spec.verticalPadding) return const SizedBox.shrink();
     return Padding(
       padding: EdgeInsets.only(top: spec.verticalPadding),
       child: ReaderJoinedChapterEnd(
-        key: ValueKey('reader-chapter-divider-${row.index}'),
-        index: row.index,
-        ideas: _chapters[row.index]!.ideas,
+        key: ValueKey('reader-chapter-divider-$index'),
+        index: index,
+        ideas: _chapters[index]!.ideas,
         onComments: () =>
-            widget.onChapterComments?.call(row.index, _chapters[row.index]!),
+            widget.onChapterComments?.call(index, _chapters[index]!),
       ),
     );
   }
@@ -769,7 +754,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     final indices = _indices;
     final spec = widget.chapter.layout.spec;
     final chapters = {
-      for (final index in indices) index: _rows(index, _chapters[index]!),
+      for (final index in indices) index: _rows(_chapters[index]!),
     };
     return NotificationListener<ScrollStartNotification>(
       onNotification: (notification) {
@@ -796,13 +781,14 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
                   sliver: SliverMainAxisGroup(
                     slivers: [
                       for (final entry in chapters.entries)
-                        SliverVariedExtentList(
+                        _MeasuredChapterSliver(
                           key: ValueKey(entry.key),
-                          itemExtentBuilder: (i, _) => entry.value[i].height,
+                          rows: entry.value,
                           delegate: _MeasuredChapterDelegate(
-                            (context, i) => _buildRow(entry.value[i], spec),
+                            (context, i) =>
+                                _buildRow(entry.key, entry.value, i),
                             childCount: entry.value.length,
-                            extent: _height(_chapters[entry.key]!),
+                            extent: entry.value.offsets.last,
                           ),
                         ),
                       SliverToBoxAdapter(
@@ -830,6 +816,101 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       ),
     );
   }
+}
+
+// The leading padding, content blocks and footer form a chapter-local list.
+// Sum in layout order, retaining the original heights for tight constraints:
+// subtracting two large offsets can change a paragraph's height by a few ulps.
+class _ChapterRows {
+  _ChapterRows(this.layout, this.footer)
+    : offsets = Float64List(layout.blocks.length + 3) {
+    for (var i = 0; i < length; i++) {
+      offsets[i + 1] = offsets[i] + _height(i);
+    }
+  }
+
+  final ReaderChapterLayout layout;
+  final double footer;
+  final Float64List offsets;
+  int get length => offsets.length - 1;
+
+  double _height(int i) {
+    final spec = layout.spec;
+    if (i == 0) return spec.verticalPadding;
+    if (i == length - 1) return spec.verticalPadding + footer;
+    final block = layout.blocks[i - 1];
+    return block.lines.isEmpty ? 0 : block.height + spec.spacingAfter(block);
+  }
+
+  double? extent(int i, SliverLayoutDimensions _) =>
+      i >= 0 && i < length ? _height(i) : null;
+}
+
+class _MeasuredChapterSliver extends SliverMultiBoxAdaptorWidget {
+  const _MeasuredChapterSliver({
+    required super.key,
+    required super.delegate,
+    required this.rows,
+  });
+
+  final _ChapterRows rows;
+
+  @override
+  _RenderMeasuredChapter createRenderObject(BuildContext context) =>
+      _RenderMeasuredChapter(context as SliverMultiBoxAdaptorElement, rows);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderMeasuredChapter renderObject,
+  ) {
+    renderObject.rows = rows;
+  }
+}
+
+// Keep Flutter's lazy layout and garbage collection. Only replace the linear
+// extent scans that would otherwise restart at row zero for every visible row.
+class _RenderMeasuredChapter extends RenderSliverVariedExtentList {
+  _RenderMeasuredChapter(
+    SliverMultiBoxAdaptorElement manager,
+    _ChapterRows rows,
+  ) : _offsets = rows.offsets,
+      super(childManager: manager, itemExtentBuilder: rows.extent);
+
+  Float64List _offsets;
+
+  set rows(_ChapterRows rows) {
+    _offsets = rows.offsets;
+    itemExtentBuilder = rows.extent;
+  }
+
+  @override
+  double indexToLayoutOffset(double _, int index) =>
+      _offsets[index.clamp(0, _offsets.length - 1)];
+
+  // Match the framework at exact boundaries, including repeated offsets for
+  // hidden rows. An offset beyond this chapter still selects its final row.
+  int _rowAt(double offset) {
+    var low = 0;
+    var high = _offsets.length - 2;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (_offsets[mid + 1] < offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  @override
+  int getMinChildIndexForScrollOffset(double scrollOffset, double _) =>
+      _rowAt(scrollOffset);
+
+  @override
+  int getMaxChildIndexForScrollOffset(double scrollOffset, double _) =>
+      _rowAt(scrollOffset);
 }
 
 // Exact bounds are essential when prepending chapters or restoring a distant

@@ -48,6 +48,37 @@ double _panelHeight(WidgetTester tester) =>
     tester.getSize(find.byKey(const Key('panel-body'))).height;
 
 void main() {
+  testWidgets('番茄章末计数为零时保留原来的非空段落回退', (tester) async {
+    final requests = <int>[];
+    final ideas = ChapterIdeas.fromPayload({
+      'data': {
+        'data': {
+          '1': {'count': 17},
+          '10000': {'count': 0},
+        },
+      },
+    });
+    expect(ideas.chapterCommentsCount, 17);
+    expect(ideas.chapterCommentsTarget, 1);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReaderIdeasSheet(
+            preset: ReaderThemePreset.light,
+            ideas: ideas,
+            initialParaIndex: ideas.chapterCommentsTarget,
+            loadComments: (p, cursor) async {
+              requests.add(p.paraIndex);
+              return const BookCommentPage();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [1]);
+  });
+
   testWidgets('作者赞过的评论显示小标', (tester) async {
     await _pumpSheet(
       tester,

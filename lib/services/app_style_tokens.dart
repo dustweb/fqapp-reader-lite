@@ -58,11 +58,22 @@ class AppStyleTokens extends ThemeExtension<AppStyleTokens> {
       entryGap = 12,
       showDecorativeCodes = false;
 
+  const AppStyleTokens.expressive()
+    : style = AppThemeStyle.expressive,
+      panelRadius = 24,
+      coverRadius = 12,
+      panelPadding = 16,
+      pageGutter = 16,
+      sectionGap = 20,
+      entryGap = 10,
+      showDecorativeCodes = false;
+
   factory AppStyleTokens.forStyle(AppThemeStyle style) => switch (style) {
     AppThemeStyle.classic => const AppStyleTokens.classic(),
     AppThemeStyle.archive => const AppStyleTokens.archive(),
     AppThemeStyle.minimal => const AppStyleTokens.minimal(),
     AppThemeStyle.study => const AppStyleTokens.study(),
+    AppThemeStyle.expressive => const AppStyleTokens.expressive(),
   };
 
   static AppStyleTokens of(BuildContext context) =>
@@ -78,10 +89,11 @@ class AppStyleTokens extends ThemeExtension<AppStyleTokens> {
   final double entryGap;
   final bool showDecorativeCodes;
 
-  /// Non-archive card shell shared by classic, minimal and study; use
+  /// Non-archive card shell shared by classic, minimal, study and expressive; use
   /// [isMinimal], [isStudy] or [style] where they diverge.
   bool get isClassic => style != AppThemeStyle.archive;
   bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isExpressive => style == AppThemeStyle.expressive;
   bool get isStudy => style == AppThemeStyle.study;
   bool get isArchive => style == AppThemeStyle.archive;
 

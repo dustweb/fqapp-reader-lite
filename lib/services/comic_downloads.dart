@@ -132,10 +132,7 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
         final existing = _tasks[key];
         if (existing != null &&
             existing.snapshot.status != ComicDownloadStatus.cancelled) {
-          if (existing.snapshot.status == ComicDownloadStatus.paused ||
-              existing.snapshot.status == ComicDownloadStatus.failed) {
-            resume(item, chapter);
-          }
+          _resumeTask(existing);
           continue;
         }
         _tasks[key] = _ComicTask(
@@ -159,37 +156,58 @@ class ComicDownloads extends ValueNotifier<List<ComicDownloadTask>> {
   }
 
   void pause(MediaItem item, Chapter chapter) {
-    final task = _tasks[_key(item, chapter)];
+    if (_pauseTask(_tasks[_key(item, chapter)])) _publish();
+  }
+
+  bool _pauseTask(_ComicTask? task) {
     if (task == null ||
         task.snapshot.status != ComicDownloadStatus.downloading &&
             task.snapshot.status != ComicDownloadStatus.waiting) {
-      return;
+      return false;
     }
     task.generation++;
     task.request?.cancel();
     task.client?.close();
     task.snapshot = task.snapshot.copyWith(status: ComicDownloadStatus.paused);
-    _publish();
+    return true;
   }
 
-  void pauseAll() {
-    for (final task in _tasks.values.toList()) {
-      pause(task.item, task.chapter);
+  void pauseAll({bool Function(ComicDownloadTask)? where}) {
+    var changed = false;
+    for (final task in _tasks.values.toList(growable: false)) {
+      if (where != null && !where(task.snapshot)) continue;
+      if (_pauseTask(task)) changed = true;
     }
+    if (changed) _publish();
   }
 
   void resume(MediaItem item, Chapter chapter) {
-    final task = _tasks[_key(item, chapter)];
+    if (!_resumeTask(_tasks[_key(item, chapter)])) return;
+    _publish();
+    unawaited(_pump());
+  }
+
+  bool _resumeTask(_ComicTask? task) {
     if (task == null ||
         task.snapshot.status != ComicDownloadStatus.paused &&
             task.snapshot.status != ComicDownloadStatus.failed) {
-      return;
+      return false;
     }
     task.generation++;
     task.snapshot = task.snapshot.copyWith(
       status: ComicDownloadStatus.waiting,
       clearError: true,
     );
+    return true;
+  }
+
+  void resumeAll({bool Function(ComicDownloadTask)? where}) {
+    var changed = false;
+    for (final task in _tasks.values) {
+      if (where != null && !where(task.snapshot)) continue;
+      if (_resumeTask(task)) changed = true;
+    }
+    if (!changed) return;
     _publish();
     unawaited(_pump());
   }

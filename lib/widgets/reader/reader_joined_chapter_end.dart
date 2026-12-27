@@ -26,31 +26,34 @@ class ReaderJoinedChapterEnd extends StatelessWidget {
       : 56;
 
   @override
-  Widget build(BuildContext context) => Column(
-    mainAxisAlignment: MainAxisAlignment.center,
-    children: [
-      if (ideas.isNotEmpty)
-        TextButton.icon(
-          key: ValueKey('reader-joined-chapter-comments-$index'),
-          onPressed: onComments,
-          icon: const Icon(LucideIcons.message_square, size: 18),
-          label: Text(
-            '本章评论 ${ideas.total}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 14, height: 1.4),
+  Widget build(BuildContext context) {
+    final endCount = ideas.chapterCommentsCount;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (ideas.canOpenChapterComments)
+          TextButton.icon(
+            key: ValueKey('reader-joined-chapter-comments-$index'),
+            onPressed: onComments,
+            icon: const Icon(LucideIcons.message_square, size: 18),
+            label: Text(
+              endCount > 0 ? '本章评论 $endCount' : '本章评论',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, height: 1.4),
+            ),
           ),
+        Row(
+          children: [
+            const Expanded(child: Divider()),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Text('本章完', style: TextStyle(fontSize: 12, height: 1.4)),
+            ),
+            const Expanded(child: Divider()),
+          ],
         ),
-      Row(
-        children: [
-          const Expanded(child: Divider()),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: Text('本章完', style: TextStyle(fontSize: 12, height: 1.4)),
-          ),
-          const Expanded(child: Divider()),
-        ],
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }

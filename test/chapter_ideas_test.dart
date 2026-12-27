@@ -119,6 +119,115 @@ void main() {
       expect(entry.channelCounts, isEmpty);
       expect(entry.commentIds, isEmpty);
     });
+
+    test('resolves the chapter-end bucket without falling back to body', () {
+      const withEnd = ChapterIdeas(
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 2, count: 32),
+          ParagraphIdeas(paraIndex: 10000, count: 5),
+        ],
+      );
+      expect(chapterEndIdeaParaIndex(withEnd), 10000);
+      expect(chapterEndIdeaCount(withEnd), 5);
+
+      const noEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+      );
+      expect(chapterEndIdeaParaIndex(noEnd), isNull);
+      expect(chapterEndIdeaCount(noEnd), 0);
+
+      const emptyEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 10000, count: 0)],
+      );
+      expect(chapterEndIdeaParaIndex(emptyEnd), isNull);
+      expect(chapterEndIdeaCount(emptyEnd), 0);
+
+      const legadoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1000000, count: 9)],
+      );
+      expect(chapterEndIdeaParaIndex(legadoEnd), 1000000);
+      expect(chapterEndIdeaCount(legadoEnd), 9);
+    });
+
+    test('chapter-end target keeps the source index when no bucket exists', () {
+      const noEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+      );
+      expect(chapterEndIdeaTargetIndex(noEnd), 10000);
+      expect(chapterEndIdeaParaIndex(noEnd), isNull);
+
+      const layerNoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+        chapterEndParaIndex: 1000000,
+      );
+      expect(chapterEndIdeaTargetIndex(layerNoEnd), 1000000);
+
+      const legadoEnd = ChapterIdeas(
+        paragraphs: [ParagraphIdeas(paraIndex: 1000000, count: 9)],
+        chapterEndParaIndex: 1000000,
+      );
+      expect(chapterEndIdeaTargetIndex(legadoEnd), 1000000);
+
+      expect(isChapterEndIdeaParaIndex(9999), isFalse);
+      expect(isChapterEndIdeaParaIndex(10000), isTrue);
+      expect(isChapterEndIdeaParaIndex(1000000), isTrue);
+      expect(isChapterEndIdeaParaIndex(null), isFalse);
+    });
+
+    test('chapter-entry count and target follow the source kind', () {
+      // 官方源（番茄）：计数沿用官方原版的整章总数；无 10000 桶时沿用最后桶。
+      const official = ChapterIdeas(
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 2, count: 32),
+        ],
+      );
+      const zero = ChapterIdeas(paragraphs: [ParagraphIdeas(paraIndex: 10000)]);
+      expect(zero.canOpenChapterComments, isFalse);
+      expect(official.canOpenChapterComments, isTrue);
+      expect(official.chapterCommentsCount, 49);
+      expect(official.chapterCommentsTarget, 2);
+
+      const officialWithEnd = ChapterIdeas(
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 10000, count: 5),
+        ],
+      );
+      expect(officialWithEnd.chapterCommentsCount, 22);
+      expect(officialWithEnd.chapterCommentsTarget, 10000);
+
+      // Legado 文本源：章末入口只统计章末桶，无桶时打开空章评而不落到正文。
+      const text = ChapterIdeas(
+        chapterEndParaIndex: 1000000,
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 1000000, count: 9),
+        ],
+      );
+      expect(text.chapterCommentsCount, 9);
+      expect(text.chapterCommentsTarget, 1000000);
+
+      const textNoEnd = ChapterIdeas(
+        chapterEndParaIndex: 1000000,
+        paragraphs: [ParagraphIdeas(paraIndex: 1, count: 17)],
+      );
+      // 没有章末桶（QQ 书源未配置章评规则 / 七猫部分章节章评计数为 0）时，
+      // 计数回退到整章总数，入口回到最后一个段评桶而不是空章评。
+      expect(textNoEnd.chapterCommentsCount, 17);
+      expect(textNoEnd.chapterCommentsTarget, 1);
+
+      const textEmptyEnd = ChapterIdeas(
+        chapterEndParaIndex: 1000000,
+        paragraphs: [
+          ParagraphIdeas(paraIndex: 1, count: 17),
+          ParagraphIdeas(paraIndex: 1000000, count: 0),
+        ],
+      );
+      expect(textEmptyEnd.chapterCommentsCount, 17);
+      expect(textEmptyEnd.chapterCommentsTarget, 1);
+    });
   });
 
   group('parseParagraphComments', () {

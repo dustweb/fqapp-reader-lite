@@ -1,9 +1,17 @@
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EProgressIndicator,
+        M3EButtonGroup,
+        M3EButtonGroupType,
+        M3EButtonGroupAction;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 
 import '../../models/media_item.dart';
 import '../../services/download_manager.dart';
 import '../home/home_design.dart';
+import '../missing_text_chapters.dart';
 import '../shelf/shelf_cover_image.dart';
 
 /// Card for one grouped work inside the download management screen.
@@ -16,6 +24,7 @@ class DownloadTaskCard extends StatelessWidget {
     this.onResume,
     this.onCancel,
     this.onRetry,
+    this.onRetryChapter,
     this.onOpen,
     this.onDismiss,
   });
@@ -26,6 +35,7 @@ class DownloadTaskCard extends StatelessWidget {
   final VoidCallback? onResume;
   final VoidCallback? onCancel;
   final VoidCallback? onRetry;
+  final ValueChanged<Chapter>? onRetryChapter;
   final VoidCallback? onOpen;
   final VoidCallback? onDismiss;
 
@@ -34,6 +44,8 @@ class DownloadTaskCard extends StatelessWidget {
     final palette = HomePalette.of(context);
     final scheme = Theme.of(context).colorScheme;
     final colors = _statusColors(scheme, palette, task.status);
+    final expressive = useExpressiveControls(context, palette);
+    final running = task.status == DownloadTaskStatus.downloading;
     final metaParts = <String>[
       task.kindLabel,
       if (task.subtitleMeta != null && task.subtitleMeta!.isNotEmpty)
@@ -42,11 +54,24 @@ class DownloadTaskCard extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      child: DecoratedBox(
+      child: AnimatedContainer(
+        duration: expressive
+            ? const Duration(milliseconds: 250)
+            : Duration.zero,
         key: ValueKey('download-task-${task.id}'),
         decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: BorderRadius.circular(16),
+          color: expressive
+              ? running
+                    ? scheme.secondaryContainer
+                    : scheme.surfaceContainerLow
+              : palette.surface,
+          borderRadius: BorderRadius.circular(
+            expressive
+                ? running
+                      ? 30
+                      : 20
+                : 16,
+          ),
           border: Border.all(
             color: task.status == DownloadTaskStatus.failed
                 ? colors.accent.withValues(alpha: palette.eink ? 1 : 0.42)
@@ -107,7 +132,7 @@ class DownloadTaskCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        _buildProgressSection(palette, colors),
+                        _buildProgressSection(palette, colors, expressive),
                       ],
                     ),
                   ),
@@ -133,13 +158,16 @@ class DownloadTaskCard extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: palette.muted),
                 ),
               ],
+              if (task.missingTextChapters.isNotEmpty && !task.isActive)
+                MissingTextChapters(
+                  key: PageStorageKey('missing-text-${task.id}'),
+                  chapters: task.missingTextChapters,
+                  onRetry: busy ? null : onRetryChapter,
+                ),
               const SizedBox(height: 12),
               Divider(height: 1, color: palette.line),
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: _buildActions(palette, colors),
-              ),
+              _actionRow(palette, colors, expressive),
             ],
           ),
         ),
@@ -147,7 +175,11 @@ class DownloadTaskCard extends StatelessWidget {
     );
   }
 
-  Widget _buildProgressSection(HomePalette palette, _TaskStatusColors colors) {
+  Widget _buildProgressSection(
+    HomePalette palette,
+    _TaskStatusColors colors,
+    bool expressive,
+  ) {
     final percent = task.percent;
     final showBar =
         task.status != DownloadTaskStatus.completed && task.totalUnits > 0;
@@ -155,16 +187,29 @@ class DownloadTaskCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (showBar) ...[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              key: ValueKey('download-task-progress-${task.id}'),
-              value: task.progress,
-              minHeight: 5,
-              backgroundColor: palette.soft,
-              valueColor: AlwaysStoppedAnimation<Color>(colors.accent),
+          if (expressive && task.progress != null)
+            TweenAnimationBuilder<double>(
+              tween: Tween(end: task.progress),
+              duration: const Duration(milliseconds: 280),
+              builder: (context, value, _) => M3EProgressIndicator.linear(
+                key: ValueKey('download-task-progress-${task.id}'),
+                value: value,
+                strokeWidth: 7,
+                color: colors.accent,
+                trackColor: palette.line,
+              ),
+            )
+          else
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                key: ValueKey('download-task-progress-${task.id}'),
+                value: task.progress,
+                minHeight: 5,
+                backgroundColor: palette.soft,
+                valueColor: AlwaysStoppedAnimation<Color>(colors.accent),
+              ),
             ),
-          ),
           const SizedBox(height: 6),
         ],
         Row(
@@ -209,6 +254,38 @@ class DownloadTaskCard extends StatelessWidget {
     );
   }
 
+  Widget _actionRow(
+    HomePalette palette,
+    _TaskStatusColors colors,
+    bool expressive,
+  ) {
+    final children = _buildActions(palette, colors);
+    final buttons = children.whereType<_ActionButton>().toList();
+    if (!expressive || buttons.length < 2) {
+      return Row(mainAxisAlignment: MainAxisAlignment.end, children: children);
+    }
+    return Align(
+      alignment: Alignment.centerRight,
+      child: M3EButtonGroup(
+        type: M3EButtonGroupType.connected,
+        semanticLabel: '下载操作',
+        selectedIndices: const <int>{},
+        multiSelect: true,
+        onSelectedIndicesChanged: (indexes) {
+          if (indexes.isNotEmpty) buttons[indexes.first].onPressed?.call();
+        },
+        actions: [
+          for (final button in buttons)
+            M3EButtonGroupAction(
+              label: Text(button.label, key: button.key),
+              icon: button.icon == null ? null : Icon(button.icon),
+              enabled: button.onPressed != null,
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _buildActions(HomePalette palette, _TaskStatusColors colors) {
     final actions = <Widget>[];
     void addAction(Widget widget) {
@@ -233,7 +310,7 @@ class DownloadTaskCard extends StatelessWidget {
       addAction(
         _ActionButton(
           key: ValueKey('download-task-dismiss-${task.id}'),
-          label: task.status == DownloadTaskStatus.failed ? '移除' : '清除',
+          label: task.status == DownloadTaskStatus.completed ? '清除' : '移除',
           foreground: palette.muted,
           background: Colors.transparent,
           borderColor: Colors.transparent,
@@ -515,6 +592,7 @@ _TaskStatusColors _statusColors(
       DownloadTaskStatus.waiting => LucideIcons.clock,
       DownloadTaskStatus.downloading => LucideIcons.download,
       DownloadTaskStatus.paused => LucideIcons.pause,
+      DownloadTaskStatus.incomplete => LucideIcons.circle_alert,
       DownloadTaskStatus.completed => LucideIcons.circle_check,
       DownloadTaskStatus.failed => LucideIcons.circle_alert,
     };
@@ -542,8 +620,11 @@ _TaskStatusColors _statusColors(
       background: palette.soft,
       border: palette.line,
     ),
+    DownloadTaskStatus.incomplete ||
     DownloadTaskStatus.paused => _TaskStatusColors(
-      icon: LucideIcons.pause,
+      icon: status == DownloadTaskStatus.incomplete
+          ? LucideIcons.circle_alert
+          : LucideIcons.pause,
       accent: dark ? const Color(0xFFFBBF24) : const Color(0xFFD97706),
       foreground: dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
       background: const Color(0xFFD97706).withValues(alpha: dark ? 0.18 : 0.10),

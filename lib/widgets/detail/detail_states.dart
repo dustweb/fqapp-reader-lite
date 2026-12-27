@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
+
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../home/home_design.dart';
@@ -91,6 +93,36 @@ class DetailShelfPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (useExpressiveControls(context, palette)) {
+      final scheme = Theme.of(context).colorScheme;
+      return Semantics(
+        toggled: inShelf,
+        child: TextButton(
+          key: Key(keyName),
+          onPressed: enabled ? onTap : null,
+          style: TextButton.styleFrom(
+            backgroundColor: inShelf
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHigh,
+            foregroundColor: inShelf
+                ? scheme.onPrimaryContainer
+                : scheme.onSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(inShelf ? 14 : 32),
+            ),
+            animationDuration: const Duration(milliseconds: 260),
+          ),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            child: Text(
+              inShelf ? '✓ 书架' : '＋ 书架',
+              key: ValueKey(inShelf),
+              semanticsLabel: inShelf ? '已在书架' : '加入书架',
+            ),
+          ),
+        ),
+      );
+    }
     final color = enabled ? palette.ink : palette.muted;
     return IgnorePointer(
       ignoring: !enabled,

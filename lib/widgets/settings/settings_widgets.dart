@@ -1,15 +1,67 @@
 import '../tablet_layout.dart';
 import '../theme_backdrop.dart';
 import '../../services/app_style_tokens.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESwitch;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../app_ui/app_ui_scope.dart';
+import '../expressive/expressive_motion.dart';
+import '../expressive/expressive_feedback.dart';
 import '../home/home_back_button.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../shelf/shelf_design.dart';
+import '../wenku/src/app_haptics.dart';
 import 'settings_presentation.dart';
+
+bool isMaterialSettings(HomePalette p) =>
+    p.isExpressive && !p.eink && p.custom == null;
+
+Color settingsGroupSurface(BuildContext context, HomePalette p) =>
+    isMaterialSettings(p) && !p.oled
+    ? Theme.of(context).colorScheme.surfaceBright
+    : p.surface;
+
+class SettingsGroupLabel extends StatelessWidget {
+  const SettingsGroupLabel({
+    super.key,
+    required this.title,
+    required this.first,
+    this.inset = 4,
+  });
+  final String title;
+  final bool first;
+  final double inset;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = HomePalette.of(context);
+    final material = isMaterialSettings(p);
+    return Padding(
+      padding: EdgeInsetsDirectional.fromSTEB(
+        material ? 16 : inset,
+        first ? 2 : 16,
+        inset,
+        material ? 8 : 6,
+      ),
+      child: Text(
+        title,
+        style: material
+            ? Theme.of(
+                context,
+              ).textTheme.labelLarge?.copyWith(color: p.accentText)
+            : TextStyle(
+                fontSize: 12,
+                height: 1.3,
+                fontWeight: FontWeight.w600,
+                color: p.muted,
+              ),
+      ),
+    );
+  }
+}
 
 /// 设置类页面的共享骨架。
 ///
@@ -38,7 +90,7 @@ AppBar settingsAppBar(
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     scrolledUnderElevation: 0,
-    centerTitle: true,
+    centerTitle: !palette.isExpressive,
     leadingWidth: 56,
     automaticallyImplyLeading: false,
     leading: showBack
@@ -53,9 +105,38 @@ AppBar settingsAppBar(
             ),
           )
         : null,
-    title: Text(title),
+    title: Text(
+      title,
+      style: palette.isExpressive
+          ? Theme.of(context).textTheme.titleLargeEmphasized
+          : null,
+    ),
     actions: actions,
     bottom: bottom,
+  );
+}
+
+/// The index and immediate category screens own their scrollable header.
+/// Keep the fixed toolbar for compact windows, large type and reduced motion.
+Widget? settingsLargeAppBar(BuildContext context, String title) {
+  final palette = HomePalette.of(context);
+  if (!useExpressiveControls(context, palette) ||
+      MediaQuery.sizeOf(context).height < 520 ||
+      MediaQuery.textScalerOf(context).scale(24) > 32) {
+    return null;
+  }
+  return SliverAppBar.large(
+    key: const ValueKey('settings-large-header'),
+    automaticallyImplyLeading: false,
+    leading: Navigator.of(context).canPop()
+        ? const Center(child: HomeBackButton(size: 48))
+        : null,
+    backgroundColor: palette.canvas,
+    surfaceTintColor: Colors.transparent,
+    scrolledUnderElevation: 0,
+    centerTitle: false,
+    expandedHeight: 116,
+    title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
   );
 }
 
@@ -70,6 +151,7 @@ class SettingsScaffold extends StatelessWidget {
     this.bottomNavigationBar,
     this.resizeToAvoidBottomInset,
     this.showBack = true,
+    this.bodyHasAppBar = false,
     this.extendBodyBehindAppBar = false,
   });
 
@@ -87,6 +169,7 @@ class SettingsScaffold extends StatelessWidget {
   /// Default keeps the original settings behaviour; the feature-page shell
   /// passes the nearest Navigator's `canPop` for embedded panes.
   final bool showBack;
+  final bool bodyHasAppBar;
 
   /// The classic feature shell extends the body behind its opaque AppBar so a
   /// page that still uses the archive header clearance keeps the same first-row
@@ -99,13 +182,15 @@ class SettingsScaffold extends StatelessWidget {
     return Scaffold(
       backgroundColor: palette.canvas,
       extendBodyBehindAppBar: extendBodyBehindAppBar,
-      appBar: settingsAppBar(
-        context,
-        title: title,
-        actions: actions,
-        bottom: bottom,
-        showBack: showBack,
-      ),
+      appBar: bodyHasAppBar
+          ? null
+          : settingsAppBar(
+              context,
+              title: title,
+              actions: actions,
+              bottom: bottom,
+              showBack: showBack,
+            ),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       bottomNavigationBar: bottomNavigationBar,
       body: ThemeBackdrop(
@@ -148,20 +233,33 @@ class SurfacePanel extends StatelessWidget {
   /// Host `InkWell` ink and clip it to the shape.
   final bool ink;
 
+  static double radiusOf(BuildContext context, [double? radius]) {
+    final palette = HomePalette.of(context);
+    final archiveSurface = palette.isArchive && AppUiScope.isAvailable(context);
+    return palette.custom != null
+        ? AppStyleTokens.of(context).panelRadius
+        : radius ??
+              (archiveSurface
+                  ? 4.0
+                  : palette.isExpressive && !palette.eink
+                  ? 24.0
+                  : SettingsGroupCard.radius);
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final archiveSurface = palette.isArchive && AppUiScope.isAvailable(context);
-    final effectiveRadius = palette.custom != null
-        ? AppStyleTokens.of(context).panelRadius
-        : radius ?? (archiveSurface ? 4.0 : SettingsGroupCard.radius);
+    final expressive = palette.isExpressive && !palette.eink;
+    final effectiveRadius = radiusOf(context, radius);
     final body = Padding(padding: padding, child: child);
     if (!ink) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: palette.surface,
           borderRadius: BorderRadius.circular(effectiveRadius),
-          border: Border.all(color: palette.line, width: 0.6),
+          border: expressive
+              ? null
+              : Border.all(color: palette.line, width: 0.6),
         ),
         child: body,
       );
@@ -171,7 +269,9 @@ class SurfacePanel extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(effectiveRadius),
-        side: BorderSide(color: palette.line, width: 0.6),
+        side: expressive
+            ? BorderSide.none
+            : BorderSide(color: palette.line, width: 0.6),
       ),
       child: body,
     );
@@ -192,6 +292,9 @@ class SettingsGroupCard extends StatelessWidget {
 
   /// 设置卡片的唯一圆角。
   static const double radius = 20;
+  static const double outerRadius = 16;
+  static const double innerRadius = 4;
+  static const double gap = 2;
 
   /// 行间分隔线的默认左侧缩进（38dp 图标砖 + 12dp 间距 + 16dp 边距）。
   static const double dividerIndent = 68;
@@ -203,6 +306,41 @@ class SettingsGroupCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (AppUiScope.isExpressive(context) && showDividers) {
+      final animate = useExpressiveControls(context, palette);
+      final outer = isMaterialSettings(palette) ? outerRadius : 24.0;
+      final surface = settingsGroupSurface(context, palette);
+      final content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: gap,
+        children: [
+          for (var i = 0; i < children.length; i++)
+            _SettingsSegment(
+              key: children[i].key == null ? null : ValueKey(children[i].key),
+              animate: animate,
+              color: surface,
+              side: palette.eink
+                  ? BorderSide(color: palette.line)
+                  : BorderSide.none,
+              radius: BorderRadius.vertical(
+                top: Radius.circular(i == 0 ? outer : innerRadius),
+                bottom: Radius.circular(
+                  i == children.length - 1 ? outer : innerRadius,
+                ),
+              ),
+              child: children[i],
+            ),
+        ],
+      );
+      return animate
+          ? AnimatedSize(
+              alignment: Alignment.topCenter,
+              duration: ExpressiveSpring.duration,
+              curve: const ExpressiveSpring(),
+              child: content,
+            )
+          : content;
+    }
     final flatIcons =
         palette.isMinimal ||
         (palette.isArchive && AppUiScope.isAvailable(context));
@@ -219,6 +357,59 @@ class SettingsGroupCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// The existing InkWell owns the gesture. A scroll or a drag on a nested
+/// switch can cancel the highlight without another recognizer competing.
+class _SettingsSegment extends StatefulWidget {
+  const _SettingsSegment({
+    super.key,
+    required this.animate,
+    required this.color,
+    required this.side,
+    required this.radius,
+    required this.child,
+  });
+
+  final bool animate;
+  final Color color;
+  final BorderSide side;
+  final BorderRadius radius;
+  final Widget child;
+
+  @override
+  State<_SettingsSegment> createState() => _SettingsSegmentState();
+}
+
+class _SettingsSegmentState extends State<_SettingsSegment> {
+  bool _pressed = false;
+
+  void highlight(bool pressed) {
+    if (_pressed != pressed) setState(() => _pressed = pressed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget surface(BorderRadius radius) => Material(
+      color: widget.color,
+      animationDuration: Duration.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(side: widget.side, borderRadius: radius),
+      child: widget.child,
+    );
+
+    if (!widget.animate) return surface(widget.radius);
+    return TweenAnimationBuilder<BorderRadius?>(
+      tween: BorderRadiusTween(
+        end: _pressed ? BorderRadius.circular(22) : widget.radius,
+      ),
+      duration: _pressed
+          ? const Duration(milliseconds: 110)
+          : ExpressiveSpring.duration,
+      curve: _pressed ? Curves.easeOutCubic : const ExpressiveSpring(),
+      builder: (context, radius, _) => surface(radius!),
     );
   }
 }
@@ -259,7 +450,8 @@ class SettingsRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool enabled;
 
-  /// 缺省：有 [onTap] 时显示 chevron。
+  /// 缺省：有 [onTap] 时显示 chevron。Material 导航行的自定义文字尾值
+  /// 需显式传 true，避免在开关或已有箭头的控件后重复添加。
   final bool? showChevron;
 
   @override
@@ -268,8 +460,8 @@ class SettingsRow extends StatelessWidget {
     final polished = SettingsPresentation.of(context);
     final minimal = palette.isMinimal;
     final flatArchive = palette.isArchive && AppUiScope.isAvailable(context);
-    final flatStyle = minimal || flatArchive;
-    final trailing = this.trailing ?? _defaultTrailing(palette, polished);
+    final flatStyle = minimal || flatArchive || palette.isExpressive;
+    final trailing = _buildTrailing(context, palette, polished);
     final content = ConstrainedBox(
       constraints: BoxConstraints(
         minHeight: subtitle == null
@@ -284,7 +476,7 @@ class SettingsRow extends StatelessWidget {
         child: Row(
           children: [
             if (icon != null) ...[
-              _icon(palette, polished, flatStyle),
+              _icon(context, palette, polished, flatStyle),
               const SizedBox(width: 12),
             ],
             Expanded(
@@ -315,7 +507,18 @@ class SettingsRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (trailing != null) ...[const SizedBox(width: 12), trailing],
+            if (trailing != null) ...[
+              const SizedBox(width: 12),
+              if (value == null)
+                trailing
+              else
+                Flexible(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: trailing,
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -328,7 +531,17 @@ class SettingsRow extends StatelessWidget {
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: onTap,
+            onHighlightChanged: useExpressiveControls(context, palette)
+                ? context
+                      .findAncestorStateOfType<_SettingsSegmentState>()
+                      ?.highlight
+                : null,
+            onTap: () {
+              if (isMaterialSettings(palette)) {
+                AppHaptics.play(context, HapticCue.action);
+              }
+              onTap!();
+            },
             borderRadius: flatStyle
                 ? BorderRadius.zero
                 : BorderRadius.circular(8),
@@ -346,15 +559,33 @@ class SettingsRow extends StatelessWidget {
     );
   }
 
-  Widget _icon(HomePalette palette, bool polished, bool flatStyle) {
+  Widget _icon(
+    BuildContext context,
+    HomePalette palette,
+    bool polished,
+    bool flatStyle,
+  ) {
+    if (isMaterialSettings(palette)) {
+      return Icon(
+        expressiveSettingsIcon(context, this.icon!),
+        size: 24,
+        color: enabled
+            ? Color.lerp(palette.accentText, palette.ink, .24)
+            : palette.muted,
+      );
+    }
     final icon = (polished || flatStyle)
         ? settingsPresentationIcon(title, this.icon!)
         : this.icon!;
     if (!iconTile || flatStyle) {
       return Icon(
         icon,
-        size: (polished || flatStyle) ? 20 : 19,
-        color: palette.muted,
+        size: palette.isExpressive
+            ? 23
+            : (polished || flatStyle)
+            ? 20
+            : 19,
+        color: palette.isExpressive ? palette.accentText : palette.muted,
       );
     }
     return Container(
@@ -368,12 +599,26 @@ class SettingsRow extends StatelessWidget {
     );
   }
 
-  Widget? _defaultTrailing(HomePalette palette, bool polished) {
+  Widget? _buildTrailing(
+    BuildContext context,
+    HomePalette palette,
+    bool polished,
+  ) {
+    if (trailing != null &&
+        (!isMaterialSettings(palette) || showChevron != true)) {
+      return trailing;
+    }
     final minimal = palette.isMinimal;
     final chevron = (showChevron ?? onTap != null)
         ? Icon(
-            LucideIcons.chevron_right,
-            size: minimal ? 18 : (polished ? 20 : 18),
+            isMaterialSettings(palette)
+                ? Icons.keyboard_arrow_right_rounded
+                : LucideIcons.chevron_right,
+            size: isMaterialSettings(palette)
+                ? 24
+                : minimal
+                ? 18
+                : (polished ? 20 : 18),
             color: minimal
                 ? (palette.eink
                       ? palette.ink
@@ -385,9 +630,37 @@ class SettingsRow extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (trailing != null)
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: (MediaQuery.sizeOf(context).width * .38).clamp(
+                0.0,
+                220.0,
+              ),
+            ),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(fontSize: 13, color: palette.muted),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              child: trailing!,
+            ),
+          ),
         if (value != null)
-          Text(value!, style: TextStyle(fontSize: 13, color: palette.muted)),
-        if (value != null && chevron != null) const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              value!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.35,
+                color: palette.muted,
+              ),
+            ),
+          ),
+        if ((value != null || trailing != null) && chevron != null)
+          const SizedBox(width: 4),
         ?chevron,
       ],
     );
@@ -418,7 +691,7 @@ class SettingsSectionHeader extends StatelessWidget {
 /// * 常规：选中 track = accentText、thumb 白；未选中 track = line。
 /// * 墨水屏：选中黑 track / 白 thumb，未选中白 track / 黑 thumb + 黑描边，
 ///   两种状态在灰度上完全分开，不依赖 Material 的 tonal 色。
-class SettingsSwitch extends StatelessWidget {
+class SettingsSwitch extends StatefulWidget {
   const SettingsSwitch({
     super.key,
     this.switchKey,
@@ -433,9 +706,46 @@ class SettingsSwitch extends StatelessWidget {
   final String? semanticLabel;
 
   @override
+  State<SettingsSwitch> createState() => _SettingsSwitchState();
+}
+
+class _SettingsSwitchState extends State<SettingsSwitch> {
+  int _revision = 0;
+
+  void _requestChange(bool next) {
+    AppHaptics.play(context, HapticCue.selection);
+    widget.onChanged!(next);
+    // M3ESwitch keeps a dragged thumb at its drop position until value changes.
+    // If the owner is awaiting confirmation or rejects the change, restore the
+    // committed position. A later approval still animates normally.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.value != next) setState(() => _revision++);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final SettingsSwitch(:value, :onChanged, :semanticLabel, :switchKey) =
+        widget;
     final palette = HomePalette.of(context);
     final eink = palette.eink;
+    if (palette.isExpressive &&
+        palette.custom == null &&
+        expressiveMotionEnabled(context)) {
+      return KeyedSubtree(
+        key: ValueKey(_revision),
+        child: M3ESwitch(
+          key: switchKey,
+          value: value,
+          onChanged: onChanged == null ? null : _requestChange,
+          semanticLabel: semanticLabel,
+          selectedIcon: const Icon(Icons.check_rounded),
+          unselectedIcon: onChanged == null
+              ? null
+              : const Icon(Icons.close_rounded),
+        ),
+      );
+    }
     return Semantics(
       label: semanticLabel,
       child: Switch(
@@ -487,9 +797,9 @@ Future<bool> showSettingsConfirmDialog({
     context: context,
     builder: (dialogContext) {
       final palette = HomePalette.of(dialogContext);
-      return AlertDialog(
+      return AppConfirmDialog(
         scrollable: scrollable,
-        title: Text(title),
+        title: title,
         content: message == null ? null : Text(message),
         actions: [
           TextButton(

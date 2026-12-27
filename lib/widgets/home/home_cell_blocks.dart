@@ -5,6 +5,7 @@ import '../../models/media_item.dart';
 import '../../models/rank.dart';
 import '../../services/app_style_tokens.dart';
 import '../../services/drama_feature_preferences.dart';
+import '../../services/shell_layout.dart';
 import '../wenku/src/performance_preferences.dart';
 import 'classic_home_rank_rail.dart';
 import 'home_archive.dart';
@@ -182,28 +183,76 @@ class _HomeRankCellState extends State<HomeRankCell> {
     if (books.isEmpty && names.length <= 1) return const SizedBox.shrink();
     final loading = _loading && selected >= 0;
     void selectVisible(int index) => _select(visibleBoards[index]);
-    final palette = HomePalette.of(context);
-    final title = cell.name.isEmpty ? '排行榜' : cell.name;
-    if (AppStyleTokens.of(context).isClassic) {
+    return HomeRankPreview(
+      defaultCovers: AppStyleTokens.of(context).isClassic,
+      title: cell.name.isEmpty ? '排行榜' : cell.name,
+      names: names,
+      selectedIndex: selected,
+      books: books,
+      loading: loading,
+      onSelect: selectVisible,
+      onOpen: widget.onOpen,
+      onMore: widget.onMore,
+    );
+  }
+}
+
+/// 内置与插件首页共享展示设置，榜单选择和加载状态仍由各自的页面持有。
+class HomeRankPreview extends StatelessWidget {
+  const HomeRankPreview({
+    super.key,
+    required this.defaultCovers,
+    required this.title,
+    required this.names,
+    required this.selectedIndex,
+    required this.books,
+    required this.loading,
+    required this.onSelect,
+    required this.onOpen,
+    required this.onMore,
+  });
+
+  final bool defaultCovers;
+  final String title;
+  final List<String> names;
+  final int selectedIndex;
+  final List<MediaItem> books;
+  final bool loading;
+  final ValueChanged<int> onSelect;
+  final ValueChanged<MediaItem> onOpen;
+  final VoidCallback onMore;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: ShellLayoutStore.instance,
+    builder: (context, layout, _) => _preview(context, layout.rankStyle),
+  );
+
+  Widget _preview(BuildContext context, HomeRankStyle style) {
+    if (style == HomeRankStyle.covers ||
+        (style == HomeRankStyle.theme && defaultCovers)) {
       return ClassicHomeRankRail(
         title: title,
         names: names,
-        selectedIndex: selected,
+        selectedIndex: selectedIndex,
         books: books,
         loading: loading,
-        onSelect: selectVisible,
-        onOpen: widget.onOpen,
-        onMore: widget.onMore,
+        onSelect: onSelect,
+        onOpen: onOpen,
+        onMore: onMore,
       );
     }
+    final palette = HomePalette.of(context);
     final stepped = palette.eink || MediaQuery.disableAnimationsOf(context);
+    final flat =
+        style == HomeRankStyle.flat || !PerformanceScope.of(context).shelf3d;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         HomeSectionLabel(
           code: '01 / RANKING',
           title: title,
-          action: HomeBlockMore(onTap: widget.onMore),
+          action: HomeBlockMore(onTap: onMore),
           // 首页分类条下面的第一段：顶部留白与标签条的下缘一起构成
           // 「标签 → 排行榜」的间距，用默认 16 会空出近 38dp。
           topPadding: 8,
@@ -211,8 +260,8 @@ class _HomeRankCellState extends State<HomeRankCell> {
         if (names.length > 1)
           _BoardNames(
             names: names,
-            selectedIndex: selected,
-            onSelect: selectVisible,
+            selectedIndex: selectedIndex,
+            onSelect: onSelect,
           ),
         const SizedBox(height: 8),
         if (loading)
@@ -221,6 +270,7 @@ class _HomeRankCellState extends State<HomeRankCell> {
               height: HomeRankShelf.loadingHeight(
                 context,
                 constraints.maxWidth,
+                flat: flat,
               ),
               child: Center(
                 child: SizedBox(
@@ -238,9 +288,9 @@ class _HomeRankCellState extends State<HomeRankCell> {
           )
         else if (books.isNotEmpty)
           HomeRankShelf(
-            flat: !PerformanceScope.of(context).shelf3d,
+            flat: flat,
             books: books,
-            onOpen: widget.onOpen,
+            onOpen: onOpen,
             stepped: stepped,
           ),
       ],

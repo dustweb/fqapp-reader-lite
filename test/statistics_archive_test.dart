@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:fl_chart/fl_chart.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,6 +65,50 @@ void main() {
     await tester.tap(chart);
     await tester.pump();
     expect(find.text(todayLabel), findsNothing);
+  });
+
+  testWidgets('Expressive statistics switches period and selects a day', (
+    t,
+  ) async {
+    final style = AppThemeStyleStore()..value = AppThemeStyle.expressive;
+    addTearDown(style.dispose);
+    addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+    await t.runAsync(
+      () => LibraryStore.instance.accumulateReadTime(
+        'stats',
+        'book',
+        600,
+        at: DateTime.now(),
+      ),
+    );
+    await t.pumpWidget(
+      AppUiHost(store: style, home: const ReadingStatisticsPage()),
+    );
+    await t.pumpAndSettle();
+    final chart = find.byType(BarChart);
+    await Scrollable.ensureVisible(t.element(chart), alignment: .65);
+    await t.pumpAndSettle();
+    final bars = t.widget<BarChart>(chart).data.barGroups;
+    expect(bars, hasLength(7));
+    expect(bars.last.barRods.single.toY, greaterThan(0));
+    final rect = t.getRect(chart);
+    await t.tapAt(rect.centerLeft + Offset(rect.width / 14, 0));
+    await t.pumpAndSettle();
+    final now = DateTime.now();
+    final first = DateTime(now.year, now.month, now.day - 6);
+    expect(
+      find.text('${first.year}年${first.month}月${first.day}日'),
+      findsOneWidget,
+    );
+    await t.tap(find.text('近 30 天').hitTestable().first);
+    await t.pumpAndSettle();
+    expect(t.widget<BarChart>(chart).data.barGroups, hasLength(30));
+    await t.tap(find.text('趋势').hitTestable().first);
+    await t.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('misc-reading-rhythm-gesture')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('当前文库展示本机藏书与有阅读记录', (tester) async {

@@ -5,18 +5,18 @@ package com.fqapp.fqapp
 class ReaderSystemBarsSession {
     data class State(val visibleTypes: Int, val behavior: Int, val cutoutMode: Int? = null)
 
+    data class Policy(val showStatusBar: Boolean, val showNavigationBar: Boolean, val avoidCutout: Boolean)
+
     interface Window {
         fun snapshot(): State
-        fun hide(showStatusBar: Boolean)
+        fun apply(policy: Policy)
         fun restore(state: State)
     }
 
     private var window: Window? = null
     private var original: State? = null
     private var owner: String? = null
-    private var showStatusBar = false
-    var showNavigationBar = false
-        private set
+    private var policy = Policy(false, false, false)
 
     fun attach(window: Window) {
         detach()
@@ -33,13 +33,12 @@ class ReaderSystemBarsSession {
         session: String,
         showStatusBar: Boolean = false,
         showNavigationBar: Boolean = false,
+        avoidCutout: Boolean = false,
     ) {
-        val changed = owner != session ||
-            this.showStatusBar != showStatusBar ||
-            this.showNavigationBar != showNavigationBar
+        val next = Policy(showStatusBar, showNavigationBar, avoidCutout)
+        val changed = owner != session || policy != next
         owner = session
-        this.showStatusBar = showStatusBar
-        this.showNavigationBar = showNavigationBar
+        policy = next
         if (changed) reapply()
     }
 
@@ -57,7 +56,7 @@ class ReaderSystemBarsSession {
         if (owner == null) return
         val target = window ?: return
         if (original == null) original = target.snapshot()
-        target.hide(showStatusBar)
+        target.apply(policy)
     }
 
     private fun restore() {

@@ -9,7 +9,9 @@ import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/theme_package.dart';
+import 'package:fqapp/widgets/home/classic_home_feed_states.dart';
 import 'package:fqapp/widgets/reader/reader_theme.dart';
+import 'package:fqapp/widgets/settings/settings_adaptive.dart';
 import 'package:fqapp/widgets/shell_dock.dart';
 import 'package:fqapp/widgets/theme_package_dock.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
@@ -26,6 +28,52 @@ void main() {
     oledModeNotifier.value = false;
     themeModeNotifier.value = ThemeMode.system;
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('书斋主题首页重试与设置按钮文字对比度满足 4.5∶1 ($brightness)', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(brightness, style: AppThemeStyle.study),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                ClassicHomeFeedError(
+                  headline: '故事还在路上',
+                  message: '暂时无法加载推荐',
+                  detail: '网络连接失败',
+                  onRetry: () async {},
+                ),
+                SettingsAction(
+                  label: '保存',
+                  style: SettingsActionStyle.filled,
+                  onPressed: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['重试', '保存']) {
+        final text = find.text(label);
+        final foreground = DefaultTextStyle.of(
+          tester.element(text),
+        ).style.color!;
+        final background = tester
+            .widget<Material>(
+              find.ancestor(of: text, matching: find.byType(Material)).first,
+            )
+            .color!;
+        final fg = foreground.computeLuminance() + .05;
+        final bg = background.computeLuminance() + .05;
+        expect(
+          fg > bg ? fg / bg : bg / fg,
+          greaterThanOrEqualTo(4.5),
+          reason: label,
+        );
+      }
+    });
+  }
 
   test('both styles carry tokens through normal, OLED and e-ink themes', () {
     for (final style in AppThemeStyle.values) {

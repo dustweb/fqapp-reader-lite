@@ -5,6 +5,7 @@ import '../../../services/reader_preferences.dart';
 import '../reader_scroll_mode_setting.dart';
 import '../reader_theme.dart';
 import '../reader_turn_motion.dart';
+import 'reader_config_link.dart';
 import 'reader_settings_widgets.dart';
 import 'reader_turn_preview.dart';
 
@@ -14,8 +15,12 @@ class ReaderTurnSettings extends StatelessWidget {
     super.key,
     required this.value,
     required this.onChanged,
+    this.inlineChoices = true,
   });
 
+  /// The appearance panel previews each effect inline. The dedicated settings
+  /// sheet keeps one value per row until the reader opens its menu.
+  final bool inlineChoices;
   final ReaderPreferences value;
   final ValueChanged<ReaderPreferences> onChanged;
 
@@ -26,7 +31,7 @@ class ReaderTurnSettings extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _turnRow(),
+        if (inlineChoices) _turnRow() else _turnMenu(),
         if (value.pageMode == ReaderPageMode.paged)
           ValueListenableBuilder<bool>(
             valueListenable: einkModeNotifier,
@@ -53,32 +58,47 @@ class ReaderTurnSettings extends StatelessWidget {
               );
             },
           ),
-        ReaderSettingsRow(
-          label: '文字方向',
-          child: ReaderSettingsChipRow(
-            children: [
-              ReaderSettingsChip(
-                key: const ValueKey('reader-text-layout-horizontal'),
-                label: '横排',
-                selected:
-                    value.textLayoutMode == ReaderTextLayoutMode.horizontal,
-                onTap: () => onChanged(
-                  value.copyWith(
-                    textLayoutMode: ReaderTextLayoutMode.horizontal,
+        if (!inlineChoices)
+          ReaderOptionRow(
+            title: '文字方向',
+            value: value.textLayoutMode.name,
+            options: const {'horizontal': '横排', 'vertical': '竖排'},
+            onChanged: (direction) => onChanged(
+              value.copyWith(
+                textLayoutMode: ReaderTextLayoutMode.values.byName(direction),
+              ),
+            ),
+          )
+        else
+          ReaderSettingsRow(
+            label: '文字方向',
+            child: ReaderSettingsChipRow(
+              children: [
+                ReaderSettingsChip(
+                  key: const ValueKey('reader-text-layout-horizontal'),
+                  label: '横排',
+                  selected:
+                      value.textLayoutMode == ReaderTextLayoutMode.horizontal,
+                  onTap: () => onChanged(
+                    value.copyWith(
+                      textLayoutMode: ReaderTextLayoutMode.horizontal,
+                    ),
                   ),
                 ),
-              ),
-              ReaderSettingsChip(
-                key: const ValueKey('reader-text-layout-vertical'),
-                label: '竖排',
-                selected: value.textLayoutMode == ReaderTextLayoutMode.vertical,
-                onTap: () => onChanged(
-                  value.copyWith(textLayoutMode: ReaderTextLayoutMode.vertical),
+                ReaderSettingsChip(
+                  key: const ValueKey('reader-text-layout-vertical'),
+                  label: '竖排',
+                  selected:
+                      value.textLayoutMode == ReaderTextLayoutMode.vertical,
+                  onTap: () => onChanged(
+                    value.copyWith(
+                      textLayoutMode: ReaderTextLayoutMode.vertical,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         if (value.textLayoutMode == ReaderTextLayoutMode.vertical)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -91,23 +111,24 @@ class ReaderTurnSettings extends StatelessWidget {
               ),
             ),
           ),
-        ReaderSettingsRow(
-          label: '特效',
-          child: ReaderSettingsChipRow(
-            children: [
-              for (final style in ReaderPageTurnStyle.shaderStyles)
-                ReaderSettingsChip(
-                  key: ValueKey('reader-turn-${style.name}'),
-                  label: style.label,
-                  selected:
-                      value.pageMode == ReaderPageMode.paged &&
-                      !value.instantSwipeTurn &&
-                      value.pageTurnStyle == style,
-                  onTap: () => _selectPagedStyle(style),
-                ),
-            ],
+        if (inlineChoices)
+          ReaderSettingsRow(
+            label: '特效',
+            child: ReaderSettingsChipRow(
+              children: [
+                for (final style in ReaderPageTurnStyle.shaderStyles)
+                  ReaderSettingsChip(
+                    key: ValueKey('reader-turn-${style.name}'),
+                    label: style.label,
+                    selected:
+                        value.pageMode == ReaderPageMode.paged &&
+                        !value.instantSwipeTurn &&
+                        value.pageTurnStyle == style,
+                    onTap: () => _selectPagedStyle(style),
+                  ),
+              ],
+            ),
           ),
-        ),
         ReaderTurnPreview(
           value: value,
           eink: preset.isEink,
@@ -121,6 +142,23 @@ class ReaderTurnSettings extends StatelessWidget {
                 onChanged(value.copyWith(scrollChapterMode: mode)),
           ),
       ],
+    );
+  }
+
+  Widget _turnMenu() {
+    final style = value.instantSwipeTurn
+        ? ReaderPageTurnStyle.none
+        : value.pageTurnStyle;
+    return ReaderOptionRow(
+      title: '翻页方式',
+      value: value.pageMode == ReaderPageMode.scroll ? 'scroll' : style.name,
+      options: {
+        for (final style in ReaderPageTurnStyle.values) style.name: style.label,
+        'scroll': '滚动',
+      },
+      onChanged: (mode) => mode == 'scroll'
+          ? onChanged(value.copyWith(pageMode: ReaderPageMode.scroll))
+          : _selectPagedStyle(ReaderPageTurnStyle.values.byName(mode)),
     );
   }
 

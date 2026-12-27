@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:fqapp/services/reader_menu_settings.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/reader_tap_zones.dart';
 
@@ -9,6 +10,16 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  test('点击边距按当前视口限制，恢复宽屏后沿用用户设置', () {
+    const defaults = ReaderMenuSettings();
+    expect(defaults.tapEdgeInset(390), 0);
+    final settings = defaults.update({'pageTouchClick': 100});
+    expect(settings.tapEdgeInset(720), 100);
+    expect(settings.tapEdgeInset(390), 65);
+    expect(settings.tapEdgeInset(0), 0);
+    expect(settings.tapEdgeInset(720), 100);
   });
 
   test('default zones match the fixed Legado snapshot', () {

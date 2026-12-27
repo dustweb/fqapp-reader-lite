@@ -4,26 +4,33 @@ extension _LocalTranscriptPlayback on _AudioPlaybackController {
   Future<CachedAudioChapter?> _downloadedForTranscript(
     String item,
     String tone,
-  ) async {
-    final store = request.downloadStore ?? HiveAudioDownloadStore.instance;
-    if (!store.isReady) return null;
-    try {
-      final local = await store.chapter(item, toneId: tone);
-      if (local == null ||
-          local.bookId != _bookId ||
-          local.itemId != item ||
-          local.toneId != tone) {
-        return null;
-      }
-      return local;
-    } catch (_) {
-      return null;
+  ) => _validDownload(item, tone, bookId: _bookId);
+
+  // Delay speculative model startup across rapid skips and lifecycle changes.
+  void _scheduleAutoSpeech() {
+    _autoSpeechTimer?.cancel();
+    if (!_appActive ||
+        !_wantPlay ||
+        !_autoSpeechEligible ||
+        _transcriptComplete ||
+        _transcription.busy) {
+      return;
     }
+    final generation = _generation;
+    _autoSpeechTimer = Timer(const Duration(milliseconds: 1000), () async {
+      if (!_current(generation) || !_autoSpeechEligible) return;
+      final local = await _downloadedForTranscript(
+        _chapters[_index].itemId,
+        _toneId,
+      );
+      if (!_current(generation)) return;
+      await _recognizeLocal(generation, local, automatic: true);
+    });
   }
 
   Future<void> _recognizeLocal(
     int generation,
-    CachedAudioChapter chapter, {
+    CachedAudioChapter? chapter, {
     bool automatic = false,
   }) async {
     if (automatic) await _transcription.refresh();
@@ -38,21 +45,47 @@ extension _LocalTranscriptPlayback on _AudioPlaybackController {
       _transcription.status.value = '本章已有官方字幕';
       return;
     }
-    final result = await _transcription.read(
-      chapter,
-      cached: false,
-      automatic: automatic,
-    );
-    if (!_current(generation) ||
-        result.isEmpty ||
-        (_subtitles.isNotEmpty && !_subtitlesEstimated)) {
+    final player = _player;
+    final live = player?.transcriptPlayerId;
+    if (chapter == null && (live == null || !_wantPlay)) {
+      _transcription.status.value = '请播放支持识别的非加密音频';
       return;
     }
-    _subtitles = result;
-    _subtitlesEstimated = true;
-    _publishReadAlong();
-    _publishListeningSession(playing: _player?.playing ?? false);
-    _update(() {});
+    void display(SubtitleTrack result) {
+      if (!_current(generation, player) ||
+          !_appActive ||
+          result.isEmpty ||
+          (_subtitles.isNotEmpty && !_subtitlesEstimated)) {
+        return;
+      }
+      _subtitles = result;
+      _subtitlesEstimated = true;
+      _publishReadAlong();
+      _publishListeningSession(playing: _player?.playing ?? false);
+      _update(() {});
+    }
+
+    final result = chapter == null
+        ? await _transcription.follow(
+            playerId: live!,
+            book: _bookId,
+            item: _chapters[_index].itemId,
+            tone: _toneId,
+            position: _position.value,
+            automatic: automatic,
+            onPartial: display,
+          )
+        : await _transcription.read(
+            chapter,
+            cached: false,
+            automatic: automatic,
+            position: _position.value,
+            onPartial: display,
+          );
+    if (_current(generation, player) && chapter != null && result.isNotEmpty) {
+      _transcriptComplete = true;
+    }
+    display(result);
   }
 }
 
@@ -85,13 +118,16 @@ extension _OfflineTranscriptOptions on _AudioPageState {
           final unavailable = switch (true) {
             _ when !session._current(generation) => '播放章节已变更，请重新打开',
             _ when session._loading => '正在载入本章，请稍后重试',
-            _ when session._subtitles is RecognizedTranscript => '本章已生成离线字幕',
+            _ when session._transcriptComplete => '本章已生成离线字幕',
             _
                 when session._subtitles.isNotEmpty &&
                     !session._subtitlesEstimated =>
               '本章已有官方字幕',
-            _ when local == null => '请先下载当前章节和音色的音频',
-            _ when local.keyHex.isNotEmpty => '暂不支持加密音频',
+            _
+                when local == null &&
+                    session._player?.transcriptPlayerId == null =>
+              '当前来源不支持识别，请使用非加密音频',
+            _ when local != null && local.keyHex.isNotEmpty => '暂不支持加密音频',
             _ => null,
           };
           return HomeSheetFrame(
@@ -106,7 +142,7 @@ extension _OfflineTranscriptOptions on _AudioPageState {
               ),
               const SizedBox(height: 8),
               Text(
-                '使用 Vosk 中文小模型，在本机处理已下载的非加密音频。音频不会上传，识别结果缓存在本机。切章或离开前台会停止任务。',
+                '在本机识别非加密音频，不上传音频。在线播放时跟随播放识别，已下载的章节优先识别当前位置。切章或离开前台时停止，保留已完成的片段。',
                 style: TextStyle(color: palette.muted),
               ),
               if (unavailable != null)
@@ -120,7 +156,12 @@ extension _OfflineTranscriptOptions on _AudioPageState {
                   title: const Text('自动识别无字幕章节'),
                   subtitle: const Text('仅在前台播放时运行，可能增加耗电'),
                   value: task.automatic.value,
-                  onChanged: task.setAutomatic,
+                  onChanged: (value) async {
+                    await task.setAutomatic(value);
+                    if (value && session._current(generation)) {
+                      session._scheduleAutoSpeech();
+                    }
+                  },
                 ),
               if (task.status.value.isNotEmpty)
                 Padding(
@@ -153,10 +194,10 @@ extension _OfflineTranscriptOptions on _AudioPageState {
                 )
               else
                 FilledButton(
-                  onPressed: unavailable != null || local == null
+                  onPressed: unavailable != null
                       ? null
                       : () => session._recognizeLocal(generation, local),
-                  child: const Text('识别本章'),
+                  child: Text(local == null ? '边听边识别' : '识别本章'),
                 ),
             ],
           );

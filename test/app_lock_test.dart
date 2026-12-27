@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -273,6 +274,52 @@ void main() {
   });
 
   testWidgets(
+    'narrow lock remains scrollable with the keyboard open and large text',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(300, 520));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final service = _service(_MemorySecureStorage());
+      await service.load();
+      await service.enable(passcode: '123456', confirmation: '123456');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(300, 520),
+              textScaler: TextScaler.linear(1.8),
+              viewInsets: EdgeInsets.only(bottom: 250),
+              disableAnimations: true,
+            ),
+            child: AppLockGate(
+              service: service,
+              child: const Text('private page'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('private page'), findsNothing);
+      final input = find.byKey(const ValueKey('app-lock-pin-input'));
+      final unlock = find.byKey(const ValueKey('app-lock-unlock'));
+      await tester.enterText(input, '000000');
+      await tester.ensureVisible(unlock);
+      await tester.pumpAndSettle();
+      await tester.tap(unlock);
+      await tester.pumpAndSettle();
+      expect(find.text('密码错误，请重试'), findsOneWidget);
+      expect(find.text('private page'), findsNothing);
+      await tester.enterText(input, '123456');
+      await tester.ensureVisible(unlock);
+      await tester.pumpAndSettle();
+      await tester.tap(unlock);
+      await tester.pumpAndSettle();
+      expect(find.text('private page'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'disabled gate keeps content accessible when secure storage fails',
     (tester) async {
       SharedPreferences.setMockInitialValues({
@@ -302,6 +349,86 @@ void main() {
       await tester.pump();
       expect(find.byKey(const ValueKey('private-page')), findsOneWidget);
       expect(find.text('应用已锁定'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Android back protects lock checks and storage failure before navigation',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final storage = _MemorySecureStorage();
+      final enrolled = _service(storage);
+      await enrolled.load();
+      expect(
+        await enrolled.enable(passcode: '123456', confirmation: '123456'),
+        AppLockOperationResult.success,
+      );
+      storage.failReads = true;
+      final pending = Completer<void>();
+      storage.readBarrier = pending.future;
+      final service = _service(storage);
+      final calls = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      int exits() =>
+          calls.where((call) => call.method == 'SystemNavigator.pop').length;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) => AppLockGate(service: service, child: child!),
+          home: const Scaffold(body: Text('private page')),
+        ),
+      );
+      expect(find.text('正在检查应用锁…'), findsOneWidget);
+      expect(
+        calls.any(
+          (call) =>
+              call.method == 'SystemNavigator.setFrameworkHandlesBack' &&
+              call.arguments == true,
+        ),
+        isTrue,
+      );
+
+      Future<void> firstBack() async {
+        expect(find.byType(Navigator, skipOffstage: false), findsNothing);
+        expect(find.text('再按一次退出应用'), findsNothing);
+        expect(await tester.binding.handlePopRoute(), isTrue);
+        await tester.pump();
+        expect(find.text('再按一次退出应用'), findsOneWidget);
+        expect(exits(), 0);
+      }
+
+      await firstBack();
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('重试'), findsOneWidget);
+      await firstBack();
+      final retry = Completer<void>();
+      storage.readBarrier = retry.future;
+      storage.failReads = false;
+      await tester.tap(find.text('重试'));
+      await tester.pump();
+      await firstBack();
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pump();
+      expect(exits(), 1);
+      retry.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('应用已锁定'), findsOneWidget);
+      expect(find.text('private page'), findsNothing);
+      await tester.enterText(
+        find.byKey(const ValueKey('app-lock-pin-input')),
+        '123456',
+      );
+      await tester.tap(find.byKey(const ValueKey('app-lock-unlock')));
+      await tester.pumpAndSettle();
+      expect(find.text('private page'), findsOneWidget);
+      expect(find.text('再按一次退出应用'), findsNothing);
     },
   );
 
@@ -476,9 +603,11 @@ class _MemorySecureStorage implements SecureKeyStorage {
   bool failReads = false;
   bool failWrites = false;
   Object? readError;
+  Future<void>? readBarrier;
 
   @override
   Future<String?> read(String key) async {
+    if (readBarrier != null) await readBarrier;
     if (readError != null) throw readError!;
     if (failReads) throw StateError('secure storage unavailable');
     return values[key];

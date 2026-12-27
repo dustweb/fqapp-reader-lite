@@ -75,17 +75,6 @@ mixin _ReaderPageFields on State<ReaderPage> {
   int _underlineLoadGeneration = 0;
   ReaderUnderlineStore? _listenedUnderlineStore;
 
-  /// Decorations that arrived while a chapter-boundary animation was on
-  /// screen. Applying them re-measures the whole layout and would swallow the
-  /// animation, so they wait for `_onChapterTurnCompleted`.
-  ChapterIdeas? _pendingTurnIdeas;
-  ({
-    Set<int> ids,
-    Map<int, int> paragraphColors,
-    List<ReaderRangeUnderline> ranges,
-  })?
-  _pendingTurnUnderlines;
-
   /// Layouts measured ahead of time (in slices) for neighbouring chapters.
   final _preparedLayouts = <String, _PreparedChapterLayout>{};
   _PreparedLayoutJob? _preparedLayoutJob;
@@ -113,11 +102,14 @@ mixin _ReaderPageFields on State<ReaderPage> {
   double _lastPosition = 0;
   double _lastMaxScroll = 0;
   String? _error;
+  bool _emptyChapter = false;
   ReaderPreferences _preferences = const ReaderPreferences();
   ReaderMenuSettings _menuSettings = const ReaderMenuSettings();
   bool _narrationParagraphJumping = false;
   bool _isEpub = false;
+  bool _useSavedEpubText = false;
   ReaderEpubDocument? _epubDocument;
+  bool _epubVerificationStarted = false;
   ReaderConfigValues _epubFeatures = const ReaderConfigValues();
   final _epubController = ReaderEpubController();
   ReaderEpubPosition? _epubPosition;
@@ -271,7 +263,12 @@ mixin _ReaderPageFields on State<ReaderPage> {
   // Keep its native window session until hidden/paused/detached, not focus loss.
   bool _deviceActive = true;
   bool _routeCurrent = false;
-  ({bool enabled, bool showStatusBar, bool showNavigationBar})?
+  ({
+    bool enabled,
+    bool showStatusBar,
+    bool showNavigationBar,
+    bool avoidCutout,
+  })?
   _lastSystemBarsRequest;
   bool _changingChapter = false;
   Completer<void>? _chapterNavigationCompletion;
@@ -502,4 +499,8 @@ class _PreparedLayoutJob {
   final Set<int> underlines;
   final Map<int, int> paragraphUnderlineColors;
   final ReaderChapterLayoutBuilder builder;
+
+  // Owned by this job only. A replacement job (including a rotation) starts
+  // with no preview and cannot receive the previous job's page.
+  ValueNotifier<ReaderTextPage?>? preview;
 }

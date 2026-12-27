@@ -12,6 +12,25 @@ void main() {
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
   test(
+    'pickImages keeps per-item failures separate from cancellation',
+    () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pickImages');
+        return [
+          null,
+          {'path': '/cache/reader-image.tmp', 'name': '云端图片.jpg'},
+        ];
+      });
+      final images = await ReaderDevice.pickBackgroundImages();
+      expect(images.first, isNull);
+      expect(images.last!.path, '/cache/reader-image.tmp');
+      expect(images.last!.name, '云端图片.jpg');
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+      expect(await ReaderDevice.pickBackgroundImages(), isEmpty);
+    },
+  );
+
+  test(
     'reader brightness commands use one session and close prevents reuse',
     () async {
       final calls = <MethodCall>[];
@@ -99,7 +118,7 @@ void main() {
         return null;
       });
       final device = ReaderDevice();
-      await device.setImmersive(true, showStatusBar: true);
+      await device.setImmersive(true, showStatusBar: true, avoidCutout: true);
       await device.setImmersive(false);
       await device.setImmersive(true);
       await device.close();
@@ -118,6 +137,11 @@ void main() {
         true,
         false,
         true,
+      ]);
+      expect(calls.take(3).map((call) => call.arguments['avoidCutout']), [
+        true,
+        false,
+        false,
       ]);
       expect(calls.take(3).map((call) => call.arguments['showStatusBar']), [
         true,

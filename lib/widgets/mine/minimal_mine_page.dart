@@ -113,22 +113,22 @@ class MinimalMinePage extends StatelessWidget {
             final toolsCard = SettingsGroupCard(
               indent: 48,
               children: [
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.rss,
                   title: 'RSS 订阅',
                   onTap: () => _push(context, const RssSubscriptionsPage()),
                 ),
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.chart_bar,
                   title: '阅读统计',
                   onTap: () => _push(context, const ReadingStatisticsPage()),
                 ),
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.hard_drive_download,
                   title: '离线缓存',
                   onTap: () => _showCacheChoices(context),
                 ),
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.archive_restore,
                   title: '备份与导入',
                   onTap: () => _push(context, const LibraryBackupPage()),
@@ -138,12 +138,12 @@ class MinimalMinePage extends StatelessWidget {
             final systemCard = SettingsGroupCard(
               indent: 48,
               children: [
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.settings,
                   title: '应用设置',
                   onTap: () => _push(context, const SettingsPage()),
                 ),
-                _MinimalMineRow(
+                SettingsRow(
                   icon: LucideIcons.info,
                   title: '关于',
                   onTap: () => _push(context, const AboutPage()),
@@ -718,61 +718,6 @@ class MinimalTopBooksCard extends StatelessWidget {
             ],
           const SizedBox(height: 6),
         ],
-      ),
-    );
-  }
-}
-
-class _MinimalMineRow extends StatelessWidget {
-  const _MinimalMineRow({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = HomePalette.of(context);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        splashColor: palette.accentText.withValues(alpha: 0.08),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 52),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                Icon(icon, size: 20, color: palette.muted),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 15,
-                      height: 1.3,
-                      fontWeight: FontWeight.w500,
-                      color: palette.ink,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Icon(
-                  LucideIcons.chevron_right,
-                  size: 18,
-                  color: palette.eink
-                      ? palette.ink
-                      : palette.muted.withValues(alpha: 0.65),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }

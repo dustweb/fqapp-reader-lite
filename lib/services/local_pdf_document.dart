@@ -98,11 +98,7 @@ LocalPdfMetadata inspectPdfBytes(Uint8List bytes) {
     }
   }
 
-  return LocalPdfMetadata(
-    version: version,
-    pageCount: pages.clamp(1, 20000),
-    title: title,
-  );
+  return LocalPdfMetadata(version: version, pageCount: pages, title: title);
 }
 
 abstract class LocalPdfRenderer {

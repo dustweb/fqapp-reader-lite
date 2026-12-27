@@ -2,7 +2,11 @@
 // The shared glass adapter is muted: this control owns semantic/detent haptics.
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show computeHitSlop;
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESlider;
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 
 import '../../services/reader_preferences.dart';
 import '../wenku/wenku_ui.dart';
@@ -156,34 +160,55 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
             _pointerCancelled = _dragging;
             _finish();
           },
-          child: GlassControls.slider(
-            context,
-            key: widget.sliderKey,
-            value: _draft.clamp(widget.min, widget.max),
-            min: widget.min,
-            max: widget.max,
-            divisions: widget.divisions,
-            haptics: false,
-            compact: widget.inline,
-            accentColor: widget.preset?.accentColor,
-            trackColor: widget.preset?.borderColor,
-            thumbColor: widget.preset?.panelColor,
-            tint: widget.preset?.panelColor,
-            onChanged: widget.onCommitted == null ? null : _change,
-            onChangeStart: (_) {
-              _pointerCancelled = false;
-              _dragging = true;
-              _previewChanged = false;
-              widget.onInteractionChanged?.call(true);
-            },
-            onChangeEnd: (value) {
-              if (_pointerCancelled || !_dragging) return;
-              final next = value.clamp(widget.min, widget.max);
-              if (next != _draft) _previewChanged = true;
-              _draft = next;
-              _finish();
-            },
-          ),
+          child: expressiveControls(context) && widget.preset?.isEink != true
+              ? ReaderExpressiveSlider(
+                  key: widget.sliderKey,
+                  value: _draft.clamp(widget.min, widget.max),
+                  min: widget.min,
+                  max: widget.max,
+                  divisions: widget.divisions,
+                  enabled: widget.onCommitted != null,
+                  format: widget.format,
+                  onChanged: (next) {
+                    if (widget.onCommitted == null) return;
+                    if (!_dragging) {
+                      _pointerCancelled = false;
+                      _dragging = true;
+                      _previewChanged = false;
+                      widget.onInteractionChanged?.call(true);
+                    }
+                    _change(next);
+                  },
+                  onChangeEnd: (_) => _finish(),
+                )
+              : GlassControls.slider(
+                  context,
+                  key: widget.sliderKey,
+                  value: _draft.clamp(widget.min, widget.max),
+                  min: widget.min,
+                  max: widget.max,
+                  divisions: widget.divisions,
+                  haptics: false,
+                  compact: widget.inline,
+                  accentColor: widget.preset?.accentColor,
+                  trackColor: widget.preset?.borderColor,
+                  thumbColor: widget.preset?.panelColor,
+                  tint: widget.preset?.panelColor,
+                  onChanged: widget.onCommitted == null ? null : _change,
+                  onChangeStart: (_) {
+                    _pointerCancelled = false;
+                    _dragging = true;
+                    _previewChanged = false;
+                    widget.onInteractionChanged?.call(true);
+                  },
+                  onChangeEnd: (value) {
+                    if (_pointerCancelled || !_dragging) return;
+                    final next = value.clamp(widget.min, widget.max);
+                    if (next != _draft) _previewChanged = true;
+                    _draft = next;
+                    _finish();
+                  },
+                ),
         ),
       ),
     ),
@@ -275,6 +300,102 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
           const SizedBox(height: 4),
           _slider(context),
         ],
+      ),
+    );
+  }
+}
+
+/// M3ESlider reports a tentative tap before the surrounding sheet wins
+/// vertical scrolling, and reports an end for both cancelled recognizers.
+/// Keep that tentative value local until the tap or horizontal drag wins.
+class ReaderExpressiveSlider extends StatefulWidget {
+  const ReaderExpressiveSlider({
+    super.key,
+    this.enabled = true,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+    required this.onChangeEnd,
+    required this.format,
+  });
+
+  final bool enabled;
+  final double value, min, max;
+  final int? divisions;
+  final ValueChanged<double> onChanged, onChangeEnd;
+  final String Function(double) format;
+
+  @override
+  State<ReaderExpressiveSlider> createState() => _ReaderExpressiveSliderState();
+}
+
+class _ReaderExpressiveSliderState extends State<ReaderExpressiveSlider> {
+  int? _pointer;
+  double? _tap;
+  double? _changed;
+  double _startX = 0;
+  bool _moving = false;
+
+  void _change(double next) {
+    if (_pointer != null && !_moving) {
+      _tap = next;
+      return;
+    }
+    _tap = null;
+    _changed = next;
+    widget.onChanged(next);
+  }
+
+  void _finish() {
+    if (_pointer != null) {
+      // Tap lost to vertical scrolling or horizontal dragging.
+      _tap = null;
+      return;
+    }
+    final next = _changed;
+    _changed = null;
+    if (next != null) widget.onChangeEnd(next);
+  }
+
+  void _release(PointerEvent event) {
+    if (_pointer != event.pointer) return;
+    _pointer = null;
+    final tap = _tap;
+    _tap = null;
+    if (tap != null && event is PointerUpEvent) _change(tap);
+    _finish();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = MediaQuery.gestureSettingsOf(context);
+    return Listener(
+      onPointerDown: (event) {
+        if (_pointer != null) return;
+        _pointer = event.pointer;
+        _startX = event.position.dx;
+        _moving = false;
+      },
+      onPointerMove: (event) {
+        if (_pointer == event.pointer &&
+            (event.position.dx - _startX).abs() >
+                computeHitSlop(event.kind, settings)) {
+          _moving = true;
+        }
+      },
+      onPointerCancel: _release,
+      onPointerUp: _release,
+      child: M3ESlider(
+        enabled: widget.enabled,
+        value: widget.value,
+        min: widget.min,
+        max: widget.max,
+        divisions: widget.divisions,
+        semanticFormatterCallback: widget.format,
+        onChanged: _change,
+        onChangeEnd: (_) => _finish(),
       ),
     );
   }

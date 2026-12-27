@@ -6,9 +6,14 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import '../widgets/expressive/expressive_feedback.dart';
+import '../widgets/expressive/expressive_motion.dart';
+import '../widgets/detail/expressive_detail_theme.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../models/book_comment.dart';
 import '../models/book_detail.dart';
 import '../models/media_item.dart';
@@ -65,6 +70,7 @@ import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/media_card.dart';
 import '../widgets/missing_illustration_chapters.dart';
+import '../widgets/missing_text_chapters.dart';
 import 'plugin_manager_page.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/theme_backdrop.dart';
@@ -122,6 +128,7 @@ Future<_Captured<T>> _capture<T>(Future<T> future) async {
 }
 
 class DetailPage extends StatefulWidget {
+  final Object? coverTag;
   final MediaItem item;
   final Future<Map<String, dynamic>> Function(String bookId, {String tab})?
   detailLoader;
@@ -147,6 +154,7 @@ class DetailPage extends StatefulWidget {
 
   const DetailPage({
     super.key,
+    this.coverTag,
     required this.item,
     this.detailLoader,
     this.directoryLoader,
@@ -181,6 +189,7 @@ class _DetailPageState extends State<DetailPage> {
   List<Chapter> _allChapters = [];
   final _scroll = ScrollController();
   bool _loading = true;
+  bool _pulling = false;
   String? _detailError;
   String? _directoryError;
   bool _directoryRetrying = false;
@@ -367,11 +376,10 @@ class _DetailPageState extends State<DetailPage> {
       added = await ShelfStore.instance.toggle(item);
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(added ? '已加入书架' : '已移出书架'),
-        duration: const Duration(seconds: 2),
-      ),
+    showAppNotice(
+      context,
+      added ? '已加入书架' : '已移出书架',
+      duration: const Duration(seconds: 2),
     );
   }
 
@@ -452,25 +460,41 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _pullRefresh() async {
+    if (_pulling || _loading) return;
+    _pulling = true;
+    try {
+      await _load(refresh: _detail != null || _allChapters.isNotEmpty);
+    } finally {
+      _pulling = false;
+    }
+  }
+
+  // 下拉期间仍可看到上一轮的错误卡，重试不能覆盖正在返回的新数据。
+  void _retryLoad() {
+    if (!_pulling && !_loading) unawaited(_load());
+  }
+
+  Future<void> _load({bool refresh = false}) async {
     final generation = ++_loadGeneration;
     ++_directoryRetryGeneration;
     ++_openGeneration;
     ++_historyGeneration;
     if (mounted) {
       setState(() {
+        _directoryRetrying = false;
+        _opening = false;
+        _commentsLoadingMore = false;
+        if (refresh) return;
         _loading = true;
         _detailError = null;
         _directoryError = null;
-        _directoryRetrying = false;
         _reviewsError = null;
         _detail = null;
         _bookDetail = null;
         _series = SeriesDetail.empty;
         _comments = const BookCommentPage();
-        _commentsLoadingMore = false;
         _allChapters = const [];
-        _opening = false;
         _resumeIndex = null;
         _resumeTime = null;
         _cachedBook = null;
@@ -542,14 +566,25 @@ class _DetailPageState extends State<DetailPage> {
     final directoryResult = await directoryFuture;
     if (!mounted || generation != _loadGeneration) return;
 
-    final detail = detailResult.value;
+    // 详情和目录独立请求。刷新失败的部分沿用原数据，成功部分仍能更新。
+    final keepDetail = refresh && detailResult.error != null && _detail != null;
+    final detail = keepDetail ? _detail : detailResult.value;
     final volumes = directoryResult.value ?? <List<Chapter>>[];
 
     final directoryFailed =
         volumes.every((volume) => volume.isEmpty) &&
         directoryResult.error != null;
+    // 视频请求失败可能返回只有当前集、序号未知的离线兜底。
+    final incoming = volumes.expand((volume) => volume).toList(growable: false);
+    final keepDirectory =
+        refresh &&
+        _allChapters.isNotEmpty &&
+        (directoryFailed ||
+            (_isVideo &&
+                hasCompleteEpisodeCatalogue(_allChapters) &&
+                !hasCompleteEpisodeCatalogue(incoming)));
     CachedBook? cached;
-    if (directoryFailed && _isBook) {
+    if (directoryFailed && !keepDirectory && _isBook) {
       // 联网取目录失败：先看本地有没有整本缓存。有就把「从缓存阅读」的入口
       // 摆出来，而不是只给一个离线时永远不会成功的重试按钮。
       cached = await _cachedCatalogue();
@@ -571,20 +606,21 @@ class _DetailPageState extends State<DetailPage> {
         _synopsisOwner = nextSummary;
         _synopsisExpanded = false;
       }
-      _allChapters = directoryFailed
-          ? const []
-          : volumes.expand((volume) => volume).toList(growable: false);
-      _volumes = detailArchiveVolumes(_allChapters);
-      _expandResumeVolume();
-      _cachedBook = cached;
+      if (!keepDirectory) {
+        _allChapters = incoming;
+        _volumes = detailArchiveVolumes(_allChapters);
+        _expandResumeVolume();
+        _cachedBook = cached;
+      }
       _detailError = detail == null && detailResult.error != null
           ? userFacingError(detailResult.error!)
           : null;
-      _directoryError = directoryFailed
+      _directoryError = directoryFailed && !keepDirectory
           ? userFacingError(directoryResult.error!)
           : null;
       _loading = false;
     });
+    if (keepDirectory || keepDetail) showRefreshFailure(context);
     unawaited(_loadCachedChapterIds(generation));
     unawaited(_refreshResume());
     unawaited(_maybeAutoOpenReader());
@@ -654,6 +690,7 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Retries only the review section; the rest of the page keeps its data.
   Future<void> _retryReviews() async {
+    if (_pulling || _loading) return;
     final generation = _loadGeneration;
     setState(() => _reviewsError = null);
     await _applyExtras(_capture(_loadExtras(_contentId)), generation);
@@ -662,7 +699,7 @@ class _DetailPageState extends State<DetailPage> {
   /// Retries the novel/comic catalogue without restarting unrelated detail and
   /// review requests.
   Future<void> _retryDirectory() async {
-    if (_directoryRetrying) return;
+    if (_pulling || _loading || _directoryRetrying) return;
     final pageGeneration = _loadGeneration;
     final retryGeneration = ++_directoryRetryGeneration;
     setState(() => _directoryRetrying = true);
@@ -825,7 +862,15 @@ class _DetailPageState extends State<DetailPage> {
     if (classic) {
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlay,
-        child: _buildClassicPage(context, palette),
+        child: useExpressiveControls(context, palette)
+            ? ExpressiveDetailTheme(
+                cover: widget.item.cover,
+                child: Builder(
+                  builder: (context) =>
+                      _buildClassicPage(context, HomePalette.of(context)),
+                ),
+              )
+            : _buildClassicPage(context, palette),
       );
     }
     return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -997,10 +1042,10 @@ class _DetailPageState extends State<DetailPage> {
         Positioned.fill(
           child: DefaultTextStyle.merge(
             style: const TextStyle(letterSpacing: 0),
-            child: RefreshIndicator(
-              onRefresh: _load,
-              color: Theme.of(context).colorScheme.onSurface,
-              backgroundColor: Theme.of(context).colorScheme.surface,
+            child: AppRefreshIndicator(
+              edgeOffset: safe.top + FrostedHeader.toolbarHeight,
+              loading: _loading,
+              onRefresh: _pullRefresh,
               child: CustomScrollView(
                 key: const Key('detail_scroll'),
                 controller: _scroll,
@@ -1166,7 +1211,7 @@ class _DetailPageState extends State<DetailPage> {
           ],
           if (_detailError != null) ...[
             const SizedBox(height: 24),
-            DetailInlineError(message: _detailError!, onRetry: _load),
+            DetailInlineError(message: _detailError!, onRetry: _retryLoad),
           ],
           if (_series.cast.isNotEmpty) ...[
             const SizedBox(height: 18),
@@ -1206,7 +1251,7 @@ class _DetailPageState extends State<DetailPage> {
             ),
           ),
           if (_directoryError != null)
-            DetailInlineError(message: _directoryError!, onRetry: _load)
+            DetailInlineError(message: _directoryError!, onRetry: _retryLoad)
           else if (_allChapters.isEmpty)
             AppText('暂无章节', style: TextStyle(color: scheme.onSurfaceVariant)),
         ],
@@ -1708,7 +1753,7 @@ class _DetailPageState extends State<DetailPage> {
                     padding: const EdgeInsets.symmetric(horizontal: homeGutter),
                     child: DetailInlineError(
                       message: _detailError!,
-                      onRetry: _load,
+                      onRetry: _retryLoad,
                     ),
                   ),
           ),
@@ -1828,10 +1873,9 @@ class _DetailPageState extends State<DetailPage> {
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1240),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-          backgroundColor: palette.surface,
+        child: AppRefreshIndicator(
+          loading: _loading,
+          onRefresh: _pullRefresh,
           child: SingleChildScrollView(
             key: Key(
               compact ? 'desktop-detail-compact' : 'desktop-detail-workspace',
@@ -1996,10 +2040,9 @@ class _DetailPageState extends State<DetailPage> {
         : _loading
         ? _loadingView(palette)
         : _content(palette, panelMinHeight: panelMinHeight);
-    Widget mainScroll() => RefreshIndicator(
-      onRefresh: _load,
-      color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-      backgroundColor: palette.surface,
+    Widget mainScroll() => AppRefreshIndicator(
+      loading: _loading,
+      onRefresh: _pullRefresh,
       child: SingleChildScrollView(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
@@ -2008,10 +2051,9 @@ class _DetailPageState extends State<DetailPage> {
       ),
     );
     if (size.width < 1000) {
-      return RefreshIndicator(
-        onRefresh: _load,
-        color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
+      return AppRefreshIndicator(
+        loading: _loading,
+        onRefresh: _pullRefresh,
         child: SingleChildScrollView(
           key: const Key('desktop-detail-compact'),
           controller: _scroll,
@@ -2136,7 +2178,10 @@ class _DetailPageState extends State<DetailPage> {
           const DetailSectionHeader(title: '简介'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailInlineError(message: _detailError!, onRetry: _load),
+            child: DetailInlineError(
+              message: _detailError!,
+              onRetry: _retryLoad,
+            ),
           ),
         ] else ...[
           DetailDescription(
@@ -2464,6 +2509,7 @@ class _DetailPageState extends State<DetailPage> {
           startIndex: index,
           startFraction: resume.startFraction,
           startPosition: resume.startPosition,
+          resumePausedSession: true,
         ),
       );
     } finally {
@@ -2606,6 +2652,9 @@ class _DetailPageState extends State<DetailPage> {
       if (state.failed) {
         return '下载失败，前往查看原因或重试';
       }
+      if (state.incomplete) {
+        return '有 ${state.missingTextChapters.length} 章正文为空，可单独补下载';
+      }
       if (state.isCompleted && state.missingIllustrationChapters.isNotEmpty) {
         return '有 ${state.missingIllustrationChapters.length} 章插图未下载完，点击管理';
       }
@@ -2620,6 +2669,17 @@ class _DetailPageState extends State<DetailPage> {
     final cached = _cachedBook != null;
     final active = WholeBookDownload.active;
     final bookTask = WholeBookDownload.taskForBook(_readerId);
+    void retryText(BuildContext sheetContext, [Chapter? chapter]) {
+      if (bookTask == null ||
+          !bookTask.value.incomplete ||
+          !identical(WholeBookDownload.taskForBook(_readerId), bookTask)) {
+        return;
+      }
+      Navigator.pop(sheetContext);
+      _attachDownload(bookTask);
+      unawaited(WholeBookDownload.retry(_readerId, chapter: chapter));
+    }
+
     final pausedTask = bookTask != null && bookTask.value.paused
         ? bookTask
         : null;
@@ -2680,9 +2740,15 @@ class _DetailPageState extends State<DetailPage> {
                     }
                   },
                 ),
+                if (bookTask != null && bookTask.value.incomplete)
+                  MissingTextChapters(
+                    chapters: bookTask.value.missingTextChapters,
+                    onRetry: (chapter) => retryText(sheetContext, chapter),
+                    onRetryAll: () => retryText(sheetContext),
+                  ),
                 if (active != null &&
                     active.book.id == _readerId &&
-                    !active.value.running &&
+                    (active.value.isCompleted || active.value.incomplete) &&
                     active.value.missingIllustrationChapters.isNotEmpty)
                   MissingIllustrationChapters(
                     chapters: active.value.missingIllustrationChapters,
@@ -3055,7 +3121,7 @@ class _DetailPageState extends State<DetailPage> {
                   _allChapters,
                 )
               : 0);
-      _openChapter(_allChapters[index], replace: replace);
+      _openChapter(_allChapters[index], replace: replace, resumeAudio: true);
     } finally {
       if (mounted && generation == _openGeneration) {
         setState(() => _opening = false);
@@ -3063,7 +3129,11 @@ class _DetailPageState extends State<DetailPage> {
     }
   }
 
-  Future<void> _openChapter(Chapter chapter, {bool replace = false}) async {
+  Future<void> _openChapter(
+    Chapter chapter, {
+    bool replace = false,
+    bool resumeAudio = false,
+  }) async {
     if (!DramaFeaturePreferences.allowsKind(widget.item.kind)) return;
     // An explicit chapter selection supersedes any pending resume lookup.
     ++_openGeneration;
@@ -3075,8 +3145,15 @@ class _DetailPageState extends State<DetailPage> {
       ).showSnackBar(const SnackBar(content: Text('当前平台暂不支持视频播放')));
       return;
     }
-    final index = _allChapters.indexWhere((c) => c.itemId == chapter.itemId);
-    final startIndex = index < 0 ? 0 : index;
+    final startIndex = _allChapters.indexWhere(
+      (c) => c.itemId == chapter.itemId,
+    );
+    if (startIndex < 0) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('目录已更新，请重新选择章节')));
+      return;
+    }
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
         bookId: _contentId,
@@ -3098,9 +3175,10 @@ class _DetailPageState extends State<DetailPage> {
         historyStore: widget.readerStore,
         chapters: _allChapters,
         startIndex: startIndex,
-        // Only the explicit history shortcut should reuse an active session
-        // or restore seconds. Manual chapter picks still start at the beginning.
-        resumeSession: replace && widget.resumePlayback,
+        // Route replacement is independent of playback intent. Both the
+        // detail CTA and recent history resume, explicit chapter taps restart.
+        resumeSession: resumeAudio,
+        resumePausedSession: resumeAudio,
       ),
       'manga' => ComicReaderPage(
         bookId: _contentId,
@@ -3199,6 +3277,7 @@ Future<void> openBookDetail(
   BuildContext context,
   MediaItem item, {
   BookOpenEntry entry = BookOpenEntry.discover,
+  Object? coverTag,
   bool resume = false,
 }) async {
   if (!DramaFeaturePreferences.allowsKind(item.kind)) return;
@@ -3207,7 +3286,9 @@ Future<void> openBookDetail(
   // 这些入口不会变成点不进去的死记录（issue #778）。
   if (ImportedBookStore.isLocalBookId(item.id)) {
     final opened = await openLocalBook(context, item);
-    if (!opened && context.mounted) {
+    if (!opened &&
+        context.mounted &&
+        ModalRoute.of(context)?.isCurrent != false) {
       ScaffoldMessenger.maybeOf(
         context,
       )?.showSnackBar(const SnackBar(content: Text('本地书籍文件不可用')));
@@ -3215,10 +3296,13 @@ Future<void> openBookDetail(
     return;
   }
   if (LegadoReaderBridge.isLegadoItem(item)) {
+    final preferences = BookOpenPreferences.instance;
+    await preferences.load();
+    if (!context.mounted) return;
     await LegadoReaderBridge.openFromShelfOrHistory(
       context,
       item,
-      resume: resume,
+      resume: resume || preferences.directReaderFor(entry),
     );
     return;
   }
@@ -3338,6 +3422,7 @@ Future<void> openBookDetail(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
         item: item,
+        coverTag: coverTag,
         autoOpenReader: resume || preferences.directReaderFor(entry),
         resumePlayback: resume,
       ),

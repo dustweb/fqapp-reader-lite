@@ -121,6 +121,13 @@ extension _VideoPlayerChromeSplit on _VideoPlayerChromeState {
   void _syncSplitState(bool split) {
     final wasSplit = _splitActive;
     _splitActive = split;
+    // 切换布局会销毁正在吸附的 PageView，旧视图不一定发出滚动结束通知。
+    // 等新视图挂载后再通知宿主，避免在布局期间启动下一集。
+    if (split != wasSplit && _paging) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _finishPaging();
+      });
+    }
     if (split && !wasSplit) {
       // 分屏没有「竖屏底栏常驻」形态：控件照常 3 秒收起。
       // 起手档位先读一次并缓存，第一下滑动就能从当前亮度/音量接着走。

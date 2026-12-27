@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show Icons, Theme;
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../home/home_design.dart';
 import 'classic_settings_icons.dart';
 
 /// Opts the mobile settings index and its immediate categories into the flat
@@ -15,6 +17,114 @@ class SettingsPresentation extends InheritedWidget {
   @override
   bool updateShouldNotify(SettingsPresentation oldWidget) => false;
 }
+
+/// Keep the seed in the accents and give the settings surfaces a lighter tint.
+/// Derive the surfaces from the primary color so nested desktop panes match.
+class SettingsSurfaceTheme extends StatelessWidget {
+  const SettingsSurfaceTheme({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = HomePalette.of(context);
+    final theme = Theme.of(context);
+    // Keep the desktop Navigator mounted when switching styles.
+    if (!p.isExpressive || p.eink || p.custom != null || (p.dark && p.oled)) {
+      return Theme(data: theme, child: child);
+    }
+    final scheme = theme.colorScheme;
+    Color tint(int light, int dark, double strength) =>
+        Color.lerp(Color(p.dark ? dark : light), scheme.primary, strength)!;
+    final canvas = tint(0xfff4f4f7, 0xff17171b, .025);
+    return Theme(
+      data: theme.copyWith(
+        canvasColor: canvas,
+        scaffoldBackgroundColor: canvas,
+        colorScheme: scheme.copyWith(
+          surface: tint(0xfffcfcff, 0xff202025, .025),
+          surfaceContainer: canvas,
+          surfaceBright: tint(0xffffffff, 0xff29292e, .016),
+          surfaceContainerHigh: tint(0xffededf2, 0xff313136, .04),
+          surfaceContainerHighest: tint(0xffe6e6ec, 0xff39393f, .045),
+          onSurface: tint(0xff1d1d21, 0xfff3f3f7, .025),
+          onSurfaceVariant: tint(0xff54545d, 0xffc5c5ce, .045),
+          outlineVariant: tint(0xffd6d6dd, 0xff46464c, .045),
+        ),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Stable identities shared by normal rows, toggle rows and menu builders.
+enum SettingsItemId {
+  appearance(Icons.brush_rounded),
+  themeStyle(Icons.palette_rounded),
+  language(Icons.language_rounded),
+  layout(Icons.dashboard_rounded),
+  cover(Icons.photo_library_rounded),
+  reader(Icons.auto_stories_rounded),
+  textReplacement(Icons.find_replace_rounded),
+  txtRules(Icons.account_tree_rounded),
+  aiReading(Icons.auto_awesome_rounded),
+  systemSpeech(Icons.mic_rounded),
+  legadoSpeech(Icons.public_rounded),
+  appLock(Icons.lock_rounded),
+  screenProtection(Icons.screenshot_rounded),
+  bossKey(Icons.visibility_off_rounded),
+  playbackShortcut(Icons.keyboard_rounded),
+  sync(Icons.cloud_sync_rounded),
+  backup(Icons.backup_rounded),
+  cache(Icons.offline_pin_rounded),
+  sources(Icons.extension_rounded),
+  legadoSources(Icons.travel_explore_rounded),
+  core(Icons.layers_rounded),
+  backend(Icons.dns_rounded),
+  proxy(Icons.swap_horiz_rounded),
+  transfer(Icons.router_rounded),
+  themeMode(Icons.contrast_rounded),
+  unreadCount(Icons.mark_unread_chat_alt_rounded),
+  shelfHeader(Icons.view_agenda_rounded),
+  effects(Icons.speed_rounded),
+  themeAnimation(Icons.water_drop_rounded),
+  tablet(Icons.tablet_mac_rounded),
+  drama(Icons.movie_rounded),
+  voice(Icons.record_voice_over_rounded),
+  playbackRate(Icons.speed_rounded),
+  vibration(Icons.vibration_rounded),
+  oled(Icons.dark_mode_rounded),
+  playerLayout(Icons.view_quilt_rounded),
+  startupTab(Icons.home_rounded),
+  resumeReading(Icons.history_rounded),
+  shelfReading(Icons.menu_book_rounded),
+  discoveryReading(Icons.search_rounded),
+  backgroundAudio(Icons.headphones_rounded),
+  rateEngine(Icons.graphic_eq_rounded),
+  dramaPreload(Icons.fast_forward_rounded),
+  dramaPreloadWifiOnly(Icons.wifi_rounded),
+  muteOnStart(Icons.volume_off_rounded),
+  videoDecoder(Icons.video_settings_rounded),
+  clearHistory(Icons.delete_rounded),
+  playbackToggle(Icons.play_circle_rounded),
+  playbackKey(Icons.keyboard_rounded),
+  playbackReset(Icons.restore_rounded),
+  playbackHelp(Icons.info_rounded);
+
+  const SettingsItemId(this.icon);
+  final IconData icon;
+}
+
+class SettingsItemScope extends InheritedWidget {
+  const SettingsItemScope({super.key, required this.id, required super.child});
+  final SettingsItemId id;
+
+  @override
+  bool updateShouldNotify(SettingsItemScope oldWidget) => id != oldWidget.id;
+}
+
+IconData expressiveSettingsIcon(BuildContext context, IconData fallback) =>
+    context.dependOnInheritedWidgetOfExactType<SettingsItemScope>()?.id.icon ??
+    fallback;
 
 IconData settingsPresentationIcon(String title, IconData fallback) =>
     switch (title) {

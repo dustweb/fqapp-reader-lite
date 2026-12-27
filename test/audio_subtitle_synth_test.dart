@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/audio_time_track.dart';
 import 'package:fqapp/services/audio_subtitle_synth.dart';
+import 'package:fqapp/services/chapter_text_formatter.dart';
 
 /// 服务端没有文稿时，用正文 + `/timepoints` 反推近似字幕轨。
 ///
@@ -20,6 +21,47 @@ void main() {
             endParaOff: off,
           ),
       ]);
+
+  test(
+    'structured cache matches sparse paragraph IDs and rejects foreign tracks',
+    () async {
+      final chapter = ChapterContent(
+        blocks: const [
+          ChapterParagraph('第一句。', paraIndex: 3, startMs: 500),
+          ChapterParagraph('第二句。', paraIndex: 17, startMs: 7500),
+        ],
+      );
+      final anchors = trackOf([(3, 0, 1200), (17, 0, 6500)]);
+      Future<List<int>> starts(AudioTimeTrack track) async =>
+          (await SubtitleSynthesis.fromChapter(
+            chapter,
+            chapterId: '1',
+            duration: const Duration(seconds: 10),
+            anchors: track,
+          )).cues.map((cue) => cue.startMs).toList();
+      expect(await starts(anchors), [1200, 6500]);
+      expect(await starts(AudioTimeTrack(anchors.points, textItemId: '2')), [
+        500,
+        7500,
+      ]);
+      expect(await starts(AudioTimeTrack.empty), [500, 7500]);
+    },
+  );
+
+  test('out-of-range cached times fall back to the text proportion', () async {
+    final result = await SubtitleSynthesis.fromChapter(
+      ChapterContent(
+        blocks: const [
+          ChapterParagraph('甲。', startMs: 500),
+          ChapterParagraph('乙。', startMs: 15000),
+        ],
+      ),
+      chapterId: '1',
+      duration: const Duration(seconds: 10),
+      anchors: AudioTimeTrack.empty,
+    );
+    expect(result.cues.map((cue) => cue.startMs), [0, 5000]);
+  });
 
   group('splitSentences', () {
     test('splits on Chinese sentence enders and newlines', () {
@@ -111,6 +153,100 @@ void main() {
       expect(track.cues[3].startMs, closeTo(60000, 4000));
     });
 
+    test('keeps exact starts across line breaks, whitespace and emoji', () {
+      for (final newline in ['\n', '\r\n', '\r']) {
+        const first = '甲😀。  ';
+        final track = SubtitleSynthesis.build(
+          text: '$first乙。  $newline丙！',
+          duration: const Duration(seconds: 15),
+          anchors: trackOf([
+            (0, 0, 740),
+            (0, first.length, 4200),
+            (1, 0, 9700),
+          ]),
+        );
+        expect(track.cues.map((c) => c.text), ['甲😀。', '乙。', '丙！']);
+        expect(track.cues.map((c) => c.startMs), [740, 4200, 9700]);
+      }
+    });
+
+    test('preserves soft splits and repeated text in later paragraphs', () {
+      final part = '${'甲' * 39}，';
+      final track = SubtitleSynthesis.build(
+        text: '开头。\n  $part$part尾声。\n尾声。',
+        duration: const Duration(seconds: 20),
+        anchors: trackOf([
+          (0, 0, 0),
+          (1, 2, 1000),
+          (1, 42, 6000),
+          (1, 82, 10000),
+          (2, 0, 17000),
+        ]),
+      );
+      expect(track.cues.map((c) => c.text), ['开头。', part, '$part尾声。', '尾声。']);
+      expect(track.cues.map((c) => c.startMs), [0, 1000, 6000, 17000]);
+    });
+
+    test('interpolates before, between and after sparse time points', () {
+      final track = SubtitleSynthesis.build(
+        text: '甲。乙。丙。丁。戊。',
+        duration: const Duration(seconds: 20),
+        anchors: trackOf([(0, 2, 3000), (0, 6, 12000)]),
+      );
+      expect(track.cues.map((c) => c.startMs), [0, 3000, 7500, 12000, 16000]);
+    });
+
+    test('a missing paragraph cannot be masked by an out-of-range id', () {
+      final track = SubtitleSynthesis.build(
+        text: '第一段。\n第二段。\n第三段。',
+        duration: const Duration(seconds: 60),
+        anchors: trackOf([(0, 0, 0), (2, 0, 5000), (3, 0, 45000)]),
+      );
+      expect(track.cues.map((c) => c.startMs), [0, 20000, 40000]);
+    });
+
+    test('ignores title ids and accepts multiple points in one paragraph', () {
+      final track = SubtitleSynthesis.build(
+        text: '甲。乙。\n丙。',
+        duration: const Duration(seconds: 30),
+        anchors: trackOf([
+          (10000, 0, 0),
+          (0, 0, 500),
+          (0, 2, 4500),
+          (1, 0, 11000),
+        ]),
+      );
+      expect(track.cues.map((c) => c.startMs), [500, 4500, 11000]);
+    });
+
+    test('does not combine paragraph ids from different text chapters', () {
+      final anchors = AudioTimeTrack([
+        for (var i = 0; i < 2; i++)
+          AudioSyncPoint(
+            novelItemId: 'chapter-$i',
+            startTime: i * 4200,
+            startPara: i,
+            endPara: i,
+            startParaOff: 0,
+            endParaOff: 1,
+          ),
+      ]);
+      final track = SubtitleSynthesis.build(
+        text: '甲。\n乙。',
+        duration: const Duration(seconds: 20),
+        anchors: anchors,
+      );
+      expect(track.cues.map((c) => c.startMs), [0, 10000]);
+    });
+
+    test('without anchors only visible sentence lengths share the time', () {
+      final track = SubtitleSynthesis.build(
+        text: '  甲。 \r\n\n  乙😀。   丙！',
+        duration: const Duration(seconds: 16),
+      );
+      expect(track.cues.map((c) => c.startMs), [0, 4000, 12000]);
+    });
+
     test('refuses anchors whose paragraph ids leave holes', () {
       // 多段落 + 段号跳号：`contentText` 会丢空段落，此时按段号当行序
       // 会整章错位，必须退回均摊而不是硬用。
@@ -193,6 +329,24 @@ void main() {
         expect(asyncTrack.cues[i].text, syncTrack.cues[i].text);
       }
     });
+
+    test(
+      'long chapter starts match all 260 supplied paragraph times',
+      () async {
+        final anchors = trackOf([
+          for (var i = 0; i < 260; i++) (i, 0, i * 6000),
+        ]);
+        final track = await SubtitleSynthesis.buildAsync(
+          text: longChapter,
+          duration: const Duration(seconds: 1560),
+          anchors: anchors,
+        );
+        final starts = track.cues.where((cue) => cue.text.startsWith('第'));
+        expect(starts.map((cue) => cue.startMs), [
+          for (var i = 0; i < 260; i++) i * 6000,
+        ]);
+      },
+    );
 
     test('buildAsync keeps anchored timing for a short chapter', () async {
       const anchored = '第一句。第二句。第三句。第四句。';

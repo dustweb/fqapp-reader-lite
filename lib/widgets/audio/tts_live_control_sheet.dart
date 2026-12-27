@@ -234,7 +234,10 @@ class _TtsLiveControlSheetState extends State<_TtsLiveControlSheet> {
           maxHeightFactor: .86,
           scrollKey: const ValueKey('tts-live-control-sheet'),
           headerAction: isMediaDesktop
-              ? DesktopListeningVolumeButton(apply: tts.applyListeningVolume)
+              ? DesktopListeningVolumeButton(
+                  apply: tts.applyListeningVolume,
+                  initialVolume: tts.initialListeningVolume,
+                )
               : null,
           children: [
             Row(

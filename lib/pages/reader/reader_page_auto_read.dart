@@ -112,7 +112,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
       _autoReadResumeAfterGesture = false;
       _autoReadProgress.value = 0;
     }
-    _setState(() {});
+    _setState(_cancelTurnIfScrolling);
   }
 
   Future<void> _showAutoReadSheet() async {
@@ -200,6 +200,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
     _preferencesDirty = true;
     _setState(() {
       _preferences = _preferences.copyWith(autoReadPageMode: mode);
+      _cancelTurnIfScrolling();
     });
     unawaited(_savePreferences());
   }

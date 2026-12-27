@@ -33,6 +33,8 @@ class DramaCachePreferences {
 
   static const _aheadKey = 'drama_auto_cache_ahead';
   static const _wifiOnlyKey = 'drama_auto_cache_wifi_only';
+  static const _preloadWifiKey = 'drama_preload_wifi_only';
+  static const _preloadKey = 'drama_preload_enabled';
   static const _qualityHeightKey = 'drama_download_max_quality_height';
   static const _legacyHeightKey = 'drama_download_max_height';
 
@@ -63,13 +65,19 @@ class DramaCachePreferences {
   /// 缓存有弹窗的流量提醒兜底，自动缓存没有，所以只能靠这条。
   final ValueNotifier<bool> wifiOnly = ValueNotifier<bool>(true);
 
-  bool _loaded = false;
+  /// 只预备短时播放数据，不加入离线下载队列。
+  final preloadWifiOnly = ValueNotifier(true);
+  final preload = ValueNotifier(true);
 
-  Future<void> load() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void>? _loading;
+
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
     try {
       final sp = await SharedPreferences.getInstance();
+      preloadWifiOnly.value = sp.getBool(_preloadWifiKey) ?? true;
+      preload.value = sp.getBool(_preloadKey) ?? true;
       final stored = sp.getInt(_aheadKey);
       ahead.value = stored == null ? defaultAhead : stored.clamp(0, 50);
       wifiOnly.value = sp.getBool(_wifiOnlyKey) ?? true;
@@ -98,6 +106,27 @@ class DramaCachePreferences {
       }
     } catch (_) {
       // 偏好读不出来就用默认值：自动缓存错过的只是便利，不影响播放。
+    }
+  }
+
+  /// 保存失败时仍保留本次选择，特别是关闭后不能继续消耗移动流量。
+  Future<bool> setPreload(bool value) => _setFlag(preload, _preloadKey, value);
+
+  Future<bool> setPreloadWifiOnly(bool value) =>
+      _setFlag(preloadWifiOnly, _preloadWifiKey, value);
+
+  Future<bool> _setFlag(
+    ValueNotifier<bool> flag,
+    String key,
+    bool value,
+  ) async {
+    await load();
+    flag.value = value;
+    try {
+      final sp = await SharedPreferences.getInstance();
+      return await sp.setBool(key, value);
+    } catch (_) {
+      return false;
     }
   }
 
@@ -137,9 +166,11 @@ class DramaCachePreferences {
   /// 换掉的初值不会被已加载过的实例重新读取。
   @visibleForTesting
   void resetForTest() {
-    _loaded = false;
+    _loading = null;
     ahead.value = defaultAhead;
     wifiOnly.value = true;
+    preloadWifiOnly.value = true;
+    preload.value = true;
     downloadHeight.value = 0;
   }
 }

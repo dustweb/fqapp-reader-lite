@@ -282,6 +282,34 @@ class AiStore {
     ];
   }
 
+  /// 删除一本书的全部章节校对状态索引。
+  ///
+  /// 本地 TXT 重切目录会复用 chapterId，旧状态会指向旧正文，必须整体丢弃。
+  /// 正式缓存按 content hash 隔离、反馈/保护/提示词/待绑定各有独立哈希或
+  /// ID，均不在此清理。
+  Future<void> clearChapterStatuses(String bookId) async {
+    if (!_available) return;
+    final keys = <dynamic>[];
+    for (final key in _chapterStatus?.keys.toList() ?? const []) {
+      final status = AiChapterCheckStatus.fromJson(_chapterStatus?.get(key));
+      if (status != null && status.bookId == bookId) {
+        keys.add(key);
+      }
+    }
+    if (keys.isEmpty) return;
+    await _chapterStatus?.deleteAll(keys);
+    await _chapterStatus?.compact();
+  }
+
+  /// 删除单章的校对状态；手动编辑正文后旧状态不再对应新正文哈希。
+  Future<void> clearChapterStatus(String bookId, String chapterId) async {
+    if (!_available) return;
+    final key = chapterStatusKey(bookId, chapterId);
+    if (!(_chapterStatus?.containsKey(key) ?? false)) return;
+    await _chapterStatus?.delete(key);
+    await _chapterStatus?.compact();
+  }
+
   /// Runs left in a non-terminal state by a previous process are no longer in
   /// flight. Mark them interrupted so the ledger never shows a permanent
   /// spinner and so a request written before the terminal Run update stays

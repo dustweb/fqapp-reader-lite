@@ -3,13 +3,16 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
+import 'package:fqapp/models/audio_time_track.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/audio_source_preferences.dart';
 import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/reader_chapter_order.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -110,6 +113,135 @@ void main() {
     },
   );
 
+  testWidgets('only a listening shortcut resumes the live paused player', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final player = app.players.single;
+    player.emitPosition(const Duration(seconds: 37));
+    await _flush(tester);
+    await tester.tap(find.byTooltip('暂停'));
+    await _flush(tester);
+    expect(player.isPlaying, isFalse);
+
+    for (final resume in [false, true, true]) {
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      app.open(resumePausedSession: resume);
+      await _flush(tester);
+      expect(app.players.single, same(player));
+      expect(player.isPlaying, resume);
+      expect(player.position, const Duration(seconds: 37));
+    }
+  });
+
+  testWidgets('a later pause overrides a queued resume shortcut', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open();
+    await _flush(tester);
+    final context = tester.element(find.byType(AudioPage));
+    final opening = AudioPlaybackScope.startListeningInBackground(
+      context,
+      const AudioPage(
+        bookId: 'book',
+        title: 'book',
+        chapters: [],
+        resumePausedSession: true,
+      ),
+    );
+    expect(AudioPlaybackScope.togglePlayback(context, 'book'), isTrue);
+    expect(await opening, isTrue);
+    await _flush(tester);
+    expect(app.players.single.isPlaying, isFalse);
+  });
+
+  testWidgets(
+    'reopening a failed cache session restores its last playable chapter',
+    (tester) async {
+      final app = await _mount(tester);
+      app.open(cacheOnly: true);
+      await _flush(tester);
+      app.players.single.emitPosition(const Duration(seconds: 37));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('下一章'));
+      await _flush(tester);
+      expect(find.byKey(const ValueKey('audio-retry')), findsOneWidget);
+      expect(app.store.entry?['chapterId'], 'book-1');
+      expect(app.store.entry?['position'], 37);
+
+      app.navigator.currentState!.pop();
+      await _flush(tester);
+      app.open(cacheOnly: true, resumePausedSession: true);
+      await _flush(tester);
+      expect(find.byKey(const ValueKey('audio-retry')), findsNothing);
+      expect(ListeningSession.instance.chapterId, 'book-1');
+      expect(app.players.last.position, const Duration(seconds: 37));
+      expect(app.players.last.isPlaying, isTrue);
+    },
+  );
+
+  for (final cacheOnly in [true, false]) {
+    testWidgets(
+      'reopening the same book uses the requested loader (cacheOnly=$cacheOnly)',
+      (tester) async {
+        final app = await _mount(tester);
+        app.open(cacheOnly: !cacheOnly);
+        await _flush(tester);
+        final old = app.players.single;
+        old.emitPosition(const Duration(seconds: 37));
+        await _flush(tester);
+        app.navigator.currentState!.pop();
+        await _flush(tester);
+        app.open(cacheOnly: cacheOnly, resumePausedSession: true);
+        await _flush(tester);
+        expect(old.disposed, isTrue);
+        expect(app.players.last.position, const Duration(seconds: 37));
+
+        await tester.tap(find.byTooltip('下一章'));
+        await _flush(tester);
+        // Only chapter one is cached. Switching loaders changes whether we
+        // can proceed to the next one without fetching it from the network.
+        expect(
+          find.byKey(const ValueKey('audio-retry')),
+          cacheOnly ? findsOneWidget : findsNothing,
+        );
+        if (!cacheOnly) expect(ListeningSession.instance.chapterId, 'book-2');
+      },
+    );
+  }
+
+  testWidgets('a remembered voice respects reversed legacy episode indices', (
+    tester,
+  ) async {
+    await ReaderChapterOrder.instance.setReversed('book', true);
+    addTearDown(() => ReaderChapterOrder.instance.setReversed('book', false));
+    await AudioSourcePreferences.instance.remember(
+      const AudioSourceChoice(
+        workId: 'book',
+        kind: AudioSourceKind.intelligent,
+        bookId: 'book',
+        toneId: 'voice-a',
+      ),
+    );
+    final app = await _mount(tester);
+    app.store.entry = {
+      'id': 'audio:book',
+      'kind': 'audio',
+      'toneId': 'voice-a',
+      'episode': 0,
+      'position': 37.0,
+    };
+    app.open(startIndex: 1, resumePausedSession: true);
+    await _flush(tester);
+    expect(ListeningSession.instance.chapterId, 'book-2');
+    expect(app.players.single.position, const Duration(seconds: 37));
+    expect(app.store.entry?['chapterId'], 'book-2');
+  });
+
   testWidgets(
     'switching books waits for old native release before creating another',
     (tester) async {
@@ -164,6 +296,59 @@ void main() {
       expect(app.players.last.isPlaying, isTrue);
     },
   );
+
+  testWidgets('same chapter anchor and burst seeks reuse the active player', (
+    tester,
+  ) async {
+    final app = await _mount(tester);
+    app.open(
+      startPosition: const Duration(seconds: 5),
+      track: const AudioTimeTrack([
+        AudioSyncPoint(
+          startTime: 12000,
+          startPara: 7,
+          startParaOff: 0,
+          endPara: 7,
+          endParaOff: 4,
+          endTime: 14000,
+        ),
+      ], textItemId: 'book-1'),
+    );
+    await _flush(tester);
+    final player = app.players.single;
+    expect(player.createdStartMs, [5000]);
+    expect(player.calls, isNot(contains('seek:5000ms')));
+    final context = tester.element(find.byType(AudioPage));
+    expect(
+      AudioPlaybackScope.jumpToParagraph(
+        context,
+        'book-1',
+        paraIndex: 7,
+        ordinal: 0,
+      ),
+      isTrue,
+    );
+    await _flush(tester);
+    expect(app.players.single, same(player));
+    expect(player.position.inMilliseconds, 12000);
+    final pending = player.seekGate = Completer<void>();
+    for (final second in [16, 18, 20]) {
+      expect(
+        AudioPlaybackScope.seekActive(context, Duration(seconds: second)),
+        isTrue,
+      );
+    }
+    player.seekGate = null;
+    pending.completeError(StateError('stale seek'));
+    await _flush(tester);
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:12000ms',
+      'seek:16000ms',
+      'seek:20000ms',
+    ]);
+    expect(player.position.inMilliseconds, 20000);
+    expect(player.isPlaying, isTrue);
+  });
 
   testWidgets(
     'another media request cancels narration still waiting for its source',
@@ -250,9 +435,17 @@ void main() {
     await _flush(tester);
     expect(ListeningSession.instance.playing, isTrue);
 
-    final rect = tester.getRect(
-      find.byKey(const ValueKey('reader-page-surface')),
-    );
+    final surface = find.byKey(const ValueKey('reader-page-surface'));
+    // Opening via the navigator bypasses pumpReaderWidget's wait for the
+    // reader's real configuration I/O. Wait for layout before measuring it.
+    final loading = Stopwatch()..start();
+    while (surface.evaluate().isEmpty &&
+        loading.elapsed < const Duration(seconds: 10)) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(surface, findsOneWidget);
+    final rect = tester.getRect(surface);
     await tester.tapAt(Offset(rect.right - 16, rect.center.dy));
     await _flush(tester);
 
@@ -360,6 +553,9 @@ class _Harness {
     String bookId = 'book',
     int startIndex = 0,
     Duration? startPosition,
+    bool cacheOnly = false,
+    bool resumePausedSession = false,
+    AudioTimeTrack? track,
   }) {
     unawaited(
       navigator.currentState!.push<void>(
@@ -373,15 +569,24 @@ class _Harness {
             ],
             startIndex: startIndex,
             startPosition: startPosition,
-            initialToneId: voiceChoices ? 'voice-a' : null,
+            resumePausedSession: resumePausedSession,
+            initialToneId: cacheOnly
+                ? '0'
+                : voiceChoices
+                ? 'voice-a'
+                : null,
+            sourceLoaderToneId: cacheOnly ? '0' : null,
+            timePointLoader: track == null ? null : (_, _) async => track,
             historyStore: store,
-            sourceLoader: (id, {toneId}) async => sourceGate != null
-                ? await sourceGate!.future
-                : AudioSource(
-                    itemId: id,
-                    url: 'https://example.invalid/audio.mp3',
-                    toneId: toneId ?? '0',
-                  ),
+            sourceLoader: (id, {toneId}) async {
+              if (cacheOnly && id == 'book-2') throw StateError('该章节未缓存');
+              if (sourceGate != null) return sourceGate!.future;
+              return AudioSource(
+                itemId: id,
+                url: 'https://example.invalid/audio.mp3',
+                toneId: toneId ?? '0',
+              );
+            },
             voicesLoader: () async => const [],
             extrasLoader: voiceChoices
                 ? (_) async => const AudioExtras(

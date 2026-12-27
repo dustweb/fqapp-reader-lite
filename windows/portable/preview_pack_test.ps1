@@ -5,7 +5,7 @@ $scriptPath = Join-Path $PSScriptRoot 'preview_pack.ps1'
 $fixture = "$Work/release2/fqapp-windows-portable-v1.0.207.zip"
 $expected = Get-Digest "$Work/base2.zip"
 $packed = Get-Digest $fixture
-$mock = @{requests=@(); uploads=@()}
+$mock = @{requests=@(); uploads=@(); restricted=$true}
 $review = @{type='required_reviewers'; reviewers=@(@{type='User'})}
 $primary = @{name='fqapp-windows-v1.0.207.zip'; state='uploaded'; digest="sha256:$expected"}
 $page = @{id=123; tag_name='preview'; prerelease=$true; draft=$false; assets=@($primary)}
@@ -17,6 +17,9 @@ function gh {
     $global:LASTEXITCODE = 0
     switch -Wildcard ($args -join ' ') {
         'api */environments/windows-signing' { @{protection_rules=@($review)} | ConvertTo-Json -Depth 5 }
+        'api */environments/windows-signing-preview' {
+            @{deployment_branch_policy=@{custom_branch_policies=$mock.restricted}} | ConvertTo-Json
+        }
         'api */releases/tags/preview' { $page | ConvertTo-Json -Depth 5 }
         'api */actions/runs/42' { $run | ConvertTo-Json }
         'api */actions/runs/42/artifacts*' {
@@ -57,6 +60,10 @@ try {
     $env:GITHUB_REF = 'refs/tags/v1.0.207'
     Test-Refusal 'Invalid Windows preview'
     $env:GITHUB_REF = $vars.GITHUB_REF
+    $mock.restricted = $false
+    Test-Refusal 'must restrict deployment branches' preflight
+    Test-Refusal 'must restrict deployment branches' publish
+    $mock.restricted = $true
     $review.type = 'wait_timer'
     Test-Refusal 'must require review'
     $review.type = 'required_reviewers'
@@ -87,7 +94,7 @@ try {
     }
     Write-Host 'PASS independent concurrency groups for different Windows ZIPs'
 
-    # Replay A after B was released. Only B can ask for review, even if the
+    # Replay A after B was released. Only B can request a pack, even if the
     # preview page was rebuilt with a new ID but the same ordinary ZIP.
     $env:WINDOWS_SHA = ''
     $primary.digest = "sha256:$new"
@@ -102,7 +109,7 @@ try {
     $page.assets += @{name='fqapp-windows-portable-v1.0.207.zip'}
     Set-Content -LiteralPath $env:GITHUB_OUTPUT -Value '' -NoNewline
     & $scriptPath preflight
-    if ((Get-Item $env:GITHUB_OUTPUT).Length) { throw 'Existing pack must not request review' }
+    if ((Get-Item $env:GITHUB_OUTPUT).Length) { throw 'Existing pack must not request a pack' }
     $page.assets = @($primary)
     $run.head_branch = 'other'
     Test-Refusal 'Not the selected' preflight
@@ -117,7 +124,7 @@ try {
     Test-Refusal 'only pack' preflight
     $env:SOURCES = ''
     if ($mock.requests.Count -ne 1 -or $mock.uploads.Count) { throw 'Preflight must be read-only' }
-    Write-Host 'PASS stale replay, refreshed page and already packed preview before review'
+    Write-Host 'PASS stale replay, refreshed page and already packed preview before signing'
     $page.id = 123
     $env:PREVIEW_NORMAL_SHA256 = $expected
     $primary.digest = "sha256:$expected"
@@ -141,11 +148,11 @@ try {
     $page.assets[1].name = 'fqapp-windows-portable-v1.0.207.zip'
     Test-Refusal 'already has portable assets' publish
     $page.assets = @($primary)
-    Test-Refusal 'does not match the reviewed signing job' publish ('0'*64)
-    Test-Refusal 'does not match the reviewed signing job' publish ''
+    Test-Refusal 'does not match the signing job' publish ('0'*64)
+    Test-Refusal 'does not match the signing job' publish ''
     & $scriptPath publish -ReleaseId 123 -Zip $fixture -ZipSHA256 $packed
     if ($mock.uploads.Count -ne 1 -or $mock.uploads[0] -cne 'https://uploads.github.com/repos/ch6vip/novel-sound/releases/123/assets?name=fqapp-windows-portable-v1.0.207.zip') {
-        throw 'Expected exactly one ZIP upload to the reviewed release'
+        throw 'Expected exactly one ZIP upload to the selected release'
     }
     Write-Host 'PASS one preview pack request and one upload, no approval or clobber'
 } finally {

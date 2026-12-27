@@ -10,6 +10,12 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   bool get _paged => _effectivePageMode == ReaderPageMode.paged;
 
+  // Both settings and auto-read can remove the pager that would complete
+  // a chapter turn. A later return to paging must not replay it.
+  void _cancelTurnIfScrolling() {
+    if (!_paged) _chapterTurnRequest = null;
+  }
+
   bool get _ownsDesktopShell =>
       isWindowsDesktop &&
       mounted &&
@@ -216,6 +222,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
+  bool get _headerReplacesStatusBar =>
+      readerHasConfiguredTips(_preferences.style) &&
+      _preferences.style.integer('headerMode', 2) == 1;
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
@@ -226,10 +236,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
           (_routeCurrent || _ideasSheetOpen || _readerPanelOpen) &&
           _chapters.isNotEmpty,
       showStatusBar:
-          _preferences.showSystemStatusBar &&
-          !(readerHasConfiguredTips(_preferences.style) &&
-              _preferences.style.integer('headerMode', 2) == 1),
+          _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
       showNavigationBar: _preferences.showSystemNavigationBar,
+      avoidCutout: _menuSettings.avoidCutout,
     );
     if (!force && request == _lastSystemBarsRequest) return;
     _lastSystemBarsRequest = request;
@@ -243,6 +252,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         request.enabled,
         showStatusBar: request.showStatusBar,
         showNavigationBar: request.showNavigationBar,
+        avoidCutout: request.avoidCutout,
       ),
     );
   }
@@ -364,11 +374,6 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final image = await _device.pickBackgroundImage();
     if (image == null) return null;
     return image;
-  }
-
-  Future<void> _deleteBackgroundImage(String path) async {
-    await _savePreferences();
-    await _device.deleteBackgroundImage(path);
   }
 
   Future<void> _savePreferences({bool applyKeepScreenOn = true}) async {
@@ -645,6 +650,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
+      _cancelTurnIfScrolling();
       if (_preferences.themePreset != ReaderThemePreset.dark) {
         _dayTheme = _preferences.themePreset;
       }
@@ -653,7 +659,6 @@ extension _ReaderPagePreferences on _ReaderPageState {
       if (commentsChanged && !_preferences.showParagraphBubbles) {
         // 段评开关关闭：丢掉已加载段评和预取缓存，加载/预取/重排分支随开关跳过。
         _ideas = ChapterIdeas.empty;
-        _pendingTurnIdeas = null;
         _ideasCache.clear();
         ++_ideasRevision;
       }
@@ -712,8 +717,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         initialValue: _preferences,
         onChanged: _previewPreferences,
         onPickFont: _pickFont,
-        onPickBackgroundImage: _pickBackgroundImage,
-        onDeleteBackgroundImage: _deleteBackgroundImage,
+        onSaveBackground: () => _savePreferences(applyKeepScreenOn: false),
         deviceAvailable: _deviceAvailable,
         systemBrightness: _deviceStatus.systemBrightness,
         onBrightness: _changeBrightness,
@@ -733,6 +737,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         onListeningSource: _supportsReaderListening
             ? () => unawaited(_openListening(chooseSource: true))
             : null,
+        onContentChanged: () => unawaited(_reloadReaderContentSettings()),
         initialSection: section,
         onPresets: () => unawaited(
           showReaderPresetsSheet(
@@ -824,12 +829,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
         ? _dayTheme
         : ReaderThemePreset.dark;
-    _previewPreferences(
-      _preferences.copyWith(
-        themePreset: nextPreset,
-        clearCustomBackground: true,
-      ),
-    );
+    _previewPreferences(_preferences.switchReaderMode(nextPreset));
     unawaited(_savePreferences());
   }
 
@@ -854,7 +854,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
             readingOrder: _chapters,
             currentIndex: _index,
             cache: _diskCache,
-            loader: _fetchChapter,
+            loader: (chapter) => _fetchChapter(chapter, forDownload: true),
             onContentAvailable: _onChapterContentAvailable,
             shell: ChapterCacheShell.reader,
             readerPreset: preset,

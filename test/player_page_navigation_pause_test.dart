@@ -12,7 +12,9 @@ import 'package:fqapp/models/series_detail.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/pages/series_detail_page.dart';
+import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/controlled_player.dart';
 
@@ -105,6 +107,120 @@ void main() {
     expect(player.isPlaying, isTrue);
   });
 
+  for (final autoResume in [true, false]) {
+    testWidgets(
+      autoResume
+          ? 'nested mute reaches the retained player before resuming'
+          : 'nested unmute respects a paused player and the selected volume',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(400, 800));
+        final previousMute = PlayerPanelPreferences.defaultMute;
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await _flush(tester);
+          await tester.binding.setSurfaceSize(null);
+          PlayerPanelPreferences.setDefaultMute(previousMute);
+          PlayerPanelPreferences.resetVolumeForTesting();
+        });
+        PlayerStyleConfig.instance = const PlayerStyleConfig(
+          useNewPlayerBottomStyle: true,
+          morePanelStyle: 1,
+        );
+        PlayerPanelPreferences.setDefaultMute(!autoResume);
+        final first = _VolumeGatePlayer();
+        await tester.pumpWidget(
+          _app(
+            store: ControlledReaderStore(),
+            player: first,
+            detail: _detail(),
+          ),
+        );
+        await _flush(tester);
+        expect(first.isPlaying, isTrue);
+        final surface = find.byKey(const ValueKey('video-surface'));
+        if (!autoResume) {
+          await tester.tap(surface);
+          await _settle(tester);
+          expect(first.isPlaying, isFalse);
+        }
+        await tester.tap(find.byKey(const ValueKey('player-series-title')));
+        await _settle(tester);
+        expect(first.isPlaying, isFalse);
+
+        // 保留原集，模拟从详情页再进入另一个播放器。
+        final second = ControlledNativePlayer();
+        final detail = tester.element(find.byType(SeriesDetailPage));
+        Navigator.of(detail).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PlayerPage(
+              bookId: 'series-2',
+              title: '另一部短剧',
+              shortSeries: true,
+              eps: [Chapter(itemId: '3', title: '第 1 集', volumeName: '')],
+              startIndex: 0,
+              historyStore: ControlledReaderStore(),
+              contentLoader: (chapter) async => _source(chapter.itemId),
+              playerFactory: () => second,
+              seriesLoader: (_) async => SeriesDetail.empty,
+            ),
+          ),
+        );
+        await _settle(tester);
+        expect(second.isPlaying, isTrue);
+        VideoPlayerChrome chrome() =>
+            tester.widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome));
+        if (autoResume) {
+          first.volumeGate = Completer<void>();
+          await tester.tap(find.byTooltip('更多'));
+          await _settle(tester);
+          await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
+          await _settle(tester);
+          final cancel = find.byKey(const ValueKey('player-more-cancel'));
+          await tester.ensureVisible(cancel);
+          await _settle(tester);
+          await tester.tap(cancel);
+          await _settle(tester);
+        } else {
+          // 桌面音量条从零拖出时要保留极低档位，不能先跳到默认音量。
+          await chrome().onPlaybackVolumeChanged!(.01);
+          await _flush(tester);
+        }
+        final initial = autoResume ? 'volume:1.0' : 'volume:0.0';
+        final selected = autoResume ? 'volume:0.0' : 'volume:0.01';
+        expect(second.calls.where((c) => c.startsWith('volume:')), [
+          initial,
+          selected,
+        ]);
+        await _pop(tester, PlayerPage);
+        await _pop(tester, SeriesDetailPage);
+        if (autoResume) {
+          // 原生层仍未确认静音时，返回到旧页面也不能提前出声。
+          expect(first.isPlaying, isFalse);
+          expect(first.calls.where((c) => c == 'play'), hasLength(1));
+          first.volumeGate!.complete();
+          await _flush(tester);
+        }
+        expect(chrome().player, same(first));
+        expect(chrome().defaultMute, autoResume);
+        expect(first.isPlaying, autoResume);
+        if (!autoResume) {
+          expect(first.calls.where((c) => c == 'play'), hasLength(1));
+          await tester.tap(surface);
+          await _settle(tester);
+          expect(first.isPlaying, isTrue);
+        }
+        expect(
+          first.calls,
+          containsAllInOrder(['play', 'pause', selected, 'play']),
+        );
+        expect(first.calls.where((c) => c.startsWith('volume:')), [
+          initial,
+          selected,
+        ]);
+      },
+    );
+  }
+
   testWidgets(
     'selecting another episode from detail does not resume the old one',
     (tester) async {
@@ -159,6 +275,16 @@ void main() {
       await _flush(tester);
     },
   );
+}
+
+class _VolumeGatePlayer extends ControlledNativePlayer {
+  Completer<void>? volumeGate;
+
+  @override
+  Future<void> setVolume(double volume) async {
+    await super.setVolume(volume);
+    await volumeGate?.future;
+  }
 }
 
 SeriesDetail _detail() => SeriesDetail(

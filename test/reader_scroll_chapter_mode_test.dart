@@ -151,6 +151,59 @@ void main() {
     await pumpReaderAndSettle(tester);
   });
 
+  for (final enterChapter in [false, true]) {
+    testWidgets('慢段评不阻塞合章，返回后补上气泡并保留位置（已进入下一章 $enterChapter）', (tester) async {
+      final pending = Completer<ChapterIdeas>();
+      var requests = 0;
+      await _mountReader(
+        tester,
+        MemoryReaderStore(),
+        textIdeasLoader: (id, _) async {
+          if (id != 'c1') return ChapterIdeas.empty;
+          requests++;
+          return pending.future;
+        },
+        settle: false,
+      );
+      final state = tester.state<ReaderJoinedScrollState>(
+        find.byType(ReaderJoinedScroll),
+      );
+      for (var i = 0; i < 50; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(state.chapterAt(1), isNotNull);
+      if (enterChapter) {
+        state.jumpToChapterOffset(1, 100);
+        await pumpReaderAndSettle(tester);
+      }
+      // A bubble can increase a line's height. Preserve the source text at
+      // the viewport edge and its screen position across the reflow.
+      (int, double) anchor(JoinedReaderPosition position) {
+        final layout = position.chapter.layout;
+        final offset = layout.textOffsetAtScroll(position.scroll);
+        return (
+          layout.sourceOffsetForDisplay(offset),
+          position.scroll - layout.scrollForTextOffset(offset),
+        );
+      }
+
+      final before = state.position!;
+      expect(before.index, enterChapter ? 1 : 0);
+      pending.complete(
+        const ChapterIdeas(
+          paragraphs: [ParagraphIdeas(paraIndex: 0, count: 17)],
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      expect(state.chapterAt(1)!.layout.blocks[1].bubbleCount, 17);
+      expect(state.position?.index, before.index);
+      final after = anchor(state.position!);
+      expect(after.$1, anchor(before).$1);
+      expect(after.$2, closeTo(anchor(before).$2, 0.01));
+      expect(requests, 1);
+    });
+  }
+
   testWidgets(
     'adjacent bubbles are prepared before joining and retained across chapters',
     (tester) async {
@@ -413,6 +466,7 @@ Future<void> _mountReader(
   MemoryReaderStore store, {
   ChapterTextLoader? loader,
   ChapterIdeasLoader? ideasLoader,
+  Future<ChapterIdeas> Function(String, ChapterContent)? textIdeasLoader,
   ParagraphCommentResolver? commentResolver,
   bool settle = true,
 }) async {
@@ -429,6 +483,7 @@ Future<void> _mountReader(
       store,
       loader: loader,
       ideasLoader: ideasLoader,
+      textIdeasLoader: textIdeasLoader,
       commentResolver: commentResolver,
     ),
   );
@@ -455,6 +510,7 @@ Widget _readerApp(
   int start = 0,
   ChapterTextLoader? loader,
   ChapterIdeasLoader? ideasLoader,
+  Future<ChapterIdeas> Function(String, ChapterContent)? textIdeasLoader,
   ParagraphCommentResolver? commentResolver,
 }) => MaterialApp(
   theme: ThemeData(splashFactory: NoSplash.splashFactory),
@@ -471,6 +527,8 @@ Widget _readerApp(
     chapterCache: MemoryChapterCache(),
     chapterLoader: loader ?? (chapter) async => _text(chapter),
     ideasLoader: ideasLoader,
+    textIdeasLoader: textIdeasLoader,
+    ordinalParagraphIdeas: textIdeasLoader != null,
     commentResolver: commentResolver,
   ),
 );

@@ -1,5 +1,5 @@
-# The release job may request pack, never approve. Signing and publishing
-# require a successful environment review in windows-portable-sign.yml.
+# The release job may request an automatic master preview pack, never
+# approve. Manual signing and upgrade approval still require review.
 param(
     [Parameter(Mandatory)][ValidateSet('request','preflight','check','publish')][string]$Phase,
     [long]$ReleaseId,
@@ -34,8 +34,14 @@ if (!($environment.protection_rules | Where-Object {
     $_.type -ceq 'required_reviewers' -and $_.reviewers.Count -gt 0
 })) { throw 'The windows-signing environment must require review' }
 
-# A refresh while waiting for review can reuse the exact Windows build.
-# Pin the release ID once approved, and never clobber a concurrent manual pack.
+# GitHub enforces the environment's branch list. Independently require the
+# official master ref above and refuse an absent or unrestricted environment.
+$preview = Get-Metadata 'environments/windows-signing-preview'
+if ($preview.deployment_branch_policy.custom_branch_policies -ne $true) {
+    throw 'The windows-signing-preview environment must restrict deployment branches'
+}
+
+# Pin the release ID before signing and never clobber a concurrent manual pack.
 $current = Get-Metadata 'releases/tags/preview'
 $normal = @($current.assets | Where-Object { $_.name -ceq "fqapp-windows-v$version.zip" })
 $portable = "fqapp-windows-portable-v$version.zip"
@@ -43,7 +49,7 @@ if ($current.draft -or !$current.prerelease -or $current.tag_name -cne 'preview'
     $normal.Count -ne 1 -or $normal[0].state -cne 'uploaded' -or $normal[0].digest -cne "sha256:$hash" -or
     ($current.assets | Where-Object { $_.name -like 'fqapp-windows-portable-*' })) {
     if ($Phase -eq 'preflight') {
-        Write-Host 'Skipping review: preview has changed or already has portable assets.'
+        Write-Host 'Skipping preview pack: preview has changed or already has portable assets.'
         return
     }
     throw 'Preview has changed or already has portable assets'
@@ -72,7 +78,7 @@ if ($Phase -in 'request','preflight') {
     $options = foreach ($field in $fields) { '-f'; $field }
     gh workflow run windows-portable-sign.yml --repo $repo --ref master @options
     if ($LASTEXITCODE) { throw 'Cannot request preview pack' }
-    Write-Host "Requested windows-signing review for Windows run $runId ($env:WINDOWS_SHA)."
+    Write-Host "Requested automatic preview pack for Windows run $runId ($env:WINDOWS_SHA)."
     return
 }
 
@@ -82,7 +88,7 @@ if ($Phase -eq 'check') { return }
 
 if ([IO.Path]::GetFileName($Zip) -cne $portable) { throw 'Wrong portable ZIP' }
 $digest = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($digest -cne $ZipSHA256) { throw 'ZIP does not match the reviewed signing job' }
+if ($digest -cne $ZipSHA256) { throw 'ZIP does not match the signing job' }
 $uri = "https://uploads.github.com/repos/$repo/releases/$ReleaseId/assets?name=$portable"
 $uploaded = Invoke-RestMethod -Method Post -Uri $uri -MaximumRedirection 0 -InFile $Zip `
     -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }

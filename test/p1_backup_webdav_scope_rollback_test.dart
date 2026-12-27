@@ -39,10 +39,14 @@ MediaItem _item(String id, String title) => MediaItem(
   kind: 'book',
 );
 
-ThemePackage _themeWithLocalPaths(String id, String name) => ThemePackage(
+ThemePackage _themeWithLocalPaths(
+  String id,
+  String name, {
+  AppThemeStyle baseStyle = AppThemeStyle.study,
+}) => ThemePackage(
   id: id,
   name: name,
-  baseStyle: AppThemeStyle.study,
+  baseStyle: baseStyle,
   light: const ThemeColors(
     accent: Color(0xFF3E6A72),
     background: Color(0xFFF6F1E6),
@@ -124,6 +128,144 @@ void main() {
       }
     } catch (_) {}
   });
+
+  test(
+    'theme backups allow every built-in style but reject unknown styles',
+    () {
+      for (final style in AppThemeStyle.values) {
+        expect(
+          ThemeBackup.fromJson({'appThemeStyle': style.name}).appThemeStyle,
+          style.name,
+        );
+      }
+      expect(
+        () => ThemeBackup.fromJson({'appThemeStyle': 'unsupported'}),
+        throwsFormatException,
+      );
+      final invalid = _themeWithLocalPaths('example', '未知主题').toJson()
+        ..['baseStyle'] = 'unsupported';
+      expect(
+        () => ThemeBackup.fromJson({
+          'packages': [invalid],
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
+  for (final custom in [false, true]) {
+    test(
+      'Expressive ${custom ? "package" : "built-in"} survives export, sync, restore and rollback',
+      () async {
+        final snapshots = BackupSnapshotStore(
+          supportDirectoryProvider: () async => tempDir,
+        );
+        final service = LibraryBackupService(snapshotStore: snapshots);
+        final sp = await SharedPreferences.getInstance();
+        final styles = AppThemeStyleStore.instance;
+        await styles.reloadFromPreferences(sp);
+        Future<void> clearSelection() async {
+          await sp.remove(AppThemeStyleStore.storageKey);
+          await sp.remove(AppThemeStyleStore.libraryKey);
+          await styles.reloadFromPreferences(sp);
+        }
+
+        addTearDown(clearSelection);
+        await ShelfStore.instance.add(_item('801', '主题与阅读'));
+        const expressive = AppThemeStyle.expressive;
+        const packageId = 'expressive-801';
+        if (custom) {
+          // Saving a package changes the active style only in the library.
+          expect(await styles.select(AppThemeStyle.classic), isTrue);
+          final package = _themeWithLocalPaths(
+            packageId,
+            '灵动主题',
+            baseStyle: expressive,
+          );
+          expect(await styles.savePackage(package, select: true), isTrue);
+        } else {
+          expect(await styles.select(expressive), isTrue);
+        }
+
+        final exported = await service.capture(
+          includeAi: false,
+          includeThemes: true,
+        );
+        final bytes = exported.encode();
+        expect(utf8.decode(bytes), isNot(contains('/data/user/0/')));
+        final decoded = LibraryBackup.decode(bytes);
+        expect(decoded.shelf.single.item.id, '801');
+        // v1 validates the whole shelf against the original style allowlist.
+        final dav = WebDavSyncDocument(exported).encode();
+        final publicBackup = jsonDecode(utf8.decode(dav))['backup'] as Map;
+        final themes = publicBackup['themes'] as Map;
+        expect(themes['appThemeStyle'], 'classic');
+        if (custom) expect(themes['packages'].single['baseStyle'], 'classic');
+        expect(
+          WebDavSyncDocument.decode(dav).backup.themes!.appThemeStyle,
+          expressive.name,
+        );
+
+        const actor = '0123456789abcdef0123456789abcdef';
+        final snapshot = SyncSnapshot.fromBackup(decoded);
+        final document = SyncDocument();
+        for (final entry in snapshot.values.entries) {
+          document.change(entry.key, entry.value, actor: actor, wall: 1);
+        }
+        final slot = SyncSlot(actor, 1, document);
+        final encoded = slot.encode();
+        final raw =
+            jsonDecode(utf8.decode(encoded))['body']['document']
+                as Map<String, dynamic>;
+        final records = raw['records'] as Map;
+        final meta = records['th|meta'].single as Map;
+        expect(meta['value']['appThemeStyle'], 'classic');
+        if (custom) {
+          expect(
+            records['thp|$packageId'].single['value']['baseStyle'],
+            'classic',
+          );
+        }
+        final received = SyncSlot.decode(encoded, slot.filename).document;
+        expect(syncJson(received.visible), syncJson(snapshot.values));
+
+        // A v1 relay drops the optional hint. Both merge orders must retain
+        // the precise style and still reject real conflicts.
+        meta.remove('appThemeStyleV2');
+        final relay = SyncDocument.fromJson(raw);
+        final fallback = SyncSnapshot.fromDocument(relay).toBackup();
+        expect(fallback.shelf.single.item.id, '801');
+        expect(fallback.themes!.appThemeStyle, 'classic');
+        final forwarded = relay.copy()..merge(received);
+        received.merge(relay);
+        expect(syncJson(forwarded.toJson()), syncJson(received.toJson()));
+        meta['value']['appThemeStyle'] = 'study';
+        expect(
+          () => received.merge(SyncDocument.fromJson(raw)),
+          throwsFormatException,
+        );
+        final synced = SyncSnapshot.fromDocument(received).toBackup();
+        expect(synced.themes!.appThemeStyle, expressive.name);
+        expect(synced.themes!.selectedPackageId, custom ? packageId : null);
+        if (custom) {
+          expect(synced.themes!.packages.single['baseStyle'], expressive.name);
+        }
+        final checkpoint = await snapshots.capture(reason: 'Expressive');
+        void expectActiveTheme() {
+          expect(styles.value, expressive);
+          expect(styles.selectedPackage?.id, custom ? packageId : null);
+          if (custom) expect(styles.selectedPackage!.baseStyle, expressive);
+        }
+
+        await clearSelection();
+        await service.restore(synced);
+        expectActiveTheme();
+        await clearSelection();
+        await snapshots.rollback(checkpoint.id);
+        expectActiveTheme();
+      },
+    );
+  }
 
   test(
     'Full 6-domain local backup captures, sanitizes secrets/paths, merges idempotently, and auto-snapshots before restore',

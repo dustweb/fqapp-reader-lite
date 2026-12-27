@@ -39,10 +39,9 @@ extension _AuthorPageClassic on _AuthorPageState {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 840),
-          child: RefreshIndicator(
-            onRefresh: _load,
-            color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-            backgroundColor: palette.surface,
+          child: AppRefreshIndicator(
+            loading: _loading,
+            onRefresh: _pullRefresh,
             child: _classicBody(palette),
           ),
         ),
@@ -66,6 +65,7 @@ extension _AuthorPageClassic on _AuthorPageState {
     final error = _error;
     if (error != null) {
       return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
           const SizedBox(height: 60),
           Icon(LucideIcons.user_x, size: 32, color: palette.muted),
@@ -79,7 +79,7 @@ extension _AuthorPageClassic on _AuthorPageState {
           Center(
             child: OutlinedButton.icon(
               key: const Key('author_retry'),
-              onPressed: _load,
+              onPressed: _retry,
               style: OutlinedButton.styleFrom(
                 foregroundColor: palette.accentText,
                 side: BorderSide(color: palette.line),

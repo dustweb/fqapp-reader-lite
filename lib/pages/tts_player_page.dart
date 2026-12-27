@@ -11,9 +11,11 @@ import 'package:material_ui/material_ui.dart';
 import '../models/media_item.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/audio_page_theme.dart';
+import '../services/book_cover_preferences.dart';
 import '../services/audio_playback_choice.dart';
 import '../services/narration_roles.dart';
 import '../services/system_tts.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/audio/audio_sleep_timer.dart';
 import '../widgets/audio/audio_quick_rows.dart' show sleepTimerLabel;
 import '../widgets/audio/tts_live_control_sheet.dart';
@@ -143,6 +145,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     super.didChangeDependencies();
     AudioFloatingRouteScope.configure(context, hidden: true);
     if (!_requestedColor &&
+        !BookCoverScope.of(context).offlineOnly &&
         !HomePalette.of(context).eink &&
         RegExp(r'^https?://').hasMatch(tts.book.coverUrl)) {
       _requestedColor = true;
@@ -278,7 +281,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     final full = _fullscreen && mode == _Mode.scene;
     final focus = _preview ?? _current;
     final media = MediaQuery.of(context);
-    final animate = !p.eink && !media.disableAnimations;
+    final animate = !p.eink && AppMotion.enabled(context);
     final overlay = p.dark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
@@ -301,7 +304,9 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
                 _Atmosphere(
                   tint: _tint,
                   moving: animate && !full && tts.wantPlay && _panel == null,
-                  cover: tts.book.coverUrl.isEmpty ? null : _coverItem,
+                  cover: !animate || tts.book.coverUrl.isEmpty
+                      ? null
+                      : _coverItem,
                 ),
               SafeArea(
                 minimum:
@@ -604,7 +609,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
     author: '',
     badge: '',
     ep: '',
-    kind: 'novel',
+    kind: 'book',
   );
 
   Widget _cover(HomePalette p, double width) => Container(
@@ -624,6 +629,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
       item: _coverItem,
       width: width,
       height: width * 4 / 3,
+      fit: BoxFit.contain,
       radius: 12,
       fallback: _BookJacket(title: tts.book.title, width: width),
     ),
@@ -858,6 +864,7 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
   }
 
   Widget _controls(HomePalette p, int current, bool tiny) {
+    final motion = !p.eink && AppMotion.enabled(context);
     Widget transport(
       String name,
       IconData icon,
@@ -872,32 +879,39 @@ class _TtsPlayerPageState extends State<TtsPlayerPage> {
       final fill = main
           ? Colors.white.withValues(alpha: .94)
           : Colors.white.withValues(alpha: p.dark ? .15 : .6);
-      return Material(
-        shape: CircleBorder(
-          side: p.eink ? BorderSide(color: p.ink) : BorderSide.none,
-        ),
-        color: fill,
-        elevation: main && !p.eink ? 13 : 0,
-        shadowColor: Colors.black38,
-        child: SizedBox.square(
-          dimension: size,
-          child: IconButton(
-            padding: EdgeInsets.zero,
-            tooltip: name,
-            onPressed: action,
-            iconSize: main ? 32 : 25,
-            color: main ? Colors.black87 : p.ink,
-            disabledColor: p.muted.withValues(alpha: .54),
-            icon: main && tts.loading
-                ? const SizedBox.square(
-                    dimension: 26,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3,
-                      color: Colors.black87,
-                      backgroundColor: Colors.black12,
-                    ),
-                  )
-                : Icon(icon),
+      return JellyPress(
+        enabled: motion && action != null,
+        child: Material(
+          shape: CircleBorder(
+            side: p.eink || MediaQuery.highContrastOf(context)
+                ? BorderSide(color: p.ink)
+                : BorderSide.none,
+          ),
+          color: p.eink ? p.canvas : fill,
+          elevation: main && motion ? 7 : 0,
+          shadowColor: Colors.black38,
+          child: SizedBox.square(
+            dimension: size,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              tooltip: name,
+              onPressed: action,
+              iconSize: main ? 32 : 25,
+              color: main ? Colors.black87 : p.ink,
+              disabledColor: p.muted.withValues(alpha: .54),
+              icon: main && tts.loading
+                  ? !motion
+                        ? const Icon(Icons.hourglass_empty, size: 26)
+                        : const SizedBox.square(
+                            dimension: 26,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 3,
+                              color: Colors.black87,
+                              backgroundColor: Colors.black12,
+                            ),
+                          )
+                  : Icon(icon),
+            ),
           ),
         ),
       );

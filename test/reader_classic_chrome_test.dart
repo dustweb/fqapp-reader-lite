@@ -352,6 +352,80 @@ void main() {
       expect(history.entry?['chapterId'], 'c1');
       expect(history.entry?['textOffset'], greaterThan(0));
     }, variant: TargetPlatformVariant({platform}));
+
+    testWidgets('章内查找回车在 ${platform.name} 双向循环且保留正文焦点', (tester) async {
+      final theme = AppThemeStyleStore();
+      addTearDown(theme.dispose);
+      await theme.select(style);
+      final history = MemoryReaderStore();
+      await _mountReader(
+        tester,
+        theme,
+        size: const Size(960, 600),
+        readerStore: history,
+        preferences: const {'reader_scroll_chapter_mode': 'replace'},
+        disableAnimations: true,
+      );
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final status = find.byKey(const ValueKey('reader-search-session-status'));
+      Future<void> openFind() async {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(modifier);
+        await pumpReaderAndSettle(tester);
+        expect(field, findsOneWidget);
+      }
+
+      Future<void> enter({bool reverse = false, bool numpad = false}) async {
+        if (reverse) {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        }
+        await tester.sendKeyEvent(
+          numpad ? LogicalKeyboardKey.numpadEnter : LogicalKeyboardKey.enter,
+        );
+        if (reverse) {
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        }
+        await pumpReaderAndSettle(tester);
+      }
+
+      void expectIndex(int index) {
+        expect(field, findsNothing);
+        expect(tester.widget<Text>(status).data, startsWith('$index/30 '));
+        expect(tester.getRect(status).left, greaterThan(480));
+      }
+
+      await openFind();
+      await tester.enterText(field, '经典外壳');
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pump();
+      expect(find.text('30 处匹配'), findsOneWidget);
+      await enter();
+      expectIndex(1);
+      await enter(reverse: true);
+      expectIndex(30);
+      expect(history.entry?['textOffset'], greaterThan(0));
+      // Flutter's Windows key simulator lacks a Numpad Enter mapping.
+      await enter(numpad: platform == TargetPlatform.macOS);
+      expectIndex(1);
+      await enter();
+      expectIndex(2);
+
+      await openFind();
+      await tester.pump(const Duration(milliseconds: 220));
+      await enter();
+      expectIndex(3);
+      await tester.tap(find.byKey(const ValueKey('reader-search-close')));
+      await pumpReaderAndSettle(tester);
+      await enter();
+      expect(status, findsNothing);
+
+      await openFind();
+      // Press before the 180 ms debounce finishes.
+      await tester.enterText(field, '用于经典');
+      await enter(reverse: true);
+      expectIndex(30);
+    }, variant: TargetPlatformVariant({platform}));
   }
 
   testWidgets('经典紧凑菜单默认本章页码、四格工具与独立快捷区，底部仅留安全区', (tester) async {

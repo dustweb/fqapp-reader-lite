@@ -27,6 +27,10 @@ class AppUiPresentation {
       AppThemeStyle.minimal,
       AppStyleTokens.minimal(),
     ),
+    AppThemeStyle.expressive => const AppUiPresentation._(
+      AppThemeStyle.expressive,
+      AppStyleTokens.expressive(),
+    ),
     AppThemeStyle.study => const AppUiPresentation._(
       AppThemeStyle.study,
       AppStyleTokens.study(),
@@ -40,6 +44,7 @@ class AppUiPresentation {
 
   bool get isClassic => style != AppThemeStyle.archive;
   bool get isMinimal => style == AppThemeStyle.minimal;
+  bool get isExpressive => style == AppThemeStyle.expressive;
   bool get isStudy => style == AppThemeStyle.study;
   bool get isArchive => style == AppThemeStyle.archive;
 
@@ -101,6 +106,9 @@ class AppUiScope extends InheritedNotifier<AppThemeStyleStore> {
 
   static bool isMinimal(BuildContext context) =>
       of(context) == AppThemeStyle.minimal;
+
+  static bool isExpressive(BuildContext context) =>
+      of(context) == AppThemeStyle.expressive;
 
   static bool isStudy(BuildContext context) =>
       of(context) == AppThemeStyle.study;

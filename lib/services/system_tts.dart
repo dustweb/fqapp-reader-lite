@@ -21,6 +21,7 @@ import 'api_client.dart';
 import 'audio_playback_choice.dart';
 import 'audio_preferences.dart';
 import 'backend_transport.dart';
+import 'book_cover_preferences.dart';
 import 'chapter_cache_store.dart';
 import 'chapter_text_formatter.dart';
 import 'listening_session.dart';
@@ -320,8 +321,7 @@ class SystemTtsPreferences {
   final firstBody = paragraphs
       .map((text) => text.trim())
       .firstWhere((text) => text.isNotEmpty, orElse: () => '');
-  if (firstBody.isNotEmpty &&
-      _withoutWhitespace(firstBody) == _withoutWhitespace(title)) {
+  if (firstBody.isNotEmpty && chapterTitlesMatch(firstBody, title)) {
     return (text: body, titleLength: 0);
   }
   return (
@@ -329,8 +329,6 @@ class SystemTtsPreferences {
     titleLength: title.length,
   );
 }
-
-String _withoutWhitespace(String value) => value.replaceAll(RegExp(r'\s+'), '');
 
 /// Length of the title prefix (the spoken title plus its '\n' separator)
 /// that precedes the body in [systemTtsSpokenText] output, or 0 when the
@@ -355,6 +353,7 @@ class SystemTtsBook {
     required this.startIndex,
     required this.initialContent,
     this.outline,
+    this.verifyEpubChapter,
     this.initialSourceOffset,
     this.startOffset = 0,
     this.localOnly = false,
@@ -383,6 +382,7 @@ class SystemTtsBook {
   final int startIndex;
   final ChapterContent initialContent;
   final EpubChapterIndex? outline;
+  final Future<void> Function(String chapterId)? verifyEpubChapter;
   final int? initialSourceOffset;
   final int startOffset;
   final bool localOnly;
@@ -618,6 +618,13 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   String? get engine => _engine;
   bool get sleepAtChapterEnd => _sleepChoice.endOfChapter;
   bool get isHttpTts => httpRule != null;
+
+  // Speech Dispatcher maps 50% to its neutral volume. Keep its actual
+  // starting level local to this session until the user changes volume.
+  double _speechVolume = .5;
+  double get initialListeningVolume =>
+      isLinuxDesktop && !isHttpTts ? _speechVolume : 1;
+
   NativePlayer? get httpPlayer => _httpPlayer;
 
   int _volumeRevision = 0;
@@ -656,7 +663,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         if (closed || !_ready) return;
         if (restart && _current(token)) await SystemTts.stop();
         if (!closed && _ready) {
-          await SystemTts.setVolume(DesktopListeningVolume.level.value);
+          await SystemTts.setVolume(
+            DesktopListeningVolume.hasSelection
+                ? DesktopListeningVolume.level.value
+                : initialListeningVolume,
+          );
         }
       });
       if (restart && _current(token)) {
@@ -1012,6 +1023,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
   late EpubChapterIndex? _outline = book.outline;
   List<Chapter>? _directoryCache;
   void _syncOutlineOrder() {
+    if (_outline == null) return;
     final next = book.outline?.ordered(
       ReaderChapterOrder.instance.isReversed(book.bookId),
     );
@@ -1073,21 +1085,18 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     final title = chapter.title;
     final source = display.source;
-    final body = source.withoutLeadingTitle(title).blocks;
+    final body = source.readingBody(title);
     var raw = title.isEmpty ? 0 : title.length + 1;
     var spoken = _spokenTitleLength == 0 ? 0 : _spokenTitleLength + 1;
-    var blockIndex = 0;
     final positions = <int, int>{0: 0};
     final boundaries = <int>{
       for (final entry in entries) entry.start!,
       ?sourceOffset,
     }.toList()..sort();
     var cursor = 0;
-    for (final block in body) {
-      while (blockIndex < source.blocks.length &&
-          !identical(source.blocks[blockIndex], block)) {
-        blockIndex++;
-      }
+    for (final (index, block) in body.blocks.indexed) {
+      raw += body.sourceGapBefore(index);
+      final blockIndex = body.sourceIndex(index);
       if (blockIndex >= display.content.blocks.length) return;
       final shown = display.content.blocks[blockIndex];
       final end = raw + block.readerText.length;
@@ -1106,7 +1115,6 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (shown is ChapterParagraph) spoken += shown.text.length + 1;
       raw = end + 1;
-      blockIndex++;
     }
     if (sourceOffset != null) _offset = positions[sourceOffset] ?? _offset;
     final active = sourceOffset == null
@@ -1172,6 +1180,9 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       DesktopSystemSession.instance.addListener(_systemSessionChanged);
     }
     book.replacementStore.changes.addListener(_replacementChanged);
+    if (isAndroidPlatform && book.coverUrl.isNotEmpty) {
+      BookCoverPreferences.instance.addListener(_syncNotification);
+    }
     _appActive =
         WidgetsBinding.instance.lifecycleState == null ||
         playbackAppIsActive(WidgetsBinding.instance.lifecycleState!);
@@ -1353,6 +1364,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         (c) => c.itemId == target.itemId,
       );
       if (sourceIndex < 0) throw StateError('章节已不在目录中');
+      final verify = book.verifyEpubChapter;
+      if (_outline != null && verify != null) {
+        try {
+          await verify(target.itemId);
+        } on Exception {
+          if (closed || token != _generation) return;
+          // Narration can outlive the reader. Preserve the saved text, but
+          // never use a stale EPUB range to slice it or write progress.
+          _outline = null;
+          _directoryCache = null;
+        }
+        if (closed || token != _generation) return;
+      }
       final content = await book
           .loadDisplay(
             sourceIndex,
@@ -1449,6 +1473,19 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         _maxLength = (await SystemTts.initialize(prefs)).clamp(2, 300);
         if (!_current(token)) return;
+        if (isLinuxDesktop && !DesktopListeningVolume.hasSavedLevel) {
+          _speechVolume = prefs.volume ?? .5;
+          try {
+            final settings = await SystemTts._call<Map>('getPlaybackSettings');
+            final level = settings?['volume'];
+            if (level is num && level.isFinite && level >= 0 && level <= 1) {
+              _speechVolume = level.toDouble();
+            }
+          } catch (_) {
+            // Older runners may only support setting the volume.
+          }
+          if (!_current(token)) return;
+        }
         _expression = 0;
         if (isAndroidPlatform || isIOSPlatform) {
           try {
@@ -2135,7 +2172,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     final source = display.source;
     final rawTitle = chapter.title;
     final hasTitle = _spokenTitleLength > 0;
-    final body = source.withoutLeadingTitle(rawTitle);
+    final body = source.readingBody(rawTitle);
     var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
     var spokenStart = hasTitle
         ? (_fullSpeechLength > _spokenTitleLength
@@ -2151,19 +2188,12 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           : absolute.clamp(0, rawTitle.length);
       found = true;
     }
-    var sourceCursor = 0;
-    for (final block in body.blocks) {
+    for (final (index, block) in body.blocks.indexed) {
+      sourceStart += body.sourceGapBefore(index);
       final sourceLength = block.readerText.length;
       if (block is ChapterParagraph) {
-        while (sourceCursor < source.blocks.length &&
-            !identical(source.blocks[sourceCursor], block)) {
-          sourceCursor++;
-        }
-        final originalIndex = sourceCursor < source.blocks.length
-            ? sourceCursor++
-            : source.blocks.indexOf(block);
-        if (originalIndex < 0 ||
-            originalIndex >= display.content.blocks.length) {
+        final originalIndex = body.sourceIndex(index);
+        if (originalIndex >= display.content.blocks.length) {
           sourceStart += sourceLength + 1;
           continue;
         }
@@ -2229,6 +2259,11 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
       // anchor, not necessarily to the sentence currently being spoken.
       final entry = {if (previous?['kind'] == 'book') ...previous!, ...snapshot}
         ..remove('readingStartMs');
+      if (!snapshot.containsKey('epubEpisode')) {
+        entry
+          ..remove('epubEpisode')
+          ..remove('epubChapterCount');
+      }
       await _history.save(entry, createHistory: true);
     });
     _historyWrites = operation.catchError((Object _) {});
@@ -2258,22 +2293,15 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
         mappedEnd = rawTitle.length;
       }
     }
-    final body = source.withoutLeadingTitle(rawTitle);
+    final body = source.readingBody(rawTitle);
     var sourceStart = rawTitle.isEmpty ? 0 : rawTitle.length + 1;
     var spokenStart = hasTitle ? titleSpokenEnd : 0;
-    var sourceCursor = 0;
-    for (final block in body.blocks) {
+    for (final (index, block) in body.blocks.indexed) {
+      sourceStart += body.sourceGapBefore(index);
       final sourceLength = block.readerText.length;
       if (block is ChapterParagraph) {
-        while (sourceCursor < source.blocks.length &&
-            !identical(source.blocks[sourceCursor], block)) {
-          sourceCursor++;
-        }
-        final originalIndex = sourceCursor < source.blocks.length
-            ? sourceCursor++
-            : source.blocks.indexOf(block);
-        if (originalIndex < 0 ||
-            originalIndex >= display.content.blocks.length) {
+        final originalIndex = body.sourceIndex(index);
+        if (originalIndex >= display.content.blocks.length) {
           sourceStart += sourceLength + 1;
           continue;
         }
@@ -2416,6 +2444,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
           chapterId: speechId,
           textProgressPercent: _textPercent,
           coverUrl: book.coverUrl,
+          isBookCover: true,
           playing: wantPlay && !loading && error == null,
           playWhenReady: wantPlay && error == null && !completed,
           hasPrev: directoryIndex > 0,
@@ -2511,6 +2540,7 @@ class SystemTtsPlayback extends ChangeNotifier with WidgetsBindingObserver {
     _progressNotification?.cancel();
     _replacementCancellation?.cancel();
     book.replacementStore.changes.removeListener(_replacementChanged);
+    BookCoverPreferences.instance.removeListener(_syncNotification);
     ++_generation;
     _loadRequest?.cancel();
     _resetQueue(_offset);

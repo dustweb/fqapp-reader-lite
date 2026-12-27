@@ -1,6 +1,8 @@
 // One category inventory and existing controls, with a flat mobile shell.
 // Windows retains the archive/classic panels from Wenku8_Flutter ebcd7f1.
 
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart' show Theme, Divider;
@@ -8,6 +10,7 @@ import 'package:material_ui/material_ui.dart' show Theme, Divider;
 import '../services/app_style_tokens.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/desktop_platform.dart' show isWindowsDesktop;
+import '../widgets/expressive/expressive_motion.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/settings/classic_settings_icons.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -63,8 +66,8 @@ class SettingsCategory {
   /// description on every presentation.
   final String? value;
 
-  /// Optional live trailing value builder for settings home rows.
-  final Widget Function(BuildContext context)? valueBuilder;
+  /// Supply the live summary to both the trailing text and the row semantics.
+  final Widget Function(Widget Function(String summary) build)? valueBuilder;
 
   /// Optional banner rendered above the first subsection inside the category
   /// page (e.g. an experimental-feature notice).
@@ -114,6 +117,7 @@ class SettingsCategory {
 
 /// One row inside a settings category page.
 class SettingsItem {
+  final SettingsItemId id;
   final IconData icon;
   final String title;
   final String? subtitle;
@@ -133,6 +137,7 @@ class SettingsItem {
   final List<String> keywords;
 
   const SettingsItem({
+    required this.id,
     required this.icon,
     required this.title,
     this.subtitle,
@@ -203,6 +208,7 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
   late final _anchor = SettingsScrollAnchor(_scroll);
   final _listKey = GlobalKey();
   String? _highlighted;
+  Timer? _highlightTimer;
   Animation<double>? _entryAnimation;
 
   @override
@@ -243,16 +249,22 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
         ? 12.0
         : archiveChromeInset(context) + 12;
     final position = _scroll.position;
+    final material = isMaterialSettings(HomePalette.of(context));
     _scroll.jumpTo(
-      (viewport.getOffsetToReveal(target, 0).offset - inset).clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      ),
+      (viewport.getOffsetToReveal(target, material ? .25 : 0).offset - inset)
+          .clamp(position.minScrollExtent, position.maxScrollExtent),
     );
+    if (material) {
+      // Start the dwell time after navigation, not as the route slides in.
+      _highlightTimer = Timer(const Duration(milliseconds: 1500), () {
+        setState(() => _highlighted = null);
+      });
+    }
   }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
     _entryAnimation?.removeStatusListener(_onEntryAnimation);
     _anchor.dispose();
     _scroll.dispose();
@@ -260,10 +272,38 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+  Widget build(BuildContext context) =>
+      SettingsSurfaceTheme(child: Builder(builder: _buildContent));
+
+  Widget _buildContent(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: DramaFeaturePreferences.visibility,
     builder: (context, enabled, _) => _buildPage(context, enabled),
   );
+
+  Widget _fixedHeaderList(
+    BuildContext context, {
+    required EdgeInsets padding,
+    required List<Widget> children,
+  }) {
+    // The destination may be beyond the lazy list's cache on desktop or
+    // when large type or reduced motion selects the fixed mobile toolbar.
+    final resolving =
+        widget.highlightedTitle != null &&
+        isMaterialSettings(HomePalette.of(context));
+    return ListView(
+      key: _listKey,
+      controller: _scroll,
+      padding: padding,
+      children: resolving
+          ? [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ]
+          : children,
+    );
+  }
 
   List<SettingsCategorySection> _resolveSections(BuildContext context) {
     final built = widget.sectionsBuilder?.call(context);
@@ -302,18 +342,7 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
         ),
       );
     }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(4, first ? 2 : 16, 4, 6),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 12,
-          height: 1.3,
-          fontWeight: FontWeight.w600,
-          color: palette.muted,
-        ),
-      ),
-    );
+    return SettingsGroupLabel(title: title, first: first);
   }
 
   Widget _buildPage(BuildContext context, bool dramaEnabled) {
@@ -335,63 +364,84 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
           builder: (context) {
             final safe = MediaQuery.paddingOf(context);
             final palette = HomePalette.of(context);
+            final header = settingsLargeAppBar(context, widget.title);
+            final padding = EdgeInsets.fromLTRB(
+              16 + safe.left,
+              12,
+              16 + safe.right,
+              24 + safe.bottom,
+            );
+            final children = <Widget>[
+              if (widget.bannerBuilder != null) ...[
+                widget.bannerBuilder!(context),
+                const SizedBox(height: 12),
+              ],
+              for (var s = 0; s < sections.length; s++) ...[
+                if (sections[s].title != null)
+                  _buildSectionTitle(
+                    context,
+                    sections[s].title!,
+                    first: s == 0,
+                    archive: archive,
+                  )
+                else if (s > 0)
+                  const SizedBox(height: 14),
+                if (classic)
+                  SettingsGroupCard(
+                    children: [
+                      for (final item in sections[s].items)
+                        _buildItem(item, context),
+                    ],
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (
+                        var index = 0;
+                        index < sections[s].items.length;
+                        index++
+                      ) ...[
+                        if (index > 0)
+                          Divider(
+                            height: 0,
+                            thickness: 0,
+                            indent: 48,
+                            color: palette.line,
+                          ),
+                        _buildItem(sections[s].items[index], context),
+                      ],
+                    ],
+                  ),
+              ],
+            ];
             return SettingsScaffold(
               title: widget.title,
               showBack: Navigator.of(context).canPop(),
-              body: ListView(
-                key: _listKey,
-                controller: _scroll,
-                padding: EdgeInsets.fromLTRB(
-                  16 + safe.left,
-                  12,
-                  16 + safe.right,
-                  24 + safe.bottom,
-                ),
-                children: [
-                  if (widget.bannerBuilder != null) ...[
-                    widget.bannerBuilder!(context),
-                    const SizedBox(height: 12),
-                  ],
-                  for (var s = 0; s < sections.length; s++) ...[
-                    if (sections[s].title != null)
-                      _buildSectionTitle(
-                        context,
-                        sections[s].title!,
-                        first: s == 0,
-                        archive: archive,
-                      )
-                    else if (s > 0)
-                      const SizedBox(height: 14),
-                    if (classic)
-                      SettingsGroupCard(
-                        children: [
-                          for (final item in sections[s].items)
-                            _buildItem(item, context),
-                        ],
-                      )
-                    else
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (
-                            var index = 0;
-                            index < sections[s].items.length;
-                            index++
-                          ) ...[
-                            if (index > 0)
-                              Divider(
-                                height: 0,
-                                thickness: 0,
-                                indent: 48,
-                                color: palette.line,
-                              ),
-                            _buildItem(sections[s].items[index], context),
-                          ],
-                        ],
-                      ),
-                  ],
-                ],
-              ),
+              bodyHasAppBar: header != null,
+              body: header == null
+                  ? _fixedHeaderList(
+                      context,
+                      padding: padding,
+                      children: children,
+                    )
+                  : CustomScrollView(
+                      key: _listKey,
+                      controller: _scroll,
+                      slivers: [
+                        header,
+                        // All search anchors must exist before the route finishes.
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: padding,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: children,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
             );
           },
         ),
@@ -402,9 +452,8 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
       return SettingsScaffold(
         title: widget.title,
         showBack: Navigator.of(context).canPop(),
-        body: ListView(
-          key: _listKey,
-          controller: _scroll,
+        body: _fixedHeaderList(
+          context,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           children: [
             if (widget.bannerBuilder != null) ...[
@@ -478,10 +527,24 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
   }
 
   Widget _buildItem(SettingsItem item, BuildContext context) {
-    final row = _buildRow(item, context);
+    final row = SettingsItemScope(id: item.id, child: _buildRow(item, context));
     final highlight = isWindowsDesktop
         ? Theme.of(context).colorScheme.primary
         : HomePalette.of(context).accentText;
+    if (item.title == widget.highlightedTitle &&
+        isMaterialSettings(HomePalette.of(context))) {
+      return AnimatedContainer(
+        key: _anchor.keyFor(item.title),
+        duration: expressiveMotionEnabled(context)
+            ? const Duration(milliseconds: 250)
+            : Duration.zero,
+        curve: Curves.easeOut,
+        color: highlight.withValues(
+          alpha: item.title == _highlighted ? .12 : 0,
+        ),
+        child: row,
+      );
+    }
     return Container(
       key: _anchor.keyFor(item.title),
       decoration: BoxDecoration(
@@ -517,15 +580,22 @@ class _SettingsCategoryPageState extends State<SettingsCategoryPage> {
             : settingsPresentationIcon(item.title, item.icon),
         iconTile: AppStyleTokens.of(context).isClassic,
         title: item.title,
-        subtitle: !isWindowsDesktop && item.title == '主题风格'
+        subtitle: !isWindowsDesktop && item.id == SettingsItemId.themeStyle
             ? null
             : item.subtitle,
         trailing: trailing,
+        showChevron:
+            trailing != null &&
+                item.onTap != null &&
+                isMaterialSettings(HomePalette.of(context))
+            ? true
+            : null,
         onTap: !item.enabled || item.onTap == null
             ? null
             : () {
                 if (!isWindowsDesktop &&
-                    !AppStyleTokens.of(context).isClassic) {
+                    !AppStyleTokens.of(context).isClassic &&
+                    !isMaterialSettings(HomePalette.of(context))) {
                   AppHaptics.play(context, HapticCue.action);
                 }
                 item.onTap!(context, setState);

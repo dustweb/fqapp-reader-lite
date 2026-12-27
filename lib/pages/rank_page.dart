@@ -15,6 +15,7 @@ import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_chip.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/home/home_media_card.dart' show StoryCover;
 import '../widgets/home/home_shelf.dart' show homeGutter;
 import '../widgets/home/home_stream_footer.dart';
@@ -362,7 +363,7 @@ class _RankPageState extends State<RankPage> {
   Widget _body() {
     if (_loading) {
       return Center(
-        child: CircularProgressIndicator(color: HomePalette.accentOf(context)),
+        child: PageLoadingIndicator(color: HomePalette.accentOf(context)),
       );
     }
     if (_error != null) {

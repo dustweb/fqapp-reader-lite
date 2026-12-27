@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../models/video_fit.dart';
 import '../../services/short_series_font_scale.dart';
 import 'drama_orientation_row.dart';
 import 'playlet_danmaku_settings.dart';
 import 'playlet_font_scale_sheet.dart';
 import 'player_side_panel.dart';
 import 'player_toast.dart';
+import 'video_fit_row.dart';
 
 /// 横屏视频设置的一整串面板：视频设置 ↔ 弹幕设置 / 字号。
 ///
@@ -31,8 +33,8 @@ class PlayletSideSettingsFlow extends StatefulWidget {
     this.onFontScaleSelected,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
-    this.fillScreen = false,
-    this.onFillScreenChanged,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     this.defaultMute = false,
     this.onDefaultMuteChanged,
     this.onOpenListenMode,
@@ -64,8 +66,8 @@ class PlayletSideSettingsFlow extends StatefulWidget {
   final bool statisticsEnabled;
   final VoidCallback? onToggleStatistics;
 
-  final bool fillScreen;
-  final ValueChanged<bool>? onFillScreenChanged;
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
 
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
@@ -81,7 +83,7 @@ class PlayletSideSettingsFlow extends StatefulWidget {
 class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
   PlayerSidePanelRoute _route = PlayerSidePanelRoute.more;
   late bool _danmaku = widget.danmakuEnabled;
-  late bool _fill = widget.fillScreen;
+  late VideoFit _videoFit = widget.videoFit;
   late bool _mute = widget.defaultMute;
   late DanmakuSettings _settings =
       widget.danmakuSettings ?? const DanmakuSettings();
@@ -120,12 +122,12 @@ class _PlayletSideSettingsFlowState extends State<PlayletSideSettingsFlow> {
       fontScaleLabel: _fontScaleLabel,
       fontScale: widget.fontScale,
       showOrientation: widget.showOrientation,
-      fillScreen: _fill,
-      onFillScreenChanged: widget.onFillScreenChanged == null
+      videoFit: _videoFit,
+      onVideoFitChanged: widget.onVideoFitChanged == null
           ? null
-          : () {
-              setState(() => _fill = !_fill);
-              widget.onFillScreenChanged!(_fill);
+          : (fit) {
+              setState(() => _videoFit = fit);
+              widget.onVideoFitChanged!(fit);
             },
       defaultMute: _mute,
       onDefaultMuteChanged: widget.onDefaultMuteChanged == null
@@ -191,8 +193,8 @@ class PlayletMorePanelSide extends StatelessWidget {
     this.showOrientation = false,
     this.statisticsEnabled = false,
     this.onToggleStatistics,
-    this.fillScreen = false,
-    this.onFillScreenChanged,
+    this.videoFit = VideoFit.adaptive,
+    this.onVideoFitChanged,
     this.defaultMute = false,
     this.onDefaultMuteChanged,
     this.onOpenListenMode,
@@ -215,8 +217,8 @@ class PlayletMorePanelSide extends StatelessWidget {
   final bool statisticsEnabled;
   final VoidCallback? onToggleStatistics;
 
-  final bool fillScreen;
-  final VoidCallback? onFillScreenChanged;
+  final VideoFit videoFit;
+  final ValueChanged<VideoFit>? onVideoFitChanged;
 
   final bool defaultMute;
   final VoidCallback? onDefaultMuteChanged;
@@ -232,15 +234,6 @@ class PlayletMorePanelSide extends StatelessWidget {
     final insets = MediaQuery.paddingOf(context);
     final tiles = <Widget>[
       // 开关块在前：宫格里「当前开着哪几项」比入口更容易一眼扫到。
-      if (onFillScreenChanged != null)
-        PlayerSidePanelTile(
-          tileKey: 'player-more-fill',
-          label: '画面撑满',
-          icon: 'fill',
-          active: fillScreen,
-          stateKey: 'player-more-fill-switch',
-          onTap: onFillScreenChanged,
-        ),
       if (onDefaultMuteChanged != null)
         PlayerSidePanelTile(
           tileKey: 'player-more-mute',
@@ -287,6 +280,12 @@ class PlayletMorePanelSide extends StatelessWidget {
       ),
     ];
     final entryRows = <Widget>[
+      if (onVideoFitChanged != null)
+        VideoFitRow(
+          initialFit: videoFit,
+          onChanged: onVideoFitChanged!,
+          dark: true,
+        ),
       if (danmakuSettings)
         PlayerSidePanelRow(
           rowKey: 'player-more-danmaku_settings',

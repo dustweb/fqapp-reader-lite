@@ -390,6 +390,39 @@ void main() {
     expect(state.hasMore, isFalse);
   });
 
+  test('下拉已有混排时推荐失败且兜底为空，保留旧卡片直到重试成功', () async {
+    var audioId = 'old';
+    final provider = _provider(
+      homepageLoader: _failingHomepage('推荐流不可用', '漫剧流不可用'),
+      searchLoader: (query, {int page = 1}) async => const <SearchTab>[],
+      mangaSearchLoader: ({int offset = 0}) async => const <SearchTab>[],
+      manjuSearchLoader: ({int offset = 0}) async => const <SearchTab>[],
+      audioSearchLoader: ({int offset = 0}) async => [
+        if (audioId.isNotEmpty)
+          SearchTab(
+            title: '听书',
+            items: [_item(audioId, kind: 'audio')],
+          ),
+      ],
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final notifier = container.read(provider.notifier);
+
+    await notifier.load();
+    expect(container.read(provider).items.single.id, 'old');
+
+    audioId = '';
+    await notifier.load(manualRefresh: true);
+    expect(container.read(provider).error, isNotNull);
+    expect(container.read(provider).items.single.id, 'old');
+
+    audioId = 'new';
+    await notifier.retryLoadMore();
+    expect(container.read(provider).error, isNull);
+    expect(container.read(provider).items.single.id, 'new');
+  });
+
   test('翻页时推荐源失败且其余来源全空要报错，不能谎报已到底', () async {
     final provider = _provider(
       homepageLoader:

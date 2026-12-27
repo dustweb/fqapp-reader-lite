@@ -332,10 +332,7 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   final source = replacement.source;
   final sourceCache = source.toCacheText();
   final sourceCacheHash = sourceCache.hashCode;
-  final body = source.withoutLeadingTitle(input.chapter.title);
-  final indices = {
-    for (var i = 0; i < source.blocks.length; i++) source.blocks[i]: i,
-  };
+  final body = source.readingBody(input.chapter.title);
   final pattern = compileReaderSearchPattern(input.query, input.options);
   final hits = <ReaderFullSearchHit>[];
   var count = 0;
@@ -344,8 +341,9 @@ ReaderFullSearchGroup _scanChapter(_ScanInput input) {
   var sourceOffset = input.chapter.title.isEmpty
       ? 0
       : input.chapter.title.length + 1;
-  for (final block in body.blocks) {
-    final i = indices[block]!;
+  for (final (index, block) in body.blocks.indexed) {
+    sourceOffset += body.sourceGapBefore(index);
+    final i = body.sourceIndex(index);
     final display = replacement.content.blocks[i];
     if (block is! ChapterImage && display is! ChapterImage) {
       final text = display.readerText;

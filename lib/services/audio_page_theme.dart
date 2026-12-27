@@ -242,7 +242,12 @@ Future<double?> fetchCoverPaletteHue(String url) async {
 Future<Uint8List?> _coverBytes(String url) async {
   if (url.isEmpty) return null;
   try {
-    final file = await PosterCache.instance.getSingleFile(url);
+    // Palette extraction shares the same download queue as the actual
+    // jacket. Apply the Wi-Fi rule even if this request wins the race.
+    final file = await PosterCache.instance.getSingleFile(
+      url,
+      headers: PosterCacheFileService.coverHeaders,
+    );
     if (!await file.exists()) return null;
     return await file.readAsBytes();
   } catch (_) {

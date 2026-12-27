@@ -1,8 +1,8 @@
 import 'dart:convert';
 
 import '../chapter_text_formatter.dart';
-import '../chapter_cache_store.dart';
 import 'ai_chapter_snapshot.dart';
+import 'ai_chapter_source.dart';
 import 'ai_coordinator.dart';
 import 'ai_models.dart';
 import 'ai_store.dart';
@@ -32,14 +32,17 @@ class AiTrialService {
     AiStore? store,
     AiCoordinator? coordinator,
     AiSettingsStore? settings,
+    AiChapterSource? chapterSource,
   }) : _store = store ?? AiStore.instance,
        _settings = settings ?? AiSettingsStore.instance,
-       _coordinator = coordinator ?? AiCoordinator.instance;
+       _coordinator = coordinator ?? AiCoordinator.instance,
+       _chapterSource = chapterSource ?? AiChapterSource.instance;
 
   static final instance = AiTrialService();
   final AiStore _store;
   final AiCoordinator _coordinator;
   final AiSettingsStore _settings;
+  final AiChapterSource _chapterSource;
 
   Future<AiTrialRecord> run({
     required String bookId,
@@ -193,18 +196,13 @@ class AiTrialService {
     required String trialId,
     required List<AiFeedbackCase> feedbackCases,
   }) async {
-    final cache = ChapterCacheStore.instance;
-    CachedBook? book;
-    try {
-      book =
-          await cache.cachedBook(bookId) ?? await cache.savedCatalogue(bookId);
-    } catch (_) {
-      book = null;
+    final book = await _chapterSource.catalogForBook(bookId);
+    final titles = <String, String>{};
+    if (book != null) {
+      for (final chapter in book.chapters) {
+        titles[chapter.itemId] = chapter.title;
+      }
     }
-    final titles = <String, String>{
-      for (final chapter in book?.chapters ?? const [])
-        chapter.itemId: chapter.title,
-    };
     final results = await _store.trialResults(trialId);
     var rescored = 0;
     var skipped = 0;
@@ -217,18 +215,15 @@ class AiTrialService {
         continue;
       }
       try {
-        final text = await cache.read(
-          bookId: bookId,
-          chapterId: result.chapterId,
+        final content = await _chapterSource.chapterContentForBook(
+          bookId,
+          result.chapterId,
         );
-        if (text == null || text.trim().isEmpty) {
+        if (content == null) {
           skipped++;
           continue;
         }
-        final snapshot = AiChapterSnapshotBuilder.fromContent(
-          ChapterContent.fromCacheText(text),
-          title,
-        );
+        final snapshot = AiChapterSnapshotBuilder.fromContent(content, title);
         if (snapshot.canonicalHash != result.canonicalHash) {
           skipped++;
           continue;

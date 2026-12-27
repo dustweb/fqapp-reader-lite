@@ -178,6 +178,7 @@ extension _ShuqiActions on _ShuqiDetailPageState {
                 ? '查看离线书籍与缓存'
                 : '${switch (task.status) {
                     ChapterDownloadStatus.failed => '下载失败，前往管理页重试',
+                    ChapterDownloadStatus.incomplete => '有章节正文为空，点击管理',
                     ChapterDownloadStatus.paused => '已暂停，点击管理',
                     ChapterDownloadStatus.completed => '已下载',
                     _ => '正在下载',

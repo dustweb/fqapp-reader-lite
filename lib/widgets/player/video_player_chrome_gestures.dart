@@ -174,6 +174,8 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
       _clearScreen = clear;
       _visible = true;
     });
+    // 清屏切换会改变竖屏可见画面，通知宿主在本帧布局结束后更新小窗来源。
+    if (_portraitBrowse) widget.onPictureInPictureLayoutChanged?.call();
     if (!clear) _scheduleHide();
   }
 
@@ -430,9 +432,7 @@ extension _VideoPlayerChromeGestures on _VideoPlayerChromeState {
 
   /// 上下滑手势的起手：左半边调亮度、右半边调音量。
   ///
-  /// 两种形态会走到这里：分屏视频盒（竖直翻页已禁用）与横屏整屏
-  /// （`canPage == false`；番茄官方横屏没有这两个手势，按 B站 横屏补齐）。
-  /// 竖屏整屏不注册识别器，竖直翻页照旧。
+  /// 只在分屏视频盒和不使用竖向翻页的横屏播放器中注册。
   void _startGesture(DragStartDetails details, Size stage) {
     if ((!_splitActive && !_windowLandscape) ||
         _locked ||

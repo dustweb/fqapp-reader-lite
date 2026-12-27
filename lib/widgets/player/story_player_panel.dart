@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import '../expressive/expressive_motion.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -791,6 +792,8 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
 
   Widget _episodeTile(int index) {
     final palette = HomePalette.of(context);
+    final expressive = useExpressiveControls(context, palette);
+    final colors = Theme.of(context).colorScheme;
     final episode = widget.episodes[index];
     final active = index == (widget.playingIndex ?? widget.currentIndex);
     final state = EpisodeTileState.of(
@@ -813,12 +816,16 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
       excludeSemantics: true,
       onTap: () => _select(index),
       child: Material(
-        color: _episodeTileBackground(
-          state == EpisodeTileState.current,
-          palette,
-        ),
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(8)),
+        color: expressive
+            ? (active
+                  ? colors.primaryContainer
+                  : colors.surfaceContainerHighest)
+            : _episodeTileBackground(
+                state == EpisodeTileState.current,
+                palette,
+              ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(expressive && active ? 18 : 8),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -838,14 +845,16 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: state.weight,
-                    color: _episodeTextColor(state, palette),
+                    color: expressive && active
+                        ? colors.onPrimaryContainer
+                        : _episodeTextColor(state, palette),
                   ),
                 ),
               ),
               if (active)
                 Positioned(
-                  top: 4,
-                  right: 4,
+                  top: expressive ? 6 : 4,
+                  right: expressive ? 6 : 4,
                   child: SizedBox(
                     width: 12,
                     height: 12,
@@ -1026,6 +1035,7 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                       itemBuilder: (context, index) {
                         final episode = widget.episodes[index];
                         final active = index == playingIndex;
+                        final highlight = active && expressiveControls(context);
                         final watched =
                             !active && widget.watched.contains(index);
                         return Semantics(
@@ -1041,12 +1051,14 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                           excludeSemantics: true,
                           onTap: () => widget.onSelectEpisode(index),
                           child: Material(
-                            color: active
+                            color: highlight
+                                ? Theme.of(context).colorScheme.primary
+                                : active
                                 ? const Color(0xB3FA6725)
                                 : const Color(0x26FFFFFF),
-                            shape: const RoundedRectangleBorder(
+                            shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.all(
-                                Radius.circular(8),
+                                Radius.circular(highlight ? 18 : 8),
                               ),
                             ),
                             clipBehavior: Clip.antiAlias,
@@ -1064,7 +1076,11 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                                         fontWeight: active
                                             ? FontWeight.bold
                                             : FontWeight.normal,
-                                        color: active
+                                        color: highlight
+                                            ? Theme.of(
+                                                context,
+                                              ).colorScheme.onPrimary
+                                            : active
                                             ? _currentText
                                             : watched
                                             ? const Color(0x66FFFFFF)
@@ -1074,8 +1090,8 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                                   ),
                                   if (active)
                                     Positioned(
-                                      top: 4,
-                                      right: 4,
+                                      top: highlight ? 6 : 4,
+                                      right: highlight ? 6 : 4,
                                       child: SizedBox(
                                         width: 12,
                                         height: 12,

@@ -1,0 +1,56 @@
+name: Prepare Apple PR build
+description: Install the pinned arm64 Flutter SDK and compile the optional native plugin in parallel
+inputs:
+  plugin:
+    description: Plugin target, omitted for desktop tests
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Start plugin compilation
+      if: inputs.plugin != ''
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.plugin }}
+      run: bash scripts/ci_plugin_host.sh "$PLATFORM"
+    - name: Install and verify the official Flutter SDK
+      id: sdk
+      shell: bash
+      env:
+        VERSION: '3.50.0'
+        REVISION: ab2912035e160d9cad6306df307576da6128ebdb
+        SHA256: ed2d08a3e3c023e84cbe9316d21bd88fda6ee9552f90c1eb4da41a07c170fb35
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = arm64
+        url="https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_${VERSION}-stable.zip"
+        cd "$RUNNER_TEMP" || exit 1
+        if ! command -v aria2c >/dev/null || ! aria2c --quiet --max-tries=2 \
+          --split=4 --max-connection-per-server=4 --file-allocation=none \
+          --out=flutter.zip "$url"; then
+          curl --fail --silent --show-error --location --retry 3 -o flutter.zip "$url"
+        fi
+        echo "$SHA256  flutter.zip" | shasum -a 256 -c -
+        /usr/bin/tar -xf flutter.zip
+        test "$(git -C flutter rev-parse HEAD)" = "$REVISION"
+        echo "FLUTTER_ROOT=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
+        echo "PUB_CACHE=$HOME/.pub-cache" >> "$GITHUB_ENV"
+        echo "pub_cache=$HOME/.pub-cache" >> "$GITHUB_OUTPUT"
+        echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+        echo "$RUNNER_TEMP/flutter/bin/cache/dart-sdk/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+        echo "key=flutter-pub-macos-stable-$VERSION-arm64-$REVISION" >> "$GITHUB_OUTPUT"
+    - name: Cache Pub dependencies
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Match the absolute path used by flutter-action on master. Cache
+        # versions include the literal path even when ~ resolves identically.
+        path: ${{ steps.sdk.outputs.pub_cache }}
+        key: ${{ steps.sdk.outputs.key }}-${{ hashFiles('**/pubspec.lock') }}
+    # iOS links the archive during the app build. The macOS workflow can
+    # wait until just before it stages the standalone plugin for smoke tests.
+    - name: Require successful iOS plugin build
+      if: startsWith(inputs.plugin, 'ios-')
+      shell: bash
+      run: bash scripts/ci_plugin_host.sh wait

@@ -326,6 +326,16 @@ class ShelfStore {
 
   ShelfRecord? recordOf(MediaItem item) => recordOfKey(keyOf(item));
 
+  /// Ignore unreadable entries just as [records] does, without sorting a shelf.
+  bool get hasRecords {
+    final box = _openBox;
+    if (box == null) return false;
+    return box.keys.any((key) {
+      final raw = box.get(key);
+      return raw is Map && _recordFrom(raw, storageKey: key.toString()) != null;
+    });
+  }
+
   /// Newest first. Callers that need the official ordering (置顶 → 最近阅读)
   /// sort further; this is only the storage order.
   List<ShelfRecord> records() {
@@ -430,11 +440,17 @@ class ShelfStore {
   Future<void> restoreAll(Iterable<ShelfRecord> records) async {
     final box = _openBox;
     if (box == null) return;
+    final writes = <String, dynamic>{};
     var wrote = false;
     for (final record in records) {
-      await box.put(keyOf(record.item), _recordOfRecord(record));
+      writes[keyOf(record.item)] = _recordOfRecord(record);
       wrote = true;
+      if (writes.length >= 256) {
+        await box.putAll(writes);
+        writes.clear();
+      }
     }
+    if (writes.isNotEmpty) await box.putAll(writes);
     if (wrote) _revision.value++;
   }
 
@@ -481,6 +497,24 @@ class ShelfStore {
       _revision.value++;
     }
     return missing.length;
+  }
+
+  /// Recheck inside the synchronous batch builder: a book added while the
+  /// preview was open must never be rewritten, even to fill a missing field.
+  Future<int> addMissingFanqie(Iterable<MediaItem> selected) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final writes = <String, dynamic>{};
+    final now = DateTime.now();
+    for (final item in selected) {
+      if (item.source != ShelfIdentity.fanqie || item.kind != 'book') continue;
+      final key = keyOf(item);
+      if (box.get(key) == null) writes[key] = _recordOf(item, now);
+    }
+    if (writes.isEmpty) return 0;
+    await box.putAll(writes);
+    _revision.value++;
+    return writes.length;
   }
 
   /// Reuses the same shelf keys and card model. Enrich existing cards while

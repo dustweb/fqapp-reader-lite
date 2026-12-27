@@ -111,8 +111,15 @@ class _ReadingWeek extends StatelessWidget {
         amounts.fold<double>(0, (sum, day) => sum + day[activity.index]),
     ];
     final peak = totals.reduce((a, b) => a > b ? a : b);
+    final scheme = Theme.of(context).colorScheme;
     final colors = palette.eink
         ? const [Colors.black, Color(0xff777777), Color(0xffaaaaaa)]
+        : palette.isExpressive
+        ? [
+            scheme.primary,
+            scheme.tertiary,
+            showDrama ? scheme.secondary : palette.muted,
+          ]
         : [
             palette.custom?.accent ??
                 (palette.dark
@@ -182,7 +189,7 @@ class _ReadingWeek extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(homeGutter, 6, homeGutter, 0),
       child: SurfacePanel(
-        radius: 18,
+        radius: palette.isExpressive ? 28 : 18,
         ink: true,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 2, 16, 15),

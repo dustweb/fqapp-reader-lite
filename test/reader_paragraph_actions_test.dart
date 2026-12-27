@@ -912,6 +912,54 @@ void main() {
     expect(store.entries, isEmpty);
   });
 
+  testWidgets('异体标题去重后旧划线可取消、重新保存并在重开后定位', (tester) async {
+    final store = _MemoryUnderlines();
+    const mark = ReaderUnderline(
+      bookId: 'reader-test',
+      chapterId: 'c1',
+      blockIndex: 1,
+      text: '甲段正文。',
+      note: '旧笔记',
+    );
+    await store.add(mark);
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    Future<void> open() async {
+      await pumpReaderWidget(
+        tester,
+        _app(store, html: '<p>第1章</p><p>甲段正文。</p><p>乙段正文。</p>'),
+      );
+      await pumpReaderAndSettle(tester);
+    }
+
+    await open();
+    await _longPressParagraph(tester, 0);
+    expect(find.text('取消划线'), findsOneWidget);
+    await _tapUnderlineAction(tester);
+    expect(store.entries, isEmpty);
+
+    await _longPressParagraph(tester, 0);
+    await tester.tap(find.byKey(const ValueKey('reader-action-underline')));
+    await pumpReaderAndSettle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-underline-note')),
+      '更新笔记',
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-underline-save')));
+    await pumpReaderAndSettle(tester);
+    expect(store.entries.keys.single, mark.key);
+    final saved = ReaderUnderline.fromMap(store.entries[mark.key])!;
+    expect(saved.text, mark.text);
+    expect(saved.note, '更新笔记');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await open();
+    await _longPressParagraph(tester, 0);
+    expect(find.text('取消划线'), findsOneWidget);
+    await _tapUnderlineAction(tester);
+    expect(store.entries, isEmpty);
+  });
+
   testWidgets('manual paragraph underlines save the chosen color and note', (
     tester,
   ) async {

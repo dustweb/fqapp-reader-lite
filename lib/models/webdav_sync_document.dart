@@ -231,10 +231,29 @@ class WebDavSyncDocument {
       for (final item in b.selections) item.key: item,
       for (final item in a.selections) item.key: item,
     };
-    final localBooks = <String, LocalBookMarksInfo>{
-      ...b.localBooks,
-      ...a.localBooks,
-    };
+    final localBooks = <String, LocalBookMarksInfo>{};
+    final aIds = a.markedLocalChapters;
+    final bIds = b.markedLocalChapters;
+    for (final id in {...a.localBooks.keys, ...b.localBooks.keys}) {
+      final current = a.localBooks[id];
+      final older = b.localBooks[id];
+      final info = current ?? older!;
+      final chapters = LocalBookMarksInfo.mergeChapters(
+        current,
+        older,
+        chapterIds: aIds[id] ?? const {},
+        otherIds: bIds[id] ?? const {},
+      );
+      localBooks[id] = LocalBookMarksInfo(
+        sourceBookId: id,
+        title: info.title,
+        author: info.author,
+        format: info.format,
+        chapterCount: info.chapterCount,
+        chapterFingerprints: chapters.fingerprints,
+        legacyChapterCounts: chapters.legacyChapterCounts,
+      );
+    }
     final merged = ReaderMarksBackup(
       bookmarks: bookmarks.values.toList(),
       paragraphs: paragraphs.values.toList(),

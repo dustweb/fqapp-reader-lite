@@ -97,6 +97,30 @@ void main() {
     expect(cardSize.height, 293 * 4 / 3);
   });
 
+  testWidgets('the two-sided listening card keeps a portrait cover', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: AudioBookCard(
+            bookTitle: '听书',
+            chapterTitle: '第一章',
+            realAudio: true,
+            intro: SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    final cover = find
+        .descendant(
+          of: find.byType(AudioBookCard),
+          matching: find.byType(ClipRRect),
+        )
+        .first;
+    expect(tester.getSize(cover), const Size(420, 560));
+  });
+
   testWidgets('an open read-along sheet receives late subtitles', (
     tester,
   ) async {

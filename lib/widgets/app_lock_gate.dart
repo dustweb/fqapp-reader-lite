@@ -3,11 +3,24 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_lock_service.dart';
+import '../services/app_style_tokens.dart';
+import 'app_motion.dart';
+import 'android_back_guard.dart';
+
+// A covered Navigator stays mounted and its top route is still current.
+class _CoveredByLock extends InheritedWidget {
+  const _CoveredByLock({required super.child});
+  @override
+  bool updateShouldNotify(_CoveredByLock oldWidget) => false;
+}
 
 /// Covers the whole application above the root Navigator so a locked route is
 /// not painted into the first frame or a recent-task snapshot.
 class AppLockGate extends StatefulWidget {
   const AppLockGate({required this.child, this.service, super.key});
+
+  static bool covers(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_CoveredByLock>() != null;
 
   final Widget child;
   final AppLockService? service;
@@ -131,11 +144,18 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!_ready || _service.status == AppLockStatus.loading) {
-      return _statusSurface(context, '正在检查应用锁…', showRetry: false);
-    }
-    if (_service.status == AppLockStatus.unavailable) {
-      return _statusSurface(context, '安全存储暂时不可用，应用内容已锁定。', showRetry: true);
+    final loading = !_ready || _service.status == AppLockStatus.loading;
+    if (loading || _service.status == AppLockStatus.unavailable) {
+      final status = _statusSurface(
+        context,
+        loading ? '正在检查应用锁…' : '安全存储暂时不可用，应用内容已锁定。',
+        showRetry: !loading,
+      );
+      if (ModalRoute.of(context) != null) return status;
+      return AndroidBackGuard.beforeNavigation(
+        key: ValueKey(_service.status),
+        child: status,
+      );
     }
     if (!_locked) return widget.child;
 
@@ -149,13 +169,96 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
               child: Focus(
                 canRequestFocus: false,
                 descendantsAreFocusable: false,
-                child: widget.child,
+                child: _CoveredByLock(child: widget.child),
               ),
             ),
           ),
         ),
-        _lockSurface(context),
+        // The private Navigator's overlay is offstage and is a sibling of
+        // the PIN field. Text selection needs its own overlay above the lock.
+        Overlay.wrap(child: _lockSurface(context)),
       ],
+    );
+  }
+
+  // Only the emblem animates. The opaque gate must cover the route from the
+  // very first frame, including when returning from the background.
+  Widget _surface(
+    BuildContext context, {
+    Key? key,
+    required String title,
+    required List<Widget> children,
+    bool error = false,
+    bool ready = false,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radius = AppStyleTokens.of(context).panelRadius;
+    final accent = error ? scheme.error : scheme.primary;
+    final plain = !AppMotion.enabled(context);
+    return Scaffold(
+      key: key,
+      backgroundColor: theme.scaffoldBackgroundColor.withAlpha(255),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 344),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: FlowBorder(
+                      active: ready && !error,
+                      radius: radius,
+                      child: AnimatedContainer(
+                        duration: plain
+                            ? Duration.zero
+                            : const Duration(milliseconds: 160),
+                        width: 64,
+                        height: 64,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(radius),
+                          border: Border.all(
+                            color: plain
+                                ? scheme.outline
+                                : accent.withValues(alpha: .18),
+                          ),
+                          color: plain
+                              ? scheme.surface
+                              : accent.withValues(alpha: .09),
+                        ),
+                        child: Icon(
+                          error
+                              ? Icons.error_outline_rounded
+                              : Icons.lock_outline_rounded,
+                          size: 30,
+                          color: accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  ...children,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -163,91 +266,82 @@ class _AppLockGateState extends State<AppLockGate> with WidgetsBindingObserver {
     BuildContext context,
     String message, {
     required bool showRetry,
-  }) => Scaffold(
-    backgroundColor: Theme.of(context).colorScheme.surface,
-    body: SafeArea(
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.lock_outline, size: 36),
-              const SizedBox(height: 16),
-              Text(message, textAlign: TextAlign.center),
-              if (showRetry) ...[
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: () => unawaited(_service.load(retry: true)),
-                  child: const Text('重试'),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  '读取失败时会保持锁定；验证通过后可在设置中安全停用应用锁。',
-                  textAlign: TextAlign.center,
-                ),
-              ],
-            ],
-          ),
+  }) => _surface(
+    context,
+    title: message,
+    error: showRetry,
+    children: [
+      if (showRetry) ...[
+        const SizedBox(height: 12),
+        const Text(
+          '读取失败时会保持锁定；验证通过后可在设置中安全停用应用锁。',
+          textAlign: TextAlign.center,
         ),
-      ),
-    ),
+        const SizedBox(height: 20),
+        FilledButton(
+          onPressed: () => unawaited(_service.load(retry: true)),
+          child: const Text('重试'),
+        ),
+      ],
+    ],
   );
 
-  Widget _lockSurface(BuildContext context) => Scaffold(
-    key: const ValueKey('app-lock-surface'),
-    backgroundColor: Theme.of(context).colorScheme.surface,
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.lock_outline, size: 44),
-                const SizedBox(height: 20),
-                Text('应用已锁定', style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 8),
-                const Text('请输入 6 位数字密码以继续'),
-                const SizedBox(height: 20),
-                TextField(
-                  key: const ValueKey('app-lock-pin-input'),
-                  controller: _passcode,
-                  autofocus: true,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  textInputAction: TextInputAction.done,
-                  enableSuggestions: false,
-                  autocorrect: false,
-                  decoration: InputDecoration(
-                    labelText: '应用锁密码',
-                    errorText: _error,
-                    counterText: '',
-                  ),
-                  onSubmitted: (_) => unawaited(_unlock()),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    key: const ValueKey('app-lock-unlock'),
-                    onPressed: _verifying ? null : _unlock,
-                    child: _verifying
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Text('解锁'),
-                  ),
-                ),
-              ],
+  Widget _lockSurface(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return _surface(
+      context,
+      key: const ValueKey('app-lock-surface'),
+      title: '应用已锁定',
+      ready: true,
+      error: _error != null,
+      children: [
+        const SizedBox(height: 8),
+        Text(
+          '请输入 6 位数字密码以继续',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 28),
+        TextField(
+          key: const ValueKey('app-lock-pin-input'),
+          controller: _passcode,
+          autofocus: true,
+          obscureText: true,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          textInputAction: TextInputAction.done,
+          enableSuggestions: false,
+          autocorrect: false,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 18, letterSpacing: 6),
+          decoration: InputDecoration(
+            labelText: '应用锁密码',
+            errorText: _error,
+            errorMaxLines: 3,
+            counterText: '',
+            filled: true,
+            fillColor: scheme.surface,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                AppStyleTokens.of(context).panelRadius,
+              ),
+            ),
+          ),
+          onSubmitted: (_) => unawaited(_unlock()),
+        ),
+        const SizedBox(height: 16),
+        JellyPress(
+          enabled: !_verifying,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: FilledButton(
+              key: const ValueKey('app-lock-unlock'),
+              onPressed: _verifying ? null : _unlock,
+              child: Text(_verifying ? '正在验证…' : '解锁'),
             ),
           ),
         ),
-      ),
-    ),
-  );
+      ],
+    );
+  }
 }

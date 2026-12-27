@@ -15,12 +15,17 @@ import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/reader_chapter_order.dart';
 import 'package:fqapp/services/audio_playback_choice.dart';
 import 'package:fqapp/services/desktop_platform.dart';
+import 'package:fqapp/services/desktop_listening_volume.dart';
+import 'package:fqapp/widgets/audio/desktop_listening_volume_button.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
 import 'package:fqapp/services/native_player.dart';
+import 'package:fqapp/services/book_cover_preferences.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/widgets/reader/reader_player_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/fakes.dart' show MemoryReaderStore;
 
 const _methods = MethodChannel('fqapp/system_tts');
 const _eventMethods = MethodChannel('fqapp/system_tts_events');
@@ -139,13 +144,17 @@ void main() {
     Future<void> Function()? gate,
     String text = '正文。',
     String chapterTitle = '第一章',
+    String cover = '',
     EpubChapterIndex? outline,
+    Future<void> Function(String chapterId)? verifyEpubChapter,
+    MemoryReaderStore? history,
     ChapterContent? content,
     Future<String> Function(Chapter)? loader,
     TextReplacementStore? replacements,
   }) => SystemTtsPlayback(
     SystemTtsBook(
       bookId: 'local:book',
+      coverUrl: cover,
       title: '本地书',
       chapters: [
         Chapter(itemId: 'c1', title: chapterTitle, volumeName: '正文'),
@@ -155,12 +164,75 @@ void main() {
       localOnly: true,
       initialContent: content ?? ChapterContent.fromPlainText(text),
       outline: outline,
+      verifyEpubChapter: verifyEpubChapter,
+      historyStore: history,
       textLoader: loader,
       replacementStore: replacements,
     ),
     beforePlay: gate ?? () async {},
     onStop: () {},
   );
+
+  for (final (actual, muted) in [(.23, false), (.23, true), (null, false)]) {
+    testWidgets(
+      'Linux speech restores its initial gain ($actual, muted=$muted)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        DesktopListeningVolume.resetForTest();
+        addTearDown(DesktopListeningVolume.resetForTest);
+        messenger.setMockMethodCallHandler(_methods, (call) async {
+          calls.add(call);
+          if (call.method == 'initialize') return 4000;
+          if (call.method == 'getPlaybackSettings' && actual != null) {
+            return {'volume': actual};
+          }
+          return null;
+        });
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        if (muted) DesktopListeningVolume.select(0);
+        final playback = session();
+        try {
+          playback.start();
+          await tester.pump();
+          expect(playback.initialListeningVolume, actual ?? .5);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: DesktopListeningVolumeButton(
+                  initialVolume: playback.initialListeningVolume,
+                  apply: playback.applyListeningVolume,
+                ),
+              ),
+            ),
+          );
+          final speaker = find.byKey(const ValueKey('desktop-volume-button'));
+          if (!muted) {
+            await tester.tap(speaker);
+            await tester.pump();
+          }
+          await tester.tap(speaker);
+          await tester.pump();
+          expect(
+            calls
+                .where((c) => c.method == 'setVolume')
+                .map((c) => c.arguments['volume']),
+            [0.0, actual ?? .5],
+          );
+          await tester.pump(const Duration(milliseconds: 450));
+          expect(DesktopListeningVolume.level.value, 1);
+          expect(DesktopListeningVolume.hasSelection, isFalse);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.containsKey(DesktopListeningVolume.key), isFalse);
+        } finally {
+          await playback.close();
+          await tester.pump(const Duration(milliseconds: 450));
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
 
   testWidgets(
     'saving rules closes a running system session and clears highlight',
@@ -682,6 +754,42 @@ void main() {
       },
     );
   });
+
+  testWidgets(
+    'paused Android narration updates only the cover policy when Wi-Fi settings change',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final prefs = BookCoverPreferences.instance;
+      final notices = <Map>[];
+      messenger.setMockMethodCallHandler(_playerMethods, (call) async {
+        if (call.method == 'startListenForeground') {
+          notices.add(call.arguments as Map);
+        }
+        return null;
+      });
+      const url = 'https://example.invalid/jacket.png';
+      final playback = session(cover: url);
+      try {
+        playback.start();
+        await tester.pump();
+        await playback.pause();
+        await tester.pump();
+        final before = notices.length;
+        await prefs.save(const BookCoverOptions(wifiOnly: true));
+        // No platform channel in this fixture. Let the Wi-Fi probe time out.
+        await tester.pump(const Duration(seconds: 2));
+        expect(notices.length, greaterThan(before));
+        expect(notices.last['coverUrl'], url);
+        expect(notices.last['coverOfflineOnly'], true);
+        expect(notices.last['playing'], false);
+      } finally {
+        await playback.close();
+        await prefs.save(const BookCoverOptions());
+        await tester.pump();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('Android speech seeking replaces the queue and respects pause', (
     tester,
@@ -1250,6 +1358,57 @@ void main() {
     },
   );
 
+  testWidgets('EPUB speech drops stale ranges and keeps the saved text', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final verified = <String>[];
+    final history = MemoryReaderStore(
+      entry: {
+        'kind': 'book',
+        'chapterId': 'c1',
+        'epubEpisode': 0,
+        'epubChapterCount': 2,
+      },
+    );
+    final playback = session(
+      history: history,
+      text: '甲。\n乙。',
+      chapterTitle: '上编',
+      loader: (_) async => '正文已变化。',
+      verifyEpubChapter: (id) async {
+        verified.add(id);
+        if (id == 'c2') throw const FormatException('旧位置失效');
+      },
+      outline: EpubChapterIndex.decode([
+        for (final (id, i) in [('c1', 0), ('c2', 1)])
+          {
+            'label': '目录$id',
+            'chapterId': id,
+            'sectionIndex': i,
+            'start': 0,
+            'end': 6,
+          },
+      ]),
+    );
+    try {
+      playback.start();
+      await tester.pump();
+      expect(playback.speechId, 'c1@0');
+      await playback.openDirectoryEntry(1);
+      await tester.pump();
+      expect(verified, ['c1', 'c2']);
+      expect(playback.speechId, 'c2');
+      expect(playback.chapterTitle, '第二章');
+      expect(playback.error, isNull);
+    } finally {
+      await playback.close();
+    }
+    expect(history.entry?['chapterId'], 'c2');
+    expect(history.entry, isNot(contains('epubEpisode')));
+    expect(history.entry, isNot(contains('epubChapterCount')));
+  });
+
   test('EPUB inherits matching original dialogue assignments once', () async {
     const whole = '“甲”\n“乙”';
     final original = NarrationRoles('book', 'file', whole, 'engine')
@@ -1406,6 +1565,38 @@ void main() {
       }
     },
   );
+
+  testWidgets('朗读跳过异体标题，正文高亮保留原来的字符位置', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const title = '第21章 圣洞';
+    const heading = '第二十一章 圣洞';
+    final playback = session(chapterTitle: title, text: '$heading\n第一句。第二句。');
+    try {
+      playback.start();
+      await tester.pump();
+      expect(spoken().map((c) => (c.arguments as Map)['text']), [
+        '$title\n',
+        '第一句。',
+      ]);
+      final id = (spoken().first.arguments as Map)['id'];
+      await event({'type': 'start', 'id': id});
+      await event({'type': 'done', 'id': id});
+      await tester.pump();
+      final spokenStart = '$title\n'.length;
+      final sourceStart = '$title\n$heading\n'.length;
+      expect(ListeningSession.instance.sentenceRange, (
+        start: spokenStart,
+        end: spokenStart + 4,
+      ));
+      expect(ListeningSession.instance.sentenceSourceRange, (
+        start: sourceStart,
+        end: sourceStart + 4,
+      ));
+    } finally {
+      await playback.close();
+      await tester.pump();
+    }
+  });
 
   testWidgets('one utterance per sentence drives the highlight', (
     tester,

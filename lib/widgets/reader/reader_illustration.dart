@@ -4,6 +4,9 @@ import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
+import 'package:photo_view/photo_view_gallery.dart';
+import 'package:smooth_page_indicator/smooth_page_indicator.dart';
+import '../expressive/expressive_motion.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -16,6 +19,7 @@ import '../../services/haptic_preferences.dart';
 import '../../services/imported_book_store.dart';
 import '../../services/poster_cache.dart';
 import '../../services/wic_heif_decoder.dart';
+import '../app_motion.dart';
 import 'eink_image_provider.dart';
 import 'heif_illustration_provider.dart';
 import 'reader_illustration_diagnostics.dart';
@@ -512,11 +516,12 @@ class _ReaderIllustrationState extends State<ReaderIllustration> {
 
   void _open() {
     final navigator = Navigator.of(context);
+    final gallery = widget.gallery;
     navigator.push<void>(
       MaterialPageRoute(
         builder: (_) => _IllustrationFullscreenPage(
           image: widget.image,
-          gallery: widget.gallery,
+          gallery: gallery,
           providerFactory: widget.providerFactory,
           bookId: _resourceBookId,
           cacheManager: widget.cacheManager,
@@ -666,6 +671,7 @@ class _IllustrationFullscreenPageState
   bool _saving = false;
   late ReaderImageProviderFactory? _providerFactory = widget.providerFactory;
   late int _index = widget.gallery?.index ?? 0;
+  PageController? _pages;
   late TransformationController? _zoom = widget.gallery == null
       ? null
       : TransformationController();
@@ -674,6 +680,7 @@ class _IllustrationFullscreenPageState
 
   @override
   void dispose() {
+    _pages?.dispose();
     _zoom?.dispose();
     super.dispose();
   }
@@ -690,6 +697,15 @@ class _IllustrationFullscreenPageState
   void _move(int step) {
     final next = _index + step;
     if (next < 0 || next >= widget.gallery!.images.length) return;
+    final pages = _pages;
+    if (pages != null && pages.hasClients) {
+      pages.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
     _resetZoom();
     setState(() => _index = next);
   }
@@ -745,19 +761,26 @@ class _IllustrationFullscreenPageState
     final chrome = eink ? Colors.white : Colors.black;
     final onChrome = eink ? Colors.black : Colors.white;
     final count = widget.gallery?.images.length ?? 1;
+    final swipe = count > 1 && expressiveControls(context);
+    final showArrows = !swipe || MediaQuery.sizeOf(context).width >= 480;
     final page = Scaffold(
       backgroundColor: chrome,
       appBar: AppBar(
         backgroundColor: chrome,
         foregroundColor: onChrome,
-        title: Text(widget.viewerTitle, style: TextStyle(color: onChrome)),
+        title: Text(
+          widget.viewerTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: onChrome),
+        ),
         leading: IconButton(
           tooltip: '关闭插图',
           onPressed: () => Navigator.of(context).pop(),
           icon: Icon(LucideIcons.x, color: onChrome),
         ),
         actions: [
-          if (count > 1) ...[
+          if (count > 1 && showArrows) ...[
             IconButton(
               key: const ValueKey('comment-gallery-previous'),
               tooltip: '上一张（←）',
@@ -766,11 +789,22 @@ class _IllustrationFullscreenPageState
               icon: const Icon(LucideIcons.chevron_left),
             ),
             Center(
-              child: Text(
-                '${_index + 1} / $count',
-                style: TextStyle(
-                  color: onChrome,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              child: Semantics(
+                liveRegion: true,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * .21,
+                  ),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '${_index + 1} / $count',
+                      style: TextStyle(
+                        color: onChrome,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -783,25 +817,36 @@ class _IllustrationFullscreenPageState
             ),
           ],
           if (widget.allowSave)
-            IconButton(
-              key: const ValueKey('illustration-fullscreen-save'),
-              tooltip: '保存图片',
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: onChrome,
-                      ),
-                    )
-                  : Icon(LucideIcons.download, color: onChrome),
+            JellyPress(
+              enabled: !_saving,
+              child: IconButton(
+                key: const ValueKey('illustration-fullscreen-save'),
+                tooltip: _saving ? '正在保存图片' : '保存图片',
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? !AppMotion.enabled(context)
+                          ? Icon(
+                              LucideIcons.hourglass,
+                              color: onChrome,
+                              size: 18,
+                            )
+                          : SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: onChrome,
+                              ),
+                            )
+                    : Icon(LucideIcons.download, color: onChrome),
+              ),
             ),
         ],
       ),
       body: SafeArea(
-        child: widget.gallery == null
+        child: swipe
+            ? _gallery(count)
+            : widget.gallery == null
             ? _viewer()
             : GestureDetector(
                 onDoubleTap: _resetZoom,
@@ -824,29 +869,95 @@ class _IllustrationFullscreenPageState
     );
   }
 
+  Widget _gallery(int count) {
+    // Returning from reduced motion creates a new PageView. Its initial
+    // page must match the photo used by the counter and the save action.
+    final previous = _pages;
+    if (previous != null &&
+        !previous.hasClients &&
+        previous.initialPage != _index) {
+      previous.dispose();
+      _pages = null;
+    }
+    final controller = _pages ??= PageController(
+      initialPage: _index,
+      keepPage: false,
+    );
+    return Column(
+      children: [
+        Expanded(
+          child: PhotoViewGallery.builder(
+            key: const ValueKey('reader-illustration-viewer'),
+            pageController: controller,
+            itemCount: count,
+            onPageChanged: (i) => setState(() => _index = i),
+            builder: (_, i) => PhotoViewGalleryPageOptions.customChild(
+              child: _picture(i),
+              minScale: 1.0,
+              initialScale: 1.0,
+              maxScale: 5.0,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 48,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SmoothPageIndicator(
+                controller: controller,
+                count: count,
+                onDotClicked: (i) => _move(i - _index),
+                effect: const ScrollingDotsEffect(
+                  dotHeight: 7,
+                  dotWidth: 7,
+                  spacing: 9,
+                  dotColor: Colors.white38,
+                  activeDotColor: Colors.white,
+                ),
+              ),
+              if (MediaQuery.sizeOf(context).width < 480) ...[
+                const SizedBox(width: 14),
+                Text(
+                  '${_index + 1} / $count',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _picture(int index) => SizedBox.expand(
+    child: ReaderIllustration(
+      key: ValueKey(index),
+      image: widget.gallery?.images[index] ?? widget.image,
+      providerFactory: _providerFactory,
+      bookId: widget.bookId,
+      cacheManager: widget.cacheManager,
+      allowFullscreen: false,
+      allowHeifBridge: widget.allowHeifBridge,
+      onRetryProviderFailure:
+          _providerFactory == null || widget.onRetryProviderFailure == null
+          ? null
+          : _retryProviderFailure,
+      allowSave: widget.allowSave,
+      viewerTitle: widget.viewerTitle,
+      imageSaver: widget.imageSaver,
+    ),
+  );
+
   Widget _viewer() => InteractiveViewer(
     key: const ValueKey('reader-illustration-viewer'),
     transformationController: _zoom,
     minScale: 1,
     maxScale: 5,
-    child: SizedBox.expand(
-      child: ReaderIllustration(
-        key: ValueKey(_index),
-        image: _image,
-        providerFactory: _providerFactory,
-        bookId: widget.bookId,
-        cacheManager: widget.cacheManager,
-        allowFullscreen: false,
-        allowHeifBridge: widget.allowHeifBridge,
-        onRetryProviderFailure:
-            _providerFactory == null || widget.onRetryProviderFailure == null
-            ? null
-            : _retryProviderFailure,
-        allowSave: widget.allowSave,
-        viewerTitle: widget.viewerTitle,
-        imageSaver: widget.imageSaver,
-      ),
-    ),
+    child: _picture(_index),
   );
 }
 

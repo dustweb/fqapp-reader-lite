@@ -72,7 +72,8 @@ String decodeTxtBytes(Uint8List bytes, {TxtEncoding? encoding}) {
   return decoded.replaceFirst(RegExp('^\\uFEFF'), '');
 }
 
-TxtEncoding _detectTxtEncoding(Uint8List bytes) {
+/// Honor an explicit BOM even when an earlier revision used a manual encoding.
+TxtEncoding? txtEncodingFromBom(Uint8List bytes) {
   if (bytes.length >= 4 &&
       ((bytes[0] == 0xff &&
               bytes[1] == 0xfe &&
@@ -96,6 +97,12 @@ TxtEncoding _detectTxtEncoding(Uint8List bytes) {
   if (bytes.length >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff) {
     return TxtEncoding.utf16Be;
   }
+  return null;
+}
+
+TxtEncoding _detectTxtEncoding(Uint8List bytes) {
+  final bom = txtEncodingFromBom(bytes);
+  if (bom != null) return bom;
   try {
     utf8.decode(bytes);
     return TxtEncoding.utf8;

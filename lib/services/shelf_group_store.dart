@@ -45,6 +45,8 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
   static const String unfiled = ShelfCategory.unfiled;
 
   // Structural limits for untrusted (restored) documents.
+  // Upper bound of DateTime.millisecondsSinceEpoch on all Dart platforms.
+  static const int _maxTimestamp = 8640000000000000;
   static const int hardMaxGroupRecords = 1000;
   static const int hardMaxAssignments = ShelfGroupLimits.assignments;
 
@@ -92,7 +94,10 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     if (raw != null) {
       Map<String, dynamic>? valid;
       try {
-        valid = validateOrganization(raw is String ? jsonDecode(raw) : raw);
+        valid = _validateOrganization(
+          raw is String ? jsonDecode(raw) : raw,
+          local: true,
+        );
       } on FormatException {
         await _quarantine(box, raw);
       } catch (error, stack) {
@@ -148,6 +153,25 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     }
     return Map.unmodifiable(result);
   }
+
+  int? pinnedAt(String id) =>
+      _hasVisibleGroup(id) ? _groups[id]!['pinnedAt'] as int? : null;
+
+  Future<void> setPinned(String id, bool pinned) => _organize(() async {
+    final box = _requireBox();
+    if (!_hasVisibleGroup(id)) throw const FormatException('分类已不存在');
+    if ((pinnedAt(id) != null) == pinned) return;
+    final next = exportOrganization();
+    final group = (next['groups'] as Map)[id] as Map<String, dynamic>;
+    final at = _stamp();
+    group['at'] = at;
+    if (pinned) {
+      group['pinnedAt'] = at;
+    } else {
+      group.remove('pinnedAt');
+    }
+    await _commit(box, next);
+  });
 
   String groupOf(MediaItem item) =>
       groupOfKey(ShelfIdentity.contentKeyOf(item));
@@ -234,11 +258,9 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         throw const FormatException('已有同名分类');
       }
       final next = _copyOrganization(exportOrganization());
-      (next['groups'] as Map<String, dynamic>)[id] = {
-        'name': trimmed,
-        'at': _stamp(),
-        'deleted': false,
-      };
+      final group = (next['groups'] as Map)[id] as Map<String, dynamic>;
+      group['name'] = trimmed;
+      group['at'] = _stamp();
       await _commit(box, next);
     });
   }
@@ -250,11 +272,10 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
       final next = _copyOrganization(exportOrganization());
       final current =
           (next['groups'] as Map<String, dynamic>)[id] as Map<String, dynamic>;
-      (next['groups'] as Map<String, dynamic>)[id] = {
-        ...current,
-        'at': _stamp(),
-        'deleted': true,
-      };
+      current
+        ..remove('pinnedAt')
+        ..['at'] = _stamp()
+        ..['deleted'] = true;
       await _commit(box, next);
     });
   }
@@ -334,7 +355,20 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
   /// Fills gaps only: existing groups/assignments win, tombstones never
   /// resurrect, same-name groups remap onto the local id, local-book keys are
   /// skipped, and an invalid document throws before any write.
-  Future<ShelfGroupMerge> mergeBackup(Object? organization) {
+  Future<ShelfGroupMerge> mergeBackup(Object? organization) =>
+      _mergeOrganization(organization);
+
+  /// Only live sync may update an existing group's pin. Compare inside the
+  /// write queue so a local edit made during the exchange still wins.
+  Future<ShelfGroupMerge> mergeSynced(
+    Object? organization, {
+    required Map<String, Map<String, dynamic>> baselineGroups,
+  }) => _mergeOrganization(organization, baselineGroups: baselineGroups);
+
+  Future<ShelfGroupMerge> _mergeOrganization(
+    Object? organization, {
+    Map<String, Map<String, dynamic>>? baselineGroups,
+  }) {
     final incoming = validateOrganization(organization);
     // Converted captures can fill the remaining slots on a nonempty device.
     // Ordinary backups still fail atomically on overflow.
@@ -354,6 +388,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         for (final entry in local.entries) entry.value: entry.key,
       };
       var addedGroups = 0;
+      var updatedPin = false;
 
       for (final entry in incomingGroups.entries) {
         final id = entry.key;
@@ -361,7 +396,19 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         final at = value['at'] as int;
         _advanceClock(at);
         if (value['deleted'] == true) continue;
-        if (nextGroups.containsKey(id)) continue;
+        final current = nextGroups[id] as Map<String, dynamic>?;
+        if (current != null) {
+          if (current['deleted'] != true &&
+              mapEquals(current, baselineGroups?[id]) &&
+              (current['pinnedAt'] != value['pinnedAt'] ||
+                  current['at'] != at && current['name'] == value['name'])) {
+            // Also adopt the merged timestamp after a pin/unpin round trip.
+            // Otherwise the next capture would publish the old record again.
+            nextGroups[id] = {...value, 'name': current['name']};
+            updatedPin = true;
+          }
+          continue;
+        }
         final name = value['name'] as String;
         final existing = idByName[name];
         if (existing != null) {
@@ -373,7 +420,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
                 nextGroups.length >= maxGroupRecords)) {
           continue;
         }
-        nextGroups[id] = {'name': name, 'at': at, 'deleted': false};
+        nextGroups[id] = value;
         idByName[name] = id;
         remap[id] = id;
         addedGroups++;
@@ -414,7 +461,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
         throw const FormatException('分类记录已满，请合并现有分类');
       }
 
-      if (addedGroups == 0 && addedAssignments == 0) {
+      if (!updatedPin && addedGroups == 0 && addedAssignments == 0) {
         await box.flush();
         return (groups: 0, assignments: 0);
       }
@@ -520,7 +567,29 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     Object? input, {
     int maxGroups = hardMaxGroupRecords,
     int maxAssignments = hardMaxAssignments,
+  }) => _validateOrganization(
+    input,
+    maxGroups: maxGroups,
+    maxAssignments: maxAssignments,
+  );
+
+  static Map<String, dynamic> _validateOrganization(
+    Object? input, {
+    int maxGroups = hardMaxGroupRecords,
+    int maxAssignments = hardMaxAssignments,
+    bool local = false,
   }) {
+    int timestamp(Object? value, {bool pin = false}) {
+      if (value is! int || value < (pin ? 1 : 0)) {
+        throw const FormatException('分类时间格式有误');
+      }
+      if (value <= _maxTimestamp) return value;
+      // Older versions accepted oversized integers. Preserve the rest of
+      // an existing Hive document without feeding these values to the clock.
+      if (local) return pin ? 1 : 0;
+      throw const FormatException('分类时间超出范围');
+    }
+
     if (input is! Map ||
         input['version'] != 1 ||
         input['groups'] is! Map ||
@@ -545,15 +614,17 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
           value['name'] is! String ||
           (value['name'] as String).trim().isEmpty ||
           (value['name'] as String).length > 30 ||
-          value['at'] is! int ||
-          (value['at'] as int) < 0 ||
           value.containsKey('deleted') && value['deleted'] is! bool) {
         throw const FormatException('分类数据格式有误');
       }
+      final pin = value.containsKey('pinnedAt')
+          ? timestamp(value['pinnedAt'], pin: true)
+          : null;
       groups[key] = {
         'name': (value['name'] as String).trim(),
-        'at': value['at'] as int,
+        'at': timestamp(value['at']),
         'deleted': value['deleted'] == true,
+        if (value['deleted'] != true) 'pinnedAt': ?pin,
       };
     }
     final assignments = result['assignments'] as Map<String, dynamic>;
@@ -566,14 +637,12 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
           value is! Map ||
           value['group'] is! String ||
           (value['group'] as String).length > 80 ||
-          !_isAssignmentGroup(value['group'] as String) ||
-          value['at'] is! int ||
-          (value['at'] as int) < 0) {
+          !_isAssignmentGroup(value['group'] as String)) {
         throw const FormatException('分类书籍格式有误');
       }
       assignments[key] = {
         'group': value['group'] as String,
-        'at': value['at'] as int,
+        'at': timestamp(value['at']),
       };
     }
     return result;
@@ -680,6 +749,8 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
     for (final value in [..._groups.values, ..._assignments.values]) {
       final at = value['at'];
       if (at is int) _advanceClock(at);
+      final pin = value['pinnedAt'];
+      if (pin is int) _advanceClock(pin);
     }
   }
 
@@ -711,6 +782,7 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
 
   int _stamp() {
     final now = DateTime.now().millisecondsSinceEpoch;
+    if (_clock >= _maxTimestamp) return _clock = now;
     return _clock = now > _clock ? now : _clock + 1;
   }
 

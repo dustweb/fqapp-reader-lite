@@ -81,9 +81,55 @@ class ParagraphIdeas {
   static const bubbleGateChannel = 3;
 }
 
+/// Paragraph-map keys at or above this value are chapter-level buckets, not
+/// body paragraphs. The official response uses 10000 for 章末章评; text-source
+/// adapters use 1000000 (`legadoChapterEndParaIndex`).
+const int chapterEndIdeaParaIndexFloor = 10000;
+
+/// Whether [paraIndex] addresses the chapter-end (章末章评) bucket rather than
+/// a body paragraph.
+bool isChapterEndIdeaParaIndex(int? paraIndex) =>
+    paraIndex != null && paraIndex >= chapterEndIdeaParaIndexFloor;
+
+/// The chapter-end aggregate bucket, if the payload carries one.
+ParagraphIdeas? chapterEndIdeaBucket(ChapterIdeas ideas) {
+  ParagraphIdeas? best;
+  for (final p in ideas.paragraphs) {
+    if (p.paraIndex < chapterEndIdeaParaIndexFloor) continue;
+    if (best == null || p.paraIndex > best.paraIndex) best = p;
+  }
+  return best;
+}
+
+/// Paragraph key of the chapter-end bucket when it has comments; null when
+/// the chapter has no genuine chapter-end bucket (never falls back to the
+/// last body paragraph).
+int? chapterEndIdeaParaIndex(ChapterIdeas ideas) {
+  final bucket = chapterEndIdeaBucket(ideas);
+  return bucket != null && bucket.count > 0 ? bucket.paraIndex : null;
+}
+
+/// Comment count of the chapter-end bucket (0 when none).
+int chapterEndIdeaCount(ChapterIdeas ideas) {
+  final bucket = chapterEndIdeaBucket(ideas);
+  return bucket != null && bucket.count > 0 ? bucket.count : 0;
+}
+
+/// Paragraph index the 本章评论 entry opens: the real chapter-end bucket when
+/// the chapter has one, otherwise this source's chapter-end index. Opening it
+/// never falls back to the last body paragraph; a chapter with no 章末章评
+/// shows the empty chapter discussion instead.
+int chapterEndIdeaTargetIndex(ChapterIdeas ideas) =>
+    chapterEndIdeaParaIndex(ideas) ?? ideas.chapterEndParaIndex;
+
 /// Every paragraph idea bucket for one chapter.
 class ChapterIdeas {
-  const ChapterIdeas({this.itemVersion = '', this.paragraphs = const []});
+  const ChapterIdeas({
+    this.itemVersion = '',
+    this.paragraphs = const [],
+    this.chapterEndParaIndex = chapterEndIdeaParaIndexFloor,
+    this.hasUncountedChapterComments = false,
+  });
 
   static const empty = ChapterIdeas();
 
@@ -91,6 +137,24 @@ class ChapterIdeas {
   final String itemVersion;
 
   final List<ParagraphIdeas> paragraphs;
+
+  /// This source's chapter-end bucket key: 10000 for the official API, 1000000
+  /// for text (Legado) sources. Only used as the entry target when the payload
+  /// carries no chapter-end bucket with comments.
+  final int chapterEndParaIndex;
+
+  /// The source supplies a chapter discussion but omitted its count. An
+  /// explicit zero, in contrast, may fall back to a populated paragraph.
+  final bool hasUncountedChapterComments;
+
+  bool get canOpenChapterComments =>
+      hasUncountedChapterComments ||
+      paragraphs.any(
+        (p) =>
+            p.hasIdeas ||
+            (chapterEndParaIndex != chapterEndIdeaParaIndexFloor &&
+                p.paraIndex == chapterEndParaIndex),
+      );
 
   bool get isEmpty => paragraphs.isEmpty;
   bool get isNotEmpty => paragraphs.isNotEmpty;
@@ -123,6 +187,52 @@ class ChapterIdeas {
       sum += p.count;
     }
     return sum;
+  }
+
+  /// Comment count shown on the 本章评论 entry.
+  ///
+  /// Official sources (番茄) count paragraph ideas toward the chapter's total,
+  /// matching the shipped reader. Text sources (Legado) prefer their own
+  /// chapter-end bucket, but fall back to the whole-chapter total when the
+  /// source has no chapter-comment rule or returns no count (QQ 浏览器、部分七猫章节),
+  /// so the entry never reads 0 while paragraph comments exist.
+  int get chapterCommentsCount {
+    if (hasUncountedChapterComments) return 0;
+    if (chapterEndParaIndex == chapterEndIdeaParaIndexFloor) return total;
+    final endCount = chapterEndIdeaCount(this);
+    return endCount > 0 ? endCount : total;
+  }
+
+  /// Paragraph bucket the 本章评论 entry opens.
+  ///
+  /// Official sources open the last bucket if populated, otherwise the
+  /// first populated one. Text sources prefer their real chapter-end
+  /// bucket and likewise fall back to the last paragraph bucket instead of an
+  /// empty chapter-end discussion when the source has no chapter comments.
+  int get chapterCommentsTarget {
+    if (hasUncountedChapterComments) return chapterEndParaIndex;
+    if (chapterEndParaIndex == chapterEndIdeaParaIndexFloor) {
+      final last = paragraphs.lastOrNull?.paraIndex;
+      return discussionParagraph(last)?.paraIndex ?? chapterEndParaIndex;
+    }
+    final endIndex = chapterEndIdeaParaIndex(this);
+    if (endIndex != null) return endIndex;
+    if (withIdeas.isNotEmpty) return withIdeas.last.paraIndex;
+    return paragraphs.isEmpty ? chapterEndParaIndex : paragraphs.last.paraIndex;
+  }
+
+  /// Resolve the same discussion for the sheet and desktop dock. Only text
+  /// sources can supply chapter comments without a count in the index.
+  ParagraphIdeas? discussionParagraph(int? requested) {
+    if (requested != null) {
+      final paragraph = forParagraph(requested);
+      if (paragraph != null && paragraph.hasIdeas) return paragraph;
+      if (chapterEndParaIndex != chapterEndIdeaParaIndexFloor &&
+          requested == chapterEndParaIndex) {
+        return paragraph ?? ParagraphIdeas(paraIndex: requested);
+      }
+    }
+    return paragraphs.where((p) => p.hasIdeas).firstOrNull;
   }
 
   ParagraphIdeas? forParagraph(int paraIndex) {
@@ -161,6 +271,7 @@ class ChapterIdeas {
     return ChapterIdeas(
       itemVersion: '${data['item_version'] ?? ''}',
       paragraphs: List.unmodifiable(paragraphs),
+      chapterEndParaIndex: chapterEndIdeaParaIndexFloor,
     );
   }
 }

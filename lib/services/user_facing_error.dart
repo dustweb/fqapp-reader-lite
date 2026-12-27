@@ -5,6 +5,23 @@ import 'package:http/http.dart' as http;
 
 import 'api_client.dart';
 import 'backend_transport.dart';
+import 'drama_contract.dart';
+
+String chapterLoadError(Object error) {
+  if (error is ApiException) {
+    switch (error.failure) {
+      case ApiFailure.denied:
+        return '当前没有本章的阅读权限';
+      case ApiFailure.limited:
+        return '请求过于频繁，请稍后重试';
+      case ApiFailure.malformed:
+        return '正文解析失败，请稍后重试';
+      default:
+        break;
+    }
+  }
+  return userFacingError(error);
+}
 
 final _hasCuratedText = RegExp(r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]');
 

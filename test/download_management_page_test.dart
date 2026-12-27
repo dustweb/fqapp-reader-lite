@@ -8,6 +8,9 @@ import 'package:fqapp/pages/cached_library_page.dart';
 import 'package:fqapp/pages/comic_download_sheet.dart';
 import 'package:fqapp/pages/detail_page.dart';
 import 'package:fqapp/pages/drama_download_sheet.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/widgets/expressive/expressive_status.dart';
 import 'package:fqapp/services/audio_download_store.dart';
 import 'package:fqapp/services/audio_downloader.dart';
 import 'package:fqapp/services/cached_library.dart';
@@ -162,6 +165,62 @@ void main() {
     onClearFinishedNovels: onClearFinished,
   );
 
+  testWidgets('下载管理列出空章，可按章节 ID 单独补下载或只补其余缺章', (tester) async {
+    final requests = <String>[];
+    var recovered = false;
+    final task = WholeBookDownload.start(
+      cache: MemoryChapterCache(),
+      book: CachedBook(
+        id: 'gaps',
+        title: '山间小记',
+        chapters: [
+          for (var i = 1; i <= 5; i++)
+            Chapter(itemId: 'c$i', title: '第$i章', volumeName: ''),
+        ],
+      ),
+      loader: (chapter) async {
+        requests.add(chapter.itemId);
+        if (!recovered && {'c2', 'c4'}.contains(chapter.itemId)) return '';
+        return _okText('正文');
+      },
+      startIndex: 0,
+      count: 5,
+    );
+    final manager = DownloadManager(
+      audioDownloader: audioDownloader,
+      dramaDownloader: dramaDownloader,
+      comics: comicDownloads,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CachedLibraryPage(library: library, downloadManager: manager),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(task.value.incomplete, isTrue);
+    expect(find.text('待补下载'), findsOneWidget);
+    expect(find.textContaining('已保存 3/5 章'), findsOneWidget);
+    expect(find.text('下载失败'), findsNothing);
+    await tester.tap(find.text('查看缺失章节（2）'));
+    await tester.pumpAndSettle();
+    expect(find.text('第2章'), findsOneWidget);
+    expect(find.text('第4章'), findsOneWidget);
+    expect(find.text('第3章'), findsNothing);
+    requests.clear();
+    recovered = true;
+    await tester.tap(find.byKey(const ValueKey('retry-missing-text-c4')));
+    await tester.pumpAndSettle();
+    expect(requests, ['c4']);
+    expect(task.value.missingTextChapters.single.itemId, 'c2');
+    expect(find.textContaining('已保存 4/5 章'), findsOneWidget);
+    await tester.tap(find.text('补下载缺章'));
+    await tester.pumpAndSettle();
+    expect(requests, ['c4', 'c2']);
+    expect(task.value.completed, 5);
+    expect(find.text('已完成'), findsOneWidget);
+    expect(find.textContaining('查看缺失章节'), findsNothing);
+  });
+
   testWidgets(
     'empty state renders download management title and clean notice',
     (tester) async {
@@ -184,117 +243,119 @@ void main() {
     },
   );
 
-  testWidgets(
-    'downloading task displays progress, supports pause/resume, and completes cleanly',
-    (tester) async {
-      final cache = MemoryChapterCache();
-      final chapters = [
-        for (var i = 0; i < 4; i++)
-          Chapter(itemId: 'c$i', title: '第${i + 1}章', volumeName: ''),
-      ];
-      final gates = [for (var i = 0; i < 4; i++) Completer<String>()];
-      final batch = ChapterDownload(
-        cache: cache,
-        book: CachedBook(id: 'b-run', title: '进度测试小说', chapters: chapters),
-        loader: (chapter) {
-          final index = chapters.indexWhere((c) => c.itemId == chapter.itemId);
-          return gates[index].future;
-        },
-      );
-      addTearDown(() async {
-        for (final gate in gates) {
-          if (!gate.isCompleted) gate.complete(_okText('teardown'));
-        }
-        await batch.cancelAndWait();
-      });
-      final changes = ValueNotifier<int>(0);
-      batch.addListener(() => changes.value++);
-      final tasks = [batch];
-      final manager = makeManager(
-        novelTasks: tasks,
-        novelChanges: changes,
-        onPause: (_) => batch.pause(),
-        onResume: (_) => batch.resume(),
-        onCancel: (_) async {
+  for (final expressive in [false, true]) {
+    testWidgets(
+      'downloading task displays progress, supports pause/resume, and completes cleanly (expressive=$expressive)',
+      (tester) async {
+        final cache = MemoryChapterCache();
+        final chapters = [
+          for (var i = 0; i < 4; i++)
+            Chapter(itemId: 'c$i', title: '第${i + 1}章', volumeName: ''),
+        ];
+        final gates = [for (var i = 0; i < 4; i++) Completer<String>()];
+        final batch = ChapterDownload(
+          cache: cache,
+          book: CachedBook(id: 'b-run', title: '进度测试小说', chapters: chapters),
+          loader: (chapter) {
+            final index = chapters.indexWhere(
+              (c) => c.itemId == chapter.itemId,
+            );
+            return gates[index].future;
+          },
+        );
+        addTearDown(() async {
+          for (final gate in gates) {
+            if (!gate.isCompleted) gate.complete(_okText('teardown'));
+          }
           await batch.cancelAndWait();
-          tasks.clear();
-          changes.value++;
-        },
-        onDismiss: (_) {
-          tasks.clear();
-          changes.value++;
-        },
-      );
+        });
+        final changes = ValueNotifier<int>(0);
+        batch.addListener(() => changes.value++);
+        final tasks = [batch];
+        final manager = makeManager(
+          novelTasks: tasks,
+          novelChanges: changes,
+          onPause: (_) => batch.pause(),
+          onResume: (_) => batch.resume(),
+          onCancel: (_) async {
+            await batch.cancelAndWait();
+            tasks.clear();
+            changes.value++;
+          },
+          onDismiss: (_) {
+            tasks.clear();
+            changes.value++;
+          },
+        );
 
-      unawaited(batch.start(startIndex: 0, count: 4, pin: true));
-      gates[0].complete(_okText('第一章'));
-      await _waitFor(tester, () => batch.value.completed == 1);
+        unawaited(batch.start(startIndex: 0, count: 4, pin: true));
+        gates[0].complete(_okText('第一章\n\n这是正文。'));
+        await _waitFor(tester, () => batch.value.completed == 1);
 
-      await tester.pumpWidget(
-        MaterialApp(
-          home: CachedLibraryPage(library: library, downloadManager: manager),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: expressive
+                ? AppTheme.createTheme(
+                    Brightness.light,
+                    style: AppThemeStyle.expressive,
+                  )
+                : null,
+            home: CachedLibraryPage(library: library, downloadManager: manager),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.text('下载任务'), findsOneWidget);
-      expect(find.text('进度测试小说'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('download-task-status-book:b-run')),
-        findsOneWidget,
-      );
-      expect(find.text('下载中'), findsOneWidget);
-      expect(find.textContaining('已下 1/4 章'), findsOneWidget);
-      expect(find.text('25%'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('download-task-pause-book:b-run')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('download-task-cancel-book:b-run')),
-        findsOneWidget,
-      );
+        expect(find.text('下载任务'), findsOneWidget);
+        expect(find.text('进度测试小说'), findsOneWidget);
+        // M3EButtonGroup also lays out a hidden copy to measure each label.
+        Finder action(String name) => find
+            .byKey(ValueKey('download-task-$name-book:b-run'))
+            .hitTestable();
+        final badge = find.byType(ExpressiveStatus);
+        expect(badge, expressive ? findsOneWidget : findsNothing);
+        if (expressive) {
+          expect(tester.widget<ExpressiveStatus>(badge).count, 1);
+        }
+        expect(
+          find.byKey(const ValueKey('download-task-status-book:b-run')),
+          findsOneWidget,
+        );
+        expect(find.text('下载中'), findsOneWidget);
+        expect(find.textContaining('已下 1/4 章'), findsOneWidget);
+        expect(find.text('25%'), findsOneWidget);
+        expect(action('pause'), findsOneWidget);
+        expect(action('cancel'), findsOneWidget);
 
-      // Tap pause.
-      await tester.tap(
-        find.byKey(const ValueKey('download-task-pause-book:b-run')),
-      );
-      await tester.pump();
-      expect(find.text('已暂停'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('download-task-resume-book:b-run')),
-        findsOneWidget,
-      );
+        // Tap pause.
+        await tester.tap(action('pause'));
+        await tester.pump();
+        expect(find.text('已暂停'), findsOneWidget);
+        expect(badge, findsNothing);
+        expect(action('resume'), findsOneWidget);
 
-      // Complete remaining chapters and tap resume.
-      gates[1].complete(_okText('第二章'));
-      gates[2].complete(_okText('第三章'));
-      gates[3].complete(_okText('第四章'));
-      await tester.tap(
-        find.byKey(const ValueKey('download-task-resume-book:b-run')),
-      );
-      await _waitFor(tester, () => batch.value.isCompleted);
-      await tester.pumpAndSettle();
+        // Complete remaining chapters and tap resume.
+        gates[1].complete(_okText('第二章\n\n这是正文。'));
+        gates[2].complete(_okText('第三章\n\n这是正文。'));
+        gates[3].complete(_okText('第四章\n\n这是正文。'));
+        await tester.tap(action('resume'));
+        await _waitFor(tester, () => batch.value.isCompleted);
+        await tester.pumpAndSettle();
 
-      expect(find.text('已完成'), findsOneWidget);
-      expect(find.textContaining('缓存完成'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('download-task-dismiss-book:b-run')),
-        findsOneWidget,
-      );
+        expect(find.text('已完成'), findsOneWidget);
+        expect(find.textContaining('缓存完成'), findsOneWidget);
+        expect(action('dismiss'), findsOneWidget);
 
-      // Dismiss completed record.
-      await tester.tap(
-        find.byKey(const ValueKey('download-task-dismiss-book:b-run')),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('download-tasks-section')),
-        findsNothing,
-      );
-    },
-  );
+        // Dismiss completed record.
+        await tester.tap(action('dismiss'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('download-tasks-section')),
+          findsNothing,
+        );
+      },
+    );
+  }
 
   testWidgets(
     'failed task displays explicit error banner and recovers on retry',

@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 
+import 'reader_mark_migration.dart';
+import 'reader_mark_moves.dart';
+
 /// A local reading location, independent of underlines and shelf membership.
 @immutable
 class ReaderBookmark {
@@ -96,6 +99,18 @@ class ReaderBookmarkStore {
   Future<Box<dynamic>>? _opening;
   Future<void> _writes = Future<void>.value();
 
+  /// Finish callbacks before a widget test closes Hive and drops its zone.
+  @visibleForTesting
+  Future<void> drainWritesForTesting() async {
+    Future<void> pending;
+    do {
+      pending = _writes;
+      await pending;
+    } while (!identical(pending, _writes));
+    _writes = Future<void>.value();
+    _opening = null;
+  }
+
   Future<Box<dynamic>> _box() async {
     if (!hiveReady) throw StateError('书签存储尚未就绪');
     try {
@@ -118,6 +133,12 @@ class ReaderBookmarkStore {
   }
 
   Future<List<ReaderBookmark>> loadBook(String bookId) => _snapshot(bookId);
+
+  Future<void> moveMarks(ReaderMarkMoves moves, {bool undo = false}) =>
+      _serialize((box) async {
+        await moves.apply(box, undo: undo);
+        changes.value++;
+      });
 
   Future<List<ReaderBookmark>> backupSnapshot() => _snapshot(null);
 
@@ -170,6 +191,20 @@ class ReaderBookmarkStore {
         await box.put(record.key, record.toMap());
         changes.value++;
       });
+
+  Future<void> remapBook(
+    String bookId,
+    ReaderBookmark Function(ReaderBookmark) move,
+    Future<void> Function(ReaderMarkMigration) commit,
+  ) => _serialize((box) async {
+    await remapBookMarks(box, bookId, (raw) {
+      final mark = ReaderBookmark.fromMap(raw);
+      if (mark == null) throw const FormatException('书签记录无法读取');
+      final updated = move(mark);
+      return (updated.key, updated.toMap());
+    }, commit);
+    changes.value++;
+  });
 
   Future<void> replaceAllForRollback(Iterable<ReaderBookmark> records) =>
       _serialize((box) async {

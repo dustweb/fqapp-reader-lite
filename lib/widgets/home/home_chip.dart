@@ -35,6 +35,7 @@ class HomeChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final labelStyle = Theme.of(context).textTheme.labelLarge;
     final minimal = palette.isMinimal;
     // eink 下 palette.ink = 黑、palette.canvas = 白，下面两行自然得到
     // 黑底白字 / 白底黑字；非 eink 沿用搜索页的 soft → ink 选中。
@@ -73,6 +74,8 @@ class HomeChip extends StatelessWidget {
           visualDensity: VisualDensity.standard,
           shape: shape,
           textStyle: TextStyle(
+            fontFamily: labelStyle?.fontFamily,
+            fontFamilyFallback: labelStyle?.fontFamilyFallback,
             fontSize: 13,
             height: 1.2,
             fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,

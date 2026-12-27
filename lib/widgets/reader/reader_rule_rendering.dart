@@ -243,6 +243,7 @@ List<Map<String, dynamic>> resolveReaderRuleDecorations(
   required bool title,
   required int sourceStart,
   String? documentText,
+  ReaderRuleResolver? resolver,
   String Function(String localPath)? assetUrlResolver,
   double scale = 1,
 }) {
@@ -279,12 +280,13 @@ List<Map<String, dynamic>> resolveReaderRuleDecorations(
       }),
     );
   }
-  final matches = ReaderRuleResolver(preferences: preferences).matches(
-    text,
-    title: title,
-    sourceStart: sourceStart,
-    documentText: documentText,
-  );
+  final matches = (resolver ?? ReaderRuleResolver(preferences: preferences))
+      .matches(
+        text,
+        title: title,
+        sourceStart: sourceStart,
+        documentText: documentText,
+      );
   for (final match in _decorationMatches(matches)) {
     final rule = match.rule;
     final background = rule.color('bgColor', night);

@@ -109,6 +109,7 @@ function Confirm-Pack($Digest) {
 
 function Save-Preview {
     $old = Get-Preview
+    if ($env:PREVIOUS_RELEASE_ID -and $old.id -ne $env:PREVIOUS_RELEASE_ID) { throw 'Preview changed' }
     # A missing optional ZIP (including a withdrawal or failed verification)
     # is never itself a reason to request another signature.
     $prior = @($old.assets | Where-Object { $_.name -cmatch '^fqapp-windows-v[0-9]+\.[0-9]+\.[0-9]+\.zip$' })
@@ -143,39 +144,66 @@ function Save-Preview {
     if ($current.id -ne $old.id -or (Get-Asset $current $zip 512MB).id -ne $asset.id -or
         (Get-Asset $current $normal 512MB).digest -cne "sha256:$normalHash" -or
         (Get-Asset $current $feed 64KB).id -ne $permit.id) { throw 'Preview changed during verification' }
-    if ($permit) {
-        # Immediately before release deletion, remove this exact asset by ID.
-        # A concurrent revocation wins: 404 (or any error) means no transfer.
-        gh api --method DELETE "repos/$repo/releases/assets/$($permit.id)" --silent
-        if ($LASTEXITCODE) { throw 'Approval was withdrawn or could not be transferred' }
-    }
-    @{ old = $old.id; zip = $asset.digest; feed = $permit.digest } |
+    # Saving must be read-only: the old release may be restored on failure.
+    @{ old = $old.id; zipId = $asset.id; zip = $asset.digest; feed = $permit.digest; permit = $permit.id } |
         ConvertTo-Json | Set-Content -LiteralPath $plan
+}
+
+function Confirm-Source($Saved, $Id) {
+    # A local copy cannot authorize restoring a ZIP or approval that has
+    # since been withdrawn, replaced or moved to a different rollback.
+    $old = Get-Metadata "releases/$($Saved.old)"
+    $sourceZip = Get-Asset $old $zip 512MB
+    $permit = Get-Asset $old $feed 64KB
+    if ($old.id -ne $Saved.old -or !$old.draft -or !$old.prerelease -or
+        $old.tag_name -cnotlike "fqapp-rollback-$Id-*" -or
+        (Get-Asset $old $normal 512MB).digest -cne "sha256:$normalHash" -or
+        $sourceZip.id -ne $Saved.zipId -or $sourceZip.digest -cne $Saved.zip -or
+        $permit.id -ne $Saved.permit -or $permit.digest -cne $Saved.feed) {
+        throw 'Source preview changed during transfer'
+    }
+}
+
+function Confirm-Target($Saved, $Id, $UploadedZip) {
+    $current = Get-Preview
+    $portable = Get-Asset $current $zip 512MB
+    if ($current.id -ne $Id -or (Get-Metadata 'git/ref/tags/preview').object.sha -cne $env:SHA -or
+        (Get-Asset $current $normal 512MB).digest -cne "sha256:$normalHash" -or
+        (!$UploadedZip -and $portable) -or
+        ($UploadedZip -and ($portable.digest -cne $Saved.zip -or $portable.id -ne $UploadedZip.id)) -or
+        (Get-Asset $current $feed 64KB)) {
+        throw 'New preview no longer matches'
+    }
 }
 
 function Restore-Preview {
     $saved = Get-Content -LiteralPath $plan -Raw | ConvertFrom-Json
     $id = (Get-Preview).id
-    if ($id -eq $saved.old) { throw 'Preview not recreated' }
+    if ($id -eq $saved.old -or $saved.old -ne $env:PREVIOUS_RELEASE_ID -or $id -ne $env:REPLACEMENT_ID) {
+        throw 'Unexpected source or replacement ID'
+    }
+    $uploaded = $null
     foreach ($name in $zip,$feed) {
         $isZip = $name -ceq $zip
         $digest = if ($isZip) { $saved.zip } else { $saved.feed }
         if (!$digest) { return }
         $path = Join-Path $Work $name
-        $current = Get-Preview
-        $portable = Get-Asset $current $zip 512MB
-        if ($current.id -ne $id -or (Get-Metadata 'git/ref/tags/preview').object.sha -cne $env:SHA -or
-            (Get-Asset $current $normal 512MB).digest -cne "sha256:$normalHash" -or
-            ($isZip -and $portable) -or
-            (!$isZip -and ($portable.digest -cne $saved.zip -or $portable.id -ne $uploaded.id)) -or
-            (Get-Asset $current $feed 64KB) -or "sha256:$(Get-Digest $path)" -cne $digest) {
-            throw 'New preview no longer matches'
+        if ("sha256:$(Get-Digest $path)" -cne $digest) { throw 'New preview no longer matches' }
+        Confirm-Source $saved $id
+        Confirm-Target $saved $id $uploaded
+        if (!$isZip) {
+            # Claim approval only after the new ZIP and target have been verified.
+            # A concurrent withdrawal or ambiguous response must stop reuse.
+            if (!$saved.permit) { throw 'Missing approval ID' }
+            gh api --method DELETE "repos/$repo/releases/assets/$($saved.permit)" --silent
+            if ($LASTEXITCODE) { throw 'Approval was withdrawn or could not be transferred' }
+            Confirm-Target $saved $id $uploaded
         }
         # Pin the release ID, never overwrite a concurrent pack/approval.
         $uri = "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$name"
         $uploaded = Invoke-RestMethod -Method Post -Uri $uri -MaximumRedirection 0 -InFile $path `
             -ContentType 'application/octet-stream' -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
-        if ($uploaded.state -cne 'uploaded' -or $uploaded.name -cne $name -or
+        if ($uploaded.id -notmatch '^[1-9][0-9]*$' -or $uploaded.state -cne 'uploaded' -or $uploaded.name -cne $name -or
             $uploaded.digest -cne $digest) { throw 'Upload mismatch' }
         Write-Host "Reused $name"
     }

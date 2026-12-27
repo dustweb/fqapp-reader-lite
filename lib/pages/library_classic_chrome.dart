@@ -7,7 +7,8 @@ mixin _LibraryClassicChrome on _LibraryShelfViews {
 
   bool _classicHasFiltersForTab(int tab) =>
       _activeFiltersForTab(tab) > 0 ||
-      _categoryForTab(tab) != ShelfCategory.all ||
+      (_categoryForTab(tab) != ShelfCategory.all &&
+          !_insideFolderForTab(tab)) ||
       (tab != 1 && _hasShelfSearch) ||
       (tab == 0 && _shelfKindFilter != null) ||
       (tab == 2 && _collectionFilter != null);

@@ -1,5 +1,7 @@
 // Legacy presentation from issue #288, fqapp-backup@f329399.
 // Reads the current application stores; no legacy data or networking is copied.
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ECard, M3ECardVariant, M3EShapeContainer, M3EShapeKind;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -7,6 +9,7 @@ import '../../pages/about_page.dart';
 import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
+import '../expressive/expressive_motion.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../settings/settings_widgets.dart';
@@ -36,26 +39,7 @@ class ClassicMinePrimaryTools extends StatelessWidget {
               ),
             ),
           ),
-          SettingsGroupCard(
-            indent: 16,
-            children: [
-              ClassicMineEntryRow(
-                icon: LucideIcons.hard_drive_download,
-                label: '离线缓存',
-                onTap: () => _showCacheChoices(context),
-              ),
-              ClassicMineEntryRow(
-                icon: LucideIcons.archive_restore,
-                label: '备份与导入',
-                onTap: () => _push(context, const LibraryBackupPage()),
-              ),
-              ClassicMineEntryRow(
-                icon: LucideIcons.rss,
-                label: 'RSS 订阅',
-                onTap: () => _push(context, const RssSubscriptionsPage()),
-              ),
-            ],
-          ),
+          const _MineTools(phone: true),
         ],
       ),
     );
@@ -78,23 +62,7 @@ class ClassicMineEntries extends StatelessWidget {
       child: Column(
         children: [
           Divider(height: 1, thickness: 0.6, color: palette.line),
-          if (showTools) ...[
-            ClassicMineEntryRow(
-              icon: LucideIcons.rss,
-              label: 'RSS 订阅',
-              onTap: () => _push(context, const RssSubscriptionsPage()),
-            ),
-            ClassicMineEntryRow(
-              icon: LucideIcons.hard_drive_download,
-              label: '离线缓存',
-              onTap: () => _showCacheChoices(context),
-            ),
-            ClassicMineEntryRow(
-              icon: LucideIcons.archive_restore,
-              label: '备份与导入',
-              onTap: () => _push(context, const LibraryBackupPage()),
-            ),
-          ],
+          if (showTools) const _MineTools(phone: false),
           ClassicMineEntryRow(
             icon: LucideIcons.info,
             label: '关于',
@@ -102,6 +70,113 @@ class ClassicMineEntries extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MineTools extends StatelessWidget {
+  const _MineTools({required this.phone});
+
+  final bool phone;
+
+  @override
+  Widget build(BuildContext context) {
+    final cache = ClassicMineEntryRow(
+      icon: LucideIcons.hard_drive_download,
+      label: '离线缓存',
+      onTap: () => _showCacheChoices(context),
+    );
+    final backup = ClassicMineEntryRow(
+      icon: LucideIcons.archive_restore,
+      label: '备份与导入',
+      onTap: () => _push(context, const LibraryBackupPage()),
+    );
+    final rss = ClassicMineEntryRow(
+      icon: LucideIcons.rss,
+      label: 'RSS 订阅',
+      onTap: () => _push(context, const RssSubscriptionsPage()),
+    );
+    Widget rows() => phone
+        ? SettingsGroupCard(indent: 16, children: [cache, backup, rss])
+        : Column(children: [rss, cache, backup]);
+    if (!useExpressiveControls(context, HomePalette.of(context))) return rows();
+
+    final colors = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Allow room for the longest label and keep the list at large font sizes.
+        final gutter = phone ? 0.0 : homeGutter;
+        final tileWidth = (constraints.maxWidth - 2 * gutter - 16) / 3;
+        if (tileWidth < 12 + 5 * MediaQuery.textScalerOf(context).scale(14)) {
+          return rows();
+        }
+        Widget tool(
+          ClassicMineEntryRow entry,
+          M3EShapeKind shape,
+          Color fill,
+          Color ink,
+        ) => Expanded(
+          child: M3ECard(
+            variant: M3ECardVariant.filled,
+            color: fill,
+            borderRadius: BorderRadius.circular(24),
+            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+            onPressed: entry.onTap,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                M3EShapeContainer(
+                  kind: shape,
+                  width: 44,
+                  height: 44,
+                  color: ink,
+                  child: Center(child: Icon(entry.icon, size: 21, color: fill)),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  entry.label,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        return Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: gutter,
+            vertical: phone ? 0 : 12,
+          ),
+          child: Row(
+            children: [
+              tool(
+                cache,
+                M3EShapeKind.cookie9Sided,
+                colors.primaryContainer,
+                colors.onPrimaryContainer,
+              ),
+              const SizedBox(width: 8),
+              tool(
+                backup,
+                M3EShapeKind.gem,
+                colors.secondaryContainer,
+                colors.onSecondaryContainer,
+              ),
+              const SizedBox(width: 8),
+              tool(
+                rss,
+                M3EShapeKind.clover4Leaf,
+                colors.tertiaryContainer,
+                colors.onTertiaryContainer,
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -137,7 +212,13 @@ class ClassicMineEntryRow extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           child: Row(
             children: [
-              Icon(icon, size: 18, color: palette.muted),
+              Icon(
+                icon,
+                size: palette.isExpressive ? 22 : 18,
+                color: palette.isExpressive
+                    ? palette.accentText
+                    : palette.muted,
+              ),
               const SizedBox(width: 14),
               Expanded(
                 child: Text(

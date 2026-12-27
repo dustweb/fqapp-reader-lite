@@ -1,19 +1,68 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3ENavigationRail,
+        M3ENavigationRailType,
+        M3ENavigationRailSection,
+        M3ENavigationRailDestination;
 import 'package:material_ui/material_ui.dart';
+import 'expressive/expressive_motion.dart';
 
 import '../services/shell_layout.dart';
 import '../pages/settings_page.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
 import 'desktop_shell_scope.dart';
+import 'app_motion.dart';
 import 'desktop_window_bar.dart';
+import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
 
-final desktopTab = ValueNotifier<int>(0);
+final desktopTab = DesktopTabs();
+
+/// 桌面端主导航用保活的标签页，不会为切换标签创建路由。
+class DesktopTabs extends ValueNotifier<int> {
+  DesktopTabs() : super(0);
+
+  final _previous = <int>[];
+
+  void reset(int initial) {
+    _previous.clear();
+    super.value = initial;
+  }
+
+  @override
+  set value(int next) {
+    if (value == next) return;
+    // 每个标签只保留最近一次访问，连续后退不会在两页间循环。
+    _previous.remove(next);
+    _previous.add(value);
+    super.value = next;
+  }
+
+  void back() {
+    final visible = ShellLayoutStore.instance.value.visibleIds(
+      DramaFeaturePreferences.visible,
+    );
+    while (_previous.isNotEmpty) {
+      final tab = _previous.removeLast();
+      if (visible.contains(tab)) {
+        super.value = tab;
+        return;
+      }
+    }
+  }
+}
 
 class DesktopAppFrame extends StatefulWidget {
-  const DesktopAppFrame({super.key, required this.child});
+  const DesktopAppFrame({
+    super.key,
+    required this.child,
+    this.windowsChrome = true,
+  });
   final Widget child;
+  final bool windowsChrome;
 
   static const _destinations = <({IconData icon, String label})>[
     (icon: LucideIcons.house, label: '首页'),
@@ -31,6 +80,22 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
   // clean-screen/reader chrome reparenting so playback and reading state stay
   // mounted in place.
   final _childKey = GlobalKey();
+  int? _handledBackPointer;
+
+  Future<void> _onPointerDown(PointerDownEvent event) async {
+    if (event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kBackMouseButton) {
+      return;
+    }
+    // 正文先收到同一次按下，已回到阅读位置时不能再弹出整个阅读页。
+    if (_handledBackPointer == event.pointer) {
+      _handledBackPointer = null;
+      return;
+    }
+    final nav = DesktopPlatform.navigatorKey.currentState;
+    if (nav == null || await nav.maybePop()) return;
+    if (mounted && nav.mounted) desktopTab.back();
+  }
 
   void _select(int index) {
     if (index == 1 && !DramaFeaturePreferences.visible) return;
@@ -48,9 +113,21 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
   }
 
   @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerDown: _onPointerDown,
+    child: widget.windowsChrome
+        ? _windowsFrame(context)
+        : DesktopShellScope(
+            hasFrame: false,
+            onMouseBackHandled: (pointer) => _handledBackPointer = pointer,
+            child: widget.child,
+          ),
+  );
+
   // MaterialApp.builder is above its Navigator. The frame's own tooltips need
   // an overlay here; the page Navigator below cannot host a sibling's tooltip.
-  Widget build(BuildContext context) {
+  Widget _windowsFrame(BuildContext context) {
     final hostedChild = KeyedSubtree(key: _childKey, child: widget.child);
     return Overlay.wrap(
       child: ListenableBuilder(
@@ -89,6 +166,7 @@ class _DesktopAppFrameState extends State<DesktopAppFrame> {
           final roundedCorner = chromeVisible && !hideNavPane;
           return DesktopShellScope(
             hasFrame: chromeVisible,
+            onMouseBackHandled: (pointer) => _handledBackPointer = pointer,
             child: Material(
               type: chromeVisible
                   ? MaterialType.canvas
@@ -211,6 +289,52 @@ class _DesktopNavPane extends StatelessWidget {
                 !DesktopShellState.onSearchPage.value &&
                 !DesktopShellState.onSettingsPage.value &&
                 !DesktopShellState.windowsAuxiliaryRoute.value;
+            if (!floating && useExpressiveControls(context, palette)) {
+              return ValueListenableBuilder<bool>(
+                valueListenable: DramaFeaturePreferences.visibility,
+                builder: (context, showDrama, _) {
+                  final ids = ShellLayoutStore.instance.value.visibleIds(
+                    showDrama,
+                  );
+                  final settings = DesktopShellState.onSettingsPage.value;
+                  return M3ENavigationRail(
+                    type: expanded
+                        ? M3ENavigationRailType.alwaysExpand
+                        : M3ENavigationRailType.alwaysCollapse,
+                    expandedWidth: 220,
+                    background: palette.canvas,
+                    selectedIndex: settings
+                        ? ids.length
+                        : ids.indexOf(selected).clamp(0, ids.length - 1),
+                    onDestinationSelected: (i) => i == ids.length
+                        ? onOpenSettings()
+                        : onSelectTab(ids[i]),
+                    sections: [
+                      M3ENavigationRailSection(
+                        destinations: [
+                          for (final i in ids)
+                            M3ENavigationRailDestination(
+                              icon: Icon(DesktopAppFrame._destinations[i].icon),
+                              label: DesktopAppFrame._destinations[i].label,
+                            ),
+                        ],
+                      ),
+                      const M3ENavigationRailSection(
+                        destinations: [
+                          M3ENavigationRailDestination(
+                            icon: Icon(
+                              LucideIcons.settings,
+                              key: Key('desktop-settings'),
+                            ),
+                            label: '设置',
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              );
+            }
             return LayoutBuilder(
               builder: (context, paneConstraints) => AnimatedContainer(
                 duration: palette.eink
@@ -351,10 +475,25 @@ class _FluentNavItemState extends State<_FluentNavItem> {
   Widget build(BuildContext context) {
     final palette = widget.palette;
     final accent = palette.eink ? palette.ink : HomePalette.accentOf(context);
+    final expressive = palette.isExpressive && !palette.eink;
+    final scheme = Theme.of(context).colorScheme;
     final bg = widget.selected
-        ? palette.surface
+        ? expressive
+              ? scheme.secondaryContainer
+              : palette.surface
         : (_hovered ? palette.soft : Colors.transparent);
-    final fg = widget.selected ? palette.ink : palette.muted;
+    final fg = widget.selected
+        ? (expressive ? scheme.onSecondaryContainer : palette.ink)
+        : palette.muted;
+    final icon = Icon(
+      widget.icon,
+      size: 18,
+      color: widget.selected && !expressive ? accent : fg,
+    );
+    final navIcon = expressive
+        ? ExpressiveNavIcon(selected: widget.selected, icon: icon)
+        : icon;
+    final motion = !palette.eink && AppMotion.enabled(context);
     final content = MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.25,
       child: Padding(
@@ -367,91 +506,94 @@ class _FluentNavItemState extends State<_FluentNavItem> {
             button: true,
             selected: widget.selected,
             label: widget.label,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
-              child: AnimatedContainer(
-                duration: palette.eink
-                    ? Duration.zero
-                    : const Duration(milliseconds: 110),
-                height: widget.expanded ? 40 : 48,
-                decoration: BoxDecoration(
-                  color: bg,
-                  borderRadius: BorderRadius.circular(8),
-                  border: widget.selected
-                      ? Border.all(color: palette.line)
-                      : null,
-                ),
-                child: Stack(
-                  alignment: Alignment.centerLeft,
-                  children: [
-                    if (widget.selected)
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: widget.onTap,
+                child: AnimatedContainer(
+                  duration: motion
+                      ? const Duration(milliseconds: 150)
+                      : Duration.zero,
+                  curve: Curves.easeOutCubic,
+                  height: widget.expanded ? 40 : 48,
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: widget.selected
+                        ? Border.all(color: palette.line)
+                        : null,
+                  ),
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
                       Positioned(
                         left: 0,
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: motion
+                              ? const Duration(milliseconds: 210)
+                              : Duration.zero,
+                          curve: widget.selected
+                              ? Curves.easeOutBack
+                              : Curves.easeOutCubic,
                           width: 3,
-                          height: widget.expanded ? 16 : 18,
+                          height: !widget.selected
+                              ? 0
+                              : (widget.expanded ? 16 : 18),
                           decoration: BoxDecoration(
                             color: accent,
                             borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
-                    if (widget.expanded)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: Row(
-                          children: [
-                            Icon(
-                              widget.icon,
-                              size: 18,
-                              color: widget.selected ? accent : fg,
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
+                      if (widget.expanded)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: Row(
+                            children: [
+                              navIcon,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  widget.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: widget.selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: palette.ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              navIcon,
+                              const SizedBox(height: 2),
+                              Text(
                                 widget.label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 13.5,
+                                  fontSize: 10.5,
                                   fontWeight: widget.selected
                                       ? FontWeight.w600
                                       : FontWeight.w500,
-                                  color: palette.ink,
+                                  color: fg,
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      )
-                    else
-                      Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              widget.icon,
-                              size: 18,
-                              color: widget.selected ? accent : fg,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              widget.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: widget.selected
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                                color: fg,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

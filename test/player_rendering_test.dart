@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/series_detail.dart';
+import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/pages/player_page.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
@@ -17,13 +18,13 @@ import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'support/controlled_player.dart';
 
 void main() {
-  setUp(() {
-    // 官方画面撑满的缺省值取决于方向（非竖屏时 = !default_video_size_aspect_fit
-    // = true）。本套用例验的是 contain 铺排，所以显式把 SP 置成关闭。
+  setUp(() async {
+    // 模拟从旧版显式选择「完整显示」的用户升级。
     SharedPreferences.setMockInitialValues({'is_fill_screen': false});
+    PlayerPanelPreferences.loadVideoFit(await SharedPreferences.getInstance());
     // 生产 config.json 发新底栏（use_new_player_bottom_style=true）；测试
     // 默认值是旧栏，而旧栏在 o.W7() 下进页即清屏，会压掉本套要验的控件。
-    // 面板用例验深色 V2（撑满/静音行），钉 style=1；浅色分支另有覆盖。
+    // 面板用例验深色 V2（画幅/静音行），钉 style=1；浅色分支另有覆盖。
     PlayerStyleConfig.instance = const PlayerStyleConfig(
       useNewPlayerBottomStyle: true,
       morePanelStyle: 1,
@@ -118,17 +119,23 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('player-settings-text')));
       await tester.pumpAndSettle();
       player.calls.clear();
-      await tester.tap(find.byKey(const ValueKey('player-more-fill-row')));
+      await tester.tap(find.byKey(const ValueKey('player-more-video-fit-row')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('video-fit-cover')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
       await tester.pumpAndSettle();
       expect(
         tester
             .widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome))
-            .fillScreen,
-        isTrue,
+            .videoFit,
+        VideoFit.fillFrame,
       );
-      expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
+      final preferences = await SharedPreferences.getInstance();
+      expect(
+        preferences.getString(PlayerPanelPreferences.videoFitKey),
+        'cover',
+      );
       expect(PlayerPanelPreferences.defaultMute, isFalse);
       // 档位不铺在面板里：收面板后走底栏的档位弹层。
       expect(find.byKey(const ValueKey('player-more-rate-row')), findsNothing);
@@ -149,11 +156,11 @@ void main() {
       expect(
         tester
             .widget<Semantics>(
-              find.byKey(const ValueKey('player-more-fill-row')),
+              find.byKey(const ValueKey('player-more-video-fit-row')),
             )
             .properties
-            .toggled,
-        isTrue,
+            .value,
+        '等比铺满',
       );
       expect(
         tester
@@ -164,6 +171,236 @@ void main() {
             .toggled,
         isFalse,
       );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'the portrait player resizes a single live texture for all three fits',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      PlayerPanelPreferences.loadVideoFit(
+        await SharedPreferences.getInstance(),
+      );
+      PlayerStyleConfig.instance = const PlayerStyleConfig(
+        useNewPlayerBottomStyle: true,
+      );
+      // 留出进度条后仍足够高，能区分自动适配的 12% 裁剪上限和等比铺满。
+      const size = Size(420, 960);
+      final player = await _mount(tester, shortSeries: true, window: size);
+      final texture = find.byKey(const ValueKey('player-texture'));
+      final box = tester.renderObject<TextureBox>(texture);
+      final calls = List<String>.of(player.calls);
+      final viewportHeight = size.height - 90;
+      void checkFrame(double width, {bool fullScreen = false}) {
+        final rect = tester.getRect(texture);
+        expect(rect.width, closeTo(width, .01));
+        expect(rect.height, closeTo(width * 16 / 9, .01));
+        expect(rect.center.dx, closeTo(size.width / 2, .01));
+        expect(
+          rect.center.dy,
+          closeTo((fullScreen ? size.height : viewportHeight) / 2, .01),
+        );
+        expect(tester.renderObject<TextureBox>(texture), same(box));
+        expect(player.calls, calls);
+      }
+
+      checkFrame(size.width / .88);
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      for (final fit in [
+        VideoFit.contain,
+        VideoFit.fillFrame,
+        VideoFit.adaptive,
+      ]) {
+        await tester.tap(
+          find.byKey(const ValueKey('player-more-video-fit-row')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('video-fit-${fit.storageName}')));
+        await tester.pumpAndSettle();
+        checkFrame(switch (fit) {
+          VideoFit.contain => size.width,
+          VideoFit.fillFrame => viewportHeight * 9 / 16,
+          VideoFit.adaptive => size.width / .88,
+        });
+      }
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player-fullscreen-pill')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('player-catalog-bar')), findsNothing);
+      checkFrame(size.width / .88, fullScreen: true);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final fit in VideoFit.values) {
+    for (final (size, scale) in [
+      (const Size(360, 740), 1.5),
+      (const Size(280, 600), 2.5),
+    ]) {
+      testWidgets(
+        'portrait video clears the controls at ${size.width}dp for $fit',
+        (tester) async {
+          tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+            top: 24,
+            bottom: 24,
+          );
+          addTearDown(tester.view.resetPadding);
+          addTearDown(tester.view.resetViewPadding);
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await PlayerPanelPreferences.saveVideoFit(fit);
+          await _mount(tester, shortSeries: true, window: size);
+          await tester.pump(const Duration(seconds: 5));
+
+          final frame = find.byKey(const ValueKey('video-frame'));
+          final viewport = find
+              .ancestor(of: frame, matching: find.byType(Stack))
+              .first;
+          Rect visibleVideo() =>
+              tester.getRect(frame).intersect(tester.getRect(viewport));
+          final seek = find.byKey(const ValueKey('video-seek'));
+          final clear = find.byKey(const ValueKey('player-clear-screen'));
+          final video = visibleVideo();
+          expect(video.bottom, lessThanOrEqualTo(tester.getTopLeft(seek).dy));
+          expect(
+            tester.getBottomLeft(seek).dy,
+            lessThanOrEqualTo(tester.getTopLeft(clear).dy),
+          );
+          await tester.tap(clear);
+          await tester.pumpAndSettle();
+          expect(seek, findsNothing);
+          final cleared = visibleVideo();
+          expect(cleared.bottom, greaterThan(video.bottom));
+          for (final key in [
+            'player-rate-text',
+            'player-clear-screen',
+            'player-settings-text',
+          ]) {
+            final action = find.byKey(ValueKey(key));
+            expect(action.hitTestable(), findsOneWidget);
+            final rect = tester.getRect(action);
+            expect(rect.top, greaterThanOrEqualTo(cleared.bottom));
+            expect(rect.bottom, lessThanOrEqualTo(size.height - 24));
+            expect(rect.shortestSide, greaterThanOrEqualTo(48));
+          }
+          await tester.tap(clear);
+          await tester.pumpAndSettle();
+          expect(visibleVideo(), video);
+          expect(seek.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    testWidgets('portrait video clears the original book card for $fit', (
+      tester,
+    ) async {
+      tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+        top: 24,
+        bottom: 24,
+      );
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await PlayerPanelPreferences.saveVideoFit(fit);
+      await _mount(
+        tester,
+        shortSeries: true,
+        window: const Size(360, 740),
+        detail: const SeriesDetail(
+          seriesId: 'rendering-book',
+          originalBook: SeriesRelateBook(id: '42', title: '原著书名'),
+        ),
+      );
+
+      final book = find.byKey(const ValueKey('player-original-book'));
+      final frame = find.byKey(const ValueKey('video-frame'));
+      // 铺满时纹理可以超出裁剪区域，另外两档必须保留完整高度。
+      final viewport = find
+          .ancestor(of: frame, matching: find.byType(Stack))
+          .first;
+      final bookTop = tester.getTopLeft(book).dy;
+      expect(bookTop, 600);
+      expect(tester.getRect(viewport).bottom, closeTo(bookTop, .01));
+      final video = tester.getRect(frame);
+      expect(video.size.aspectRatio, closeTo(9 / 16, .001));
+      if (fit == VideoFit.fillFrame) {
+        expect(video.bottom, greaterThan(bookTop));
+        expect(tester.widget<Stack>(viewport).clipBehavior, Clip.hardEdge);
+      } else {
+        expect(video.bottom, closeTo(bookTop, .01));
+      }
+      final clear = find.byKey(const ValueKey('player-clear-screen'));
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(book, findsNothing);
+      expect(tester.getRect(viewport).bottom, 652);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(viewport).bottom, tester.getTopLeft(book).dy);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'nested player mute survives returning, rotation and episode change',
+    (tester) async {
+      PlayerPanelPreferences.setDefaultMute(false);
+      final first = await _mount(tester, shortSeries: true);
+      expect(first.calls, contains('volume:1.0'));
+      final route = find.byType(PlayerPage);
+      final navigator = Navigator.of(tester.element(route));
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PlayerPage(
+            shortSeries: true,
+            bookId: 'nested-book',
+            title: '同系列短剧',
+            eps: [Chapter(itemId: 'nested', title: '第 1 集', volumeName: '')],
+            startIndex: 0,
+            historyStore: ControlledReaderStore(),
+            contentLoader: (_) async => {
+              'video_url': 'https://example.invalid/b.mp4',
+            },
+            playerFactory: ControlledNativePlayer.new,
+            seriesLoader: (_) async => SeriesDetail.empty,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<PlayerPage>(route).bookId, 'nested-book');
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
+      await tester.pumpAndSettle();
+      expect(PlayerPanelPreferences.defaultMute, isTrue);
+      final cancel = find.byKey(const ValueKey('player-more-cancel'));
+      await tester.ensureVisible(cancel);
+      await tester.pumpAndSettle();
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(tester.widget<PlayerPage>(route).bookId, 'rendering-book');
+      VideoPlayerChrome chrome() =>
+          tester.widget<VideoPlayerChrome>(find.byType(VideoPlayerChrome));
+      expect(chrome().defaultMute, isTrue);
+      for (final size in [const Size(800, 400), const Size(400, 800)]) {
+        await _resize(tester, size);
+        await tester.pumpAndSettle();
+        expect(chrome().defaultMute, isTrue);
+      }
+      await _openEpisodePanel(tester);
+      await _tapSecondEpisode(tester);
+      expect(chrome().currentIndex, 1);
+      final next = chrome().player as ControlledNativePlayer;
+      expect(next, isNot(same(first)));
+      expect(next.calls, containsAllInOrder(['volume:0.0', 'play']));
+      expect(chrome().defaultMute, isTrue);
       expect(tester.takeException(), isNull);
     },
   );
@@ -374,48 +611,46 @@ void main() {
     },
   );
 
-  testWidgets('switching an episode from the panel restores the resting layout', (
-    tester,
-  ) async {
-    final player = await _mount(tester, shortSeries: true);
-    await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
-    await tester.pump();
-    for (final ms in [50, 100, 100, 100, 50]) {
-      await tester.pump(Duration(milliseconds: ms));
-      debugPrint(
-        'DIAG t=$ms panelRect=${tester.getRect(find.byKey(const ValueKey('story-panel'), skipOffstage: false))}',
+  testWidgets(
+    'switching an episode from the panel restores the resting layout',
+    (tester) async {
+      await PlayerPanelPreferences.saveVideoFit(VideoFit.adaptive);
+      final player = await _mount(tester, shortSeries: true);
+      final frame = find.byKey(const ValueKey('video-frame'));
+      // 400×800 留出底栏后，9:16 片源刚好能完整显示。换长屏再验证裁切的恢复。
+      expect(tester.getSize(frame), const Size(710 * 9 / 16, 710));
+      await _resize(tester, const Size(400, 840));
+      await tester.pumpAndSettle();
+      final initial = tester.getRect(frame);
+      expect(initial.width, greaterThan(400));
+      expect(initial.size, const Size(750 * 9 / 16, 750));
+      await _openEpisodePanel(tester);
+      final openRect = tester.getRect(frame);
+      // 面板展开时画面被压到上部（transition=1：viewport 只剩面板上方）。
+      expect(openRect.height, lessThan(500));
+      // 面板里点另一集：收面板动画与换集加载并行——真机上这里出现过
+      // 视频停在中间布局、点一下屏幕才恢复的竞态。
+      player.emitPosition(const Duration(seconds: 1));
+      await _tapSecondEpisode(tester);
+      final chrome = tester.widget<VideoPlayerChrome>(
+        find.byType(VideoPlayerChrome),
       );
-    }
-    await tester.pump();
-    final openRect = tester.getRect(find.byKey(const ValueKey('video-frame')));
-    // 面板展开时画面被压到上部（transition=1：viewport 只剩面板上方）。
-    expect(openRect.height, lessThan(500));
-    debugPrint(
-      'DIAG panel=${find.byKey(const ValueKey('story-panel')).evaluate().length} '
-      'scrim=${find.byKey(const ValueKey('story-panel-scrim')).evaluate().length} '
-      'episodes=${find.byKey(const ValueKey('story-episode-2'), skipOffstage: false).evaluate().length} '
-      'grid=${find.byKey(const ValueKey('story-episode-grid'), skipOffstage: false).evaluate().length} '
-      'panelRect=${tester.getRect(find.byKey(const ValueKey('story-panel')))}',
-    );
+      expect(chrome.currentIndex, 1);
+      expect(chrome.videoFit, VideoFit.adaptive);
+      expect(chrome.player, isNot(same(player)));
+      expect(chrome.player?.isCreated, isTrue);
+      expect(find.byKey(const ValueKey('player-texture')), findsOneWidget);
 
-    // 面板里点另一集：收面板动画与换集加载并行——真机上这里出现过
-    // 视频停在中间布局、点一下屏幕才恢复的竞态。
-    player.emitPosition(const Duration(seconds: 1));
-    await tester.tap(find.byKey(const ValueKey('story-episode-2')));
-    for (var frame = 0; frame < 24; frame++) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    // 不能 pumpAndSettle：换集加载中 loading spinner 是循环动画。
-
-    // 面板必须完全收起，画面回到 rest 布局（与跳集前的静止布局一致）。
-    expect(find.byKey(const ValueKey('story-panel-scrim')), findsNothing);
-    expect(find.byKey(const ValueKey('story-panel')), findsNothing);
-    // 面板收起后回到 rest 布局：viewport = [44, 800-163]，比展开态更大。
-    final restored = tester.getRect(find.byKey(const ValueKey('video-frame')));
-    expect(restored.height, greaterThan(openRect.height));
-    expect(restored.top, closeTo(44, .5));
-    expect(tester.takeException(), isNull);
-  });
+      // 面板必须完全收起，画面回到 rest 布局（与跳集前的静止布局一致）。
+      expect(find.byKey(const ValueKey('story-panel-scrim')), findsNothing);
+      expect(find.byKey(const ValueKey('story-panel')), findsNothing);
+      // 换集不重置自动适配，收起面板后恢复原来的画幅。
+      final restored = tester.getRect(frame);
+      expect(restored.height, greaterThan(openRect.height));
+      expect(restored, initial);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _RotatedPlayer extends ControlledNativePlayer {
@@ -437,19 +672,57 @@ Map<String, int> _recordBuilds() {
   return counts;
 }
 
+Future<void> _openEpisodePanel(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('player-catalog-bar')));
+  // 当前集的声波会一直循环，只推进抽屉展开动画。
+  await tester.pump();
+  for (final ms in [50, 100, 100, 100, 50]) {
+    await tester.pump(Duration(milliseconds: ms));
+  }
+  await tester.pump();
+}
+
+Future<void> _tapSecondEpisode(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('story-episode-1')));
+  // 旧播放器的异步释放队列还要推进真实事件循环，不能只推进动画时钟。
+  for (var frame = 0; frame < 24; frame++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  }
+  await tester.pump();
+}
+
+Future<void> _resize(WidgetTester tester, Size window) async {
+  tester.view.display.size = window;
+  tester.view.physicalSize = window;
+  await tester.binding.setSurfaceSize(window);
+}
+
 Future<ControlledNativePlayer> _mount(
   WidgetTester tester, {
   Duration duration = const Duration(minutes: 2),
   Size videoSize = const Size(1080, 1920),
+  Size window = const Size(400, 800),
+  SeriesDetail detail = SeriesDetail.empty,
   ControlledNativePlayer? player,
   bool shortSeries = false,
   bool settle = true,
 }) async {
-  final activePlayer = (player ?? ControlledNativePlayer())
-    ..width = videoSize.width.toInt()
-    ..height = videoSize.height.toInt()
-    ..totalDuration = duration;
-  await tester.binding.setSurfaceSize(const Size(400, 800));
+  // 每次换集都会销毁上一集的播放器，不能让工厂再次返回已释放的实例。
+  final players = <ControlledNativePlayer>[];
+  ControlledNativePlayer createPlayer() {
+    final instance =
+        (players.isEmpty ? player : null) ?? ControlledNativePlayer();
+    instance
+      ..width = videoSize.width.toInt()
+      ..height = videoSize.height.toInt()
+      ..totalDuration = duration;
+    players.add(instance);
+    return instance;
+  }
+
+  tester.view.devicePixelRatio = 1;
+  await _resize(tester, window);
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   addTearDown(() async {
     debugOnRebuildDirtyWidget = null;
@@ -457,6 +730,9 @@ Future<ControlledNativePlayer> _mount(
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
     await tester.binding.setSurfaceSize(null);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+    tester.view.display.resetSize();
   });
   await tester.pumpWidget(
     MaterialApp(
@@ -473,8 +749,8 @@ Future<ControlledNativePlayer> _mount(
         contentLoader: (chapter) async => {
           'video_url': 'https://example.invalid/${chapter.itemId}.mp4',
         },
-        playerFactory: () => activePlayer,
-        seriesLoader: (_) async => SeriesDetail.empty,
+        playerFactory: createPlayer,
+        seriesLoader: (_) async => detail,
       ),
     ),
   );
@@ -487,5 +763,5 @@ Future<ControlledNativePlayer> _mount(
       await tester.pump(const Duration(milliseconds: 16));
     }
   }
-  return activePlayer;
+  return players.first;
 }

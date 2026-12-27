@@ -273,6 +273,11 @@ void main() {
           'reader_page_turn_style': style.name,
           'reader_continuous_reading': false,
         });
+        // The shader cache is shared with the rapid-tap tests. Compile outside
+        // the fake clock even when this test runs first in a shuffled suite.
+        if (style.usesPageShader) {
+          await tester.runAsync(() => ReaderPageRipple.preload(style));
+        }
         await _size(tester, const Size(390, 760));
         final store = MemoryReaderStore(
           entry: {

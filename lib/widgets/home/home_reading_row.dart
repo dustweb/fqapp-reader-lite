@@ -6,11 +6,12 @@ import '../../services/app_style_tokens.dart';
 import '../../services/library_store.dart';
 import '../../services/media_history_store.dart';
 import '../../services/reading_progress.dart';
+import '../app_motion.dart';
 import 'classic_home_continue_row.dart';
 import 'home_archive.dart';
 import 'home_design.dart';
 
-// 「继续阅读」——推荐页顶上的一张档案条，不是卡片。
+// 「继续阅读」——推荐页顶上的一张档案条。
 //
 // 用户 2026-10-30 拍板首屏密度优先、主视觉大图整个去掉；2026-11 重做时
 // 这条保留，只是换成档案版式：等宽编号行 + 书名 + 2dp 进度线 + 百分比。
@@ -117,20 +118,31 @@ class HomeContinueRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final tokens = AppStyleTokens.of(context);
-    if (tokens.isClassic && !tokens.isMinimal) {
-      return ClassicHomeContinueRow(
-        now: now,
-        onOpen: onOpen,
-        onDismiss: onDismiss,
-      );
-    }
     final minimal = tokens.isMinimal;
     final panelRadius = BorderRadius.circular(
       minimal ? 16 : tokens.panelRadius,
     );
+    if (tokens.isClassic && !minimal) {
+      return _ContinueStack(
+        palette: palette,
+        radius: panelRadius,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: panelRadius,
+          ),
+          child: ClassicHomeContinueRow(
+            now: now,
+            onOpen: onOpen,
+            onDismiss: onDismiss,
+          ),
+        ),
+      );
+    }
     final percent = (now.progress * 100).round();
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, minimal ? 10 : 14, 16, 0),
+    return _ContinueStack(
+      palette: palette,
+      radius: panelRadius,
       child: Container(
         decoration: BoxDecoration(
           color: palette.surface,
@@ -233,24 +245,81 @@ class HomeContinueRow extends StatelessWidget {
                       ),
                 ),
               ),
-            // 32dp 命中区：图标只有 15dp，但点在图标周围也算。
-            GestureDetector(
-              onTap: onDismiss,
-              behavior: HitTestBehavior.opaque,
-              child: SizedBox(
-                width: 34,
-                height: 44,
-                child: Icon(
-                  LucideIcons.x,
-                  size: 15,
-                  color: palette.muted,
-                  semanticLabel: '隐藏继续阅读',
-                ),
-              ),
+            IconButton(
+              onPressed: onDismiss,
+              tooltip: '隐藏继续阅读',
+              color: palette.muted,
+              iconSize: 15,
+              constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+              icon: const Icon(LucideIcons.x),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 两张衬页收在上间距内。正文始终静止可点，换页时也不复制语义。
+class _ContinueStack extends StatelessWidget {
+  const _ContinueStack({
+    required this.palette,
+    required this.radius,
+    required this.child,
+  });
+
+  final HomePalette palette;
+  final BorderRadius radius;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final top = palette.isArchive ? 14.0 : 10.0;
+    final front = Padding(
+      padding: EdgeInsets.only(top: top),
+      child: child,
+    );
+    final layered = !palette.eink && !MediaQuery.highContrastOf(context);
+    Widget stack(double value) => Stack(
+      children: [
+        for (final layer in [2, 1])
+          Positioned(
+            top: top,
+            left: layer * 12.0,
+            right: layer * 12.0,
+            height: 32,
+            child: IgnorePointer(
+              child: Transform.translate(
+                offset: Offset(0, -4 * layer * value),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    color: Color.alphaBlend(
+                      palette.accentFill.withValues(
+                        alpha: layer == 1 ? .16 : .08,
+                      ),
+                      palette.canvas,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        front,
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: !layered
+          ? front
+          : !AppMotion.enabled(context)
+          ? stack(1)
+          : TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              builder: (context, value, _) => stack(value),
+            ),
     );
   }
 }

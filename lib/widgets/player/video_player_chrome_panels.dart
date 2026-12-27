@@ -69,8 +69,8 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
           statisticsEnabled: _statisticsVisible,
           onToggleStatistics: () =>
               _setState(() => _statisticsVisible = !_statisticsVisible),
-          fillScreen: widget.fillScreen,
-          onFillScreenChanged: widget.onFillScreenChanged,
+          videoFit: widget.videoFit,
+          onVideoFitChanged: widget.onVideoFitChanged,
           defaultMute: widget.defaultMute,
           onDefaultMuteChanged: widget.onDefaultMuteChanged,
           onOpenListenMode: widget.onOpenListenMode,
@@ -318,7 +318,6 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
     _setState(() => _modalOpen = true);
     var sheetDanmaku = widget.danmakuEnabled;
     var sheetMute = widget.defaultMute;
-    var sheetFill = widget.fillScreen;
     // 浅色支也跟随夜间皮肤（官方 SkinDelegate 翻白），否则夜间主题下
     // FAFAFA 底配白字不可见。
     final sheetBackground =
@@ -328,6 +327,8 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
     Widget buildPanel(BuildContext sheetContext) {
       if (widget.shortSeries && !dark) {
         return PlayletMorePanelLight(
+          videoFit: widget.videoFit,
+          onVideoFitChanged: widget.onVideoFitChanged,
           rateLabel: panelRateEntry ? _rateChipLabel(_rate) : null,
           onOpenRate: panelRateEntry ? () => _pendingRatePicker = true : null,
           qualityLabel: panelQualityEntry ? _qualityLabel() : null,
@@ -365,8 +366,8 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
               onOpenQuality: panelQualityEntry
                   ? () => _pendingQualityPicker = true
                   : null,
-              fillScreen: widget.fillScreen,
-              onFillScreenChanged: widget.onFillScreenChanged,
+              videoFit: widget.videoFit,
+              onVideoFitChanged: widget.onVideoFitChanged,
               defaultMute: widget.defaultMute,
               onDefaultMuteChanged: widget.onDefaultMuteChanged,
               danmakuEnabled: widget.danmakuEnabled,
@@ -485,20 +486,6 @@ extension _VideoPlayerChromePanels on _VideoPlayerChromeState {
                           onChanged: (value) {
                             widget.onDefaultMuteChanged!.call(value);
                             setSheetState(() => sheetMute = value);
-                          },
-                        ),
-                      ],
-                      // 官方更多面板：画面撑满行（SP `is_fill_screen`）。
-                      if (widget.onFillScreenChanged != null) ...[
-                        const SizedBox(height: 12),
-                        _sheetSwitch(
-                          'player-more-fill-row',
-                          'player-more-fill-switch',
-                          '画面撑满',
-                          sheetFill,
-                          onChanged: (value) {
-                            widget.onFillScreenChanged!.call(value);
-                            setSheetState(() => sheetFill = value);
                           },
                         ),
                       ],

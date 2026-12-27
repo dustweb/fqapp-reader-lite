@@ -2,8 +2,6 @@ package com.fqapp.fqapp
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
@@ -52,6 +50,32 @@ internal fun readerEpubHasContinuation(
     return if (direction < 0) section > 0 else section < sectionCount - 1
 }
 
+/** A chapter switch may skip a placeholder or run in reverse order. Only the
+ * exact neighbour selected by the reader can inherit queued relative turns. */
+internal class ReaderEpubBoundary(val source: String, val target: String?) {
+    fun accepts(key: String) = target == null || target == key
+
+    fun carry(command: JSONObject, key: String, revision: Any): Boolean {
+        if (target != key || command.optString("docKey") != source) return false
+        val name = command.optString("name")
+        if (name != "next" && name != "previous") return false
+        command.put("docKey", key)
+        command.put("contentRevision", revision)
+        command.remove("section")
+        return true
+    }
+}
+
+// The WebView and its requestAnimationFrame callbacks can be suspended while
+// the app is hidden. Never turn a background pause into a permanent load error.
+internal fun readerEpubTimeout(handler: Handler, web: View, delay: Long, action: () -> Unit): Runnable =
+    object : Runnable {
+        override fun run() {
+            if (web.windowVisibility != View.VISIBLE || !web.isShown) handler.postDelayed(this, delay)
+            else action()
+        }
+    }.also { handler.postDelayed(it, delay) }
+
 private class ReaderEpubFactory(private val context: Context, private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
@@ -92,6 +116,8 @@ private class ReaderEpubView(
         val epoch: Long, val section: Int, val key: String, val revision: Any,
         val html: String, val projection: JSONObject, val offset: Int,
         val chapterId: String = "", val decorations: JSONArray = JSONArray(),
+        val hasPrevious: Boolean? = null, val hasNext: Boolean? = null,
+        val previousDocKey: String? = null, val nextDocKey: String? = null,
     )
     private data class PreparedWindow(
         val epoch: Long, val documents: List<Prepared>, val activeKey: String,
@@ -101,7 +127,10 @@ private class ReaderEpubView(
     private data class Movement(val value: JSONObject, val result: MethodChannel.Result?)
     private val host = "reader.fqapp.invalid"
     private val handler = Handler(Looper.getMainLooper())
-    private val frame = FrameLayout(context)
+    private val snapshots = ReaderEpubSnapshots()
+    private val releaseSnapshots = Runnable { snapshots.clear() }
+    private val frame = ReaderEpubFrame(context)
+    private val turn get() = frame.turn
     private val channel = MethodChannel(messenger, "fqapp/reader_epub/$id")
     private val web = ReaderEpubWebView(context)
     private val appRoot = File(context.applicationInfo.dataDir).canonicalFile
@@ -121,8 +150,8 @@ private class ReaderEpubView(
     private var prepareResult: MethodChannel.Result? = null
     private var movement: Movement? = null
     private val movements = ArrayDeque<Movement>()
-    private var turn: ReaderEpubTurnView? = null
-    private var boundaryTurn = false
+    private var boundary: ReaderEpubBoundary? = null
+    private var presentationTimeout: Runnable? = null
     private val latestDecorations = mutableMapOf<String, JSONObject>()
     private var lastPosition: JSONObject? = null
     private var movementTimeout: Runnable? = null
@@ -255,14 +284,20 @@ private class ReaderEpubView(
         val assets = try { readPrivateAssets(value.opt("privateAssets")) } catch (error: Exception) {
             result.error("BAD_PRIVATE_ASSETS", error.message, null); return
         }
-        cancelPending("SUPERSEDED", "EPUB 正文已更新", keepBoundary = boundaryTurn)
         section = nextSection; ready = false; layoutRevision = 0; lastPosition = null
         latestDecorations.clear(); preparedWindow = null; allowedPrivateAssets = assets
         val current = Prepared(++epoch, section, value.getString("docKey"), value.opt("contentRevision") ?: 0,
-            withViewport(value.getString("html")), projection, value.optInt("offset", 0))
+            withViewport(value.getString("html")), projection, value.optInt("offset", 0),
+            hasPrevious = value.opt("hasPrevious") as? Boolean,
+            hasNext = value.opt("hasNext") as? Boolean,
+            previousDocKey = value.opt("previousDocKey") as? String,
+            nextDocKey = value.opt("nextDocKey") as? String)
+        cancelPending("SUPERSEDED", "EPUB 正文已更新", keepBoundary = boundary?.accepts(current.key) == true, next = current)
         prepared = current
         prepareResult = result
-        prepareTimeout = Runnable { if (prepared === current && prepareResult != null) failPending("PREPARE_TIMEOUT", "EPUB 排版超时") }.also { handler.postDelayed(it, 30000) }
+        prepareTimeout = readerEpubTimeout(handler, web, 30000) {
+            if (prepared === current && prepareResult != null) failPending("PREPARE_TIMEOUT", "EPUB 排版超时")
+        }
         val path = sections[section].split('/').joinToString("/") { Uri.encode(it) }
         web.loadUrl("https://$host/$path?__fq_load=${current.epoch}")
     }
@@ -298,9 +333,9 @@ private class ReaderEpubView(
             if (pending != null && documents.none { pending.value.optString("docKey") == it.key && pending.value.opt("contentRevision").toString() == it.revision.toString() }) {
                 movementTimeout?.let(handler::removeCallbacks); movementTimeout = null
                 pending.result?.error("STALE_DOCUMENT", "EPUB 章节已离开连续窗口", null); movement = null
-                if (!boundaryTurn) removeTurn()
+                if (boundary == null) removeTurn()
             }
-        } else cancelPending("SUPERSEDED", "EPUB 连续窗口已更新", keepBoundary = boundaryTurn)
+        } else cancelPending("SUPERSEDED", "EPUB 连续窗口已更新", keepBoundary = boundary?.accepts(active.key) == true)
         epoch = nextEpoch; section = active.section; ready = false; lastPosition = null
         if (!reuse) layoutRevision = 0
         val window = PreparedWindow(epoch, documents.toList(), active.key, JSONObject(anchor.toString()),
@@ -310,7 +345,9 @@ private class ReaderEpubView(
         for (document in documents) latestDecorations[decorationKey(document)] = JSONObject().put("name", "decorations")
             .put("docKey", document.key).put("contentRevision", document.revision).put("ranges", document.decorations)
         prepareResult = result
-        prepareTimeout = Runnable { if (preparedWindow === window && prepareResult != null) failPending("PREPARE_TIMEOUT", "EPUB 连续窗口排版超时") }.also { handler.postDelayed(it, 30000) }
+        prepareTimeout = readerEpubTimeout(handler, web, 30000) {
+            if (preparedWindow === window && prepareResult != null) failPending("PREPARE_TIMEOUT", "EPUB 连续窗口排版超时")
+        }
         if (reuse) {
             bootedEpoch = epoch
             web.evaluateJavascript("window.__fqEpub.prepareWindow(${windowValue(window)});", null)
@@ -379,7 +416,9 @@ private class ReaderEpubView(
                         }
                     }
                 }
-                movements.add(Movement(value, result)); dispatchMovement()
+                movements.add(Movement(value, result))
+                turn?.expedite()
+                dispatchMovement()
             }
             "decorations" -> {
                 documentFor(value)?.let { latestDecorations[decorationKey(it)] = JSONObject(value.toString()).put("follow", false) }
@@ -399,7 +438,7 @@ private class ReaderEpubView(
     }
 
     private fun dispatchMovement() {
-        if (!ready || disposed || movement != null || turn != null || movements.isEmpty()) return
+        if (!ready || disposed || movement != null || boundary != null || turn != null || movements.isEmpty()) return
         val next = movements.removeFirst()
         if (!matches(next.value)) { next.result?.error("STALE_DOCUMENT", "EPUB 章节已变化", null); dispatchMovement(); return }
         val name = next.value.optString("name")
@@ -421,13 +460,12 @@ private class ReaderEpubView(
             else -> 1
         }
         val style = if (!options.optBoolean("paged", true)) "scroll" else animation
-        val snapshot = capture()
+        handler.removeCallbacks(releaseSnapshots)
+        val snapshot = snapshots.capture(web, target = false)
         if (snapshot != null) {
             val color = if (options.optBoolean("transparentBackground")) Color.TRANSPARENT else
                 runCatching { Color.parseColor(options.optString("background", "#ffffff")) }.getOrDefault(Color.WHITE)
-            turn = ReaderEpubTurnView(context, snapshot, direction, style, color).also {
-                frame.addView(it, FrameLayout.LayoutParams(-1, -1))
-            }
+            frame.turn = ReaderEpubTurnView(context, snapshot, direction, style, color)
         }
         // A snapshot is an enhancement, not a precondition for turning the
         // page: capture failures degrade to an instant, reliable turn.
@@ -438,6 +476,7 @@ private class ReaderEpubView(
         // WebView.draw() only returns the rendered page reliably from a software
         // layer; keep hardware acceleration for instant-turn/scroll-only use.
         val animated = options.optString("animation", "slide") != "none"
+        if (!animated) snapshots.clear()
         val layer = if (animated) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE
         if (web.layerType != layer) web.setLayerType(layer, null)
     }
@@ -445,15 +484,17 @@ private class ReaderEpubView(
     private fun hasContinuation(direction: Int, current: Prepared): Boolean {
         val window = preparedWindow
         return readerEpubHasContinuation(
-            direction, window != null, window?.hasPrevious == true, window?.hasNext == true,
+            direction, window != null || (current.hasPrevious != null && current.hasNext != null),
+            window?.hasPrevious ?: (current.hasPrevious == true), window?.hasNext ?: (current.hasNext == true),
             current.section, sections.size,
         )
     }
 
     private fun sendMovement(next: Movement) {
         if (disposed || movement !== next) return
-        movementTimeout = Runnable { if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成") }
-            .also { handler.postDelayed(it, 12000) }
+        movementTimeout = readerEpubTimeout(handler, web, 12000) {
+            if (movement === next) failPending("NAVIGATION_TIMEOUT", "EPUB 翻页未完成")
+        }
         web.evaluateJavascript("window.__fqEpub.command(${next.value});", null)
     }
 
@@ -473,15 +514,17 @@ private class ReaderEpubView(
                 visualCommit {
                     if (prepared?.epoch != mine || layoutRevision != revision || disposed) return@visualCommit
                     ready = true
-                    if (prepareResult != null) {
+                    val result = prepareResult
+                    if (result != null && boundary != null) {
+                        // From here this overlay belongs to the new document.
+                        // A superseding prepare must still be able to cancel the result.
+                        boundary = null
+                        boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
                         prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
-                        val result = prepareResult; prepareResult = null
-                        if (boundaryTurn && turn != null) animateTarget {
-                            result?.success(null)
-                            dispatchMovement()
+                        animateTarget {
+                            if (prepareResult === result) finishPreparation() else dispatchMovement()
                         }
-                        else { result?.success(null); dispatchMovement() }
-                    } else dispatchMovement()
+                    } else finishPreparation()
                 }
             }
             "position" -> {
@@ -491,9 +534,10 @@ private class ReaderEpubView(
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId") && !value.optBoolean("moving")) {
                     val mine = current.epoch
                     visualCommit {
-                        if (prepared?.epoch == mine && movement === pending) animateTarget {
-                            finishMovement()
-                        }
+                        if (movement !== pending) return@visualCommit
+                        movementTimeout?.let(handler::removeCallbacks); movementTimeout = null
+                        if (prepared?.epoch != mine || layoutRevision != incomingRevision) finishMovement()
+                        else animateTarget { finishMovement() }
                     }
                 }
             }
@@ -501,12 +545,15 @@ private class ReaderEpubView(
                 emit(value)
                 val pending = movement
                 if (pending != null && value.optString("requestId") == pending.value.optString("requestId")) {
-                    // Only keep the before/after overlay when another chapter
-                    // can actually be prepared; at book edges there is nothing
-                    // to animate to and a held overlay would cover the page.
-                    boundaryTurn = turn != null && hasContinuation(value.optInt("direction", 0), current)
-                    finishMovement(keepTurn = boundaryTurn)
-                    if (boundaryTurn) boundaryTimeout = Runnable { removeTurn(); dispatchMovement() }.also { handler.postDelayed(it, 12000) }
+                    // Even an instant or sparse page needs to wait for the
+                    // next chapter before draining accepted next/previous taps.
+                    val direction = value.optInt("direction", 0)
+                    val key = if (direction < 0) current.previousDocKey else current.nextDocKey
+                    if ((turn != null || key != null) && hasContinuation(direction, current)) {
+                        boundary = ReaderEpubBoundary(current.key, key)
+                        boundaryTimeout = readerEpubTimeout(handler, web, 12000) { removeTurn(); dispatchMovement() }
+                    }
+                    finishMovement(keepTurn = boundary != null)
                 }
                 return
             }
@@ -520,36 +567,49 @@ private class ReaderEpubView(
         emit(value)
     }
 
+    private fun finishPreparation() {
+        prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
+        val result = prepareResult
+        prepareResult = null
+        result?.success(null)
+        dispatchMovement()
+    }
+
     private fun visualCommit(complete: () -> Unit) {
         web.postVisualStateCallback(++sequence, object : WebView.VisualStateCallback() {
             override fun onComplete(requestId: Long) { if (!disposed) web.postOnAnimation { if (!disposed) complete() } }
         })
     }
 
-    private fun capture(): Bitmap? {
-        val width = web.width
-        val height = web.height
-        if (width <= 0 || height <= 0 || !web.isAttachedToWindow) return null
-        val target = try {
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        } catch (_: OutOfMemoryError) { return null } catch (_: RuntimeException) { return null }
-        return try {
-            web.draw(Canvas(target)); target
-        } catch (_: RuntimeException) {
-            if (!target.isRecycled) target.recycle()
-            null
-        }
-    }
-
+    // Called only after the document's visual state callback. Some WebViews
+    // still return an empty first draw. Keep the old page for at most one more
+    // frame and never let a retry complete a different navigation.
     private fun animateTarget(complete: () -> Unit) {
         val overlay = turn
         if (overlay == null) { complete(); return }
-        val target = capture()
-        if (target == null) { removeTurn(); complete(); return }
-        boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
-        overlay.showTarget(target, options.optLong("animationDurationMs", 240)) {
+        val revision = layoutRevision
+        val epochAtCommit = epoch
+        fun finish() {
             if (!disposed && turn === overlay) { removeTurn(); complete() }
         }
+        // The document has committed. If drawing stops (e.g. Home during a
+        // turn), settle the successful command rather than fail the document.
+        presentationTimeout = Runnable(::finish).also { handler.postDelayed(it, 3000) }
+        fun captureTarget(retry: Boolean) {
+            if (disposed || turn !== overlay) return
+            if (epoch != epochAtCommit || revision != layoutRevision || !ready || !web.isShown || web.windowVisibility != View.VISIBLE) {
+                finish()
+                return
+            }
+            val target = snapshots.capture(web, target = true, retryIdentical = retry)
+            if (target == null) {
+                if (retry) web.postOnAnimation { captureTarget(false) } else finish()
+                return
+            }
+            if (movements.isNotEmpty()) overlay.expedite()
+            overlay.showTarget(target, options.optLong("animationDurationMs", 240), ::finish)
+        }
+        captureTarget(true)
     }
 
     private fun finishMovement(keepTurn: Boolean = false) {
@@ -562,16 +622,28 @@ private class ReaderEpubView(
 
     private fun removeTurn() {
         boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
-        turn?.let { frame.removeView(it); it.close() }
-        turn = null; boundaryTurn = false
+        if (turn != null) web.invalidate()
+        frame.turn = null
+        boundary = null
+        presentationTimeout?.let(handler::removeCallbacks); presentationTimeout = null
+        handler.removeCallbacks(releaseSnapshots)
+        handler.postDelayed(releaseSnapshots, 5000)
     }
 
-    private fun cancelPending(code: String, message: String, keepBoundary: Boolean = false) {
+    private fun cancelPending(code: String, message: String, keepBoundary: Boolean = false, next: Prepared? = null) {
         movementTimeout?.let(handler::removeCallbacks); movementTimeout = null
         prepareTimeout?.let(handler::removeCallbacks); prepareTimeout = null
         prepareResult?.error(code, message, null); prepareResult = null
         movement?.result?.error(code, message, null); movement = null
-        while (movements.isNotEmpty()) movements.removeFirst().result?.error(code, message, null)
+        val iter = movements.iterator()
+        while (iter.hasNext()) {
+            val queued = iter.next()
+            if (keepBoundary && next != null && boundary?.carry(queued.value, next.key, next.revision) == true) continue
+            iter.remove()
+            queued.result?.error(code, message, null)
+        }
+        // A new preparation now owns its own timeout.
+        boundaryTimeout?.let(handler::removeCallbacks); boundaryTimeout = null
         if (!keepBoundary) removeTurn()
     }
 
@@ -655,6 +727,7 @@ private class ReaderEpubView(
         cancelPending("CLOSED", "EPUB 已关闭")
         allowedPrivateAssets = emptySet()
         disposed = true
+        snapshots.clear()
         handler.removeCallbacksAndMessages(null)
         channel.setMethodCallHandler(null)
         web.stopLoading(); web.removeJavascriptInterface("FqReader")

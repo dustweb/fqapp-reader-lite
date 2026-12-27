@@ -1811,15 +1811,23 @@ class _ThemePreview extends StatelessWidget {
   );
 }
 
+/// Unlike edits to a draft, the built-in palette changes only on confirmation.
+Future<Color?> pickExpressiveSeed(BuildContext context, Color current) =>
+    showModalBottomSheet<Color>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _ColorPicker(label: '主题色', color: current),
+    );
+
 class _ColorPicker extends StatefulWidget {
   const _ColorPicker({
     required this.label,
     required this.color,
-    required this.onChanged,
+    this.onChanged,
   });
   final String label;
   final Color color;
-  final ValueChanged<Color> onChanged;
+  final ValueChanged<Color>? onChanged;
   @override
   State<_ColorPicker> createState() => _ColorPickerState();
 }
@@ -1842,7 +1850,7 @@ class _ColorPickerState extends State<_ColorPicker> {
       _error = null;
       _controller.text = _hex(color);
     });
-    widget.onChanged(color);
+    widget.onChanged?.call(color);
   }
 
   @override
@@ -1873,7 +1881,15 @@ class _ColorPickerState extends State<_ColorPicker> {
                     ),
                   ),
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _error != null && widget.onChanged == null
+                        ? null
+                        : () {
+                            if (widget.onChanged == null) {
+                              Navigator.pop(context, _color);
+                            } else {
+                              Navigator.pop(context);
+                            }
+                          },
                     child: const Text('完成'),
                   ),
                 ],
@@ -1911,7 +1927,7 @@ class _ColorPickerState extends State<_ColorPicker> {
                     _color = Color(0xff000000 | parsed);
                     _error = null;
                   });
-                  widget.onChanged(_color);
+                  widget.onChanged?.call(_color);
                 },
               ),
               const SizedBox(height: 8),

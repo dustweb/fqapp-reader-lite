@@ -24,6 +24,7 @@ import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/services/plugin_media.dart';
 import 'package:fqapp/services/plugin_media_router.dart';
 import 'package:fqapp/services/reader_history.dart';
+import 'package:fqapp/widgets/video_player_chrome.dart';
 import 'support/controlled_player.dart';
 
 class _Routes extends NavigatorObserver {
@@ -259,6 +260,51 @@ void main() {
     },
     variant: TargetPlatformVariant.only(foundation.TargetPlatform.windows),
   );
+  for (final channel in ['drama', 'short_drama', 'motion_comic']) {
+    testWidgets('Android Lite 旧插件 $channel 页面在横屏下也不会加载剧集', (tester) async {
+      DramaFeaturePreferences.instance.load(
+        await SharedPreferences.getInstance(),
+      );
+      await tester.binding.setSurfaceSize(const Size(800, 400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      // The Lite router blocks drama. Exercise the shared player in isolation.
+      final kind = pluginChannelToKind(channel);
+      final media = PluginMedia(
+        plugin,
+        _item.bookId,
+        kindToPluginChannel(kind),
+      );
+      final episodes = media.catalogue(_chapters);
+      final requests = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            bookId: media.bookId,
+            kind: kind,
+            title: _item.title,
+            eps: episodes,
+            pluginMedia: media,
+            startIndex: media.selection(episodes, 'first'),
+            historyStore: ControlledReaderStore(),
+            playerFactory: ControlledNativePlayer.new,
+            contentLoader: (chapter) async {
+              requests.add(chapter.itemId);
+              return {'video_url': 'https://example.invalid/episode.mp4'};
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(DramaFeaturePreferences.hiddenReason), findsOneWidget);
+      expect(find.byType(VideoPlayerChrome), findsNothing);
+      await tester.dragFrom(const Offset(260, 240), const Offset(0, -290));
+      await tester.pumpAndSettle();
+      expect(requests, isEmpty);
+      expect(find.byType(VideoPlayerChrome), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets(
     'legacy media cards still open details but never enter an unsupported player',
     (tester) async {

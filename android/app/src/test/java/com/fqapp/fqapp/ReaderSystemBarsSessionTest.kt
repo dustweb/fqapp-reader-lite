@@ -9,9 +9,10 @@ class ReaderSystemBarsSessionTest {
         var restores = 0
         var hides = 0
         override fun snapshot() = state
-        override fun hide(showStatusBar: Boolean) {
+        override fun apply(policy: ReaderSystemBarsSession.Policy) {
             hides++
-            state = ReaderSystemBarsSession.State(if (showStatusBar) 1 else 0, 2, state.cutoutMode?.let { 3 })
+            val visible = (if (policy.showStatusBar) 1 else 0) or (if (policy.showNavigationBar) 2 else 0)
+            state = ReaderSystemBarsSession.State(visible, 2, state.cutoutMode?.let { if (policy.avoidCutout) 2 else 3 })
         }
         override fun restore(state: ReaderSystemBarsSession.State) {
             this.state = state
@@ -55,6 +56,25 @@ class ReaderSystemBarsSessionTest {
         session.close("reader")
         assertEquals(original, window.state)
         assertEquals(1, window.restores)
+    }
+
+    @Test fun immersiveAndFocusRetainCutoutChoiceAndRestoreOriginalWindow() {
+        val session = ReaderSystemBarsSession()
+        val window = Window()
+        val original = window.state
+        session.attach(window)
+        session.open("reader", showStatusBar = true, showNavigationBar = true)
+        session.open("reader", showStatusBar = true, showNavigationBar = true, avoidCutout = true)
+        assertEquals(ReaderSystemBarsSession.State(3, 2, 2), window.state)
+        session.open("reader", avoidCutout = true)
+        assertEquals(ReaderSystemBarsSession.State(0, 2, 2), window.state)
+        window.state = original
+        session.reapply()
+        assertEquals(ReaderSystemBarsSession.State(0, 2, 2), window.state)
+        session.open("reader", showNavigationBar = true, avoidCutout = true)
+        assertEquals(ReaderSystemBarsSession.State(2, 2, 2), window.state)
+        session.close("reader")
+        assertEquals(original, window.state)
     }
 
     @Test fun visibleStatusBarSurvivesActivityRecreation() {

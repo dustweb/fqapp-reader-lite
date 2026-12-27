@@ -32,6 +32,7 @@ class LegadoJsContext {
     this.result = '',
     this.key = '',
     this.page = 1,
+    this.commentId = '',
     this.content = '',
     Map<String, String>? variables,
     Map<String, dynamic>? book,
@@ -45,6 +46,7 @@ class LegadoJsContext {
   dynamic result;
   String key;
   int page;
+  String commentId;
   String content;
   final Map<String, String> variables;
   final Map<String, dynamic> book;
@@ -296,6 +298,7 @@ class LegadoJsEngine {
     interpreter.setGlobal('baseUrl', ctx.baseUrl);
     interpreter.setGlobal('key', ctx.key);
     interpreter.setGlobal('page', ctx.page);
+    interpreter.setGlobal('commentId', ctx.commentId);
 
     interpreter.eval(_legadoBootstrapJs);
 
@@ -1196,7 +1199,7 @@ var java = {
   timeFormat: (ts) => sendMessage('legado_time_format', Number(ts || 0)),
   timeFormatUTC: (ts, fmt, sh) => sendMessage('legado_time_format', Number(ts || 0)),
   htmlFormat: (s) => sendMessage('legado_html_format', String(s ?? '')),
-  randomUUID: () => sendMessage('legado_random_uuid'),
+  randomUUID: () => sendMessage('legado_random_uuid', ''),
   log: (m) => sendMessage('legado_log', typeof m === 'object' ? JSON.stringify(m) : String(m)),
   toast: (m) => sendMessage('legado_log', '[toast] ' + String(m)),
   longToast: (m) => sendMessage('legado_log', '[toast] ' + String(m)),

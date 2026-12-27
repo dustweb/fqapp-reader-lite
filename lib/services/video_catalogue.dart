@@ -43,6 +43,7 @@ Future<List<Chapter>> loadVideoCatalogue({
   String? episodeId,
   String title = '',
   Future<List<List<Chapter>>> Function()? loader,
+  bool Function()? stillWanted,
 }) async {
   Future<List<Chapter>> fallback() async {
     // An injected loader owns its data source; do not touch platform storage
@@ -66,7 +67,9 @@ Future<List<Chapter>> loadVideoCatalogue({
     ];
   }
 
-  if (loader == null && await videoNetworkIsOffline()) {
+  final offline = loader == null && await videoNetworkIsOffline();
+  if (stillWanted?.call() == false) return const [];
+  if (offline) {
     final local = await fallback();
     if (local.isNotEmpty) return local;
     throw const ApiException('当前离线，且没有可用的剧集目录');

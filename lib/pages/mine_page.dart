@@ -312,7 +312,8 @@ class _MinePageState extends State<MinePage> {
           palette.dark ||
               palette.custom != null ||
               palette.eink ||
-              palette.isStudy
+              palette.isStudy ||
+              palette.isExpressive
           ? palette.canvas
           : const Color(0xfff7f5f1);
       return Scaffold(
@@ -322,24 +323,28 @@ class _MinePageState extends State<MinePage> {
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ExcludeSemantics(
-                child: Container(
-                  width: 30,
-                  padding: const EdgeInsets.only(bottom: 3),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: palette.ink)),
+              if (!palette.isExpressive) ...[
+                ExcludeSemantics(
+                  child: Container(
+                    width: 30,
+                    padding: const EdgeInsets.only(bottom: 3),
+                    decoration: BoxDecoration(
+                      border: Border(bottom: BorderSide(color: palette.ink)),
+                    ),
+                    child: Icon(LucideIcons.user, size: 23, color: palette.ink),
                   ),
-                  child: Icon(LucideIcons.user, size: 23, color: palette.ink),
                 ),
-              ),
-              const SizedBox(width: 14),
+                const SizedBox(width: 14),
+              ],
               Text(
                 '我的',
-                style: TextStyle(
-                  fontSize: 27,
-                  fontWeight: FontWeight.w700,
-                  color: palette.ink,
-                ),
+                style: palette.isExpressive
+                    ? Theme.of(context).textTheme.headlineMediumEmphasized
+                    : TextStyle(
+                        fontSize: 27,
+                        fontWeight: FontWeight.w700,
+                        color: palette.ink,
+                      ),
               ),
             ],
           ),

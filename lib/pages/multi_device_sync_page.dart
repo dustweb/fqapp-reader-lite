@@ -5,6 +5,7 @@ import '../services/sync/multi_device_sync_service.dart';
 import '../services/sync/sync_settings_store.dart';
 import '../services/sync/sync_setup_session.dart';
 import '../services/sync/sync_transport.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/settings/settings_adaptive.dart';
 import '../widgets/settings/settings_widgets.dart';
 import 'backup_snapshots_page.dart';
@@ -163,7 +164,24 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
       listenable: store,
       builder: (context, _) {
         if (initializing) {
-          return const Center(child: CircularProgressIndicator());
+          return Center(
+            child: Semantics(
+              liveRegion: true,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (AppMotion.enabled(context)) ...[
+                    const SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  const Text('正在读取同步设置…'),
+                ],
+              ),
+            ),
+          );
         }
         if (initializationError case final message?) {
           return Center(
@@ -256,34 +274,41 @@ class _MultiDeviceSyncPageState extends State<MultiDeviceSyncPage> {
               ),
               if (configured && !needsReview) ...[
                 const SizedBox(height: 16),
-                SettingsGroupCard(
-                  children: [
-                    SettingsRow(
-                      title: store.busy ? '正在同步…' : '立即同步',
-                      icon: LucideIcons.refresh_cw,
-                      iconTile: true,
-                      subtitle:
-                          store is MultiDeviceSyncService &&
-                              (store as MultiDeviceSyncService)
-                                  .lastSkippedDomains
-                                  .isNotEmpty
-                          ? '${store.status}\n已跳过暂不可用的：${(store as MultiDeviceSyncService).lastSkippedDomains.join('、')}'
-                          : store.status,
-                      onTap: store.busy ? null : store.sync,
-                    ),
-                    SettingsRow(
-                      key: const ValueKey('sync-snapshots'),
-                      title: '同步前快照与回滚',
-                      icon: LucideIcons.clock,
-                      iconTile: true,
-                      subtitle: '合并云端改动前自动保存本机快照，随时一键回滚',
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const BackupSnapshotsPage(),
+                FlowBorder(
+                  active: store.busy,
+                  radius: SurfacePanel.radiusOf(context),
+                  child: SettingsGroupCard(
+                    children: [
+                      Semantics(
+                        liveRegion: true,
+                        child: SettingsRow(
+                          title: store.busy ? '正在同步…' : '立即同步',
+                          icon: LucideIcons.refresh_cw,
+                          iconTile: true,
+                          subtitle:
+                              store is MultiDeviceSyncService &&
+                                  (store as MultiDeviceSyncService)
+                                      .lastSkippedDomains
+                                      .isNotEmpty
+                              ? '${store.status}\n已跳过暂不可用的：${(store as MultiDeviceSyncService).lastSkippedDomains.join('、')}'
+                              : store.status,
+                          onTap: store.busy ? null : store.sync,
                         ),
                       ),
-                    ),
-                  ],
+                      SettingsRow(
+                        key: const ValueKey('sync-snapshots'),
+                        title: '同步前快照与回滚',
+                        icon: LucideIcons.clock,
+                        iconTile: true,
+                        subtitle: '合并云端改动前自动保存本机快照，随时一键回滚',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const BackupSnapshotsPage(),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ],

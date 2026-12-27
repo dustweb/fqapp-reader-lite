@@ -325,6 +325,69 @@ void main() {
     );
   }
 
+  test(
+    'grouped pause and resume publish once per tone and respect offline state',
+    () async {
+      final gate = Completer<void>();
+      final engine = downloader(
+        concurrency: 1,
+        resolve: (_, id, tone) async {
+          await gate.future;
+          return AudioSource(
+            itemId: id,
+            url: cdn.url,
+            toneId: tone,
+            keyHex: '00112233445566778899aabbccddeeff',
+          );
+        },
+      );
+      addTearDown(() async {
+        if (!gate.isCompleted) gate.complete();
+        await engine.clearAllAndWait(removeStore: () async {});
+      });
+      final manager = DownloadManager(
+        audioDownloader: engine,
+        includeGlobalNovels: false,
+      );
+      for (final catalogue in [book(), book(toneId: 'toneB')]) {
+        await engine.enqueue(book: catalogue, chapters: catalogue.chapters);
+      }
+      final second = manager.tasks.singleWhere(
+        (task) => task.toneId == 'toneB',
+      );
+      var notices = 0;
+      engine.addListener(() => notices++);
+      manager.pause(second);
+      manager.pause(second);
+      expect(notices, 1);
+      expect(engine.value.map((task) => task.status), [
+        AudioDownloadStatus.downloading,
+        AudioDownloadStatus.waiting,
+        AudioDownloadStatus.paused,
+        AudioDownloadStatus.paused,
+      ]);
+      await manager.retry(second);
+      expect(notices, 1);
+      await manager.resume(second);
+      expect(notices, 2);
+      engine.updateConnectivity(online: false);
+      expect(notices, 3);
+      expect(
+        engine.value.every(
+          (task) =>
+              task.status == AudioDownloadStatus.paused &&
+              task.error == '网络已断开，下载已暂停',
+        ),
+        isTrue,
+      );
+      gate.complete();
+      await manager.resume(second);
+      await settle(engine);
+      expect(store.chapters.keys, unorderedEquals(['ch1|toneB', 'ch2|toneB']));
+      expect(cdn.requestCount, 2);
+    },
+  );
+
   test('downloads a chapter, writes the file and records the key', () async {
     final engine = downloader();
     await engine.enqueue(book: book(), chapters: [chapterOne()]);

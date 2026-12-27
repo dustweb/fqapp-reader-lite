@@ -52,6 +52,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.example.shortplay.CryptoNative
 import com.example.shortplay.HttpBridge
+import com.example.shortplay.PlaybackHttpSession
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -131,6 +132,7 @@ class NativePlayerPlugin internal constructor(
     private var notificationPermissionRequested = false
     private val players = ConcurrentHashMap<Int, PlayerInstance>()
     private val pendingPlayerIds = ConcurrentHashMap.newKeySet<Int>()
+    private var dramaPreloads: DramaPreloadPool? = null
     private val nextId = AtomicInteger(1)
     private val handler = Handler(Looper.getMainLooper())
 
@@ -290,6 +292,8 @@ class NativePlayerPlugin internal constructor(
                 Log.w(TAG, "dispose failed for player $id: ${error.javaClass.simpleName}")
             }
         }
+        dramaPreloads?.release()
+        dramaPreloads = null
         handler.removeCallbacksAndMessages(null)
         pendingPlayerIds.clear()
         eventSink = null
@@ -411,6 +415,40 @@ class NativePlayerPlugin internal constructor(
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "retainDramaPreloads" -> {
+                val owner = call.requiredArgument<Int>("owner", result) ?: return
+                dramaPreloads?.retain(
+                    owner, call.argument<List<String>>("keep").orEmpty(),
+                    call.argument<Boolean>("readyOnly") == true
+                )
+                result.success(null)
+            }
+            "preloadDrama" -> {
+                val target = DramaPreloadPool.Target(
+                    call.requiredArgument<Int>("owner", result) ?: return,
+                    call.requiredArgument<Int>("offset", result) ?: return,
+                    call.requiredArgument<String>("series", result) ?: return,
+                    call.requiredArgument<String>("itemId", result) ?: return,
+                    call.requiredArgument<String>("cdnUrl", result) ?: return,
+                    call.requiredArgument<String>("keyHex", result) ?: return,
+                    call.argument<Number>("startPositionMs")?.toLong() ?: 0L,
+                )
+                try {
+                    require(target.offset in 1..2 && target.startMs >= 0L)
+                    if (target.key.isNotEmpty()) cryptoStream.ensureInitialized()
+                    val pool = dramaPreloads ?: DramaPreloadPool(flutterBinding.applicationContext)
+                        .also { dramaPreloads = it }
+                    pool.preload(target, { http ->
+                        cryptoMediaSource(target.url, target.key, http)
+                    }) { result.success(null) }
+                } catch (failure: LinkageError) {
+                    Log.w(TAG, "skipping unavailable drama library: ${failure.javaClass.simpleName}")
+                    result.success(null)
+                } catch (failure: Exception) {
+                    Log.w(TAG, "skipping drama preload: ${failure.javaClass.simpleName}")
+                    result.success(null)
+                }
+            }
             "getDiagnosticEnvironment" -> result.success(
                 mapOf(
                     "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -446,6 +484,7 @@ class NativePlayerPlugin internal constructor(
                         rateEngine = rateEngine,
                         strictSoftwareDecoder = strictSoftwareDecoder,
                         decoderSelectionState = decoderSelectionState,
+                        preloadOwner = call.argument<Int>("preloadOwner"),
                     ),
                     // 起播位置：在 prepare() 之前交给 ExoPlayer，等于「初始播放
                     // 位置」而不是「已准备完再 seek」。负值/缺省当 0。
@@ -560,6 +599,14 @@ class NativePlayerPlugin internal constructor(
                     putExtra(
                         ListenKeepAliveService.EXTRA_COVER_URL,
                         call.argument<String>("coverUrl")
+                    )
+                    putExtra(
+                        ListenKeepAliveService.EXTRA_COVER_WIFI_ONLY,
+                        call.argument<Boolean>("coverWifiOnly") ?: false
+                    )
+                    putExtra(
+                        ListenKeepAliveService.EXTRA_COVER_OFFLINE_ONLY,
+                        call.argument<Boolean>("coverOfflineOnly") ?: false
                     )
                     putExtra(
                         ListenKeepAliveService.EXTRA_PLAYING,
@@ -704,21 +751,33 @@ class NativePlayerPlugin internal constructor(
         pendingPlayerIds.add(playerId)
         result.success(mapOf("playerId" to playerId, "textureId" to -1))
 
-        if (keyHex.isEmpty()) {
-            handler.post {
-                createPlayerWithUri(playerId, cdnUrl, options, startPositionMs)
-            }
-        } else {
+        if (keyHex.isNotEmpty()) {
             try {
                 cryptoStream.ensureInitialized()
                 // Media3 opens and validates the stream on its loader thread.
                 // A separate probe repeats all metadata I/O and cannot be
                 // cancelled while the native open is still obtaining a handle.
-                handler.post {
-                    createPlayerWithCrypto(playerId, cdnUrl, keyHex, options, startPositionMs)
-                }
             } catch (_: Throwable) {
                 failCreation(playerId)
+                return
+            }
+        }
+        handler.post {
+            if (!attachedToEngine || !pendingPlayerIds.contains(playerId)) return@post
+            val prepared = options.preloadOwner?.let {
+                dramaPreloads?.take(playerId, it, cdnUrl, keyHex, startPositionMs)
+            }
+            if (prepared != null) {
+                // The prepared source owns its HTTP session, including any error
+                // already delivered before the player took over.
+                createPlayer(playerId, options.copy(prepared = prepared)) { player ->
+                    player.setMediaSource(prepared.source, startPositionMs)
+                }
+            } else if (keyHex.isEmpty()) {
+                val clear = if (options.audioOnly) options.copy(transcriptPlayerId = playerId) else options
+                createPlayerWithUri(playerId, cdnUrl, clear, startPositionMs)
+            } else {
+                createPlayerWithCrypto(playerId, cdnUrl, keyHex, options, startPositionMs)
             }
         }
     }
@@ -735,14 +794,18 @@ class NativePlayerPlugin internal constructor(
         }
     }
 
+    private fun cryptoMediaSource(cdnUrl: String, keyHex: String, http: PlaybackHttpSession? = null) =
+        ProgressiveMediaSource.Factory(DataSource.Factory {
+            CryptoDataSource(cdnUrl, keyHex, cryptoStream, http)
+        }).apply {
+            if (http != null) setContinueLoadingCheckIntervalBytes(128 * 1024)
+        }
+            .createMediaSource(MediaItem.fromUri("crypto://$cdnUrl"))
+
     private fun createPlayerWithCrypto(playerId: Int, cdnUrl: String, keyHex: String, options: PlayerBuildOptions, startPositionMs: Long) {
         cryptoStream.clearHttpStatus(cdnUrl)
         createPlayer(playerId, options, cdnUrl) { player ->
-            val dataSourceFactory = DataSource.Factory {
-                CryptoDataSource(cdnUrl, keyHex, cryptoStream)
-            }
-            val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri("crypto://$cdnUrl"))
+            val mediaSource = cryptoMediaSource(cdnUrl, keyHex)
             // 起点直接作为 media source 的初始位置：Media3 在时间线就绪后从
             // 这里开始装载，不会先按 0 拉一段再丢掉重开。
             player.setMediaSource(mediaSource, startPositionMs)
@@ -786,6 +849,7 @@ class NativePlayerPlugin internal constructor(
             sendEvent(playerId, "created", output.textureId)
         } catch (error: Throwable) {
             players.remove(playerId)
+            dramaPreloads?.releasePlayer(playerId)
             if (output != null) {
                 try {
                     output.release("player_creation_failure")
@@ -991,6 +1055,7 @@ class NativePlayerPlugin internal constructor(
                         "errorCode" to error.errorCode,
                         "httpStatusCode" to (
                             httpError?.responseCode
+                                ?: dramaPreloads?.httpStatus(playerId)
                                 ?: diagnosticUrl?.let(cryptoStream::lastHttpStatus)
                             ),
                         "positionMs" to positionMs,
@@ -1267,13 +1332,16 @@ class NativePlayerPlugin internal constructor(
                 TAG,
                 "release failed for player $id: ${error.javaClass.simpleName}"
             )
+        } finally {
+            dramaPreloads?.releasePlayer(id)
         }
     }
 
-    internal class CryptoDataSource(
+    internal class CryptoDataSource @JvmOverloads constructor(
         private val cdnUrl: String,
         private val keyHex: String,
-        private val stream: CryptoStream = JniCryptoStream
+        private val stream: CryptoStream = JniCryptoStream,
+        private val http: PlaybackHttpSession? = null,
     ) : BaseDataSource(true) {
 
         private var streamHandle: Long = 0L
@@ -1291,7 +1359,7 @@ class NativePlayerPlugin internal constructor(
             // 起播诊断：一次 open 要先探长度再开流，每次 seek 还会重新 open。
             val openedAtMs = System.nanoTime() / 1_000_000
             try {
-                streamHandle = stream.open(cdnUrl, keyHex)
+                streamHandle = http?.run { stream.open(cdnUrl, keyHex) } ?: stream.open(cdnUrl, keyHex)
                 if (streamHandle == 0L) {
                     throw IOException("Failed to open crypto stream")
                 }
@@ -1314,7 +1382,9 @@ class NativePlayerPlugin internal constructor(
                     else -> minOf(available, dataSpec.length)
                 }
                 if (dataSpec.position > 0 && bytesRemaining != 0L) {
-                    if (stream.seek(streamHandle, dataSpec.position) != dataSpec.position) {
+                    val position = http?.run { stream.seek(streamHandle, dataSpec.position) }
+                        ?: stream.seek(streamHandle, dataSpec.position)
+                    if (position != dataSpec.position) {
                         throw IOException("Crypto stream could not seek to the requested position")
                     }
                 }
@@ -1359,7 +1429,8 @@ class NativePlayerPlugin internal constructor(
                 tmp = ByteArray(toRead)
                 readBuffer = tmp
             }
-            val bytesRead = stream.read(streamHandle, tmp, toRead)
+            val bytesRead = http?.run { stream.read(streamHandle, tmp, toRead) }
+                ?: stream.read(streamHandle, tmp, toRead)
             if (bytesRead <= 0) {
                 // A known resource/request length must be fulfilled. Reporting
                 // an early network failure as EOF can make ExoPlayer mark the
@@ -1538,6 +1609,9 @@ internal data class PlayerBuildOptions(
     val rateEngine: AudioRateEngine = AudioRateEngine.BUILT_IN,
     val strictSoftwareDecoder: Boolean = false,
     val decoderSelectionState: SoftwareDecoderSelectionState? = null,
+    val preloadOwner: Int? = null,
+    val prepared: DramaPreloadPool.Entry? = null,
+    val transcriptPlayerId: Int? = null,
 ) {
     /** 真正生效的变速引擎：视频播放器永远强制内建变速。 */
     val effectiveRateEngine: AudioRateEngine
@@ -1585,17 +1659,16 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
      * 只替换「谁来做时伸缩」。
      */
     val wsola = options.effectiveRateEngine == AudioRateEngine.WSOLA
-    val factory = if (wsola) {
+    val factory = if (wsola || options.transcriptPlayerId != null) {
         object : DefaultRenderersFactory(context) {
-            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context)
-                    .setAudioProcessorChain(
-                        WsolaProcessorChain(nativeOutputSampleRate())
-                    )
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    // 时伸缩已由 WSOLA 完成，AudioTrack 不能再做一次。
-                    .setEnableAudioTrackPlaybackParams(false)
-                    .build()
+                    .setEnableAudioTrackPlaybackParams(!wsola && enableAudioTrackPlaybackParams)
+                if (wsola) builder.setAudioProcessorChain(WsolaProcessorChain(nativeOutputSampleRate()))
+                val sink = builder.build()
+                return options.transcriptPlayerId?.let { TranscriptAudioSink(sink, it) } ?: sink
+            }
         }
     } else {
         DefaultRenderersFactory(context)
@@ -1627,12 +1700,14 @@ internal fun buildPlayer(context: Context, options: PlayerBuildOptions): ExoPlay
     // resume→stall。前两个是 DefaultLoadControl 的默认缓冲深度，显式写出只为
     // 了让「只改了起播门槛」一眼可见；升级 Media3 时需按新默认值核对。
     val loadControl = DefaultLoadControl.Builder()
+        .apply { options.prepared?.let { setAllocator(it.allocator) } }
         .setBufferDurationsMs(50_000, 50_000, 800, 5_000)
         .build()
     return ExoPlayer.Builder(context, renderers)
         .setLooper(Looper.getMainLooper())
         .setLoadControl(loadControl)
         .apply {
+            options.prepared?.let { setPlaybackLooper(it.looper) }
             if (options.audioOnly) {
                 // 临时失焦由 Media3 暂停并恢复；用户暂停会撤销自动恢复。
                 setAudioAttributes(

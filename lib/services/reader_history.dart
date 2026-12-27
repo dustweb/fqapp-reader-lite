@@ -44,12 +44,16 @@ class ReaderHistory {
     Map<String, dynamic> entry, {
     bool createHistory = false,
     bool skipUnchanged = false,
+    bool requireWrite = false,
   }) {
     final guard = ReadingDataWriteGuard(store);
     final snapshot = Map<String, dynamic>.from(entry);
     final previous = _writes[store] ?? Future<void>.value();
     final write = previous.then((_) async {
-      if (!guard.canWriteHistory) return;
+      if (!guard.canWriteHistory) {
+        if (requireWrite) throw StateError('阅读记录已变更，无法迁移');
+        return;
+      }
       // A download may have replaced the stored chapter while this page
       // stayed idle. Do not turn a lifecycle flush into a fresh read.
       // Compare inside the queue, and retry if the previous write failed.
@@ -69,12 +73,15 @@ class ReaderHistory {
         await store.addHistory(snapshot);
         _lastSavedProgress = snapshot;
       } catch (_) {
+        if (requireWrite) rethrow;
         // Storage errors must not interrupt reading or poison later saves.
       }
     });
-    _writes[store] = write;
+    // A failed resplit must reach its caller, not poison later queued saves.
+    final pending = requireWrite ? write.catchError((Object _) {}) : write;
+    _writes[store] = pending;
     return write.whenComplete(() {
-      if (identical(_writes[store], write)) _writes[store] = null;
+      if (identical(_writes[store], pending)) _writes[store] = null;
     });
   }
 }

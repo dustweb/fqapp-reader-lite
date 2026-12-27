@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_windows/webview_windows.dart';
 
+import 'app_motion.dart';
+
 class DesktopLogin extends StatefulWidget {
   const DesktopLogin({super.key});
   static final _controller = WebviewController();
@@ -122,52 +124,130 @@ class _DesktopLoginState extends State<DesktopLogin> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    insetPadding: const EdgeInsets.all(24),
-    child: SizedBox(
-      width: 1000,
-      height: 700,
-      child: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    '番茄官方登录 · 只读导入',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.pop(context),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: Webview(
-              DesktopLogin._controller,
-              permissionRequested: (_, _, _) async =>
-                  WebviewPermissionDecision.deny,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(child: Text(_hint)),
-                const SizedBox(width: 16),
-                FilledButton(
-                  onPressed: _reading ? null : _read,
-                  child: Text(_reading ? '正在读取…' : '读取书架'),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+  Widget build(BuildContext context) => DesktopLoginFrame(
+    hint: _hint,
+    onRead: _reading ? null : _read,
+    child: Webview(
+      DesktopLogin._controller,
+      permissionRequested: (_, _, _) async => WebviewPermissionDecision.deny,
     ),
   );
+}
+
+/// Only the footer reflows when the window narrows. The embedded page stays
+/// mounted, and no transition or overlay is painted over its input controls.
+class DesktopLoginFrame extends StatelessWidget {
+  const DesktopLoginFrame({
+    super.key,
+    required this.hint,
+    required this.onRead,
+    required this.child,
+  });
+
+  final String hint;
+  final VoidCallback? onRead;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: 1000,
+        height: 700,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final compact =
+                box.maxWidth < MediaQuery.textScalerOf(context).scale(14) * 32;
+            final info = Semantics(
+              liveRegion: true,
+              child: Text(
+                hint,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  height: 1.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            );
+            final action = JellyPress(
+              enabled: onRead != null,
+              child: FilledButton(
+                onPressed: onRead,
+                child: Text(onRead == null ? '正在读取…' : '读取书架'),
+              ),
+            );
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 8, 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.verified_user_outlined,
+                        color: scheme.primary,
+                        size: 21,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          child: Text(
+                            '番茄官方登录 · 只读导入',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(
+                          context,
+                        ).closeButtonTooltip,
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(child: child),
+                const Divider(height: 1),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: box.maxHeight * .4),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 14,
+                    ),
+                    child: compact
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              info,
+                              const SizedBox(height: 12),
+                              action,
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Expanded(child: info),
+                              const SizedBox(width: 16),
+                              action,
+                            ],
+                          ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
 }

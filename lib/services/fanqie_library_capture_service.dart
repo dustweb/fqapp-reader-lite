@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../models/fanqie_library_capture.dart';
 import '../models/fanqie_library_import.dart';
+import '../models/media_item.dart';
 import 'api_client.dart';
 import 'backend_transport.dart';
 
@@ -86,6 +87,36 @@ class FanqieLibraryCaptureService {
       shelfSnapshotLimit,
     );
     return ApiClient.instance.withCancellation(request, run.collect);
+  }
+
+  /// A manual, read-only comparison. Never creates a capture or touches the
+  /// last full import. Only a confirmed selection is sent to the shelf store.
+  Future<({int total, List<MediaItem> missing})?> additions(
+    BackendRequest request,
+    void Function(String) progress, {
+    required bool Function(String id) contains,
+    bool dark = false,
+    bool eink = false,
+  }) async {
+    final cookie = await _account.invokeMethod<String>('login', {
+      'dark': dark,
+      'eink': eink,
+    });
+    if (cookie == null || cookie.isEmpty || request.isCancelled) return null;
+    final run = _Collection(
+      cookie,
+      request,
+      progress,
+      _resourceLoader,
+      _metadataLoader,
+      responseLimit,
+      shelfSnapshotLimit,
+      shelfOnly: true,
+    );
+    return ApiClient.instance.withCancellation(
+      request,
+      () => run.additions(contains),
+    );
   }
 
   Future<bool> save(FanqieLibraryCapture capture) async =>
@@ -184,6 +215,10 @@ class _CaptureStorage implements Exception {}
 
 class _IdentityChanged implements Exception {}
 
+FanqieLibraryImport _parseShelfPage(
+  (FanqieLibraryImport, Map<String, dynamic>) input,
+) => input.$1..addSource(input.$2);
+
 class _Collection {
   _Collection(
     this.cookie,
@@ -192,8 +227,10 @@ class _Collection {
     this.resourceLoader,
     this.metadataLoader,
     this.responseLimit,
-    this.shelfSnapshotLimit,
-  );
+    this.shelfSnapshotLimit, {
+    this.shelfOnly = false,
+  });
+  final bool shelfOnly;
   final String cookie;
   final BackendRequest request;
   final void Function(String) progress;
@@ -202,7 +239,7 @@ class _Collection {
   final int responseLimit;
   final int shelfSnapshotLimit;
   bool _shelfCountUnsupported = false;
-  final shelfImport = FanqieLibraryImport();
+  var shelfImport = FanqieLibraryImport();
   Map<String, dynamic>? seededCoverage;
   final sources = <Map<String, dynamic>>[];
   final parts = <String>[];
@@ -234,28 +271,7 @@ class _Collection {
       for (final type in [0, 1, 2, 3, 4, 5, 6, 35]) {
         await _paged('history', type: type);
       }
-      await _paged('folder_list');
-      final queue = [...folders];
-      final visited = <String>{};
-      while (queue.isNotEmpty) {
-        final folder = queue.removeAt(0);
-        if (visited.contains(folder)) continue;
-        if (visited.length >= 500) {
-          await _noteIncomplete(
-            'folder_detail',
-            folder: folder,
-            note: '文件夹超过 500 个上限，其余文件夹未采集',
-          );
-          break;
-        }
-        visited.add(folder);
-        await _paged('folder_detail', folder: folder);
-        for (final child in folders) {
-          if (!visited.contains(child) && !queue.contains(child)) {
-            queue.add(child);
-          }
-        }
-      }
+      await _collectFolders();
       _addShelfNovels();
       // Query exact identities instead of guessing progress timestamp paging.
       // Bounded concurrency (4 in-flight batches) speeds up 5000+ book shelves
@@ -342,6 +358,78 @@ class _Collection {
       stopReason = '采集设备不一致，已停止；此文件是部分采集';
     }
     return _finish();
+  }
+
+  Future<void> _collectFolders() async {
+    await _paged('folder_list');
+    final queue = [...folders];
+    final visited = <String>{};
+    while (queue.isNotEmpty) {
+      final folder = queue.removeAt(0);
+      if (visited.contains(folder)) continue;
+      if (visited.length >= 500) {
+        await _noteIncomplete(
+          'folder_detail',
+          folder: folder,
+          note: '文件夹超过 500 个上限，其余文件夹未采集',
+        );
+        break;
+      }
+      visited.add(folder);
+      await _paged('folder_detail', folder: folder);
+      for (final child in folders) {
+        if (!visited.contains(child) && !queue.contains(child)) {
+          queue.add(child);
+        }
+      }
+    }
+  }
+
+  Future<({int total, List<MediaItem> missing})> additions(
+    bool Function(String id) contains,
+  ) async {
+    for (final resource in ['shelf_list', 'shelf_info']) {
+      await _collectSnapshot(resource);
+    }
+    await _collectFolders();
+    if (request.isCancelled) throw BackendRequestAborted('已取消');
+    final coverage = shelfImport.shelfCoverage;
+    if (!coverage.verified || shelfImport.shelfSourceFailed) {
+      throw FormatException(coverage.message);
+    }
+    progress('正在与本机书架比对');
+    final ids = shelfImport.shelfIds;
+    final missing = <String>{};
+    var checked = 0;
+    for (final id in ids) {
+      if (++checked % 500 == 0) await Future<void>.delayed(Duration.zero);
+      if (request.isCancelled) throw BackendRequestAborted('已取消');
+      if (!contains(id)) missing.add(id);
+    }
+    // Don't turn a first import into thousands of individual detail requests.
+    // The normal shelf can backfill missing metadata for selected books later.
+    await _fillMetadata(
+      shelfImport.missingTitles(missing).take(50).toSet(),
+      const {},
+    );
+    final result = <MediaItem>[];
+    for (final id in missing) {
+      if (result.length % 100 == 0) await Future<void>.delayed(Duration.zero);
+      if (request.isCancelled) throw BackendRequestAborted('已取消');
+      final row = _clean(shelfImport.shelfRecord(id)) as Map;
+      result.add(
+        MediaItem(
+          id: id,
+          kind: 'book',
+          badge: '',
+          ep: '',
+          title: row['title'] == '' ? '未知作品' : row['title'] as String,
+          author: row['author'] as String,
+          cover: row['cover'] as String,
+        ),
+      );
+    }
+    return (total: ids.length, missing: result);
   }
 
   // Use the same folder membership and media filters as the preview. Arbitrary
@@ -525,6 +613,17 @@ class _Collection {
   }
 
   Future<void> _addNow(Map<String, dynamic> source) async {
+    if (shelfOnly) {
+      // No JSON archives in quick mode. Keep only the parsed membership;
+      // sanitize the shortlisted fields before returning them to the UI.
+      final data = source['payload']?['data'];
+      if (data is Map && data.values.any((v) => v is List && v.length > 500)) {
+        shelfImport = await compute(_parseShelfPage, (shelfImport, source));
+      } else {
+        shelfImport.addSource(source);
+      }
+      return;
+    }
     final size = utf8.encode(jsonEncode(source)).length;
     if (size > FanqieLibraryCapture.maxBytes - 128 * 1024) {
       throw _CaptureLimit('单个响应超过分卷大小上限；其他已保存的响应保留');
@@ -661,6 +760,10 @@ class _Collection {
         );
         return;
       }
+      // A single complete snapshot needs no second walk for cursor progress.
+      if (page == 0 && data['has_more'] != true && data['is_all'] != false) {
+        return;
+      }
       var fresh = 0;
       for (final id in _shelfIds(data)) {
         if (seen.add(id)) fresh++;
@@ -753,7 +856,9 @@ class _Collection {
     if (notifyProgress) {
       progress(
         progressMessage ??
-            '正在同步${_resourceLabel(resource)}（已保存 ${sources.length} 条记录）',
+            (shelfOnly
+                ? '正在读取${_resourceLabel(resource)}'
+                : '正在同步${_resourceLabel(resource)}（已保存 ${sources.length} 条记录）'),
       );
     }
     final source = <String, dynamic>{
@@ -797,7 +902,7 @@ class _Collection {
         'status': success ? 'received' : 'failed',
         'upstreamStatus': result['upstream_status'],
         if (result['error'] is String) 'adapterError': _clean(result['error']),
-        'payload': _clean(payload),
+        'payload': shelfOnly ? payload : _clean(payload),
         if (!success) 'note': '接口未成功；保留响应供后续分析，未当成空书架',
       });
       _releaseResponse(completed: true);
@@ -973,7 +1078,9 @@ class _Collection {
       }
     } else if (node is Map) {
       final currentType = _integer(node['book_type']) ?? type;
-      final id = _id(node['book_id_str']) ?? _id(node['book_id']);
+      final id = shelfOnly
+          ? null
+          : _id(node['book_id_str']) ?? _id(node['book_id']);
       if (id != null && const {0, 1, 2, 3, 4, 5, 6, 35}.contains(currentType)) {
         books.putIfAbsent(currentType, () => <String>{}).add(id);
       }

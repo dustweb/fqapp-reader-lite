@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:html/parser.dart' as html;
 
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/lan_web_transfer_service.dart';
@@ -92,6 +93,37 @@ void main() {
       await service.stop(reason: 'test close');
       expect(service.status.isRunning, isFalse);
       expect(service.status.closedReason, 'test close');
+    },
+  );
+
+  test(
+    'transfer feedback has its own bounded live region outside the controls',
+    () async {
+      final service = createService();
+      await service.start(_loopbackInterface());
+      final response = await _send(service, 'GET', '/');
+      expect(response.statusCode, HttpStatus.ok);
+      final page = html.parse(response.body);
+      final controls = page.querySelector('body > #transfer')!;
+      for (final id in ['connect', 'upload', 'refresh', 'disconnect']) {
+        expect(controls.querySelector('#$id'), isNotNull, reason: id);
+      }
+      final message = page.querySelector('body > #message')!;
+      expect(message.attributes['role'], 'status');
+      expect(message.attributes['aria-live'], 'polite');
+      expect(message.attributes['aria-atomic'], 'true');
+
+      // A long EPUB title must scroll inside the message, never over buttons.
+      final css = page.querySelector('style')!.text;
+      final statusRules = RegExp(
+        r'\.status[^{]*\{([^}]*)\}',
+      ).allMatches(css).map((rule) => rule.group(1)).join('\n');
+      expect(
+        statusRules,
+        isNot(matches(r'position\s*:\s*(sticky|fixed|absolute)')),
+      );
+      expect(statusRules, matches(r'max-height\s*:\s*\d+dvh\b'));
+      expect(statusRules, matches(r'overflow(-y)?\s*:\s*auto\b'));
     },
   );
 

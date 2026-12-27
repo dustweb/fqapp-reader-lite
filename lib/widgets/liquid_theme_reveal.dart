@@ -14,7 +14,7 @@ class LiquidThemeReveal extends StatefulWidget {
     required this.child,
     this.enabled = true,
     this.eink = false,
-    this.duration = const Duration(milliseconds: 1350),
+    this.duration = const Duration(milliseconds: 980),
   }) : assert(duration > Duration.zero);
 
   final Brightness brightness;
@@ -47,6 +47,7 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
       if (status == AnimationStatus.completed) _finish();
     });
   ui.Image? _previous;
+  ui.ImageShader? _reflection;
   Size? _snapshotSize;
   Offset? _origin;
   Offset _activeOrigin = Offset.zero;
@@ -69,6 +70,7 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
     super.didChangeDependencies();
     _reduceMotion =
         MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.highContrastOf(context) ||
         MediaQuery.accessibleNavigationOf(context);
     if (!_allowed) _release();
   }
@@ -107,6 +109,13 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
       // build paints the new inherited theme. No idle or per-frame capture.
       _previous = boundary.previousFrame(ratio);
       if (_previous == null) return;
+      _reflection = ui.ImageShader(
+        _previous!,
+        TileMode.clamp,
+        TileMode.clamp,
+        Matrix4.identity().storage,
+        filterQuality: FilterQuality.low,
+      );
       _snapshotSize = size;
       final origin = pendingOrigin ?? Offset(size.width / 2, 0);
       _activeOrigin = Offset(
@@ -152,6 +161,8 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
       SchedulerBinding.instance.removeTimingsCallback(_onTimings);
       _monitoring = false;
     }
+    _reflection?.dispose();
+    _reflection = null;
     _previous?.dispose();
     _previous = null;
     _snapshotSize = null;
@@ -205,6 +216,7 @@ class _LiquidThemeRevealState extends State<LiquidThemeReveal>
                     painter: _LiquidPainter(
                       animation: _animation,
                       image: previous,
+                      reflection: _reflection!,
                       imageSize: _snapshotSize!,
                       origin: _activeOrigin,
                     ),
@@ -240,21 +252,26 @@ class _LiquidPainter extends CustomPainter {
   _LiquidPainter({
     required this.animation,
     required this.image,
+    required this.reflection,
     required this.imageSize,
     required this.origin,
   }) : super(repaint: animation);
 
   final Animation<double> animation;
   final ui.Image image;
+  final ui.ImageShader reflection;
   final Size imageSize;
   final Offset origin;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size != imageSize) return;
+    final edge = <Offset>[];
+    final progress = animation.value;
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    canvas.clipPath(_unrevealedArea(size, origin, animation.value));
+    canvas.save();
+    canvas.clipPath(_unrevealedArea(size, origin, progress, edge));
     canvas.drawImageRect(
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -262,6 +279,55 @@ class _LiquidPainter extends CustomPainter {
       Paint()..filterQuality = FilterQuality.low,
     );
     canvas.restore();
+    if (edge.isNotEmpty) _mirror(canvas, size, edge, progress);
+    canvas.restore();
+  }
+
+  // Reflect a shallow strip of the same snapshot across the moving waterline.
+  // One mesh follows the exact wave samples. Alpha falls to zero at its foot,
+  // so the new theme and the original controls remain visible beneath it.
+  void _mirror(Canvas canvas, Size size, List<Offset> edge, double progress) {
+    final fade =
+        _smooth((progress - .22) / .17) * (1 - _smooth((progress - .78) / .17));
+    if (fade == 0) return;
+    final depth = (size.height * .075).clamp(28.0, 64.0);
+    final sx = image.width / size.width;
+    final sy = image.height / size.height;
+    final positions = <Offset>[];
+    final texture = <Offset>[];
+    final colors = <Color>[];
+    final crest = Colors.white.withValues(alpha: .46 * fade);
+    const clear = Color(0x00FFFFFF);
+    for (final point in edge) {
+      positions.add(point);
+      positions.add(point.translate(0, depth));
+      texture.add(point.scale(sx, sy));
+      texture.add(point.translate(0, -depth * 1.3).scale(sx, sy));
+      colors.add(crest);
+      colors.add(clear);
+    }
+    final strip = ui.Vertices(
+      ui.VertexMode.triangleStrip,
+      positions,
+      textureCoordinates: texture,
+      colors: colors,
+    );
+    try {
+      canvas.drawVertices(
+        strip,
+        BlendMode.modulate,
+        Paint()..shader = reflection,
+      );
+    } finally {
+      strip.dispose();
+    }
+    canvas.drawPath(
+      Path()..addPolygon(edge, false),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..color = Colors.white.withValues(alpha: .64 * fade),
+    );
   }
 
   @override
@@ -274,7 +340,7 @@ double _smooth(double value) {
   return t * t * (3 - 2 * t);
 }
 
-Path _unrevealedArea(Size size, Offset origin, double p) {
+Path _unrevealedArea(Size size, Offset origin, double p, List<Offset> edge) {
   final w = size.width, h = size.height, x = origin.dx, y = origin.dy;
   final path = Path();
   final fill = _smooth((p - .24) / .76);
@@ -344,13 +410,15 @@ Path _unrevealedArea(Size size, Offset origin, double p) {
           13 *
           math.exp(-distance / 190) *
           (1 - _smooth((p - .3) / .22));
-      path.lineTo(
+      final point = Offset(
         px,
         surface +
             math.sin(px / 105 + p * 21) * amp +
             math.sin(px / 51 - p * 13) * amp * .38 +
             ripple,
       );
+      path.lineTo(point.dx, point.dy);
+      edge.add(point);
     }
     path.lineTo(r, h + 30);
     path.close();

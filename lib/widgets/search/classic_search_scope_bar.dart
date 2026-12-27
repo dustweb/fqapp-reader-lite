@@ -96,7 +96,7 @@ class ClassicSearchScopeBar extends StatelessWidget {
       ),
       children: [
         for (var index = 0; index < categories.length; index++)
-          _tab(palette, index, height, duration),
+          _tab(context, palette, index, height, duration),
       ],
     );
     return IgnorePointer(
@@ -124,6 +124,7 @@ class ClassicSearchScopeBar extends StatelessWidget {
   }
 
   Widget _tab(
+    BuildContext context,
     HomePalette palette,
     int index,
     double height,
@@ -154,6 +155,9 @@ class ClassicSearchScopeBar extends StatelessWidget {
                     duration: duration,
                     curve: Curves.easeOutCubic,
                     style: TextStyle(
+                      fontFamily: palette.isExpressive
+                          ? Theme.of(context).textTheme.labelLarge?.fontFamily
+                          : null,
                       fontSize: isSelected ? 14 : 13.5,
                       height: 1.2,
                       fontWeight: isSelected

@@ -100,11 +100,17 @@ class DesktopMediaException implements Exception {
 /// shape `NativePlaybackException.fromEvent` reads. Logs only the category.
 Map<String, Object> desktopOpenFailure(int playerId, Object error) {
   final failure = error is DesktopMediaException ? error : null;
+  // An imported core may return an unknown category. Keep only known kinds.
+  final kind = failure == null
+      ? 'player'
+      : failure.errorCode == null
+      ? 'other'
+      : failure.kind;
   AppLog.w(
     'desktop-player',
-    'id=$playerId open failed kind=${failure?.kind ?? 'player'} '
+    'id=$playerId open failed kind=$kind '
         'status=${failure?.httpStatus} '
-        'error=${error.runtimeType}: $error',
+        'error=${error.runtimeType}',
   );
   return {
     'message': '媒体加载失败，请检查网络或重试',

@@ -39,6 +39,10 @@ extension _DetailPageClassic on _DetailPageState {
                       !_loading &&
                       _allChapters.isNotEmpty),
           onRead: () => unawaited(_openLastPosition()),
+          onDirectory: _allChapters.isEmpty ? null : _openDirectory,
+          onStart: _allChapters.isEmpty
+              ? null
+              : () => _openChapter(_allChapters.first),
           onListen: _isBook ? () => unawaited(_openListening()) : null,
           onDownload: _isBook
               ? () => unawaited(_showDownloadSheet())
@@ -88,17 +92,35 @@ extension _DetailPageClassic on _DetailPageState {
       ),
     ),
     titleSpacing: 0,
-    title: Text(
-      _pageTitle,
-      key: const Key('detail_page_title'),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: palette.ink,
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-      ),
-    ),
+    title: useExpressiveControls(context, palette)
+        ? AnimatedBuilder(
+            animation: _scroll,
+            builder: (context, _) {
+              final t = DetailHero.collapseProgress(_scroll);
+              return Text(
+                t < .7 ? _pageTitle : widget.item.title,
+                key: const Key('detail_page_title'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 22 - 6 * t,
+                  fontWeight: FontWeight.w700,
+                  color: palette.ink,
+                ),
+              );
+            },
+          )
+        : Text(
+            _pageTitle,
+            key: const Key('detail_page_title'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: palette.ink,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
     actions: [
       if (_isBook && (_allChapters.isNotEmpty || _cachedBook != null))
         IconButton(
@@ -148,10 +170,9 @@ extension _DetailPageClassic on _DetailPageState {
       // carry 0.25, which reflows CJK paragraphs by a character per line.
       child: DefaultTextStyle.merge(
         style: const TextStyle(letterSpacing: 0),
-        child: RefreshIndicator(
-          onRefresh: _load,
-          color: palette.eink ? palette.ink : HomePalette.accentOf(context),
-          backgroundColor: palette.surface,
+        child: AppRefreshIndicator(
+          loading: _loading,
+          onRefresh: _pullRefresh,
           child: CustomScrollView(
             key: const Key('detail_scroll'),
             controller: _scroll,
@@ -164,6 +185,12 @@ extension _DetailPageClassic on _DetailPageState {
                   key: contentAnchorKey('hero'),
                   child: DetailHero(
                     item: widget.item,
+                    collapseController: useExpressiveControls(context, palette)
+                        ? _scroll
+                        : null,
+                    coverTag: useExpressiveControls(context, palette)
+                        ? widget.coverTag
+                        : null,
                     detail: _bookDetail,
                     onOpenAuthor: _openAuthorAction,
                     lastChapterTitle: _latestChapterTitle,
@@ -239,7 +266,10 @@ extension _DetailPageClassic on _DetailPageState {
           const DetailSectionHeader(title: '简介'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailInlineError(message: _detailError!, onRetry: _load),
+            child: DetailInlineError(
+              message: _detailError!,
+              onRetry: _retryLoad,
+            ),
           ),
         ] else
           DetailDescription(
@@ -291,7 +321,7 @@ extension _DetailPageClassic on _DetailPageState {
       readTimeLabel: _resumeTimeLabel(),
       error: _directoryError,
       onOpenAll: () => unawaited(_openDirectory()),
-      onRetry: () => unawaited(_load()),
+      onRetry: _retryLoad,
       onOpenChapter: (chapter) => unawaited(_openChapter(chapter)),
     );
   }

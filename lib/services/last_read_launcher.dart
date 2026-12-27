@@ -2,11 +2,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/media_item.dart';
 import '../models/shuqi_book.dart';
+import '../pages/audio_page.dart';
 import '../pages/cached_book_reader.dart';
 import '../pages/detail_page.dart';
 import '../pages/pdf_reader_page.dart';
 import '../pages/reader_page.dart';
 import '../pages/shuqi_detail_page.dart';
+import 'ai_reading/ai_book_proofread.dart';
+import 'ai_reading/ai_controller.dart';
 import 'book_open_preferences.dart';
 import 'chapter_cache_store.dart';
 import 'connectivity_status.dart';
@@ -16,9 +19,91 @@ import 'media_history_store.dart';
 import 'plugin_manager.dart';
 import 'reader_chapter_order.dart';
 import 'reader_history.dart';
+import 'shelf_store.dart';
+
+/// Shared by the shelf, cold start and the reader opened from proofreading.
+class LocalBookUpdateActions {
+  LocalBookUpdateActions(BuildContext context)
+    : _context = context,
+      _navigator = Navigator.of(context, rootNavigator: true);
+
+  final BuildContext _context;
+  final NavigatorState _navigator;
+
+  Future<ImportedBook?> bookForReading(ImportedBookStore store, String id) =>
+      store.bookForReading(
+        id,
+        beforeMigrate: beforeMigrate,
+        confirmEditConflicts: confirmEditConflicts,
+        onUpdated: onLocalBookUpdated,
+      );
+
+  Future<void> beforeMigrate(String id) async {
+    // The initiating page can close while the provider reads the file. The
+    // app's audio scope outlives that page and saves a final reading position
+    // on close. Drain that write before remapping positions to the new text.
+    if (_navigator.mounted) {
+      await AudioPlaybackScope.stopSystemTtsForBook(_navigator.context, id);
+    }
+  }
+
+  Future<bool> confirmEditConflicts(int count) async {
+    if (!_context.mounted || ModalRoute.isCurrentOf(_context) == false) {
+      return false;
+    }
+    return await showDialog<bool>(
+          context: _context,
+          builder: (context) => AlertDialog(
+            title: const Text('正文修改冲突'),
+            scrollable: true,
+            content: Text('原文件与本机修改有冲突，涉及 $count 章。使用原文件会丢弃这几章中无法合并的本机修改。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('使用原文件'),
+              ),
+              FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('保留当前副本'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+}
+
+/// The book and chapter IDs can survive a source update, but cached
+/// proofreading results describe the old text.
+Future<void> onLocalBookUpdated(ImportedBook book) async {
+  try {
+    final cleared = AiReadingController.instance.clearBookChapterStatuses(
+      book.id,
+      notify: false,
+    );
+    AiBookProofread.resetForBook(book.id);
+    await cleared;
+  } catch (error) {
+    debugPrint('无法清除旧校对记录 (${error.runtimeType})');
+  }
+  try {
+    final shelf = ShelfStore.instance;
+    final item = book.toMediaItem();
+    final record = shelf.recordOf(item);
+    if (record != null && item.ep != record.item.ep) {
+      await shelf.updateRecord(
+        record.copyWith(item: record.item.copyWith(ep: item.ep)),
+      );
+    }
+  } catch (error) {
+    debugPrint('无法更新书架章节数 (${error.runtimeType})');
+  }
+}
 
 /// Opens a local imported TXT/EPUB book directly in [ReaderPage] at its saved
-/// position. Returns `false` if the local book files are missing or empty.
+/// position. Returns `false` for unavailable files or if the user navigated
+/// away while the provider was reading the original file.
 Future<bool> openLocalBook(
   BuildContext context,
   MediaItem item, {
@@ -26,23 +111,30 @@ Future<bool> openLocalBook(
   ImportedBookStore? bookStore,
 }) async {
   final store = bookStore ?? ImportedBookStore.instance;
-  final book = await store.book(item.id);
-  if (!context.mounted) return false;
+  final route = ModalRoute.of(context);
+  final book = await LocalBookUpdateActions(
+    context,
+  ).bookForReading(store, item.id);
+  if (!context.mounted || route?.isCurrent == false) return false;
   if (book == null || book.chapters.isEmpty) return false;
   final resolvedStore = readerStore ?? LibraryStore.instance;
   Map<String, dynamic>? saved;
   try {
     saved = await ReaderHistory(resolvedStore).load(book.id);
   } catch (_) {}
-  if (!context.mounted) return false;
+  if (!context.mounted || route?.isCurrent == false) return false;
+  final chapterId = (saved?['chapterId'] ?? saved?['episodeId'])?.toString();
   var startIndex = book.chapters.indexWhere(
-    (chapter) => chapter.itemId == saved?['chapterId']?.toString(),
+    (chapter) => chapter.itemId == chapterId,
   );
   if (startIndex < 0) {
     await ReaderChapterOrder.instance.load();
-    if (!context.mounted) return false;
+    if (!context.mounted || route?.isCurrent == false) return false;
     final episode = num.tryParse(saved?['episode']?.toString() ?? '');
-    if (episode != null && episode.isFinite) {
+    // When a chapter was removed, its old slot may belong to another chapter.
+    if ((chapterId == null || chapterId.isEmpty) &&
+        episode != null &&
+        episode.isFinite) {
       final clamped = episode.toInt().clamp(0, book.chapters.length - 1);
       startIndex =
           ReaderChapterOrder.instance.sourceIndexForOrderedIndex(
@@ -60,7 +152,9 @@ Future<bool> openLocalBook(
   }
   if (book.format == 'pdf') {
     final pdfFile = await store.pdfSourceFile(book.id);
-    if (!context.mounted || pdfFile == null) return false;
+    if (!context.mounted || route?.isCurrent == false || pdfFile == null) {
+      return false;
+    }
     final savedPage = num.tryParse(
       saved?['episode']?.toString() ?? '',
     )?.toInt();

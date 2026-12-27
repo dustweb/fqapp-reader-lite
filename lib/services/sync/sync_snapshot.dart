@@ -150,6 +150,12 @@ class SyncSnapshot {
     return SyncSnapshot(values);
   }
 
+  Map<String, Map<String, dynamic>> get groupRecords => {
+    for (final entry in values.entries)
+      if (entry.key.startsWith('gp|'))
+        entry.key.substring(3): Map<String, dynamic>.from(entry.value),
+  };
+
   Map<String, Map<String, dynamic>> domain(String prefix) => {
     for (final e in values.entries)
       if (e.key.startsWith(prefix)) e.key: e.value,
@@ -284,10 +290,7 @@ class SyncSnapshot {
     final stats = ReadingStatsBackup.capture(days: statDays, kinds: statKinds);
 
     // Shelf groups & assignments.
-    final groupMap = <String, dynamic>{};
-    for (final e in values.entries.where((e) => e.key.startsWith('gp|'))) {
-      groupMap[e.key.substring(3)] = Map<String, dynamic>.from(e.value);
-    }
+    final groupMap = groupRecords;
     final assignmentMap = <String, dynamic>{};
     for (final e in values.entries.where((e) => e.key.startsWith('ga|'))) {
       final groupRef = e.value['group'];

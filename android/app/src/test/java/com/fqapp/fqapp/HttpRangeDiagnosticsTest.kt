@@ -12,9 +12,53 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicInteger
 
 class HttpRangeDiagnosticsTest {
+    private fun sessionClient() = HttpRangeClient(
+        client = OkHttpClient.Builder()
+            .eventListenerFactory { PlaybackHttpSession.listener() }
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build(),
+        logError = {},
+    )
+
+    @Test
+    fun statusBelongsToThePreparedMediaAfterHandoff() = withResponse(503) { url ->
+        val http = PlaybackHttpSession()
+        val other = PlaybackHttpSession()
+        assertEquals(-1L, http.run { sessionClient().httpSize(url) })
+        assertEquals(503, http.status)
+        assertEquals(null, other.status)
+        assertEquals(null, PlaybackHttpSession.current())
+    }
+
+    @Test
+    fun droppingPreloadInterruptsProbeAndStreamBeforeHeaders() {
+        for (probe in listOf(true, false)) {
+            val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+            val url = "http://127.0.0.1:${server.localPort}/media"
+            val http = PlaybackHttpSession()
+            val client = sessionClient()
+            val task = FutureTask {
+                http.run {
+                    if (probe) client.httpSize(url) < 0 else client.streamOpen(url, 0) == 0L
+                }
+            }
+            server.use {
+                it.soTimeout = 10_000
+                Thread(task).start()
+                it.accept().use { socket ->
+                    socket.soTimeout = 10_000
+                    assertTrue(socket.getInputStream().read() >= 0)
+                    http.cancel()
+                    assertTrue(task.get(5, TimeUnit.SECONDS))
+                }
+            }
+        }
+    }
+
     @Test
     fun sizeProbeRetainsOnlyTheHttpStatusForPlaybackDiagnostics() = withResponse(403) { url ->
         val seenStatus = AtomicInteger(-1)

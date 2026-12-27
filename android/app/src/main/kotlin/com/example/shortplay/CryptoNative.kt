@@ -18,6 +18,8 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -84,10 +86,15 @@ object HttpBridge {
     // One id space for both bridges: the native side treats stream ids as
     // opaque jlongs, but they must never collide across the two maps.
     private val streamIds = AtomicLong(1L)
-    private val playbackHttpStatus = ConcurrentHashMap<String, Int>()
+    private val playbackHttpStatus = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Int>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>) = size > 32
+        }
+    )
 
     private val bridge = HttpRangeClient(
         okhttp3.OkHttpClient.Builder()
+            .eventListenerFactory { PlaybackHttpSession.listener() }
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
@@ -98,7 +105,10 @@ object HttpBridge {
             .proxy(Proxy.NO_PROXY)
             .build(),
         nextId = streamIds,
-        onHttpStatus = { url, status -> playbackHttpStatus[url] = status }
+        onHttpStatus = { url, status ->
+            // A speculative source keeps its own diagnostics even after handoff.
+            if (PlaybackHttpSession.current() == null) playbackHttpStatus[url] = status
+        }
     )
 
     private val fileBridge = OfflineFileBridge(streamIds)
@@ -479,6 +489,53 @@ internal fun appPrivateFileRoots(context: Context): List<File> {
         }.getOrNull()
     )
     return roots.distinct()
+}
+
+/**
+ * The JNI bridge creates OkHttp calls synchronously on the Media3 loader thread.
+ * Bind the listener at call creation, before open() can block waiting for headers.
+ * The call retains its listener until its body closes, even across loader threads.
+ */
+internal class PlaybackHttpSession : EventListener() {
+    companion object {
+        private val local = ThreadLocal<PlaybackHttpSession>()
+        fun current(): PlaybackHttpSession? = local.get()
+        fun listener(): EventListener = current() ?: NONE
+    }
+
+    private val calls = ConcurrentHashMap.newKeySet<Call>()
+    @Volatile private var cancelled = false
+    @Volatile var status: Int? = null
+        private set
+
+    fun <T> run(block: () -> T): T {
+        val previous = local.get()
+        local.set(this)
+        try {
+            if (cancelled) throw IOException("Playback request cancelled")
+            return block()
+        } finally {
+            if (previous == null) local.remove() else local.set(previous)
+        }
+    }
+
+    override fun callStart(call: Call) {
+        calls.add(call)
+        if (cancelled) call.cancel()
+    }
+
+    override fun responseHeadersEnd(call: Call, response: okhttp3.Response) {
+        if (!cancelled) status = response.code
+    }
+
+    override fun callEnd(call: Call) { calls.remove(call) }
+    override fun callFailed(call: Call, ioe: IOException) { calls.remove(call) }
+
+    fun cancel() {
+        cancelled = true
+        calls.forEach { it.cancel() }
+        calls.clear()
+    }
 }
 
 /** Network implementation kept independent of JNI so its HTTP contract can be tested. */

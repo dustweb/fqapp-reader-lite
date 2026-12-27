@@ -6,6 +6,45 @@ part of 'player_page.dart';
 /// 从 `player_page.dart` 挪进 part 文件，避免主文件继续超过行数预算；
 /// 同库扩展仍是 `_PlayerPageState` 的方法。
 extension _PlayerPagePreload on _PlayerPageState {
+  Future<PreloadTarget?> _preloadTarget(
+    int offset,
+    bool Function() stillWanted,
+  ) async {
+    final index = _index + offset;
+    if (index >= _page.eps.length) return null;
+    final episode = _page.eps[index];
+    if (episode.disabled) return null;
+    // 整集下载和 Media3 不共享字节。自动缓存的两秒等待期也要算入计划，
+    // 移动网络不满足整集限制时仍可按正常节奏预取片头。
+    final prefs = DramaCachePreferences.instance;
+    final plan = _autoCachePlan;
+    if (plan != null &&
+        _autoCacheTimerIndex == _index &&
+        offset <= prefs.ahead.value &&
+        _downloadStore.isReady &&
+        hasCompleteEpisodeCatalogue(_page.eps)) {
+      final view = _preloader?.connectivity;
+      if (!prefs.wifiOnly.value || view?.metered != true) {
+        // 只等入队，不等整集传输。若此时切到移动网络或入队失败，继续预加载。
+        await plan.future;
+      }
+    }
+    if (!stillWanted() ||
+        await _offlineSource(episode) != null ||
+        (_downloadStore.isReady && _downloader.isScheduled(episode.itemId))) {
+      return null;
+    }
+    return (series: _page.bookId, episode: episode, startMs: 0);
+  }
+
+  void _finishAutoCachePlan() {
+    _autoCacheTimer?.cancel();
+    _autoCacheTimer = null;
+    _autoCacheTimerIndex = null;
+    _autoCachePlan?.complete();
+    _autoCachePlan = null;
+  }
+
   /// 边看边往后缓存：这一集出画面后，把后面几集排进离线下载队列，
   /// 断网 / 信号差的时候也能接着看。
   ///
@@ -16,17 +55,21 @@ extension _PlayerPagePreload on _PlayerPageState {
     if (!_page.shortSeries || _page.bookId.isEmpty) return;
     if (_autoCacheFor == _index) return;
     // 同一集的首帧会来好几次（起播、换流、重试），别每次都把 2 秒推后。
-    if (_autoCacheTimer != null && _autoCacheTimerIndex == _index) return;
-    _autoCacheTimer?.cancel();
+    if (_autoCacheTimerIndex == _index) return;
+    _finishAutoCachePlan();
     _autoCacheTimerIndex = _index;
-    _autoCacheTimer = Timer(const Duration(seconds: 2), () {
+    final plan = _autoCachePlan = Completer<void>();
+    _autoCacheTimer = Timer(const Duration(seconds: 2), () async {
       _autoCacheTimer = null;
-      _autoCacheTimerIndex = null;
       // 判活用播放器实例而不是 generation：换流重试会让 generation 递增，
       // 拿旧的 generation 判会把这一集的预缓存白白放弃掉。
-      if (!mounted || !identical(player, _player)) return;
-      if (_autoCacheFor == _index) return;
-      unawaited(_autoCacheNext());
+      try {
+        if (!mounted || !identical(player, _player)) return;
+        if (_autoCacheFor == _index) return;
+        await _autoCacheNext();
+      } finally {
+        if (identical(_autoCachePlan, plan)) _finishAutoCachePlan();
+      }
     });
   }
 
@@ -72,7 +115,7 @@ extension _PlayerPagePreload on _PlayerPageState {
       final view = await probeConnectivity();
       if (view == null || !view.online || view.metered) return;
     }
-    if (!mounted) return;
+    if (!mounted || index != _index) return;
     try {
       await _downloader.enqueue(
         drama: CachedDrama(
@@ -139,9 +182,14 @@ extension _PlayerPagePreload on _PlayerPageState {
   /// 暂停着缓冲，不上屏。自然播完或点「下一集」时 [_loadVideo] 直接接管
   /// 它，省掉取地址和 create 两段等待。只预热紧挨着的一集，最多一个。
   void _updateWarmNext() {
+    // Android 短剧由 Media3 预取媒体，避免再开第二个解码器。
     final player = _player;
     if (player == null || !_canPrefetch(_loadGeneration, player)) return;
     final next = _page.eps[_index + 1];
+    if (_preloader != null) {
+      _preloader!.refreshNext(next.itemId, player.duration - player.position);
+      return;
+    }
     if (_warm?.itemId == next.itemId) return;
     final total = player.duration;
     if (total <= Duration.zero || total - player.position > _warmLead) return;

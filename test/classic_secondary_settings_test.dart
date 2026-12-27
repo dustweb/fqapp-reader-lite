@@ -274,7 +274,7 @@ void main() {
 
     expect(find.byType(SettingsScaffold), findsOneWidget);
     expect(find.byType(WenkuPage), findsNothing);
-    expect(find.byType(SettingsGroupCard), findsOneWidget);
+    expect(find.byType(SettingsGroupCard), findsNWidgets(2));
     expect(find.byType(ContentPanel), findsNothing);
     for (final title in ['当前版本', '检查更新', '开源许可', '源代码', '问题反馈']) {
       expect(find.text(title), findsOneWidget);
@@ -305,7 +305,7 @@ void main() {
     expect(find.byType(WenkuPage), findsNothing);
     expect(find.byType(ContentPanel), findsNothing);
     expect(find.byType(SettingsGroupCard), findsNothing);
-    expect(find.byType(SettingsRow), findsNWidgets(5));
+    expect(find.byType(SettingsRow), findsNWidgets(7));
     expect(find.text(AppBuildInfo.label), findsOneWidget);
     expect(find.text('开源许可'), findsOneWidget);
     expect(find.text('微信赞赏'), findsOneWidget);

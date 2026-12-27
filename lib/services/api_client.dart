@@ -1741,13 +1741,21 @@ class ApiClient {
     String itemId, {
     String tab = '小说',
     Duration? timeout,
+    bool requireContentField = false,
   }) async {
     final r = await _get(_contentUrl(itemId, tab: tab), timeout: timeout);
     final statusCode = r.statusCode;
     final bodyBytes = r.bodyBytes;
     return Isolate.run(() {
-      final payload = _decodeEnvelope(statusCode, bodyBytes);
-      return _extractChapterText(payload);
+      final payload = _decodeEnvelope(
+        statusCode,
+        bodyBytes,
+        strictChapter: requireContentField,
+      );
+      return _extractChapterText(
+        payload,
+        requireContentField: requireContentField,
+      );
     });
   }
 
@@ -1760,6 +1768,7 @@ class ApiClient {
   // answer HTTP 200 with an empty body; the failure then carries the real cause.
   Future<ChapterContent> chapterContent(
     String itemId, {
+    String? chapterTitle,
     bool allowPlainTextFallback = true,
   }) async {
     final stopwatch = Stopwatch()..start();
@@ -1771,24 +1780,53 @@ class ApiClient {
       final bytes = result.response.bodyBytes;
       final baseUrl = result.resourceBase ?? _resourceBase;
       return await Isolate.run(() {
-        final payload = _decodeEnvelope(status, bytes);
+        final payload = _decodeEnvelope(
+          status,
+          bytes,
+          strictChapter: chapterTitle != null || !allowPlainTextFallback,
+        );
         final data = payload['data'];
         // Older backends return code=0 with ciphertext still in content.
         // Only consume a chapter the backend explicitly decrypted successfully.
-        if (data is! Map ||
-            data['content_decrypted'] != true ||
-            data['content'] is! String) {
+        if (data is! Map || data['content'] is! String) {
+          throw const ApiException(
+            '正文解析失败，请稍后重试',
+            category: ApiFailure.malformed,
+          );
+        }
+        if (data['content_decrypted'] != true) {
           throw const ApiException('图文正文尚未解密');
         }
         final content = parseChapterContent(
           data['content'] as String,
           baseUrl: baseUrl,
         );
-        if (content.isEmpty) throw const ApiException('正文为空');
+        // Test the same display blocks as the reader, without stripping the
+        // title from the returned content (layout and cache still need it).
+        if (content.isEmpty ||
+            (chapterTitle != null &&
+                content.withoutLeadingTitle(chapterTitle).isEmpty)) {
+          // Downloads skip gaps only after an explicit success. The reader
+          // can still retry a title-only response on the plain-text route.
+          if (!allowPlainTextFallback &&
+              payload['code'] != 0 &&
+              payload['code'] != 200) {
+            throw const ApiException('正文为空');
+          }
+          throw const EmptyChapterException();
+        }
         return content;
       });
-    } on Exception {
-      if (!allowPlainTextFallback) rethrow;
+    } on Exception catch (error) {
+      if (!allowPlainTextFallback || error is BackendRequestAborted) rethrow;
+      if (chapterTitle != null && error is ApiException) {
+        // Never treat an explicit refusal or throttling as a missing body.
+        if (error.failure == ApiFailure.denied ||
+            error.failure == ApiFailure.limited ||
+            error.failure == ApiFailure.upstream) {
+          rethrow;
+        }
+      }
       // Keep text available if the illustrated source is temporarily down.
       // The cache records this as incomplete, allowing a later visit to retry.
       // A slow illustrated answer must not stack a second full timeout on top:
@@ -1798,12 +1836,20 @@ class ApiClient {
       final remaining = _timeout - stopwatch.elapsed;
       final text = await contentText(
         itemId,
+        requireContentField: chapterTitle != null,
         timeout: remaining > const Duration(seconds: 5)
             ? remaining
             : const Duration(seconds: 5),
       );
+      final fallback = ChapterContent.fromPlainText(text);
+      if (chapterTitle != null &&
+          fallback.withoutLeadingTitle(chapterTitle).isEmpty) {
+        // An empty legacy response cannot confirm that a failed illustrated
+        // request was an empty chapter. Keep the original failure instead.
+        rethrow;
+      }
       if (text.trim().isEmpty) throw const ApiException('正文为空');
-      return ChapterContent.fromPlainText(text);
+      return fallback;
     }
   }
 
@@ -2215,7 +2261,11 @@ String? _errorMessageFromBody(List<int> bodyBytes) {
   return null;
 }
 
-Map<String, dynamic> _decodeEnvelope(int statusCode, List<int> bodyBytes) {
+Map<String, dynamic> _decodeEnvelope(
+  int statusCode,
+  List<int> bodyBytes, {
+  bool strictChapter = false,
+}) {
   if (statusCode != 200) {
     throw ApiException(
       _errorMessageFromBody(bodyBytes) ?? 'HTTP $statusCode',
@@ -2234,20 +2284,27 @@ Map<String, dynamic> _decodeEnvelope(int statusCode, List<int> bodyBytes) {
   // item has no subtitles / no paragraph comments", which the subtitle and
   // chapter-idea callers answer with an empty result. Throwing here made their
   // `isUnavailableCode`/`isUnavailableIdeaCode` guards unreachable dead code -
-  // they only ever saw the exception path.
+  // they only ever saw the exception path. A chapter must never interpret
+  // these codes as a successful empty response.
   if (payload['code'] != null &&
       payload['code'] != 200 &&
       payload['code'] != 0 &&
-      !isUnavailableCode(payload['code']) &&
-      !isUnavailableIdeaCode(payload['code'])) {
+      (strictChapter ||
+          (!isUnavailableCode(payload['code']) &&
+              !isUnavailableIdeaCode(payload['code'])))) {
     final code = payload['code'];
+    final number = code is int ? code : int.tryParse('$code');
     throw ApiException(
       '${payload['message'] ?? '请求失败'}',
-      upstreamCode: code is int ? code : int.tryParse('$code'),
+      upstreamCode: number,
+      category: strictChapter && number == null ? ApiFailure.upstream : null,
     );
   }
   if (payload['success'] == false) {
-    throw ApiException('${payload['error'] ?? payload['message'] ?? '请求失败'}');
+    throw ApiException(
+      '${payload['error'] ?? payload['message'] ?? '请求失败'}',
+      category: strictChapter ? ApiFailure.upstream : null,
+    );
   }
   return payload;
 }
@@ -2340,14 +2397,21 @@ AudioTimeTrack _parseAudioTimeTrackPayload(
   throw const FormatException('时间轴响应缺少可识别字段');
 }
 
-String _extractChapterText(Map<String, dynamic> payload) {
+String _extractChapterText(
+  Map<String, dynamic> payload, {
+  required bool requireContentField,
+}) {
+  var hasContentField = false;
   String visit(dynamic value, [int depth = 0]) {
     if (depth > 7 || value == null) return '';
     if (value is Map) {
       for (final key in ['content', 'text', 'article_content', 'body']) {
         final candidate = value[key];
-        if (candidate is String && candidate.trim().isNotEmpty) {
-          return normalizeChapterText(candidate);
+        if (candidate is String) {
+          hasContentField = true;
+          if (candidate.trim().isNotEmpty) {
+            return normalizeChapterText(candidate);
+          }
         }
       }
       for (final nested in value.values) {
@@ -2363,7 +2427,11 @@ String _extractChapterText(Map<String, dynamic> payload) {
     return '';
   }
 
-  return visit(payload);
+  final text = visit(payload);
+  if (requireContentField && !hasContentField) {
+    throw const FormatException('章节响应缺少正文');
+  }
+  return text;
 }
 
 Future<T> _dramaResponse<T>(
@@ -2391,6 +2459,11 @@ Future<T> _dramaResponse<T>(
     AppLog.w('drama-contract', '${endpoint.name} ${e.failure.name}');
     rethrow;
   }
+}
+
+/// Only a successfully decoded chapter with no displayable blocks may be skipped.
+class EmptyChapterException extends ApiException {
+  const EmptyChapterException([super.message = '本章暂无可显示正文，可从目录选择其他章节']);
 }
 
 class ApiException implements Exception {

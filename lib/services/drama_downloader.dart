@@ -119,6 +119,13 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
   bool _clearingAll = false;
   bool _pumping = false;
 
+  /// 短时预加载只避让真正排队或正在传输的集。暂停、失败不能阻断播放。
+  bool isScheduled(String itemId) {
+    final status = _tasks[itemId]?.snapshot.status;
+    return status == DramaDownloadStatus.waiting ||
+        status == DramaDownloadStatus.downloading;
+  }
+
   void updateConnectivity({required bool online, bool metered = false}) {
     if (online && !metered) return;
     pauseAll(reason: online ? '已切换至计费网络，下载已暂停' : '网络已断开，下载已暂停');
@@ -263,28 +270,38 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     for (final task in value)
       if (task.seriesId == seriesId) task,
   ];
-  void pause(String itemId) => _pauseTask(_tasks[itemId]);
-
-  void _pauseTask(_MutableTask? task, {String? reason}) {
-    if (task == null ||
-        (task.snapshot.status != DramaDownloadStatus.waiting &&
-            task.snapshot.status != DramaDownloadStatus.downloading)) {
-      return;
-    }
-    final run = _runs[task.snapshot.itemId];
-    if (run != null && identical(run.task, task) && !run.pause()) return;
-    task.snapshot = task.snapshot.copyWith(
-      status: DramaDownloadStatus.paused,
-      error: reason,
-    );
+  void pause(String itemId) {
+    if (!_pauseTask(_tasks[itemId])) return;
     _publish();
     unawaited(_pump());
   }
 
-  void pauseAll({String? reason}) {
-    for (final task in _tasks.values.toList()) {
-      _pauseTask(task, reason: reason);
+  bool _pauseTask(_MutableTask? task, {String? reason}) {
+    if (task == null ||
+        (task.snapshot.status != DramaDownloadStatus.waiting &&
+            task.snapshot.status != DramaDownloadStatus.downloading)) {
+      return false;
     }
+    final run = _runs[task.snapshot.itemId];
+    if (run != null && identical(run.task, task) && !run.pause()) return false;
+    task.snapshot = task.snapshot.copyWith(
+      status: DramaDownloadStatus.paused,
+      error: reason,
+    );
+    return true;
+  }
+
+  // Pause the whole selection before scheduling, so a waiting task cannot
+  // start while the rest of its group is still being paused.
+  void pauseAll({String? reason, bool Function(DramaDownloadTask)? where}) {
+    var changed = false;
+    for (final task in _tasks.values.toList(growable: false)) {
+      if (where != null && !where(task.snapshot)) continue;
+      if (_pauseTask(task, reason: reason)) changed = true;
+    }
+    if (!changed) return;
+    _publish();
+    unawaited(_pump());
   }
 
   void resume(String itemId) {
@@ -300,15 +317,19 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
     }
   }
 
-  void resumeAll() {
+  void resumeAll({bool Function(DramaDownloadTask)? where}) {
+    var changed = false;
     for (final task in _tasks.values) {
+      if (where != null && !where(task.snapshot)) continue;
       if (task.snapshot.status == DramaDownloadStatus.paused ||
           task.snapshot.status == DramaDownloadStatus.failed) {
+        changed = true;
         _resumeTask(task);
         unawaited(_prepareForResume(task.snapshot.itemId, task));
         unawaited(_retryBlocked(task.snapshot.itemId));
       }
     }
+    if (!changed) return;
     _publish();
     unawaited(_pump());
   }

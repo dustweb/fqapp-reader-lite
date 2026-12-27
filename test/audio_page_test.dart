@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:fqapp/services/desktop_listening_volume.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3EIconButton, M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
@@ -12,17 +14,191 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
+import 'package:fqapp/widgets/audio/audio_sections.dart';
+import 'package:fqapp/widgets/expressive/expressive_wavy_slider.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/listening_session.dart';
 import 'package:fqapp/services/native_player.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
+import 'support/fakes.dart' show MemoryChapterCache;
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     AudioPreferences.instance.resetForTest();
   });
+
+  testWidgets('local audio estimates subtitles once the duration arrives', (
+    tester,
+  ) async {
+    final cache = MemoryChapterCache()..content['book'] = {'1': '甲。\n乙。'};
+    final session = _Session(
+      offlineCache: cache,
+      factory: () => _AudioPlayer()..totalDuration = Duration.zero,
+    );
+    await _mount(tester, session);
+    final player = session.players.single;
+    expect(player.isPlaying, isTrue);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsNothing);
+    player.emitDuration(const Duration(seconds: 20));
+    await _flush(tester);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsOneWidget);
+    expect(
+      ListeningSession.instance.subtitles?.cues.map((cue) => cue.startMs),
+      [0, 10000],
+    );
+    player.emitPosition(const Duration(seconds: 15));
+    await _flush(tester);
+    expect(ListeningSession.instance.cue, '乙。');
+    await tester.ensureVisible(find.byTooltip('下一章'));
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    session.players.last.emitDuration(const Duration(seconds: 30));
+    await _flush(tester);
+    expect(session.players.last.isPlaying, isTrue);
+    expect(ListeningSession.instance.subtitles?.isEmpty, isTrue);
+    expect(find.byKey(const Key('audio-estimated-badge')), findsNothing);
+  });
+
+  testWidgets('offline subtitle reads wait for the initial playing event', (
+    tester,
+  ) async {
+    final cache = _DelayedCache()..oldText.complete('第一章。');
+    final gate = Completer<void>();
+    final session = _Session(
+      offlineCache: cache,
+      factory: () => _AudioPlayer()..playGate = gate,
+    );
+    await _mount(tester, session);
+    expect(cache.reads, 0);
+    expect(session.players.single.playbackRequested, isTrue);
+    gate.complete();
+    await _flush(tester);
+    expect(cache.reads, 1);
+    expect(ListeningSession.instance.subtitles?.cues.single.text, '第一章。');
+  });
+
+  testWidgets('a late text cache cannot overwrite a new chapter', (
+    tester,
+  ) async {
+    final cache = _DelayedCache()..content['book'] = {'2': '新章。'};
+    final session = _Session(offlineCache: cache);
+    await _mount(tester, session);
+    expect(cache.reads, 1);
+    await tester.ensureVisible(find.byTooltip('下一章'));
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    cache.oldText.complete('旧章。');
+    await _flush(tester);
+    expect(cache.reads, 2);
+    expect(ListeningSession.instance.subtitles?.cues.single.text, '新章。');
+  });
+  testWidgets('wave ticker stops when paused, disabled or motion is reduced', (
+    t,
+  ) async {
+    Future<void> mount({
+      bool playing = true,
+      bool reduce = false,
+      bool enabled = true,
+    }) => t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: Scaffold(
+            body: ExpressiveWavySlider(
+              value: 30000,
+              max: 60000,
+              playing: playing,
+              accent: Colors.blue,
+              line: Colors.grey,
+              onChanged: enabled ? (_) {} : null,
+              onChangeEnd: null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await mount();
+    await t.pump(const Duration(seconds: 1));
+    expect(t.binding.transientCallbackCount, greaterThan(0));
+    await mount(reduce: true);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+    await mount();
+    await mount(playing: false);
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+    await mount(enabled: false);
+    await t.pumpAndSettle();
+    expect(
+      t.widget<Slider>(find.byKey(const ValueKey('audio-seek'))).onChanged,
+      isNull,
+    );
+  });
+
+  for (final desktop in [false, true]) {
+    testWidgets(
+      'expressive seek previews while paused and commits on release (desktop=$desktop)',
+      (t) async {
+        final session = _Session();
+        await _mount(
+          t,
+          session,
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          size: desktop ? const Size(1100, 800) : const Size(430, 932),
+        );
+        final player = session.players.single;
+        player.emitPosition(const Duration(seconds: 10));
+        await _flush(t);
+        expect(
+          find.byType(AudioProgressRow),
+          desktop ? findsOneWidget : findsNothing,
+        );
+        final wave = find.byType(ExpressiveWavySlider);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isTrue);
+        expect(find.text('本章已播完'), findsNothing);
+        player.emitBuffering(true);
+        await _flush(t);
+        expect(find.byType(M3EProgressIndicator), findsOneWidget);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isFalse);
+        player.emitBuffering(false);
+        await _flush(t);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isTrue);
+        final play = find.descendant(
+          of: find.byKey(const Key('audio_play')),
+          matching: find.byType(M3EIconButton),
+        );
+        expect(t.widget<M3EIconButton>(play).isSelected, isTrue);
+        await t.tap(find.byTooltip('暂停'));
+        await _flush(t);
+        expect(t.widget<M3EIconButton>(play).isSelected, isFalse);
+        expect(t.widget<ExpressiveWavySlider>(wave).playing, isFalse);
+        final seek = find.byKey(const ValueKey('audio-seek'));
+        final rect = t.getRect(seek);
+        final before = player.position;
+        final drag = await t.startGesture(rect.center);
+        await drag.moveBy(Offset(rect.width * .2, 0));
+        await t.pump();
+        final slider = t.widget<Slider>(seek);
+        expect(slider.value / slider.max, closeTo(.7, .03));
+        expect(player.position, before);
+        expect(find.text(slider.label!), findsWidgets);
+        await drag.up();
+        await _flush(t);
+        expect(player.position.inMilliseconds, slider.value.round());
+        expect(player.isPlaying, isFalse);
+      },
+      variant: TargetPlatformVariant.only(
+        desktop ? TargetPlatform.linux : TargetPlatform.android,
+      ),
+    );
+  }
 
   testWidgets('Linux republishes MPRIS volume on local mute', (tester) async {
     DesktopListeningVolume.resetForTest();
@@ -50,6 +226,10 @@ void main() {
     await _flush(tester);
     expect(player.level, 0.0);
     expect(advertised.last, 0.0);
+    await tester.tap(find.byKey(const ValueKey('desktop-volume-button')));
+    await _flush(tester);
+    expect(player.level, 1.0);
+    expect(advertised.last, 1.0);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets(
@@ -229,6 +409,31 @@ void main() {
       expect(session.players.single.position.inMilliseconds, scenario.position);
       expect(session.players.single.isPlaying, true);
       expect(find.byKey(const ValueKey('audio-retry')), findsNothing);
+    });
+  }
+
+  for (final savedVoice in ['local', 'other']) {
+    testWidgets('cache-only playback rechecks saved voice $savedVoice', (
+      tester,
+    ) async {
+      final session = _Session(
+        fixedTone: 'local',
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'toneId': savedVoice,
+            'position': 37.5,
+          },
+        ),
+      );
+      await _mount(tester, session);
+      expect(session.requests.first, '1:local');
+      expect(
+        session.players.single.position.inMilliseconds,
+        savedVoice == 'local' ? 37500 : 0,
+      );
     });
   }
 
@@ -672,9 +877,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.requests, ['1:2', '1:3']);
       expect(session.players.first.disposed, false);
-      // The saved position belongs to tone 2. Without a text/time mapping,
-      // switching to tone 3 honestly falls back to the target chapter start.
-      expect(session.players.last.position, Duration.zero);
+      // No time points are available. Both voices have the same duration.
+      expect(session.players.last.position, const Duration(seconds: 45));
       expect(session.players.last.isPlaying, false);
       expect(session.players.last.rate, 1.5);
       // An unplayed replacement voice must not replace a playable saved one.
@@ -690,6 +894,256 @@ void main() {
       expect(session.players.first.disposed, true);
     },
   );
+
+  for (final withCues in [true, false]) {
+    testWidgets('paused seek survives a second voice change (cues $withCues)', (
+      tester,
+    ) async {
+      var originalSubtitleLoads = 0;
+      final session = _Session(
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'toneId': '2',
+          },
+        ),
+        voices: () async => const [
+          AudioVoice(id: '2', label: '温柔女声'),
+          AudioVoice(id: '3', label: '清亮男声'),
+          AudioVoice(id: '4', label: '成熟大叔音'),
+        ],
+        subtitleLoader: (id, tone) async {
+          if (tone == '2' && ++originalSubtitleLoads > 1) {
+            throw TimeoutException('original voice subtitles unavailable');
+          }
+          if (!withCues) return SubtitleTrack.empty;
+          return SubtitleTrack([
+            const SubtitleCue(startMs: 1000, text: '开头'),
+            SubtitleCue(
+              startMs: switch (tone) {
+                '2' => 32000,
+                '4' => 47000,
+                _ => 30000,
+              },
+              text: '中段',
+            ),
+          ]);
+        },
+      );
+      await _mount(tester, session);
+      final original = session.players.single;
+      original.emitPosition(const Duration(seconds: 12));
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      Future<void> choose(String tone) async {
+        final row = find.byKey(const ValueKey('audio-voice'));
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('voice_option_$tone')));
+        await _flush(tester);
+        await tester.pumpAndSettle();
+      }
+
+      await choose('3');
+      final middle = session.players.last;
+      final slider = tester.widget<Slider>(
+        find.byKey(const ValueKey('audio-seek')),
+      );
+      slider.onChanged!(37500);
+      slider.onChangeEnd!(37500);
+      await _flush(tester);
+      expect(middle.position.inMilliseconds, 37500);
+      await choose('4');
+      final next = session.players.last;
+      expect(session.requests, ['1:2', '1:3', '1:4']);
+      expect(middle.disposed, isTrue);
+      expect(original.disposed, isFalse);
+      expect(next.isPlaying, isFalse);
+      expect(next.position.inMilliseconds, withCues ? 47000 : 37500);
+      await choose('3');
+      expect(next.disposed, isTrue);
+      expect(original.disposed, isFalse);
+      expect(
+        session.players.last.position.inMilliseconds,
+        withCues ? 30000 : 37500,
+      );
+      if (withCues) {
+        await choose('2');
+        expect(session.players.last.position.inMilliseconds, 32000);
+        expect(session.players.last.isPlaying, isFalse);
+        expect(originalSubtitleLoads, 1);
+      }
+    });
+  }
+
+  for (final scenario in [
+    'points',
+    'subtitles',
+    'split',
+    'merged',
+    'split repeated',
+    'split different ending',
+    'buffering',
+    'buffer timeout',
+    'ambiguous',
+    'late',
+    'failure',
+  ]) {
+    testWidgets('same chapter voice change with $scenario', (tester) async {
+      final ready = Completer<AudioSource>();
+      final lateTrack = Completer<SubtitleTrack>();
+      final subtitleRequests = <String>[];
+      final buffers = scenario.startsWith('buffer');
+      var created = 0;
+      const old = SubtitleTrack([
+        SubtitleCue(startMs: 1000, text: '好'),
+        SubtitleCue(startMs: 20000, text: '门开了'),
+        SubtitleCue(startMs: 25000, text: '好'),
+        SubtitleCue(startMs: 30000, text: '他走出门'),
+      ]);
+      const target = SubtitleTrack([
+        SubtitleCue(startMs: 1000, text: '好'),
+        SubtitleCue(startMs: 31000, text: '门开了'),
+        SubtitleCue(startMs: 35000, text: '好'),
+        SubtitleCue(startMs: 41000, text: '他走出门'),
+      ]);
+      final session = _Session(
+        factory: () => _AudioPlayer()..isBuffering = buffers && created++ == 1,
+        store: ControlledReaderStore(
+          entry: {
+            'id': 'book',
+            'kind': 'audio',
+            'chapterId': '1',
+            'toneId': '2',
+          },
+        ),
+        voices: () async => const [
+          AudioVoice(id: '2', label: '温柔女声'),
+          AudioVoice(id: '3', label: '清亮男声'),
+        ],
+        loader: (id, {toneId}) async =>
+            toneId == '3' ? ready.future : _source(id, toneId),
+        subtitleLoader: (id, tone) async {
+          subtitleRequests.add(tone);
+          if (scenario.startsWith('split') || scenario == 'merged') {
+            const first = '打开窗户，';
+            const ending = '远处传来一阵清脆的鸟鸣。';
+            final source = tone == '2';
+            final single = source != (scenario == 'merged');
+            final at = source ? 25000 : 35000;
+            return SubtitleTrack([
+              if (single)
+                SubtitleCue(startMs: at, text: first + ending)
+              else ...[
+                SubtitleCue(startMs: at, text: first),
+                SubtitleCue(
+                  startMs: at + 1800,
+                  text: scenario == 'split different ending'
+                      ? '屋外下着大雨。'
+                      : ending,
+                ),
+                if (scenario == 'split repeated') ...[
+                  const SubtitleCue(startMs: 55000, text: first),
+                  const SubtitleCue(startMs: 57000, text: ending),
+                ],
+              ],
+            ]);
+          }
+          if (tone == '2') return old;
+          if (scenario == 'late') return lateTrack.future;
+          if (scenario == 'failure') throw TimeoutException('timeline');
+          if (scenario == 'ambiguous') {
+            return const SubtitleTrack([
+              SubtitleCue(startMs: 0, text: '好'),
+              SubtitleCue(startMs: 1000, text: '好'),
+            ]);
+          }
+          return target;
+        },
+        timePointLoader: (id, tone) async => scenario != 'points'
+            ? AudioTimeTrack.empty
+            : AudioTimeTrack([
+                for (final i in [0, 1])
+                  AudioSyncPoint(
+                    startTime: (tone == '2' ? 20000 : 38000) + i * 5000,
+                    endTime: (tone == '2' ? 24500 : 42500) + i * 5000,
+                    startPara: 4,
+                    startParaOff: i * 10,
+                    endPara: 4,
+                    endParaOff: i * 10 + 9,
+                    novelItemId: id,
+                  ),
+              ]),
+      );
+      await _mount(tester, session);
+      final original = session.players.single;
+      original.emitDuration(const Duration(seconds: 60));
+      original.emitPosition(const Duration(seconds: 23));
+      await tester.ensureVisible(find.byKey(const ValueKey('audio-voice')));
+      await tester.tap(find.byKey(const ValueKey('audio-voice')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('清亮男声'));
+      await _flush(tester);
+      original.emitPosition(const Duration(milliseconds: 25552));
+      ready.complete(_source('1', '3'));
+      await _flush(tester);
+      if (scenario == 'late') {
+        expect(original.isPlaying, isTrue);
+        await tester.pump(const Duration(seconds: 1));
+      }
+      final next = session.players.last;
+      if (buffers) {
+        expect(original.isPlaying, isTrue);
+        expect(next.isPlaying, isFalse);
+        if (scenario == 'buffering') {
+          next.emitBuffering(false);
+        } else {
+          await tester.pump(const Duration(seconds: 1));
+          next.emitBuffering(false);
+        }
+        await _flush(tester);
+      }
+      final expectedMs = switch (scenario) {
+        'points' => 43000,
+        'subtitles' ||
+        'split' ||
+        'merged' ||
+        'buffering' ||
+        'buffer timeout' => 35000,
+        _ => 51104, // 25.552 / 60 of a 120-second chapter.
+      };
+      expect(next.position.inMilliseconds, expectedMs);
+      if (scenario == 'points' ||
+          scenario == 'subtitles' ||
+          scenario == 'split' ||
+          scenario == 'merged' ||
+          buffers) {
+        expect(next.createdStartMs, [expectedMs]);
+        expect(next.calls.where((c) => c.startsWith('seek:')), isEmpty);
+      } else {
+        expect(next.calls, contains('seek:${expectedMs}ms'));
+      }
+      expect(next.isPlaying, isTrue);
+      next.emitPosition(Duration(milliseconds: expectedMs + 1));
+      await _flush(tester);
+      expect(original.disposed, isTrue);
+      if (scenario == 'late') {
+        lateTrack.complete(target);
+        await _flush(tester);
+        expect(next.position.inMilliseconds, expectedMs + 1);
+      }
+      if (scenario == 'failure') {
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(subtitleRequests, ['2', '3', '3', '3']);
+      } else {
+        expect(subtitleRequests, ['2', '3']);
+      }
+    });
+  }
 
   testWidgets(
     'the voice sheet shows the automatically selected voice without a separate row',
@@ -976,6 +1430,114 @@ void main() {
       await _flush(tester);
       expect(session.players, hasLength(2));
       expect(session.players.last.isPlaying, true);
+    },
+  );
+
+  for (final event in ['pause', 'background', 'close']) {
+    testWidgets(
+      'transient zero during $event preserves the last chapter offset',
+      (tester) async {
+        final session = _Session();
+        await _mount(tester, session);
+        final player = session.players.single;
+        player.emitPosition(const Duration(milliseconds: 37500));
+        await _flush(tester);
+        player.emitBuffering(true);
+        player.emitPosition(Duration.zero);
+        await _flush(tester);
+        switch (event) {
+          case 'pause':
+            await tester.tap(find.byTooltip('暂停'));
+          case 'background':
+            tester.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+          case 'close':
+            await _unmount(tester);
+        }
+        await _flush(tester);
+        expect(session.store.entry?['position'], 37.5);
+      },
+    );
+  }
+
+  testWidgets('a buffering reset recovers without a manual play or seek', (
+    tester,
+  ) async {
+    final session = _Session();
+    await _mount(tester, session);
+    final player = session.players.single;
+    player.emitPosition(const Duration(milliseconds: 37500));
+    await _flush(tester);
+    player.emitBuffering(true);
+    player.emitPosition(Duration.zero);
+    await _flush(tester);
+    player.emitBuffering(false);
+    await _flush(tester);
+    expect(player.position, const Duration(milliseconds: 37500));
+    expect(player.calls.where((call) => call.startsWith('seek:')), [
+      'seek:37500ms',
+    ]);
+    expect(
+      session.store.writes.where((entry) => entry['seekFrom'] != null),
+      isEmpty,
+    );
+  });
+
+  for (final rewind in [false, true]) {
+    testWidgets(
+      'play after a transient zero restores the decoder position (back 15s: $rewind)',
+      (tester) async {
+        final session = _Session();
+        await _mount(tester, session);
+        final player = session.players.single;
+        player.emitPosition(const Duration(milliseconds: 37500));
+        await _flush(tester);
+        player.emitBuffering(true);
+        player.emitPosition(Duration.zero);
+        await _flush(tester);
+        await tester.tap(find.byTooltip('暂停'));
+        player.emitBuffering(false);
+        await _flush(tester);
+        if (rewind) {
+          await tester.tap(find.text('-15 s'));
+          await _flush(tester);
+        }
+        await tester.tap(find.byTooltip('播放'));
+        await _flush(tester);
+        final expected = Duration(milliseconds: rewind ? 22500 : 37500);
+        expect(player.position, expected);
+        expect(player.isPlaying, isTrue);
+        expect(
+          session.store.entry?['position'],
+          expected.inMilliseconds / 1000,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'intentional seek to zero and a fresh chapter can start at zero',
+    (tester) async {
+      final session = _Session();
+      await _mount(tester, session);
+      final player = session.players.single;
+      player.emitPosition(const Duration(seconds: 12));
+      await _flush(tester);
+      await tester.tap(find.text('-15 s'));
+      await _flush(tester);
+      expect(session.store.entry?['position'], 0);
+      await tester.tap(find.byTooltip('暂停'));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('播放'));
+      await _flush(tester);
+      expect(player.position, Duration.zero);
+      player.emitPosition(const Duration(seconds: 42));
+      await _flush(tester);
+      await tester.tap(find.byTooltip('下一章'));
+      await _flush(tester);
+      expect(session.store.entry?['chapterId'], '2');
+      expect(session.store.entry?['position'], 0);
     },
   );
 
@@ -1472,29 +2034,50 @@ class _BufferingAudioPlayer extends _AudioPlayer {
   }
 }
 
+class _DelayedCache extends MemoryChapterCache {
+  final oldText = Completer<String?>();
+  int reads = 0;
+
+  @override
+  Future<String?> read({required String bookId, required String chapterId}) {
+    reads++;
+    return chapterId == '1'
+        ? oldText.future
+        : super.read(bookId: bookId, chapterId: chapterId);
+  }
+}
+
 class _Session {
+  final MemoryChapterCache? offlineCache;
   final ControlledReaderStore store;
   final Future<AudioSource> Function(String, {String? toneId})? loader;
   final Future<List<AudioVoice>> Function()? voices;
   final AudioExtrasLoader? extras;
+  final String? fixedTone;
   final _AudioPlayer Function()? factory;
   final List<Chapter> chapters;
   final Duration? startPosition;
   final ({int? paraIndex, int ordinal})? startParagraph;
   final double? startFraction;
   final AudioTimeTrack? timePoints;
+  final TimePointLoader? timePointLoader;
+  final SubtitleLoader? subtitleLoader;
   final players = <_AudioPlayer>[];
   final requests = <String>[];
   _Session({
+    this.offlineCache,
     ControlledReaderStore? store,
     this.loader,
     this.voices,
     this.extras,
     this.factory,
+    this.fixedTone,
     this.startPosition,
     this.startParagraph,
     this.startFraction,
     this.timePoints,
+    this.timePointLoader,
+    this.subtitleLoader,
     List<Chapter>? chapters,
   }) : store = store ?? ControlledReaderStore(),
        chapters =
@@ -1510,13 +2093,17 @@ class _Session {
       bookId: 'book',
       title: '测试听书',
       chapters: chapters,
+      initialToneId: fixedTone ?? (offlineCache == null ? null : '97'),
+      sourceLoaderToneId: fixedTone ?? (offlineCache == null ? null : '97'),
+      offlineTextCache: offlineCache,
       startPosition: startPosition,
       startParagraph: startParagraph,
       startFraction: startFraction,
       historyStore: store,
-      timePointLoader: timePoints == null
-          ? null
-          : (id, toneId) async => timePoints!,
+      subtitleLoader: subtitleLoader,
+      timePointLoader:
+          timePointLoader ??
+          (timePoints == null ? null : (id, toneId) async => timePoints!),
       sourceLoader: (id, {toneId}) {
         requests.add('$id:$toneId');
         return loader?.call(id, toneId: toneId) ??

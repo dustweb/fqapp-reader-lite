@@ -90,6 +90,90 @@ void main() {
       4,
     );
   });
+  test('adjacent deletions keep the first matching source boundary', () async {
+    final source = ChapterContent(
+      blocks: const [
+        ChapterParagraph('甲'),
+        ChapterParagraph('删'),
+        ChapterParagraph('删', paraIndex: 7, startMs: 42),
+        ChapterParagraph('乙'),
+        ChapterParagraph('尾'),
+      ],
+    );
+    final result = await TextReplacementEngine().transform(
+      source: source,
+      chapterTitle: '',
+      snapshot: snapshot(const [
+        TextReplacementRule(
+          id: 'delete',
+          pattern: '删\n',
+          replacement: '',
+          crossParagraph: true,
+        ),
+        TextReplacementRule(
+          id: 'insert',
+          pattern: '(?=乙)',
+          replacement: '前\n\n😀\n',
+          isRegex: true,
+          crossParagraph: true,
+        ),
+        TextReplacementRule(id: 'normalize', pattern: '前', replacement: '前言'),
+      ]),
+    );
+    expect(result.error, isNull);
+    // The inserted lines and 乙 share the end of the first deletion.
+    expect(result.content.blocks.map((p) => p.readerText), [
+      '甲',
+      '',
+      '前言\n😀\n乙',
+      '',
+      '尾',
+    ]);
+    final paragraph = result.content.blocks[2] as ChapterParagraph;
+    expect(paragraph.paraIndex, 7);
+    expect(paragraph.startMs, 42);
+    expect(result.paragraphMaps.keys, [1, 2, 3]);
+    final map = result.paragraphMaps[2]!;
+    expect(map.toSource(3, bias: TextBoundaryBias.end), 1);
+    expect(map.toSource(3, bias: TextBoundaryBias.start), 0);
+    expect(map.toDisplay(1, bias: TextBoundaryBias.end), paragraph.text.length);
+  });
+  test('line-end insertions stay in their slot across separate runs', () async {
+    final source = ChapterContent(
+      blocks: const [
+        ChapterParagraph('甲'),
+        ChapterParagraph('乙'),
+        ChapterParagraph('丙'),
+        ChapterCodeBlock('原\n文'),
+        ChapterParagraph('丁'),
+        ChapterParagraph('戊'),
+      ],
+    );
+    final result = await TextReplacementEngine().transform(
+      source: source,
+      chapterTitle: '',
+      snapshot: snapshot(const [
+        TextReplacementRule(
+          id: 'insert',
+          pattern: r'(?=\n)',
+          replacement: '\n完',
+          isRegex: true,
+          crossParagraph: true,
+        ),
+      ]),
+    );
+    expect(result.error, isNull);
+    expect(result.content.blocks.map((p) => p.readerText), [
+      '甲\n完',
+      '乙\n完',
+      '丙',
+      '原\n文',
+      '丁\n完',
+      '戊',
+    ]);
+    expect(result.paragraphMaps.keys, [0, 1, 4]);
+    expect(result.content.blocks[3], same(source.blocks[3]));
+  });
   test('expands captures and treats ordinary dollar signs literally', () async {
     final result = await convert('ab12', [
       const TextReplacementRule(

@@ -177,7 +177,7 @@ class RealDramaNotifier extends Notifier<RealDramaState> {
     );
   }
 
-  /// 下拉刷新或错误重试：清空当前流缓存并重新拉取首屏。
+  /// 下拉刷新或错误重试：新首屏成功后再替换当前流缓存。
   Future<void> refresh() async {
     await _loadInitial(
       boardId: state.selectedBoardId,
@@ -316,10 +316,6 @@ class RealDramaNotifier extends Notifier<RealDramaState> {
     final cacheKey = useServerFilter ? '$boardId::$categoryId' : boardId;
     final cache = _cacheFor(cacheKey);
 
-    if (forceRefresh) {
-      cache.reset();
-    }
-
     if (!forceRefresh && cache.items.isNotEmpty) {
       final board = _findBoard(state.boards, boardId);
       final option = board?.findOption(categoryId);
@@ -356,11 +352,11 @@ class RealDramaNotifier extends Notifier<RealDramaState> {
     state = state.copyWith(
       selectedBoardId: boardId,
       selectedCategoryId: categoryId,
-      items: const [],
-      rawCount: 0,
+      items: forceRefresh ? state.items : const [],
+      rawCount: forceRefresh ? state.rawCount : 0,
       loading: true,
       loadingMore: false,
-      hasMore: true,
+      hasMore: forceRefresh ? state.hasMore : true,
       serverFiltered: useServerFilter,
       clearError: true,
     );

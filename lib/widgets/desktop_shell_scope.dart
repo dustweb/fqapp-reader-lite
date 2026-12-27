@@ -371,10 +371,19 @@ class DesktopShellScope extends InheritedWidget {
   const DesktopShellScope({
     super.key,
     required this.hasFrame,
+    this.onMouseBackHandled,
     required super.child,
   });
 
   final bool hasFrame;
+  final ValueChanged<int>? onMouseBackHandled;
+
+  static void markMouseBackHandled(BuildContext context, int pointer) {
+    context
+        .getInheritedWidgetOfExactType<DesktopShellScope>()
+        ?.onMouseBackHandled
+        ?.call(pointer);
+  }
 
   static bool hasFrameOf(BuildContext context) =>
       context

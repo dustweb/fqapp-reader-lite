@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/pages/ai_reading/settings/ai_book_proofread_page.dart';
 import 'package:fqapp/services/ai_reading/ai_book_proofread.dart';
 import 'package:fqapp/services/ai_reading/ai_chapter_snapshot.dart';
 import 'package:fqapp/services/ai_reading/ai_coordinator.dart';
@@ -12,6 +16,9 @@ import 'package:fqapp/services/ai_reading/ai_prompt.dart';
 import 'package:fqapp/services/ai_reading/ai_reader_comments.dart';
 import 'package:fqapp/services/ai_reading/ai_request_foreground.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/imported_book_store.dart';
+
+import '../support/fakes.dart';
 
 Chapter _chapter(String id, {String? title}) => Chapter(
   itemId: id,
@@ -125,6 +132,7 @@ void main() {
       bookId: 'book-1',
       chapters: chapters ?? [_chapter('c1'), _chapter('c2'), _chapter('c3')],
       loader: loader ?? (chapter) async => '正文 ${chapter.itemId}',
+      chapterContentEditLoader: (_) async => null,
       requester: requester.call,
       // 默认不碰网络；要验证留言加载的用例自己注入 commentLoader。
       commentLoader:
@@ -763,6 +771,156 @@ void main() {
     expect(requester.calls.map((c) => c.chapterId), ['c2', 'c3']);
     expect(runner.canContinue, isFalse);
     runner.dispose();
+  });
+
+  test('纯文本正文按阅读器规则解析，字面标签不当成 HTML', () async {
+    const text = '第一段 <b>不是标签</b> &amp; 原样保留\n\n第二段';
+    final requester = _FakeRequester((call) async => _result());
+    final runner = build(
+      requester,
+      chapters: [_chapter('c1')],
+      loader: (_) async => text,
+    );
+
+    await runner.start();
+
+    final call = requester.calls.single;
+    final expected = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent.fromPlainText(text, illustrationsChecked: true),
+      '第 c1 章',
+    );
+    final actual = AiChapterSnapshotBuilder.fromContent(
+      call.content,
+      call.chapterTitle,
+    );
+    expect(actual.canonicalHash, expected.canonicalHash);
+    expect(
+      call.content.blocks.whereType<ChapterParagraph>().map(
+        (block) => block.text,
+      ),
+      ['第一段 <b>不是标签</b> &amp; 原样保留', '第二段'],
+    );
+    runner.dispose();
+  });
+
+  test('本地导入书正文从私有章节文件读取，并与阅读器规范正文一致', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'fqapp-local-proofread-',
+    );
+    addTearDown(() async {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+    final store = ImportedBookStore(
+      rootDirectoryProvider: () async => directory,
+    );
+    final book = await store.importBytes(
+      fileName: '本地校对.txt',
+      bytes: Uint8List.fromList(
+        utf8.encode('第一章 开始\n本地正文第一段。\n\n第二章 继续\n本地正文第二段。'),
+      ),
+    );
+    final chapter = book.chapters.first;
+    final requester = _FakeRequester((call) async => _result());
+    final runner = AiBookProofread(
+      bookId: book.id,
+      chapters: [chapter],
+      loader: (target) => loadAiBookProofreadChapterText(
+        book.id,
+        target,
+        importedBookStore: store,
+      ),
+      chapterContentEditLoader: (_) async => null,
+      requester: requester.call,
+      gateBlocked: () => null,
+    );
+    addTearDown(runner.dispose);
+
+    await runner.start();
+
+    expect(runner.entries.single.outcome, AiProofreadOutcome.passed);
+    final call = requester.calls.single;
+    expect(call.content.legacyText, contains('本地正文第一段'));
+    final stored = await store.chapterText(book.id, chapter.itemId);
+    final expected = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent.fromPlainText(stored, illustrationsChecked: true),
+      chapter.title,
+    );
+    final actual = AiChapterSnapshotBuilder.fromContent(
+      call.content,
+      call.chapterTitle,
+    );
+    expect(actual.canonicalHash, expected.canonicalHash);
+  });
+
+  test('手动段落编辑优先于章节缓存，并与阅读器 canonicalHash 一致', () async {
+    final base = ChapterContent.fromPlainText(
+      '第 c1 章\n原文第一段\n原文第二段',
+      illustrationsChecked: true,
+    );
+    final oldText = base.toCacheText();
+    final blocks = base.blocks.toList();
+    final target = blocks.indexWhere(
+      (block) => block is ChapterParagraph && block.text == '原文第一段',
+    );
+    expect(target, greaterThanOrEqualTo(0));
+    final paragraph = blocks[target] as ChapterParagraph;
+    blocks[target] = ChapterParagraph(
+      '本机编辑正文',
+      paraIndex: paragraph.paraIndex,
+      isImageCaption: paragraph.isImageCaption,
+    );
+    final editedText = ChapterContent(
+      blocks: blocks,
+      illustrationsChecked: base.illustrationsChecked,
+      paragraphIdsChecked: base.paragraphIdsChecked,
+      timelineChecked: true,
+      blockTypesChecked: base.blockTypesChecked,
+    ).toCacheText();
+
+    final cache = MemoryChapterCache();
+    await cache.write(
+      bookId: 'book-1',
+      chapterId: 'c1',
+      title: '第 c1 章',
+      text: oldText,
+    );
+    var loaderCalls = 0;
+    final requester = _FakeRequester((call) async => _result());
+    final runner = AiBookProofread(
+      bookId: 'book-1',
+      chapters: [_chapter('c1')],
+      loader: (_) async {
+        loaderCalls++;
+        return oldText;
+      },
+      cache: cache,
+      chapterContentEditLoader: (chapterId) async =>
+          chapterId == 'c1' ? editedText : null,
+      requester: requester.call,
+      gateBlocked: () => null,
+    );
+    addTearDown(runner.dispose);
+
+    await runner.start();
+
+    expect(runner.entries.single.outcome, AiProofreadOutcome.passed);
+    expect(loaderCalls, 0);
+    final call = requester.calls.single;
+    expect(
+      call.content.blocks.whereType<ChapterParagraph>().map(
+        (block) => block.text,
+      ),
+      contains('本机编辑正文'),
+    );
+    final expected = AiChapterSnapshotBuilder.fromContent(
+      ChapterContent.fromCacheText(editedText),
+      '第 c1 章',
+    );
+    final actual = AiChapterSnapshotBuilder.fromContent(
+      call.content,
+      call.chapterTitle,
+    );
+    expect(actual.canonicalHash, expected.canonicalHash);
   });
 
   test('共享实例刷新目录与加载器，resetShared 清理引用', () {

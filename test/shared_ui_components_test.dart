@@ -1,8 +1,23 @@
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show
+        M3EShapeContainer,
+        M3ESlider,
+        M3EProgressIndicator,
+        M3EDialog,
+        M3ENavigationRail;
+import 'package:fqapp/widgets/cache/download_task_card.dart';
+import 'package:fqapp/services/download_manager.dart';
+import 'package:fqapp/widgets/reader/reader_value_slider.dart';
+import 'package:fqapp/widgets/detail/detail_download_confirm_dialog.dart';
+import 'package:fqapp/widgets/tablet_layout.dart';
+import 'package:fqapp/widgets/audio/audio_floating_player.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/widgets/app_refresh_indicator.dart';
+import 'package:fqapp/widgets/expressive/expressive_feedback.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/theme_package.dart';
 import 'package:fqapp/models/media_item.dart';
@@ -29,6 +44,198 @@ void main() {
     themeModeNotifier.value = ThemeMode.system;
   });
 
+  final expressive = AppTheme.createTheme(
+    Brightness.light,
+    style: AppThemeStyle.expressive,
+  );
+
+  testWidgets(
+    'Expressive download commands dispatch once and progress is determinate',
+    (tester) async {
+      final commands = <String>[];
+      await tester.pumpWidget(
+        _app(
+          DownloadTaskCard(
+            task: const DownloadTaskItem(
+              id: 'job',
+              kind: 'book',
+              title: '测试书',
+              cover: '',
+              cachedContentKey: 'book',
+              status: DownloadTaskStatus.downloading,
+              completedUnits: 3,
+              totalUnits: 10,
+              unitLabel: '章',
+              progress: .3,
+              detailText: '3/10',
+              canPause: true,
+              canCancel: true,
+            ),
+            onCancel: () => commands.add('cancel'),
+            onPause: () => commands.add('pause'),
+          ),
+          theme: expressive,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<M3EProgressIndicator>(find.byType(M3EProgressIndicator))
+            .value,
+        .3,
+      );
+      await tester.tap(find.text('暂停').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消').hitTestable());
+      await tester.pumpAndSettle();
+      expect(commands, ['pause', 'cancel']);
+    },
+  );
+
+  testWidgets('Expressive reader slider previews and commits on release', (
+    tester,
+  ) async {
+    final commits = <double>[];
+    final previews = <double>[];
+    await tester.pumpWidget(
+      _app(
+        ReaderValueSlider(
+          sliderKey: const Key('line-spacing'),
+          label: '行距',
+          value: 1.5,
+          min: 1,
+          max: 2,
+          divisions: 10,
+          format: (value) => value.toStringAsFixed(1),
+          onPreview: previews.add,
+          onCommitted: commits.add,
+        ),
+        theme: expressive,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final slider = find.byType(M3ESlider);
+    await tester.drag(slider, const Offset(170, 0));
+    await tester.pumpAndSettle();
+    expect(previews, isNotEmpty);
+    expect(commits, [previews.last]);
+    expect(commits.single, greaterThan(1.5));
+  });
+
+  testWidgets(
+    'Expressive download dialog returns changed illustration choice',
+    (tester) async {
+      bool? result;
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await showDetailDownloadConfirmDialog(
+                  context,
+                  chapterCount: 10,
+                  chapterUnit: '章',
+                  showIllustrationOption: true,
+                  initialIncludeIllustrations: false,
+                );
+              },
+              child: const Text('下载'),
+            ),
+          ),
+          theme: expressive,
+        ),
+      );
+      await tester.tap(find.text('下载'));
+      await tester.pumpAndSettle();
+      expect(find.byType(M3EDialog), findsOneWidget);
+      await tester.tap(find.text('包含插图'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始下载'));
+      await tester.pumpAndSettle();
+      expect(result, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Expressive rail maps hidden tabs and mini player opens the current session',
+    (tester) async {
+      var selected = -1;
+      var opened = 0;
+      final value = ValueNotifier(.42);
+      addTearDown(value.dispose);
+      await tester.pumpWidget(
+        _app(
+          Row(
+            children: [
+              TabletNavigation(
+                selected: 0,
+                showDrama: false,
+                onSelected: (i) => selected = i,
+              ),
+              Expanded(
+                child: AudioFloatingPlayer(
+                  title: '潮汐来信',
+                  cover: '',
+                  progress: value,
+                  readProgress: () => value.value,
+                  playing: false,
+                  loading: false,
+                  canToggle: true,
+                  visible: true,
+                  bottomInset: 0,
+                  onOpen: () => opened++,
+                  onToggle: () {},
+                  onClose: () {},
+                ),
+              ),
+            ],
+          ),
+          theme: expressive,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(M3ENavigationRail), findsOneWidget);
+      await tester.tap(find.text('书架').hitTestable());
+      expect(selected, 2);
+      await tester.tap(find.text('潮汐来信'));
+      expect(opened, 1);
+    },
+  );
+
+  testWidgets(
+    'Expressive pull refresh invokes the caller and transient notices close',
+    (tester) async {
+      var requests = 0;
+      await tester.pumpWidget(
+        _app(
+          AppRefreshIndicator(
+            onRefresh: () async {
+              requests++;
+            },
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: const [Text('推荐书籍')],
+            ),
+          ),
+          theme: expressive,
+        ),
+      );
+      await tester.drag(find.byType(ListView), const Offset(0, 410));
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      showAppNotice(
+        tester.element(find.text('推荐书籍')),
+        '已刷新',
+        duration: const Duration(seconds: 2),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('已刷新'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('已刷新'), findsNothing);
+    },
+  );
   test('全局画布与 HomePalette.canvas 对齐，AppBar 不再另起一色', () {
     void expectsAligned(ThemeData theme, HomePalette palette) {
       expect(theme.scaffoldBackgroundColor, palette.canvas);
@@ -484,6 +691,34 @@ void main() {
     final button = tester.widget<IconButton>(find.byType(IconButton));
     expect(button.tooltip, '返回');
   });
+
+  testWidgets(
+    'Expressive empty state keeps retry accessible and respects reduced motion',
+    (t) async {
+      var retries = 0;
+      Widget view(bool reduce) => _app(
+        MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: HomeStateView(
+            icon: LucideIcons.cloud_off,
+            title: '加载失败',
+            actionLabel: '重试',
+            onAction: () => retries++,
+          ),
+        ),
+        theme: expressive,
+      );
+      await t.pumpWidget(view(false));
+      await t.pumpAndSettle();
+      expect(find.byType(M3EShapeContainer), findsOneWidget);
+      await t.tap(find.text('重试'));
+      expect(retries, 1);
+      await t.pumpWidget(view(true));
+      await t.pumpAndSettle();
+      expect(find.byType(M3EShapeContainer), findsNothing);
+      expect(find.text('重试'), findsOneWidget);
+    },
+  );
 
   testWidgets('HomeStateView 紧凑态显示图标砖、标题、说明与动作', (tester) async {
     var tapped = 0;

@@ -12,7 +12,57 @@ import '../../services/reader_content_config.dart';
 import '../../services/reader_ai_features.dart';
 import '../../services/reader_epub_document.dart';
 import '../../services/reader_preferences.dart';
+import '../../services/text_replacement_engine.dart';
+import 'reader_chapter_layout.dart';
+import 'reader_rule_rendering.dart';
 import 'reader_theme.dart';
+
+/// Map the static EPUB decorations back to the chapter's source coordinates.
+/// One resolver shares cross-paragraph matches for this pass only.
+List<Map<String, dynamic>> resolveReaderEpubRuleRanges(
+  ReaderChapterLayout layout,
+  ReaderLayoutSpec spec, {
+  required ReaderRuleResolver resolver,
+  String Function(String localPath)? assetUrlResolver,
+}) {
+  final ranges = <Map<String, dynamic>>[];
+  final scale = spec.textScaler.scale(1);
+  for (final block in layout.blocks.where((item) => !item.isImage)) {
+    void resolve(String text, int offset, int sourceStart) {
+      for (final decoration in resolveReaderRuleDecorations(
+        text,
+        spec.preferences,
+        resolver: resolver,
+        title: block.isTitle,
+        sourceStart: sourceStart,
+        documentText: block.documentText,
+        assetUrlResolver: assetUrlResolver,
+        scale: scale,
+      )) {
+        ranges.add({
+          ...decoration,
+          'start': layout.sourceOffsetForDisplay(
+            offset + (decoration['start'] as int),
+          ),
+          'end': layout.sourceOffsetForDisplay(
+            offset + (decoration['end'] as int),
+            bias: TextBoundaryBias.end,
+          ),
+        });
+      }
+    }
+
+    if (block.isTitle) {
+      for (final piece in block.titlePieces) {
+        final start = block.start + piece.sourceStart;
+        resolve(piece.text, start, start);
+      }
+    } else {
+      resolve(block.text, block.start, block.start - block.ruleContextStart);
+    }
+  }
+  return ranges;
+}
 
 @immutable
 class ReaderEpubPosition {
@@ -98,6 +148,38 @@ class ReaderEpubController {
     });
   }
 
+  /// Manual paged turns always reach the WebView, even at a chapter edge.
+  /// It owns the outgoing snapshot and emits the actual boundary. Continuous
+  /// scrolling and auto-read still need to await the entire chapter change.
+  Future<void> turnPage(
+    int direction, {
+    required ReaderEpubPosition? position,
+    required bool paged,
+    required bool automatic,
+    required Future<void> Function() onBoundary,
+  }) async {
+    if (position != null && (!paged || automatic)) {
+      final atStart = paged ? position.pageIndex == 0 : position.scroll <= 2;
+      final atEnd = paged
+          ? position.pageIndex >= position.pageCount - 1
+          : position.scroll >= position.maxScroll - 2;
+      if ((direction < 0 && atStart) || (direction > 0 && atEnd)) {
+        return onBoundary();
+      }
+    }
+    try {
+      await (direction < 0 ? previousPage() : nextPage());
+    } on PlatformException catch (error) {
+      // A queued tap belongs to its original document. A jump or disposal
+      // cancels it, and replaying it could move the newly opened chapter.
+      if (error.code != 'SUPERSEDED' &&
+          error.code != 'STALE_DOCUMENT' &&
+          error.code != 'CLOSED') {
+        rethrow;
+      }
+    }
+  }
+
   Future<void> nextPage() => _command('next');
   Future<void> previousPage() => _command('previous');
   Future<void> goTo(int sectionIndex, {int textOffset = 0}) =>
@@ -125,6 +207,8 @@ class ReaderEpubSurface extends StatefulWidget {
     this.windowDocuments = const [],
     this.hasPrevious = false,
     this.hasNext = false,
+    this.previousDocKey,
+    this.nextDocKey,
     this.controller,
     this.sectionIndex = 0,
     this.initialTextOffset = 0,
@@ -156,6 +240,7 @@ class ReaderEpubSurface extends StatefulWidget {
   final Map<String, dynamic> layoutOptions;
   final List<Map<String, dynamic>> windowDocuments;
   final bool hasPrevious, hasNext;
+  final String? previousDocKey, nextDocKey;
   @override
   State<ReaderEpubSurface> createState() => _ReaderEpubSurfaceState();
 }
@@ -241,12 +326,22 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
     final optionsKey = jsonEncode(options);
     final joined = widget.windowDocuments.isNotEmpty;
     final preparationKey = jsonEncode([
+      // A failed preload can change only the boundary behavior, while the
+      // currently visible documents and their revisions stay the same.
+      if (joined) [widget.hasPrevious, widget.hasNext],
       if (joined)
         for (final item in widget.windowDocuments)
           [item['docKey'], item['contentRevision']]
       else
-        [widget.docKey, widget.contentRevision],
+        [
+          widget.docKey,
+          widget.contentRevision,
+          widget.previousDocKey,
+          widget.nextDocKey,
+        ],
       widget.privateAssets,
+      widget.hasPrevious,
+      widget.hasNext,
     ]);
     final decorationsKey = jsonEncode(
       joined
@@ -289,9 +384,12 @@ class _ReaderEpubSurfaceState extends State<ReaderEpubSurface> {
           'viewportY': widget.initialViewportY,
         },
         'documents': widget.windowDocuments,
-        'hasPrevious': widget.hasPrevious,
-        'hasNext': widget.hasNext,
+      } else ...{
+        'previousDocKey': ?widget.previousDocKey,
+        'nextDocKey': ?widget.nextDocKey,
       },
+      'hasPrevious': widget.hasPrevious,
+      'hasNext': widget.hasNext,
     };
     if (prepare) {
       if (joined) {

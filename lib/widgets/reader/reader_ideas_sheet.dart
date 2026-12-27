@@ -133,12 +133,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       initialScrollOffset: memory?._position.initialOffset ?? 0,
       keepScrollOffset: memory == null,
     );
-    final paragraphs = widget.ideas.withIdeas;
-    if (paragraphs.isEmpty) return;
-    _paragraph = paragraphs.firstWhere(
-      (paragraph) => paragraph.paraIndex == widget.initialParaIndex,
-      orElse: () => paragraphs.first,
-    );
+    _paragraph = widget.ideas.discussionParagraph(widget.initialParaIndex);
+    if (_paragraph == null) return;
     _page = memory?._page;
     if (memory != null) {
       _anchor = ReaderPanelScrollAnchor(_scroll, memory: memory._position);
@@ -313,12 +309,16 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
   void _mergePage(BookCommentPage next) {
     final page = _page!;
     final seen = page.comments.map((c) => c.id).toSet();
+    final comments = List<BookComment>.unmodifiable([
+      ...page.comments,
+      ...next.comments.where((c) => c.id.trim().isEmpty || seen.add(c.id)),
+    ]);
     _page = BookCommentPage(
-      comments: List.unmodifiable([
-        ...page.comments,
-        ...next.comments.where((c) => !seen.contains(c.id)),
-      ]),
-      totalCount: next.totalCount,
+      comments: comments,
+      totalCount: next.resolvedTotal(
+        previous: page.resolvedTotal(previous: _paragraph?.count ?? 0),
+        loaded: comments.length,
+      ),
       hasMore: next.hasMore,
       nextOffset: next.nextOffset,
     );
@@ -327,9 +327,8 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final total = (_page?.totalCount ?? 0) > 0
-        ? _page!.totalCount
-        : _paragraph?.count ?? 0;
+    final initialCount = _paragraph?.count ?? 0;
+    final total = _page?.resolvedTotal(previous: initialCount) ?? initialCount;
     final close = widget.onDockClose;
     final title = Text(
       '$total条评论',
@@ -574,7 +573,7 @@ class _ReaderIdeasSheetState extends State<ReaderIdeasSheet> {
       );
     }
     final comments = _page?.comments ?? const <BookComment>[];
-    if (comments.isEmpty) {
+    if (comments.isEmpty && _page?.hasMore != true) {
       // 空态用阅读页自己的段评气泡素材（不再引外部图片），配色跟主题。
       return _EmptyIdeas(
         mutedColor: _mutedColor,

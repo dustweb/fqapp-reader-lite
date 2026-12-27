@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/app_log.dart';
 import 'package:fqapp/services/desktop_platform.dart';
 import 'package:fqapp/services/desktop_window_geometry.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -263,6 +264,51 @@ void main() {
       messenger.setMockMethodCallHandler(screenChannel, null);
       debugDefaultTargetPlatformOverride = null;
     });
+
+    test(
+      'fullscreen requests and callbacks log each transition once',
+      () async {
+        final desktop = DesktopPlatform.instance;
+        final before = AppLog.instance.entries.length;
+        await desktop.setFullscreen(true);
+        desktop.onWindowEnterFullScreen();
+        await desktop.setFullscreen(true);
+        await desktop.enterMiniWindow(DesktopMiniWindowMode.player);
+        desktop.onWindowLeaveFullScreen();
+        expect(
+          AppLog.instance.entries
+              .skip(before)
+              .where((entry) => entry.tag == 'desktop-player')
+              .map((entry) => entry.message),
+          [
+            'fullscreen request=true',
+            'fullscreen state=true',
+            'fullscreen request=false',
+            'fullscreen state=false',
+          ],
+        );
+      },
+    );
+
+    test(
+      'fullscreen failure never logs native payload or a successful transition',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(windowChannel, (call) async {
+          throw PlatformException(code: 'window', message: 'private-payload');
+        });
+        final before = AppLog.instance.entries.length;
+        await DesktopPlatform.instance.setFullscreen(true);
+        expect(
+          AppLog.instance.entries
+              .skip(before)
+              .where((entry) => entry.tag == 'desktop-player')
+              .map((entry) => entry.message),
+          ['fullscreen request=true', 'fullscreen failed (PlatformException)'],
+        );
+      },
+    );
 
     test(
       'mini-window lowers minimum size before bounds, pins after bounds, and restores normal bounds on exit',

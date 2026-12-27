@@ -109,6 +109,7 @@ class ReaderSearchSessionBar extends StatelessWidget {
     required this.onNext,
     required this.onResults,
     required this.onClose,
+    this.desktopChapter = false,
   });
 
   final String query;
@@ -118,14 +119,32 @@ class ReaderSearchSessionBar extends StatelessWidget {
   final VoidCallback onNext;
   final VoidCallback onResults;
   final VoidCallback onClose;
+  final bool desktopChapter;
+
+  String get _position => '${count == 0 ? '0' : index + 1}/$count';
 
   @override
-  Widget build(BuildContext context) => Material(
+  Widget build(BuildContext context) {
+    if (!desktopChapter) return _bar(context);
+    return Align(
+      alignment: Alignment.topRight,
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: _bar(context),
+      ),
+    );
+  }
+
+  Widget _bar(BuildContext context) => Material(
     color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.94),
     borderRadius: BorderRadius.circular(28),
-    elevation: 4,
+    elevation: desktopChapter ? 2 : 4,
     child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      padding: EdgeInsets.symmetric(
+        horizontal: 6,
+        vertical: desktopChapter ? 2 : 4,
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -138,7 +157,7 @@ class ReaderSearchSessionBar extends StatelessWidget {
           ),
           Flexible(
             child: Text(
-              '$query  ${count == 0 ? '0' : index + 1}/$count',
+              desktopChapter ? '$_position  $query' : '$query  $_position',
               key: const ValueKey('reader-search-session-status'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,

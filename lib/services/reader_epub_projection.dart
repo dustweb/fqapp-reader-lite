@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/foundation.dart' show compute;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
@@ -135,6 +137,7 @@ class _TextSlot {
   final output = StringBuffer();
   final runs = <List<int>>[];
   final styles = <Map<String, dynamic>>[];
+  int? ordinal;
   int? anchor;
   int? _blockStart;
   int? _lastSourceEnd;
@@ -328,14 +331,26 @@ class _ProjectionBuilder {
       for (var i = 0; i < _blocks.length; i++)
         if (!used.contains(i)) i,
     ];
+    _DomBlock? headingBlock;
     if (omitted.isNotEmpty) {
       if (omitted.length != 1 ||
           _blocks[omitted.single].kind != 'paragraph' ||
-          _blocks[omitted.single].text.replaceAll(RegExp(r'\s+'), '') !=
-              title.sourceText.replaceAll(RegExp(r'\s+'), '')) {
+          !chapterTitlesMatch(_blocks[omitted.single].text, title.sourceText)) {
         throw const ReaderEpubProjectionException('原书存在未对应的正文块');
       }
-      _bind(_blocks[omitted.single], title);
+      final original = _blocks[omitted.single];
+      // Applying title styles (including "hidden") to a shared container
+      // would also hide the prose. Leave its body slots bound and let the
+      // projection clear just the omitted text, then use a separate heading.
+      if (original.element != _body &&
+          !_bindings.any(
+            (b) => _isWithin(b.domBlock.element, original.element),
+          )) {
+        headingBlock = original;
+      }
+    }
+    if (headingBlock != null) {
+      _bind(headingBlock, title);
     } else if (title.sourceText.isNotEmpty) {
       final heading = dom.Element.tag('h1')..text = title.sourceText;
       _body.nodes.insert(0, heading);
@@ -355,17 +370,30 @@ class _ProjectionBuilder {
     _prepareOriginalMedia();
     _anchorUnmappedText();
     final elements = _body.querySelectorAll('*');
-    _body.attributes['data-fq-epub-node'] = 'fq-epub-body';
+    void indexElement(dom.Element parent, String id) {
+      parent.attributes['data-fq-epub-node'] = id;
+      // Use the final children, including any fallback text inserted above.
+      var ordinal = 0;
+      for (final child in parent.nodes) {
+        if (child is dom.Text) {
+          _slots[child]?.ordinal = ordinal;
+          ordinal++;
+        }
+      }
+    }
+
+    indexElement(_body, 'fq-epub-body');
     for (var i = 0; i < elements.length; i++) {
-      elements[i].attributes['data-fq-epub-node'] = 'fq-epub-$i';
+      indexElement(elements[i], 'fq-epub-$i');
     }
     final nodes = <Map<String, dynamic>>[];
     for (final slot in _slots.values) {
       final parent = slot.node.parent;
       if (parent is! dom.Element || !_belongsToBody(slot.node)) continue;
-      final siblings = parent.nodes.whereType<dom.Text>().toList();
-      final ordinal = siblings.indexOf(slot.node);
-      if (ordinal < 0) throw const ReaderEpubProjectionException('文本节点已脱离原书');
+      final ordinal = slot.ordinal;
+      if (ordinal == null) {
+        throw const ReaderEpubProjectionException('文本节点已脱离原书');
+      }
       final text = slot.output.toString();
       slot.runs.sort((a, b) {
         final position = a[0].compareTo(b[0]);
@@ -874,10 +902,7 @@ class _ProjectionBuilder {
     for (final media in _media) {
       if (_mediaRanges.containsKey(media)) continue;
       final order = _orders[media] ?? 0;
-      final previous = _previousBinding(order);
-      final next = _nextBinding(order);
-      final anchor =
-          previous?.source.sourceEnd ?? next?.source.sourceStart ?? 0;
+      final anchor = _anchorAt(order);
       _mediaRanges[media] = (anchor, anchor);
     }
   }
@@ -925,29 +950,45 @@ class _ProjectionBuilder {
   void _anchorUnmappedText() {
     for (final slot in _slots.values) {
       if (slot.runs.isNotEmpty) continue;
-      final previous = _previousBinding(slot.order);
-      final next = _nextBinding(slot.order);
-      final anchor =
-          slot.anchor ??
-          previous?.source.sourceEnd ??
-          next?.source.sourceStart ??
-          0;
+      final anchor = slot.anchor ?? _anchorAt(slot.order);
       slot.runs.add([0, 0, anchor, anchor, 0]);
     }
   }
 
-  _Binding? _previousBinding(int order) {
-    final candidates =
-        _bindings.where((binding) => binding.domBlock.order <= order).toList()
-          ..sort((a, b) => b.domBlock.order.compareTo(a.domBlock.order));
-    return candidates.firstOrNull;
+  // Built lazily after all bindings are final. DOM order can differ from
+  // source order, e.g. a table caption is emitted before the table.
+  late final _anchorEnds = _indexAnchorEnds();
+  late final _leadingAnchor =
+      (_bindings.toList()
+            ..sort((a, b) => a.domBlock.order.compareTo(b.domBlock.order)))
+          .firstOrNull
+          ?.source
+          .sourceStart ??
+      0;
+
+  SplayTreeMap<int, int?> _indexAnchorEnds() {
+    final ends = SplayTreeMap<int, int?>();
+    for (final binding in _bindings) {
+      final order = binding.domBlock.order;
+      ends[order] = ends.containsKey(order) ? null : binding.source.sourceEnd;
+    }
+    return ends;
   }
 
-  _Binding? _nextBinding(int order) {
+  int _anchorAt(int order) {
+    final previous = _anchorEnds.lastKeyBefore(order + 1);
+    if (previous == null) return _leadingAnchor;
+    final end = _anchorEnds[previous];
+    if (end != null) return end;
+    // A single text node can split into several paragraphs. List.sort is
+    // unstable for ties, so preserve the original candidate order and cache
+    // its choice once per ambiguous node.
     final candidates =
-        _bindings.where((binding) => binding.domBlock.order > order).toList()
-          ..sort((a, b) => a.domBlock.order.compareTo(b.domBlock.order));
-    return candidates.firstOrNull;
+        _bindings
+            .where((binding) => binding.domBlock.order <= previous)
+            .toList()
+          ..sort((a, b) => b.domBlock.order.compareTo(a.domBlock.order));
+    return _anchorEnds[previous] = candidates.first.source.sourceEnd;
   }
 
   void _anchorSeparators() {
@@ -980,15 +1021,6 @@ class _ProjectionBuilder {
     final binding = _bindings
         .where((binding) => binding.source.block.isTitle)
         .firstOrNull;
-    if (binding != null &&
-        (binding.domBlock.element == _body ||
-            _bindings.any(
-              (other) =>
-                  other != binding &&
-                  _isWithin(other.domBlock.element, binding.domBlock.element),
-            ))) {
-      throw const ReaderEpubProjectionException('原书标题与其他正文共用容器，无法独立设置标题');
-    }
     return {
       'element': binding?.domBlock.element.attributes['data-fq-epub-node'],
       'start': layout.sourceOffsetForDisplay(block.start),

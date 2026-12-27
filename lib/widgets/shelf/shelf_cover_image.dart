@@ -11,10 +11,10 @@ import '../book_cover_template.dart';
 import '../../services/poster_cache.dart';
 import '../../services/shelf_store.dart';
 import '../../services/theme_package.dart';
-import '../home/home_archive.dart' show einkCoverFilter;
+import '../home/home_archive.dart' show einkCoverFilter, homeSerifStyle;
 import '../reader/heif_illustration_provider.dart';
 import '../wenku/wenku_archive.dart' show ArchiveDesign;
-import '../wenku/wenku_theme.dart' show WenkuTheme;
+import 'book_binding.dart';
 
 /// The cover pipeline shared by the archive carousel, the shelf tiles and the
 /// existing `bookshelf_card` cards. It keeps fqapp's single poster cache,
@@ -202,11 +202,8 @@ bool _isSvgPath(String value) {
 
 /// Archive fallback face for books without a usable cover.
 ///
-/// Matches upstream `NovelCover`'s fallback (`W/lib/app_ui.dart:1624-1662`
-/// with the `accent` container at `:1714-1733`): a flat `#202020` plate, the
-/// shared 3dp cover radius, `width * .11` padding, a white `width * .16` title
-/// and a `width * .085` author. No per-kind tint: decisions #10 asks for the
-/// upstream archive look on every shelf surface.
+/// Retains the archive stock, radius and typography. The binding is confined
+/// to generated book covers and sits behind the title and author.
 class ShelfCoverFallback extends StatelessWidget {
   const ShelfCoverFallback({
     super.key,
@@ -224,38 +221,56 @@ class ShelfCoverFallback extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final title = item.title.trim();
+    final book = usesBookCover(item);
     final content = ColoredBox(
-      color: WenkuTheme.accent,
-      child: Padding(
-        padding: EdgeInsets.all(width * .11),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            Text(
-              title.isEmpty ? '未命名作品' : title,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              textScaler: TextScaler.noScaling,
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: width * .16,
-                height: 1.25,
+      color: BookBinding.stock,
+      child: CustomPaint(
+        painter: book
+            ? BookBinding(
+                item,
+                shelf: true,
+                monochrome:
+                    einkModeNotifier.value ||
+                    MediaQuery.highContrastOf(context),
+              )
+            : null,
+        child: Padding(
+          padding: EdgeInsets.all(width * .11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Flexible(
+                child: Text(
+                  title.isEmpty ? '未命名作品' : title,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  textScaler: TextScaler.noScaling,
+                  style: homeSerifStyle(
+                    color: Colors.white,
+                    size: width * .16,
+                    height: 1.25,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              item.author.trim(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textScaler: TextScaler.noScaling,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: .75),
-                fontSize: width * .085,
-              ),
-            ),
-          ],
+              if (height >= width &&
+                  height > 28 &&
+                  item.author.trim().isNotEmpty) ...[
+                SizedBox(height: (width * .06).clamp(0.0, 8.0)),
+                Text(
+                  item.author.trim(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: .9),
+                    fontSize: (width * .085).clamp(7.0, double.infinity),
+                    height: 1.15,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

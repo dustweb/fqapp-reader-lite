@@ -1,9 +1,31 @@
+import 'dart:collection';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/services/audio_page_theme.dart';
 import 'package:fqapp/widgets/audio/audio_real_sections.dart';
 import 'package:fqapp/widgets/audio/audio_subtitle_scroller.dart';
+
+class _CountedCues extends ListBase<SubtitleCue> {
+  final touched = <int>{};
+
+  @override
+  int get length => 1000;
+
+  @override
+  SubtitleCue operator [](int index) {
+    touched.add(index);
+    return SubtitleCue(startMs: index * 1000, text: 'row $index');
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+
+  @override
+  void operator []=(int index, SubtitleCue value) =>
+      throw UnsupportedError('read only');
+}
 
 /// Both listening modes now use the same compact, three-line-anchored strip.
 void main() {
@@ -298,11 +320,11 @@ void main() {
   });
 
   testWidgets('builds only nearby rows of a long chapter', (tester) async {
-    final long = SubtitleTrack([
-      for (var i = 0; i < 1000; i++)
-        SubtitleCue(startMs: i * 1000, text: 'row $i'),
-    ]);
+    final source = _CountedCues();
+    final long = SubtitleTrack(source);
     await mount(tester, cues: long, position: const Duration(seconds: 800));
+    // Includes both binary search and the next cue for line timing.
+    expect(source.touched.length, lessThan(64));
     expect(
       tester
           .widget<Text>(find.byKey(const Key('audio_real_subtitle_current')))
@@ -314,6 +336,77 @@ void main() {
       matching: find.byType(Text),
     );
     expect(rows.evaluate().length, lessThanOrEqualTo(7));
+  });
+
+  testWidgets('scrolls across block boundaries without losing its neighbours', (
+    tester,
+  ) async {
+    final source = _CountedCues();
+    final long = SubtitleTrack(source);
+    final current = find.byKey(const Key('audio_real_subtitle_current'));
+    final slot = find.byKey(const Key('audio_real_subtitle'));
+    for (final second in [31, 32, 33, 32, 31, 16, 15, 0]) {
+      await mount(
+        tester,
+        cues: long,
+        position: Duration(seconds: second),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(current).data, 'row $second');
+      expect(tester.getCenter(current).dy - tester.getTopLeft(slot).dy, 100);
+      if (second > 0) expect(find.text('row ${second - 1}'), findsOneWidget);
+      expect(find.text('row ${second + 1}'), findsOneWidget);
+    }
+  });
+
+  testWidgets('sparse blocks keep the last spoken line and next visible cue', (
+    tester,
+  ) async {
+    final sparse = SubtitleTrack([
+      for (var i = 0; i < 100; i++)
+        SubtitleCue(startMs: i * 1000, text: i > 5 && i < 90 ? '。' : 'row $i'),
+    ]);
+    await mount(tester, cues: sparse, position: const Duration(seconds: 50));
+    final current = find.byKey(const Key('audio_real_subtitle_current'));
+    expect(tester.widget<Text>(current).data, 'row 5');
+    expect(find.text('row 90'), findsOneWidget);
+    await mount(tester, cues: sparse, position: const Duration(seconds: 90));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(current).data, 'row 90');
+  });
+
+  testWidgets('a distant seek shows its new line on the first frame', (
+    tester,
+  ) async {
+    final long = SubtitleTrack([
+      for (var i = 0; i < 1000; i++)
+        SubtitleCue(startMs: i * 1000, text: 'row $i'),
+    ]);
+    final current = find.byKey(const Key('audio_real_subtitle_current'));
+    final slot = find.byKey(const Key('audio_real_subtitle'));
+    Future<void> jump(int second) async {
+      await mount(
+        tester,
+        cues: long,
+        position: Duration(seconds: second),
+      );
+      expect(tester.widget<Text>(current).data, 'row $second');
+      expect(tester.getRect(slot).contains(tester.getCenter(current)), isTrue);
+    }
+
+    await jump(0);
+    await jump(5);
+    await tester.pumpAndSettle();
+    await jump(1);
+    await jump(810);
+    await tester.pump(const Duration(milliseconds: 80));
+    await jump(2);
+    await tester.pump(const Duration(milliseconds: 60));
+    await jump(999);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(current).dy - tester.getTopLeft(slot).dy, 100);
+    expect(find.text('row 998'), findsOneWidget);
+    expect(find.text('row 810'), findsNothing);
   });
 
   testWidgets('manuscript retains unsplit cues and its starting line', (

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'reader_background_store.dart';
 import 'reader_config_values.dart';
 import 'reader_preferences.dart';
 
@@ -105,36 +106,21 @@ class ReaderStyleStore extends ChangeNotifier {
   ReaderConfigValues book(String id) =>
       _books[id] ?? const ReaderConfigValues();
 
-  /// Background files may be shared by a saved style or an independent book.
-  /// A sheet can release its own choice without deleting another style's file.
-  Future<bool> referencesBackgroundImage(String path) async {
-    if (path.isEmpty) return false;
+  /// Include independent layouts even when a book has switched back to a preset.
+  Future<List<ReaderPreferences>> backgroundLayouts() async {
     await load();
     await _pending;
-    bool references(ReaderPreferences preferences) {
-      if (preferences.customImagePath == path) return true;
-      for (final suffix in const ['', 'Night', 'EInk']) {
-        if (preferences.style.integer('bgType$suffix') == 2 &&
-            preferences.style.text('bgStr$suffix') == path) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (_presets.any((preset) => references(preset.preferences))) return true;
-    for (final config in _books.values) {
-      for (final key in const [
-        'independentReadStyle',
-        'savedIndependentReadStyle',
-      ]) {
-        final style = config.values[key];
-        if (style is Map && references(ReaderPreferences.fromJson(style))) {
-          return true;
-        }
-      }
-    }
-    return false;
+    if (warning != null) throw StateError(warning!);
+    return [
+      for (final preset in _presets) preset.preferences,
+      for (final config in _books.values)
+        for (final key in const [
+          'independentReadStyle',
+          'savedIndependentReadStyle',
+        ])
+          if (config.values[key] case final Map style)
+            ReaderPreferences.fromJson(style),
+    ];
   }
 
   String? chapterContentEdit(String bookId, String chapterId) {
@@ -228,12 +214,28 @@ class ReaderStyleStore extends ChangeNotifier {
     _loaded = true;
   }
 
-  ReaderPreferences _apply(ReaderPreferences base, ReaderPreferences style) =>
-      ReaderPreferences.fromJson({
-        ...base.toJson(),
-        for (final entry in style.toJson().entries)
-          if (_layoutKeys.contains(entry.key)) entry.key: entry.value,
+  Future<ReaderPreferences> _apply(
+    ReaderPreferences fallback,
+    ReaderPreferences style,
+  ) async {
+    final resolved = ReaderPreferences.fromJson({
+      ...fallback.toJson(),
+      for (final entry in style.toJson().entries)
+        if (_layoutKeys.contains(entry.key)) entry.key: entry.value,
+    });
+    // Register old copies before editing a layout can remove its last reference.
+    try {
+      await ReaderBackgroundStore.instance.registerLegacy({
+        fallback.customImagePath,
+        ...fallback.backgroundPaths,
+        resolved.customImagePath,
+        ...resolved.backgroundPaths,
       });
+    } catch (error) {
+      debugPrint('旧阅读背景登记失败: $error');
+    }
+    return resolved;
+  }
 
   Future<ReaderPreferences> resolve(
     String bookId,
@@ -244,20 +246,17 @@ class ReaderStyleStore extends ChangeNotifier {
     if (independent is Map) {
       return _apply(fallback, ReaderPreferences.fromJson(independent));
     }
-    return _apply(
-      fallback,
-      _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
-    );
+    return _apply(fallback, _activePreferences);
   }
+
+  ReaderPreferences get _activePreferences =>
+      _presets.firstWhere((p) => p.id == readStyleSelect).preferences;
 
   Future<ReaderPreferences> resolveActivePreset(
     ReaderPreferences fallback,
   ) async {
     await load();
-    return _apply(
-      fallback,
-      _presets.firstWhere((p) => p.id == readStyleSelect).preferences,
-    );
+    return _apply(fallback, _activePreferences);
   }
 
   Future<void> updateActivePreset(ReaderPreferences preferences) async {

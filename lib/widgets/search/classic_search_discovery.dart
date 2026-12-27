@@ -493,63 +493,64 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
 
   /// 一条搜索记录：整块可点重新搜索，右端 × 只删这一条。
   ///
-  /// 胶囊 36 高、左内边距 14、× 的点击区 32×32、图标 13——按样稿的密度
-  /// 比原版更宽松，手指更容易点中删除。
+  /// 窄屏先收缩文字，删除按钮始终保留独立的触控区域。
   Widget _historyChip(BuildContext context, String query) {
     final palette = HomePalette.of(context);
     final chipRadius = palette.isMinimal ? 10.0 : 999.0;
-    return Container(
+    final height = (MediaQuery.textScalerOf(context).scale(12.5) * 1.2 + 12)
+        .clamp(44.0, double.infinity);
+    return SizedBox(
       key: ValueKey('search_history_$query'),
-      height: 36,
-      decoration: BoxDecoration(
+      height: height,
+      child: Material(
         color: palette.soft,
         borderRadius: BorderRadius.circular(chipRadius),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 220),
-            child: InkWell(
-              onTap: () => onSearch(query),
-              borderRadius: BorderRadius.horizontal(
-                left: Radius.circular(chipRadius),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.only(left: 14),
-                child: Center(
-                  widthFactor: 1,
-                  child: Text(
-                    query,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.2,
-                      color: palette.ink,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 220),
+                child: InkWell(
+                  onTap: () => onSearch(query),
+                  borderRadius: BorderRadius.horizontal(
+                    left: Radius.circular(chipRadius),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 14),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text(
+                        query,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.2,
+                          color: palette.ink,
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 2),
-          SizedBox(
-            width: 32,
-            height: 32,
-            child: Tooltip(
-              message: '删除 $query',
-              child: InkWell(
-                onTap: () => onRemoveHistory(query),
-                customBorder: const CircleBorder(),
-                child: Center(
-                  child: Icon(LucideIcons.x, size: 13, color: palette.muted),
+            SizedBox(
+              width: 44,
+              height: 44,
+              child: Tooltip(
+                message: '删除 $query',
+                child: InkWell(
+                  onTap: () => onRemoveHistory(query),
+                  customBorder: const CircleBorder(),
+                  child: Center(
+                    child: Icon(LucideIcons.x, size: 13, color: palette.muted),
+                  ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 4),
-        ],
+          ],
+        ),
       ),
     );
   }

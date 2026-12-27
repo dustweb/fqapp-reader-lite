@@ -136,10 +136,31 @@ extension _PlayerPageWindowing on _PlayerPageState {
     final context = _pipVideoRectKey.currentContext;
     if (context == null) return null;
     final renderObject = context.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return null;
-    final logicalRect =
-        renderObject.localToGlobal(Offset.zero) & renderObject.size;
-    final scale = MediaQuery.devicePixelRatioOf(context);
+    if (renderObject is! RenderBox ||
+        !renderObject.attached ||
+        !renderObject.hasSize) {
+      return null;
+    }
+    final view = View.of(context);
+    final scale = view.devicePixelRatio;
+    var logicalRect = MatrixUtils.transformRect(
+      renderObject.getTransformTo(null),
+      Offset.zero & renderObject.size,
+    ).intersect(Offset.zero & (view.physicalSize / scale));
+    // 自动适配和等比铺满可让纹理超出视频视口。沿绘制树求交，
+    // 让小窗动画排除屏幕内已被视频视口裁掉的部分（如选集栏位置）。
+    RenderObject child = renderObject;
+    while (!logicalRect.isEmpty && child.parent != null) {
+      final parent = child.parent!;
+      final clip = parent.describeApproximatePaintClip(child);
+      if (clip != null) {
+        logicalRect = logicalRect.intersect(
+          MatrixUtils.transformRect(parent.getTransformTo(null), clip),
+        );
+      }
+      child = parent;
+    }
+    if (logicalRect.isEmpty || !logicalRect.isFinite) return null;
     return Rect.fromLTRB(
       logicalRect.left * scale,
       logicalRect.top * scale,

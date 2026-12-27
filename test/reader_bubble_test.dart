@@ -14,8 +14,10 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/widgets/wenku/wenku_segments.dart';
 import 'package:fqapp/services/chapter_text_formatter.dart';
+import 'package:fqapp/services/reader_content_config.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_bubble.dart';
+import 'package:fqapp/widgets/reader/reader_joined_chapter_end.dart';
 
 import 'support/fakes.dart';
 import 'support/reader_settings_nav.dart';
@@ -386,6 +388,89 @@ void main() {
       await pumpReaderAndSettle(tester);
     }
 
+    testWidgets('text-source chapter footer prefers chapter-end count', (
+      tester,
+    ) async {
+      for (final count in [2, 0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ReaderJoinedChapterEnd(
+                index: 0,
+                ideas: ChapterIdeas(
+                  chapterEndParaIndex: 1000000,
+                  paragraphs: [
+                    const ParagraphIdeas(paraIndex: 0, count: 17),
+                    ParagraphIdeas(paraIndex: 1000000, count: count),
+                  ],
+                ),
+                onComments: () {},
+              ),
+            ),
+          ),
+        );
+        expect(find.text(count == 2 ? '本章评论 2' : '本章评论 17'), findsOneWidget);
+      }
+    });
+
+    testWidgets('official chapter footer keeps the chapter total', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ReaderJoinedChapterEnd(
+              index: 0,
+              ideas: const ChapterIdeas(
+                paragraphs: [
+                  ParagraphIdeas(paraIndex: 0, count: 17),
+                  ParagraphIdeas(paraIndex: 10000, count: 2),
+                ],
+              ),
+              onComments: () {},
+            ),
+          ),
+        ),
+      );
+      // 番茄等官方源的章评入口沿用官方原版：显示整章段评总数。
+      expect(find.text('本章评论 19'), findsOneWidget);
+    });
+
+    testWidgets('changing bubble size re-measures the current chapter', (
+      tester,
+    ) async {
+      final original = ReaderContentConfig.global;
+      addTearDown(() => ReaderContentConfig.global = original);
+      await pumpReader(tester, ideas: _ideas());
+      final bubble = find.byType(ReaderParagraphBubble).first;
+      final initial = tester.getSize(bubble);
+      await tester.tapAt(
+        tester
+            .getRect(find.byKey(const ValueKey('reader-page-surface')))
+            .center,
+      );
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-settings')));
+      await pumpReaderAndSettle(tester);
+      await openReaderSettingsCategory(tester, 'page');
+      final slider = find.byKey(const ValueKey('reader-paragraph-bubble-size'));
+      await tester.ensureVisible(slider);
+      await pumpReaderAndSettle(tester);
+      final track = tester.getRect(slider);
+      await tester.dragFrom(
+        track.centerLeft + Offset(track.width * 0.22, 0),
+        Offset(track.width * 0.4, 0),
+      );
+      await pumpReaderAndSettle(tester);
+      await closeReaderSettingsSheet(tester);
+      await pumpReaderAndSettle(tester);
+      expect(
+        ReaderContentConfig.global.number('paragraphCommentIcon.size', 16),
+        greaterThan(16),
+      );
+      expect(tester.getSize(bubble).width, greaterThan(initial.width));
+    });
+
     testWidgets('draws a bubble for every paragraph that has ideas', (
       tester,
     ) async {
@@ -563,6 +648,57 @@ void main() {
           );
           expect(find.byType(ReaderParagraphBubble), findsNothing);
           expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    for (final needsUpgrade in [true, false]) {
+      testWidgets(
+        needsUpgrade
+            ? 'late ideas do not retry a failed cache upgrade'
+            : 'late ideas refresh a current cache missing only paragraph ids',
+        (tester) async {
+          final cache = MemoryChapterCache();
+          final old = needsUpgrade
+              ? _legacyCache()
+              : ChapterContent.fromPlainText(
+                  '第一段话。\n第二段话。\n第三段话。',
+                  illustrationsChecked: true,
+                ).toCacheText();
+          cache.content['book'] = {'c1': old};
+          final ideas = Completer<ChapterIdeas>();
+          final requests = <String>[];
+          await pumpReaderWidget(
+            tester,
+            MaterialApp(
+              home: ReaderPage(
+                bookId: 'book',
+                title: '测试书',
+                chapters: _chapters,
+                startIndex: 0,
+                readerStore: MemoryReaderStore(),
+                chapterCache: cache,
+                chapterLoader: (chapter) async {
+                  requests.add(chapter.itemId);
+                  throw Exception('offline');
+                },
+                ideasLoader: (_) => ideas.future,
+                commentResolver: (_, _, _) async => const BookCommentPage(),
+              ),
+            ),
+          );
+          await pumpReaderAndSettle(tester);
+          expect(requests, needsUpgrade ? ['c1'] : isEmpty);
+
+          ideas.complete(_ideas());
+          await pumpReaderAndSettle(tester);
+          expect(requests, ['c1']);
+          expect(cache.content['book']!['c1'], old);
+          expect(
+            find.textContaining('第一段话。', findRichText: true),
+            findsOneWidget,
+          );
+          expect(find.byType(ReaderParagraphBubble), findsNothing);
         },
       );
     }

@@ -3,7 +3,7 @@
 #
 # The full suite (4700+ tests, minutes locally) is the pre-handoff gate, and
 # CI runs the same set on every master push (.github/workflows/android-apk.yml
-# `dart-gate` across 4 parallel shards with `--concurrency=4`, plus windows.yml). The daily loop
+# `dart-gate` across parallel shards with `--concurrency=4`, plus windows.yml). The daily loop
 # rarely needs it: this script runs the tier below it — the test files of the
 # modules actually being touched, in seconds.
 #

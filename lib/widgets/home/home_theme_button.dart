@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_theme.dart';
 import '../liquid_theme_reveal.dart';
+import '../app_motion.dart';
 import 'home_design.dart';
 
 /// Discovery-only shortcut to the same appearance preference as Settings.
@@ -65,10 +66,32 @@ class HomeThemeButton extends StatelessWidget {
               backgroundColor: palette.searchBar,
               foregroundColor: palette.isMinimal ? palette.muted : palette.ink,
             ),
-            icon: Icon(dark ? LucideIcons.sun : LucideIcons.moon, size: 18),
+            icon: AnimatedSwitcher(
+              duration:
+                  AppMotion.enabled(context) &&
+                      themeTransitionEnabledNotifier.value
+                  ? const Duration(milliseconds: 220)
+                  : Duration.zero,
+              switchInCurve: Curves.easeOutCubic,
+              transitionBuilder: _turnIcon,
+              child: Icon(
+                dark ? LucideIcons.sun : LucideIcons.moon,
+                key: ValueKey(dark),
+                size: 18,
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+
+  static Widget _turnIcon(Widget child, Animation<double> animation) =>
+      FadeTransition(
+        opacity: animation,
+        child: RotationTransition(
+          turns: Tween<double>(begin: -.18, end: 0).animate(animation),
+          child: child,
+        ),
+      );
 }

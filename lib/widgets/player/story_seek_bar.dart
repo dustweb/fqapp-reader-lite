@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 /// A relative drag keeps pressing the track from jumping to that position.
 /// Semantics provides the same action to keyboard/accessibility users.
 class StorySeekBar extends StatefulWidget {
+  static const double hitHeight = 30;
+
   final double value;
   final bool enabled;
   final bool seeking;
@@ -104,7 +106,7 @@ class _StorySeekBarState extends State<StorySeekBar> {
           // Consume track taps so they cannot toggle the video underneath.
           onTap: () {},
           child: SizedBox(
-            height: 30,
+            height: StorySeekBar.hitHeight,
             child: TweenAnimationBuilder<double>(
               tween: Tween(end: widget.seeking ? 1 : 0),
               duration: const Duration(milliseconds: 300),

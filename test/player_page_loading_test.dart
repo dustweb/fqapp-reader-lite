@@ -373,6 +373,20 @@ void main() {
     expect(session.requests, ['1']);
   });
 
+  testWidgets('竖屏短剧首帧前显示封面，出画后移除', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2160);
+    addTearDown(tester.view.resetPhysicalSize);
+    final session = _Session(
+      shortSeries: true,
+      factory: () => ControlledNativePlayer(hasFirstFrame: false),
+    );
+    await _mount(tester, session);
+    expect(find.byKey(const ValueKey('player-cover')), findsOneWidget);
+    session.players.single.emitFirstFrame();
+    await _flush(tester);
+    expect(find.byKey(const ValueKey('player-cover')), findsNothing);
+  });
+
   testWidgets('no cover while the first frame is pending; timings split phases', (
     tester,
   ) async {

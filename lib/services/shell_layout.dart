@@ -17,6 +17,16 @@ enum ShellTab {
   bool get optional => this == home || this == drama;
 }
 
+enum HomeRankStyle {
+  theme('跟随主题'),
+  covers('普通封面'),
+  shelf('立体书架'),
+  flat('平面轮播');
+
+  const HomeRankStyle(this.label);
+  final String label;
+}
+
 @immutable
 class ShellLayout {
   const ShellLayout({
@@ -25,6 +35,7 @@ class ShellLayout {
     this.autoHide = true,
     this.searchLeft = false,
     this.continueReading = true,
+    this.rankStyle = HomeRankStyle.theme,
     this.floating,
     this.opacity,
     this.bottomInset,
@@ -35,6 +46,7 @@ class ShellLayout {
   final bool autoHide;
   final bool searchLeft;
   final bool continueReading;
+  final HomeRankStyle rankStyle;
   final bool? floating;
   final double? opacity;
   final double? bottomInset;
@@ -54,6 +66,7 @@ class ShellLayout {
     bool? autoHide,
     bool? searchLeft,
     bool? continueReading,
+    HomeRankStyle? rankStyle,
     bool? floating,
     double? opacity,
     double? bottomInset,
@@ -66,6 +79,7 @@ class ShellLayout {
     autoHide: autoHide ?? this.autoHide,
     searchLeft: searchLeft ?? this.searchLeft,
     continueReading: continueReading ?? this.continueReading,
+    rankStyle: rankStyle ?? this.rankStyle,
     floating: resetDock ? null : floating ?? this.floating,
     opacity: resetDock ? null : opacity ?? this.opacity,
     bottomInset: resetDock ? null : bottomInset ?? this.bottomInset,
@@ -98,6 +112,9 @@ class ShellLayout {
         autoHide: data['autoHide'] != false,
         searchLeft: data['searchLeft'] == true,
         continueReading: data['continueReading'] != false,
+        rankStyle:
+            HomeRankStyle.values.asNameMap()[data['rankStyle']] ??
+            HomeRankStyle.theme,
         floating: data['floating'] is bool ? data['floating'] as bool : null,
         opacity: number('opacity', .25, 1),
         bottomInset: number('bottomInset', 0, 40),
@@ -113,6 +130,7 @@ class ShellLayout {
     'autoHide': autoHide,
     'searchLeft': searchLeft,
     'continueReading': continueReading,
+    'rankStyle': rankStyle.name,
     'floating': floating,
     'opacity': opacity,
     'bottomInset': bottomInset,

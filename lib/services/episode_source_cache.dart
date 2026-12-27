@@ -320,7 +320,7 @@ class EpisodeSourceRequest {
 /// until they finish, even if a quick swipe temporarily leaves their episode.
 class EpisodeSourceCache {
   static const timeToLive = Duration(minutes: 2);
-  static const capacity = 2;
+  final int capacity;
 
   /// [prefetch] is true only for speculative work started by [prefetch]; the
   /// loader forwards it so the fetch can carry an explicit local purpose.
@@ -334,14 +334,16 @@ class EpisodeSourceCache {
   final _ready = <String, _SourceEntry>{};
   final _pending = <String, _SourceEntry>{};
   Set<String>? _retained;
-  Future<void>? _prefetching;
+  Future<EpisodeSource?>? _prefetching;
   bool _disposed = false;
 
   EpisodeSourceCache({
     required this._loader,
+    this.capacity = 2,
     this._codecFallbackLoader,
     Duration Function()? now,
-  }) : _now = now ?? _monotonicClock();
+  }) : assert(capacity > 0),
+       _now = now ?? _monotonicClock();
 
   void retainOnly(Set<String> ids) {
     _retained = Set.of(ids);
@@ -427,23 +429,35 @@ class EpisodeSourceCache {
   /// Only one speculative request may be in flight. A queued request checks
   /// the page's lifecycle/selection again before it is allowed to start.
   /// Speculative failures are silent and evicted so demand can retry normally.
-  Future<void> prefetch(
+  Future<EpisodeSource?> prefetch(
     Chapter chapter, {
     required bool Function() stillWanted,
   }) async {
     while (_prefetching != null) {
       await _prefetching;
-      if (_disposed) return;
+      if (_disposed) return null;
     }
-    if (_disposed || !stillWanted()) return;
+    if (_disposed || !stillWanted()) return null;
     final request = _request(chapter, prefetch: true);
-    final pending = request.future.then<void>((_) {}, onError: (Object _) {});
+    final pending = request.future.then<EpisodeSource?>(
+      (source) => source,
+      onError: (Object _) => null,
+    );
     _prefetching = pending;
-    await pending;
+    final source = await pending;
     if (identical(_prefetching, pending)) _prefetching = null;
+    return source;
   }
 
   bool _fresh(_SourceEntry entry) => _now() - entry.started < timeToLive;
+
+  bool freshFor(String id, Duration remaining) {
+    final entry = _ready[id];
+    return entry != null && _now() - entry.started + remaining < timeToLive;
+  }
+
+  // 片尾续期不能取消前台已经发出的请求。
+  void expireReady(String id) => _ready.remove(id);
 
   void invalidate(String id) {
     _ready.remove(id);

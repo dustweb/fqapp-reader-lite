@@ -49,7 +49,7 @@ class ReaderTextureGallery extends StatelessWidget {
         : value.themePreset.backgroundColor;
     onChanged(
       value.copyWith(
-        useCustomImage: false,
+        useCustomImage: suffix == value.styleModeSuffix ? false : null,
         style: value.style.update({
           'bgType$suffix': 0,
           'bgStr$suffix':
@@ -65,8 +65,8 @@ class ReaderTextureGallery extends StatelessWidget {
       if (modeSuffix == 'EInk') return;
       onChanged(
         value.copyWith(
-          useCustomImage: false,
-          clearCustomBackground: true,
+          useCustomImage: modeSuffix == value.styleModeSuffix ? false : null,
+          clearCustomBackground: modeSuffix == value.styleModeSuffix,
           style: value.style.update({
             'bgType$modeSuffix': 1,
             'bgStr$modeSuffix': texture.fileName,
@@ -146,14 +146,12 @@ class ReaderTextureGallery extends StatelessWidget {
             itemBuilder: (context, index) {
               if (index == 0) {
                 final noneSelected = !effectiveDisabled && selected == null;
-                return _TextureTile(
+                return ReaderBackgroundTile(
                   tileKey: const ValueKey('reader-texture-none'),
                   label: '无纹理',
                   selected: noneSelected,
                   disabled: effectiveDisabled,
-                  accentColor: palette.accentColor,
-                  borderColor: palette.borderColor,
-                  textColor: palette.textColor,
+                  palette: palette,
                   preview: ColoredBox(
                     color: _effectiveSuffix == 'Night'
                         ? ReaderThemePreset.dark.backgroundColor
@@ -172,14 +170,12 @@ class ReaderTextureGallery extends StatelessWidget {
               final texture = ReaderBackgroundTextures.all[index - 1];
               final isSelected =
                   !effectiveDisabled && selected?.fileName == texture.fileName;
-              return _TextureTile(
+              return ReaderBackgroundTile(
                 tileKey: ValueKey('reader-texture-${texture.fileName}'),
                 label: texture.label,
                 selected: isSelected,
                 disabled: effectiveDisabled,
-                accentColor: palette.accentColor,
-                borderColor: palette.borderColor,
-                textColor: palette.textColor,
+                palette: palette,
                 preview: Image.asset(
                   texture.assetPath,
                   fit: BoxFit.cover,
@@ -198,52 +194,66 @@ class ReaderTextureGallery extends StatelessWidget {
   }
 }
 
-class _TextureTile extends StatelessWidget {
-  const _TextureTile({
+/// Shared by the compact texture strip and the full reading background grid.
+class ReaderBackgroundTile extends StatelessWidget {
+  const ReaderBackgroundTile({
+    super.key,
     required this.tileKey,
     required this.label,
     required this.selected,
-    required this.disabled,
-    required this.accentColor,
-    required this.borderColor,
-    required this.textColor,
+    required this.palette,
     required this.preview,
     required this.onTap,
+    this.disabled = false,
+    this.onLongPress,
+    this.compact = true,
+    this.multiSelect = false,
+    this.status,
   });
 
   final Key tileKey;
   final String label;
   final bool selected;
   final bool disabled;
-  final Color accentColor;
-  final Color borderColor;
-  final Color textColor;
+  final ReaderThemePalette palette;
   final Widget preview;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final bool compact;
+  final bool multiSelect;
+  final String? status;
 
   @override
   Widget build(BuildContext context) {
+    final accent = palette.accentColor;
+    final radius = BorderRadius.circular(10);
+    final size = compact ? 16.0 : 20.0;
     return Semantics(
       selected: selected,
       button: true,
-      enabled: !disabled,
-      label: '$label阅读纹理',
+      enabled: onTap != null,
+      label: compact ? '$label阅读纹理' : null,
       child: Opacity(
         opacity: disabled ? 0.45 : 1,
         child: InkWell(
           key: tileKey,
           onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
+          onLongPress: onLongPress,
+          borderRadius: radius,
           child: SizedBox(
-            width: 60,
+            width: compact ? 60 : null,
             child: Column(
               children: [
                 Expanded(
                   child: Container(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
+                      color: palette.fieldColor,
+                      borderRadius: radius,
+                    ),
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: radius,
                       border: Border.all(
-                        color: selected ? accentColor : borderColor,
+                        color: selected ? accent : palette.borderColor,
                         width: selected ? 2 : 0.8,
                       ),
                     ),
@@ -252,37 +262,85 @@ class _TextureTile extends StatelessWidget {
                       fit: StackFit.expand,
                       children: [
                         preview,
-                        if (selected)
+                        if (status != null)
                           Positioned(
-                            right: 3,
-                            top: 3,
+                            left: 4,
+                            right: 4,
+                            bottom: 5,
+                            child: Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: palette.panelColor.withValues(
+                                    alpha: .94,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: palette.borderColor,
+                                    width: .6,
+                                  ),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 2,
+                                  ),
+                                  child: Text(
+                                    status!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: palette.textColor,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (selected || multiSelect)
+                          Positioned(
+                            right: compact ? 3 : 5,
+                            top: compact ? 3 : 5,
                             child: Container(
-                              width: 16,
-                              height: 16,
+                              width: size,
+                              height: size,
                               decoration: BoxDecoration(
-                                color: accentColor,
+                                color: selected
+                                    ? accent
+                                    : palette.panelColor.withValues(alpha: .85),
+                                border: selected
+                                    ? null
+                                    : Border.all(
+                                        color: palette.mutedTextColor,
+                                        width: .9,
+                                      ),
                                 shape: BoxShape.circle,
                               ),
-                              child: const Icon(
-                                Icons.check,
-                                size: 11,
-                                color: Colors.white,
-                              ),
+                              child: selected
+                                  ? Icon(
+                                      Icons.check,
+                                      size: compact ? 11 : 14,
+                                      color: accent.computeLuminance() > .4
+                                          ? Colors.black
+                                          : Colors.white,
+                                    )
+                                  : null,
                             ),
                           ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 4),
+                SizedBox(height: compact ? 4 : 6),
                 Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: compact ? 10.5 : 12,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                    color: selected ? accentColor : textColor,
+                    color: selected ? accent : palette.textColor,
                   ),
                 ),
               ],

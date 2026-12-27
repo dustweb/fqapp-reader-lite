@@ -6,6 +6,7 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/comic_download_store.dart';
 import 'package:fqapp/services/comic_downloads.dart';
+import 'package:fqapp/services/download_manager.dart';
 import 'package:http/testing.dart';
 
 void main() {
@@ -54,6 +55,67 @@ void main() {
       return MockClient.pngResponse(request: request);
     }),
   );
+
+  test('batch retry and pause respect the source of a comic', () async {
+    final chapters = [
+      for (var i = 0; i < 2; i++)
+        Chapter(itemId: 'chapter-$i', title: '第$i话', volumeName: ''),
+    ];
+    final gate = Completer<List<ComicImage>>();
+    final engine = downloads(
+      imageLoader: (book, _, _) {
+        if (book.source == item.source) throw StateError('offline');
+        return gate.future;
+      },
+    );
+    addTearDown(() async {
+      if (!gate.isCompleted) gate.complete(const []);
+      await engine.clearAllAndWait();
+    });
+    await engine.enqueue(item, chapters);
+    await waitFor(
+      () => engine.value.every(
+        (entry) => entry.status == ComicDownloadStatus.failed,
+      ),
+    );
+    await engine.enqueue(item.copyWith(source: 'plugin-b'), chapters);
+    final manager = DownloadManager(comics: engine, includeGlobalNovels: false);
+    final first = manager.tasks.singleWhere(
+      (task) => task.comicItem?.source == item.source,
+    );
+    var notices = 0;
+    engine.addListener(() => notices++);
+    await manager.resume(first);
+    expect(notices, 0);
+    await manager.retry(first);
+    expect(notices, 1);
+    expect(
+      engine.value
+          .take(2)
+          .every(
+            (entry) =>
+                entry.error == null &&
+                entry.status == ComicDownloadStatus.waiting,
+          ),
+      isTrue,
+    );
+    manager.pause(first);
+    expect(notices, 2);
+    expect(engine.value.map((entry) => entry.status), [
+      ComicDownloadStatus.paused,
+      ComicDownloadStatus.paused,
+      ComicDownloadStatus.downloading,
+      ComicDownloadStatus.downloading,
+    ]);
+    await manager.resume(first);
+    expect(notices, 3);
+    engine.pauseAll();
+    expect(notices, 4);
+    expect(
+      engine.value.every((entry) => entry.status == ComicDownloadStatus.paused),
+      isTrue,
+    );
+  });
 
   test(
     'persists verified page files, catalogue order, and source-scoped books',

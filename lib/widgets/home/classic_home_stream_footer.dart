@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'home_design.dart';
+import 'home_loading_indicator.dart';
 
 /// The card stream's tail (`aes.xml` + `widget/u4.java`, footer type 199).
 ///
@@ -85,14 +86,7 @@ class ClassicHomeStreamFooter extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: color,
-                  ),
-                ),
+                HomeLoadingIndicator(diameter: 14, color: color),
                 const SizedBox(width: 8),
                 Text(
                   '加载中...',

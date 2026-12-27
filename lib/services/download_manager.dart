@@ -11,7 +11,14 @@ import 'comic_downloads.dart';
 import 'drama_downloader.dart';
 
 /// Unified status of a grouped download task in the download manager UI.
-enum DownloadTaskStatus { waiting, downloading, paused, completed, failed }
+enum DownloadTaskStatus {
+  waiting,
+  downloading,
+  paused,
+  completed,
+  incomplete,
+  failed,
+}
 
 /// Backing downloader source for a [DownloadTaskItem].
 enum DownloadTaskSource { novel, comic, audio, drama }
@@ -33,6 +40,7 @@ class DownloadTaskItem {
     this.subtitleMeta,
     this.progress,
     this.failedUnits = 0,
+    this.missingTextChapters = const [],
     this.errorMessage,
     this.canPause = false,
     this.canResume = false,
@@ -60,6 +68,7 @@ class DownloadTaskItem {
   final String unitLabel;
   final double? progress;
   final int failedUnits;
+  final List<Chapter> missingTextChapters;
   final String detailText;
   final String? errorMessage;
   final bool canPause;
@@ -74,6 +83,15 @@ class DownloadTaskItem {
   final String? toneId;
   final MediaItem? comicItem;
 
+  bool _matchesComic(ComicDownloadTask entry) =>
+      entry.item.id == comicItem?.id && entry.item.source == comicItem?.source;
+
+  bool _matchesAudio(AudioDownloadTask entry) =>
+      entry.bookId == targetId && entry.toneId == toneId;
+
+  bool _matchesDrama(DramaDownloadTask entry) =>
+      !entry.auto && entry.seriesId == targetId;
+
   int? get percent =>
       progress == null ? null : (progress! * 100).round().clamp(0, 100);
 
@@ -83,6 +101,7 @@ class DownloadTaskItem {
 
   bool get isTerminal =>
       status == DownloadTaskStatus.completed ||
+      status == DownloadTaskStatus.incomplete ||
       status == DownloadTaskStatus.failed;
 
   String get statusText => switch (status) {
@@ -90,6 +109,7 @@ class DownloadTaskItem {
     DownloadTaskStatus.downloading => '下载中',
     DownloadTaskStatus.paused => '已暂停',
     DownloadTaskStatus.completed => '已完成',
+    DownloadTaskStatus.incomplete => '待补下载',
     DownloadTaskStatus.failed => '下载失败',
   };
 
@@ -116,6 +136,7 @@ class DownloadManager {
     void Function(String bookId)? onPauseNovel,
     Future<void> Function(String bookId)? onResumeNovel,
     Future<void> Function(String bookId)? onRetryNovel,
+    Future<void> Function(String bookId, Chapter chapter)? onRetryChapter,
     Future<void> Function(String bookId)? onCancelNovel,
     void Function(String bookId)? onDismissNovel,
     VoidCallback? onClearFinishedNovels,
@@ -141,6 +162,11 @@ class DownloadManager {
            (includeGlobalNovels
                ? WholeBookDownload.retry
                : _noopAsyncNovelAction),
+       _onRetryChapter =
+           onRetryChapter ??
+           (includeGlobalNovels
+               ? (id, chapter) => WholeBookDownload.retry(id, chapter: chapter)
+               : null),
        _onCancelNovel =
            onCancelNovel ??
            (includeGlobalNovels
@@ -173,6 +199,7 @@ class DownloadManager {
   final void Function(String bookId) _onPauseNovel;
   final Future<void> Function(String bookId) _onResumeNovel;
   final Future<void> Function(String bookId) _onRetryNovel;
+  final Future<void> Function(String bookId, Chapter chapter)? _onRetryChapter;
   final Future<void> Function(String bookId) _onCancelNovel;
   final void Function(String bookId) _onDismissNovel;
   final VoidCallback _onClearFinishedNovels;
@@ -205,7 +232,7 @@ class DownloadManager {
     DownloadTaskStatus.downloading => 0,
     DownloadTaskStatus.waiting => 1,
     DownloadTaskStatus.paused => 2,
-    DownloadTaskStatus.failed => 3,
+    DownloadTaskStatus.incomplete || DownloadTaskStatus.failed => 3,
     DownloadTaskStatus.completed => 4,
   };
 
@@ -221,6 +248,7 @@ class DownloadManager {
         ChapterDownloadStatus.downloading => DownloadTaskStatus.downloading,
         ChapterDownloadStatus.paused => DownloadTaskStatus.paused,
         ChapterDownloadStatus.failed => DownloadTaskStatus.failed,
+        ChapterDownloadStatus.incomplete => DownloadTaskStatus.incomplete,
         ChapterDownloadStatus.completed => DownloadTaskStatus.completed,
         ChapterDownloadStatus.idle ||
         ChapterDownloadStatus.cancelled => DownloadTaskStatus.completed,
@@ -240,6 +268,9 @@ class DownloadManager {
           missingImages > 0
               ? '已保存 ${state.completed} 章正文，其中 $missingImages 章插图未下载完，可补下重试'
               : (state.message ?? '下载完成 · 共 ${state.completed} 章，可离线阅读'),
+        DownloadTaskStatus.incomplete =>
+          '已保存 ${state.completed}/${state.total} 章，${state.missingTextChapters.length} 章正文为空'
+              '${missingImages > 0 ? '，$missingImages 章缺图' : ''}',
         DownloadTaskStatus.failed =>
           '已保存 ${state.completed}/${state.total} 章，可点击重试继续下载',
       };
@@ -253,6 +284,7 @@ class DownloadManager {
           subtitleMeta: download.includeIllustrations ? '含插图' : null,
           status: status,
           completedUnits: state.completed,
+          missingTextChapters: state.missingTextChapters,
           totalUnits: state.total,
           unitLabel: '章',
           progress: progress,
@@ -265,16 +297,19 @@ class DownloadManager {
           canPause: status == DownloadTaskStatus.downloading,
           canResume: status == DownloadTaskStatus.paused,
           canRetry:
+              state.incomplete ||
               status == DownloadTaskStatus.failed ||
               (status == DownloadTaskStatus.completed && missingImages > 0),
           canCancel:
               status == DownloadTaskStatus.downloading ||
               status == DownloadTaskStatus.paused,
           canDismiss:
+              state.incomplete ||
               status == DownloadTaskStatus.completed ||
               status == DownloadTaskStatus.failed,
-          retryLabel:
-              status == DownloadTaskStatus.completed && missingImages > 0
+          retryLabel: state.incomplete
+              ? '补下载缺章'
+              : status == DownloadTaskStatus.completed && missingImages > 0
               ? '补下插图'
               : '重试',
           source: DownloadTaskSource.novel,
@@ -346,7 +381,7 @@ class DownloadManager {
         DownloadTaskStatus.waiting => '排队中 · 已下 $completed/${list.length} 话',
         DownloadTaskStatus.paused => '已暂停 · 已下 $completed/${list.length} 话',
         DownloadTaskStatus.completed => '下载完成 · 共 ${list.length} 话，可离线阅读',
-        DownloadTaskStatus.failed =>
+        DownloadTaskStatus.incomplete || DownloadTaskStatus.failed =>
           '已完成 $completed/${list.length} 话，${failedList.length} 话下载失败',
       };
 
@@ -452,7 +487,7 @@ class DownloadManager {
         DownloadTaskStatus.waiting => '排队中 · 已下 $completed/${list.length} 章',
         DownloadTaskStatus.paused => '已暂停 · 已下 $completed/${list.length} 章',
         DownloadTaskStatus.completed => '下载完成 · 共 ${list.length} 章，可离线收听',
-        DownloadTaskStatus.failed =>
+        DownloadTaskStatus.incomplete || DownloadTaskStatus.failed =>
           '已完成 $completed/${list.length} 章，${failedList.length} 章下载失败',
       };
 
@@ -566,7 +601,7 @@ class DownloadManager {
         DownloadTaskStatus.waiting => '排队中 · 已下 $completed/${list.length} 集',
         DownloadTaskStatus.paused => '已暂停 · 已下 $completed/${list.length} 集',
         DownloadTaskStatus.completed => '下载完成 · 共 ${list.length} 集，可离线观看',
-        DownloadTaskStatus.failed =>
+        DownloadTaskStatus.incomplete || DownloadTaskStatus.failed =>
           '已完成 $completed/${list.length} 集，${failedList.length} 集下载失败',
       };
 
@@ -616,100 +651,56 @@ class DownloadManager {
       case DownloadTaskSource.novel:
         _onPauseNovel(task.targetId);
       case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              (entry.status == ComicDownloadStatus.downloading ||
-                  entry.status == ComicDownloadStatus.waiting)) {
-            comics.pause(entry.item, entry.chapter);
-          }
-        }
+        comics.pauseAll(where: task._matchesComic);
       case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              (entry.status == AudioDownloadStatus.downloading ||
-                  entry.status == AudioDownloadStatus.waiting)) {
-            audioDownloader.pause(entry.itemId, toneId: entry.toneId);
-          }
-        }
+        audioDownloader.pauseAll(where: task._matchesAudio);
       case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              (entry.status == DramaDownloadStatus.downloading ||
-                  entry.status == DramaDownloadStatus.waiting)) {
-            dramaDownloader.pause(entry.itemId);
-          }
-        }
+        dramaDownloader.pauseAll(where: task._matchesDrama);
     }
   }
 
-  Future<void> resume(DownloadTaskItem task) async {
-    switch (task.source) {
-      case DownloadTaskSource.novel:
-        await _onResumeNovel(task.targetId);
-      case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              entry.status == ComicDownloadStatus.paused) {
-            comics.resume(entry.item, entry.chapter);
-          }
-        }
-      case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              entry.status == AudioDownloadStatus.paused) {
-            audioDownloader.resume(entry.itemId, toneId: entry.toneId);
-          }
-        }
-      case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              entry.status == DramaDownloadStatus.paused) {
-            dramaDownloader.resume(entry.itemId);
-          }
-        }
+  Future<void> resume(DownloadTaskItem task) =>
+      _resumeOrRetry(task, retry: false);
+
+  Future<void> retry(DownloadTaskItem task, {Chapter? chapter}) async {
+    if (chapter != null) {
+      if (task.source == DownloadTaskSource.novel &&
+          task.status == DownloadTaskStatus.incomplete) {
+        await _onRetryChapter?.call(task.targetId, chapter);
+      }
+      return;
     }
+    await _resumeOrRetry(task, retry: true);
   }
 
-  Future<void> retry(DownloadTaskItem task) async {
+  Future<void> _resumeOrRetry(
+    DownloadTaskItem task, {
+    required bool retry,
+  }) async {
     switch (task.source) {
       case DownloadTaskSource.novel:
-        await _onRetryNovel(task.targetId);
+        await (retry ? _onRetryNovel : _onResumeNovel)(task.targetId);
       case DownloadTaskSource.comic:
-        final item = task.comicItem;
-        if (item == null) return;
-        for (final entry in comics.value) {
-          if (entry.item.id == item.id &&
-              entry.item.source == item.source &&
-              entry.status == ComicDownloadStatus.failed) {
-            comics.resume(entry.item, entry.chapter);
-          }
-        }
+        final status = retry
+            ? ComicDownloadStatus.failed
+            : ComicDownloadStatus.paused;
+        comics.resumeAll(
+          where: (entry) => entry.status == status && task._matchesComic(entry),
+        );
       case DownloadTaskSource.audio:
-        for (final entry in audioDownloader.value) {
-          if (entry.bookId == task.targetId &&
-              entry.toneId == task.toneId &&
-              entry.status == AudioDownloadStatus.failed) {
-            audioDownloader.resume(entry.itemId, toneId: entry.toneId);
-          }
-        }
+        final status = retry
+            ? AudioDownloadStatus.failed
+            : AudioDownloadStatus.paused;
+        audioDownloader.resumeAll(
+          where: (entry) => entry.status == status && task._matchesAudio(entry),
+        );
       case DownloadTaskSource.drama:
-        for (final entry in dramaDownloader.value) {
-          if (!entry.auto &&
-              entry.seriesId == task.targetId &&
-              entry.status == DramaDownloadStatus.failed) {
-            dramaDownloader.resume(entry.itemId);
-          }
-        }
+        final status = retry
+            ? DramaDownloadStatus.failed
+            : DramaDownloadStatus.paused;
+        dramaDownloader.resumeAll(
+          where: (entry) => entry.status == status && task._matchesDrama(entry),
+        );
     }
   }
 

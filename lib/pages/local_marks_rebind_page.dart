@@ -192,9 +192,9 @@ class _LocalMarksRebindPageState extends State<LocalMarksRebindPage> {
       context: context,
       title: '绑定到「${picked.title}」？',
       message:
-          '将把 ${pending.bookmarks.length} 个书签、'
-          '${pending.underlineCount} 条划线绑定到本机已导入的「${picked.title}」。'
-          '已存在的同位置记录会保留。',
+          '将尝试把 ${pending.bookmarks.length} 个书签、'
+          '${pending.underlineCount} 条划线绑定到「${picked.title}」。'
+          '保留同位置已有记录，未匹配的标记仍可稍后绑定。',
       confirmLabel: '确认绑定',
     );
     if (!confirmed || !mounted) return;
@@ -208,7 +208,7 @@ class _LocalMarksRebindPageState extends State<LocalMarksRebindPage> {
       );
       if (!mounted) return;
       final skippedNote = result.skipped > 0
-          ? '（跳过 ${result.skipped} 条章节不匹配记录）'
+          ? '（${result.skipped} 条章节不匹配的记录已保留，仍可绑定）'
           : '';
       _snack(
         '已绑定：新增 ${result.bookmarks} 个书签、${result.underlines} 条划线$skippedNote',

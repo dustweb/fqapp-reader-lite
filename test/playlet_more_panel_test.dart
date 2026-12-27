@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/models/video_fit.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
 import 'package:fqapp/services/player_style_config.dart';
@@ -10,21 +11,13 @@ import 'package:fqapp/widgets/video_player_chrome.dart';
 
 import 'support/fakes.dart';
 
-/// F05 更多面板的开关行用例。
-///
-/// 官方依据：
-/// - 画面撑满落 SP `is_fill_screen`，缺省 `!default_video_size_aspect_fit`
-///   （`FillScreenDataManager.java:27-37`）
-/// - 默认静音**不落盘**，只有 `tm3.b` 的静态字段，初始 true
-///   （`tm3/b.java:17-20,58-83`）
-/// - 两个开关行整行可点，Switch 自身不可点
-///   （`ShortSeriesMorePanelDialogV2$ActionItemSingleChoiceHolder`）
+/// 短剧画幅、默认静音和更多面板交互。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    // 本套用例验的是深色 V2 面板（撑满/静音行、取消行、药丸拖选）；浅色
+    // 本套用例验的是深色 V2 面板（画幅/静音行、取消行、药丸拖选）；浅色
     // 分支（style 未下发，发布默认）另有用例覆盖。钉 style=1 走深色支。
     PlayerStyleConfig.instance = const PlayerStyleConfig(morePanelStyle: 1);
     PlayerPanelPreferences.setDefaultMute(true);
@@ -44,8 +37,8 @@ void main() {
 
   Widget app({
     FakeNativePlayer? nativePlayer,
-    bool fillScreen = false,
-    ValueChanged<bool>? onFill,
+    VideoFit videoFit = VideoFit.adaptive,
+    ValueChanged<VideoFit>? onFit,
     bool defaultMute = true,
     ValueChanged<bool>? onMute,
     bool shortSeries = true,
@@ -68,8 +61,8 @@ void main() {
           duration: const Duration(minutes: 2),
           playing: player.isPlaying,
           shortSeries: shortSeries,
-          fillScreen: fillScreen,
-          onFillScreenChanged: onFill,
+          videoFit: videoFit,
+          onVideoFitChanged: onFit,
           defaultMute: defaultMute,
           onDefaultMuteChanged: onMute,
           onToggleDanmaku: onDanmaku,
@@ -86,14 +79,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  sheetTest('the panel carries the fill-screen and mute rows', (tester) async {
-    await tester.pumpWidget(app(onFill: (_) {}, onMute: (_) {}));
+  sheetTest('the panel carries the video fit and mute rows', (tester) async {
+    await tester.pumpWidget(app(onFit: (_) {}, onMute: (_) {}));
     await tester.pumpAndSettle();
     await openMore(tester);
-    expect(find.text('画面撑满'), findsOneWidget);
+    expect(find.text('画幅'), findsOneWidget);
     expect(find.text('默认静音'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('player-more-fill-switch')),
+      find.byKey(const ValueKey('player-more-video-fit-row')),
       findsOneWidget,
     );
     expect(
@@ -106,56 +99,85 @@ void main() {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
     await openMore(tester);
-    expect(find.text('画面撑满'), findsNothing);
+    expect(find.text('画幅'), findsNothing);
     expect(find.text('默认静音'), findsNothing);
   });
 
-  sheetTest('tapping the whole row toggles the switch', (tester) async {
-    final fills = <bool>[];
+  final fitRow = find.byKey(const ValueKey('player-more-video-fit-row'));
+
+  Future<void> chooseFit(WidgetTester tester, VideoFit fit) async {
+    await tester.ensureVisible(fitRow);
+    await tester.tap(fitRow);
+    await tester.pumpAndSettle();
+    final option = find.byKey(ValueKey('video-fit-${fit.storageName}'));
+    await tester.ensureVisible(option);
+    await tester.pumpAndSettle();
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+  }
+
+  sheetTest('the fit picker updates its accessible value only on change', (
+    tester,
+  ) async {
+    final fits = <VideoFit>[];
     final mutes = <bool>[];
-    await tester.pumpWidget(
-      app(
-        fillScreen: false,
-        onFill: fills.add,
-        defaultMute: true,
-        onMute: mutes.add,
-      ),
-    );
+    await tester.pumpWidget(app(onFit: fits.add, onMute: mutes.add));
     await tester.pumpAndSettle();
     await openMore(tester);
-    // 官方整行承载点击（SwitchButtonV2 自己 setClickable(false)）。
-    await tester.tap(find.byKey(const ValueKey('player-more-fill-row')));
+    await tester.tap(fitRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
+    for (final fit in VideoFit.values) {
+      final tile = tester.widget<ListTile>(
+        find.byKey(ValueKey('video-fit-${fit.storageName}')),
+      );
+      expect(tile.selected, fit == VideoFit.adaptive);
+    }
+    await tester.tapAt(const Offset(5, 5));
     await tester.pumpAndSettle();
-    expect(fills, [true]);
-    expect(mutes, [false]);
+    await chooseFit(tester, VideoFit.adaptive);
+    expect(fits, isEmpty);
+    await chooseFit(tester, VideoFit.fillFrame);
     expect(
-      tester.getSemantics(find.byKey(const ValueKey('player-more-fill-row'))),
+      tester.getSemantics(fitRow),
       matchesSemantics(
-        label: '画面撑满',
-        hasToggledState: true,
-        isToggled: true,
+        label: '画幅',
+        value: '等比铺满',
+        isButton: true,
         hasTapAction: true,
       ),
     );
-    // 点开关图形仍由整行处理，每次只触发一次。
-    await tester.tap(find.byKey(const ValueKey('player-more-fill-switch')));
+    await chooseFit(tester, VideoFit.contain);
+    await chooseFit(tester, VideoFit.adaptive);
+    expect(fits, [VideoFit.fillFrame, VideoFit.contain, VideoFit.adaptive]);
+    await tester.tap(find.byKey(const ValueKey('player-more-mute-row')));
     await tester.pumpAndSettle();
-    expect(fills, [true, false]);
+    await tester.tap(find.byKey(const ValueKey('player-more-mute-switch')));
+    await tester.pumpAndSettle();
+    expect(mutes, [false, true]);
     expect(find.byKey(const ValueKey('player-more-panel')), findsOneWidget);
+  });
+
+  testWidgets('landscape side panel can set the portrait fit', (tester) async {
+    final fits = <VideoFit>[];
+    await tester.pumpWidget(app(onFit: fits.add));
+    await tester.pumpAndSettle();
+    await openMore(tester);
+    await chooseFit(tester, VideoFit.contain);
+    expect(fits, [VideoFit.contain]);
+    expect(find.text('完整显示'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   sheetTest('retained options follow the official groups and action order', (
     tester,
   ) async {
     await tester.pumpWidget(
-      app(onFill: (_) {}, onMute: (_) {}, onDanmaku: () {}),
+      app(onFit: (_) {}, onMute: (_) {}, onDanmaku: () {}),
     );
     await tester.pumpAndSettle();
     await openMore(tester);
     final positions = [
-      for (final id in ['fill', 'mute', 'danmaku'])
+      for (final id in ['video-fit', 'mute', 'danmaku'])
         tester.getTopLeft(find.byKey(ValueKey('player-more-$id-row'))).dy,
     ];
     expect(positions, orderedEquals([...positions]..sort()));
@@ -286,53 +308,47 @@ void main() {
     );
   }
 
-  sheetTest(
-    'rotation resizes the sheet and keeps switch state and reachability',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(400, 800));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final fills = <bool>[];
-      var danmakuToggles = 0;
-      await tester.pumpWidget(
-        app(
-          onFill: fills.add,
-          onMute: (_) {},
-          onDanmaku: () => danmakuToggles++,
-        ),
+  sheetTest('rotation resizes the sheet and keeps fit state and reachability', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final fits = <VideoFit>[];
+    var danmakuToggles = 0;
+    await tester.pumpWidget(
+      app(onFit: fits.add, onMute: (_) {}, onDanmaku: () => danmakuToggles++),
+    );
+    await tester.pumpAndSettle();
+    await openMore(tester);
+    await chooseFit(tester, VideoFit.fillFrame);
+    for (final size in [const Size(800, 360), const Size(360, 800)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpAndSettle();
+      final bounds = tester.getRect(
+        find.byKey(const ValueKey('player-more-panel')),
       );
-      await tester.pumpAndSettle();
-      await openMore(tester);
-      await tester.tap(find.byKey(const ValueKey('player-more-fill-row')));
-      await tester.pumpAndSettle();
-      for (final size in [const Size(800, 360), const Size(360, 800)]) {
-        await tester.binding.setSurfaceSize(size);
-        await tester.pumpAndSettle();
-        final bounds = tester.getRect(
-          find.byKey(const ValueKey('player-more-panel')),
-        );
-        expect(bounds.width, size.width);
-        expect(bounds.height, lessThanOrEqualTo(size.height * .6));
-        expect(bounds.bottom, size.height);
-        expect(
-          tester
-              .widget<Semantics>(
-                find.byKey(const ValueKey('player-more-fill-row')),
-              )
-              .properties
-              .toggled,
-          isTrue,
-        );
-        expect(tester.takeException(), isNull);
-      }
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('player-more-danmaku-row')),
+      expect(bounds.width, size.width);
+      expect(bounds.height, lessThanOrEqualTo(size.height * .6));
+      expect(bounds.bottom, size.height);
+      expect(
+        tester
+            .widget<Semantics>(
+              find.byKey(const ValueKey('player-more-video-fit-row')),
+            )
+            .properties
+            .value,
+        '等比铺满',
       );
-      await tester.tap(find.byKey(const ValueKey('player-more-danmaku-row')));
-      await tester.pumpAndSettle();
-      expect(danmakuToggles, 1);
-      expect(fills, [true]);
-    },
-  );
+      expect(tester.takeException(), isNull);
+    }
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('player-more-danmaku-row')),
+    );
+    await tester.tap(find.byKey(const ValueKey('player-more-danmaku-row')));
+    await tester.pumpAndSettle();
+    expect(danmakuToggles, 1);
+    expect(fits, [VideoFit.fillFrame]);
+  });
 
   sheetTest('large text in a short window keeps all local controls reachable', (
     tester,
@@ -344,13 +360,15 @@ void main() {
     await tester.pumpWidget(
       app(
         textScaler: TextScaler.linear(2.5),
-        onFill: (_) {},
+        onFit: (_) {},
         onMute: mutes.add,
         onDanmaku: () => danmakuToggles++,
       ),
     );
     await tester.pumpAndSettle();
     await openMore(tester);
+    await chooseFit(tester, VideoFit.fillFrame);
+    expect(find.text('等比铺满'), findsOneWidget);
     for (final id in ['mute', 'danmaku']) {
       final row = find.byKey(ValueKey('player-more-$id-row'));
       await tester.ensureVisible(row);
@@ -374,27 +392,44 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test('fill screen follows the official portrait default', () async {
-    // 官方：竖屏且 SP 无键 -> false（FillScreenDataManager.java:29-32）。
-    expect(await PlayerPanelPreferences.loadFillScreen(), isFalse);
-    // 非竖屏才用 !default_video_size_aspect_fit（配置缺省 false -> true）。
-    expect(
-      await PlayerPanelPreferences.loadFillScreen(portrait: false),
-      isTrue,
-    );
-    await PlayerPanelPreferences.saveFillScreen(true);
-    expect(await PlayerPanelPreferences.loadFillScreen(), isTrue);
-  });
+  test(
+    'video fit defaults to automatic and respects explicit legacy choices',
+    () async {
+      for (final sample in [
+        (<String, Object>{}, VideoFit.adaptive),
+        ({'is_fill_screen': false}, VideoFit.contain),
+        ({'is_fill_screen': true}, VideoFit.fillFrame),
+        ({PlayerPanelPreferences.videoFitKey: 'unknown'}, VideoFit.adaptive),
+      ]) {
+        SharedPreferences.setMockInitialValues(sample.$1);
+        PlayerPanelPreferences.loadVideoFit(
+          await SharedPreferences.getInstance(),
+        );
+        expect(PlayerPanelPreferences.videoFit.value, sample.$2);
+      }
+    },
+  );
 
-  test('the fill-screen default follows the official config key', () async {
-    PlayerStyleConfig.instance = const PlayerStyleConfig(
-      defaultVideoSizeAspectFit: true,
-    );
-    expect(
-      await PlayerPanelPreferences.loadFillScreen(portrait: false),
-      isFalse,
-    );
-  });
+  test(
+    'saved fit survives reload and takes precedence over the legacy switch',
+    () async {
+      SharedPreferences.setMockInitialValues({'is_fill_screen': true});
+      final preferences = await SharedPreferences.getInstance();
+      for (final fit in VideoFit.values) {
+        expect(await PlayerPanelPreferences.saveVideoFit(fit), isTrue);
+        expect(
+          preferences.getString(PlayerPanelPreferences.videoFitKey),
+          fit.storageName,
+        );
+        PlayerPanelPreferences.videoFit.value = fit == VideoFit.adaptive
+            ? VideoFit.contain
+            : VideoFit.adaptive;
+        await preferences.reload();
+        PlayerPanelPreferences.loadVideoFit(preferences);
+        expect(PlayerPanelPreferences.videoFit.value, fit);
+      }
+    },
+  );
 
   test('default mute is memory-only and starts enabled', () {
     // 官方不落盘（tm3/b 的静态字段），重启回到初始值。

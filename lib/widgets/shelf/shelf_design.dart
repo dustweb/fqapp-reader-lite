@@ -55,6 +55,8 @@ class ShelfTokens {
   // ---- 宫格 ----
 
   static const int gridColumns = 3;
+  static const double gridMaxCellWidth = 136;
+  static const double gridCompactMaxCellWidth = 112;
   static const double gridSpacing = 12.0;
   static const double gridRunSpacing = 20.0;
 
@@ -62,6 +64,8 @@ class ShelfTokens {
   static const double gridCoverRatio = 1.4;
 
   // ---- 双列 ----
+
+  static const double doubleMaxCellWidth = 208;
 
   /// 双列封面同比例（设计上与宫格共用视觉语言）。
   static const double doubleCoverRatio = 1.4;
@@ -177,6 +181,104 @@ Color? bookshelfKindColor(String kind) => _kindColors[kind];
 // 这里的计算保持同一套 token，否则大字号下会溢出或留白）。
 // ---------------------------------------------------------------------------
 
+bool shelfWideLayout(BuildContext context) =>
+    MediaQuery.sizeOf(context).width >= 600;
+
+double shelfGridTitleGap(BuildContext context) =>
+    shelfWideLayout(context) ? 6 : 2;
+
+/// 矮窗口缩小封面以露出书名。用窗口高度，避免页头收起时整页换列。
+bool _shortWindow(BuildContext context, double width) {
+  final height = MediaQuery.sizeOf(context).height;
+  return width >= 480 && width > height && height < 480;
+}
+
+int shelfGridColumnCount(BuildContext context, double availableWidth) =>
+    _columnCount(
+      availableWidth,
+      minimum: ShelfTokens.gridColumns,
+      maxCellWidth: _shortWindow(context, availableWidth)
+          ? ShelfTokens.gridCompactMaxCellWidth
+          : ShelfTokens.gridMaxCellWidth,
+    );
+
+/// 横向信息卡为封面、内边距和标题预留空间，大字号时减少列数。
+({int columns, double height, bool horizontal}) shelfDoubleLayout(
+  BuildContext context,
+  double availableWidth,
+  double availableHeight,
+) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final columns = _columnCount(
+    availableWidth,
+    minimum: 2,
+    maxCellWidth: ShelfTokens.doubleMaxCellWidth,
+  );
+  final width = shelfDoubleCellWidth(availableWidth, columns: columns);
+  final verticalHeight =
+      width /
+      shelfDoubleChildAspectRatio(
+        context,
+        availableWidth: availableWidth,
+        columns: columns,
+      );
+  if (availableWidth >= 480 && verticalHeight > availableHeight) {
+    final title = scaler.scale(ShelfTokens.titleDouble);
+    final height = math.max(
+      140.0,
+      (ShelfTokens.doubleCardPadding * 2 +
+              title * ShelfTokens.titleLineHeight * 2 +
+              ShelfTokens.spaceXS +
+              scaler.scale(ShelfTokens.subtitle) *
+                  ShelfTokens.subtitleLineHeight +
+              6 +
+              shelfKindTagHeight(context))
+          .ceilToDouble(),
+    );
+    final coverWidth = shelfHorizontalCoverWidth(height);
+    final minWidth =
+        ShelfTokens.doubleCardPadding * 2 +
+        coverWidth +
+        ShelfTokens.spaceM +
+        title * 6;
+    final count =
+        ((availableWidth -
+                    2 * ShelfTokens.screenPadding +
+                    ShelfTokens.gridSpacing) /
+                (minWidth + ShelfTokens.gridSpacing))
+            .floor()
+            .clamp(1, columns);
+    return (columns: count, height: height, horizontal: true);
+  }
+  // Retain the two-column choice in a narrow split. Shrink only the cover
+  // when the first row would run behind the dock.
+  final minHeight =
+      verticalHeight -
+      math.max(0.0, width - 2 * ShelfTokens.doubleCardPadding - 72) *
+          ShelfTokens.doubleCoverRatio;
+  return (
+    columns: columns,
+    height: availableHeight.clamp(minHeight, verticalHeight),
+    horizontal: false,
+  );
+}
+
+double shelfHorizontalCoverWidth(double height) => math.min(
+  112.0,
+  (height - ShelfTokens.doubleCardPadding * 2) / ShelfTokens.doubleCoverRatio,
+);
+
+/// n 列只有 n - 1 道间距。双列模式的宽度上限包含卡片内边距。
+int _columnCount(
+  double availableWidth, {
+  required int minimum,
+  required double maxCellWidth,
+}) {
+  final width = availableWidth - 2 * ShelfTokens.screenPadding;
+  const gap = ShelfTokens.gridSpacing;
+  return math.max(minimum, ((width + gap) / (maxCellWidth + gap)).ceil());
+}
+
 /// The width of one 宫格 cell, including nothing of the page padding.
 double shelfGridCellWidth(
   double availableWidth, {
@@ -189,7 +291,7 @@ double shelfGridCellWidth(
       columns,
 );
 
-/// Cell height that keeps the 3-column cover at its ratio while the title
+/// Cell height that keeps the grid cover at its ratio while the title
 /// (two lines) and the info line still fit at the current text scale.
 double shelfGridChildAspectRatio(
   BuildContext context, {
@@ -197,11 +299,15 @@ double shelfGridChildAspectRatio(
   int columns = ShelfTokens.gridColumns,
   bool showInfo = true,
 }) {
-  final scaler = MediaQuery.textScalerOf(context);
   final cellWidth = shelfGridCellWidth(availableWidth, columns: columns);
-  final cellHeight =
-      cellWidth * ShelfTokens.gridCoverRatio +
-      2 +
+  return cellWidth /
+      (cellWidth * ShelfTokens.gridCoverRatio +
+          shelfGridTextHeight(context, showInfo));
+}
+
+double shelfGridTextHeight(BuildContext context, bool showInfo) {
+  final scaler = MediaQuery.textScalerOf(context);
+  return shelfGridTitleGap(context) +
       scaler.scale(ShelfTokens.titleGrid) * ShelfTokens.titleLineHeight * 2 +
       (showInfo
           ? ShelfTokens.spaceXS +
@@ -209,7 +315,6 @@ double shelfGridChildAspectRatio(
                     ShelfTokens.subtitleLineHeight
           : 0) +
       ShelfTokens.spaceXS;
-  return cellWidth / cellHeight;
 }
 
 /// The width of one 双列 cell, including nothing of the page padding.
@@ -239,15 +344,19 @@ double shelfDoubleChildAspectRatio(
   required double availableWidth,
   int columns = 2,
 }) {
-  final scaler = MediaQuery.textScalerOf(context);
   final cellWidth = shelfDoubleCellWidth(availableWidth, columns: columns);
   final coverWidth = math.max(
     1.0,
     cellWidth - ShelfTokens.doubleCardPadding * 2,
   );
-  final cellHeight =
-      ShelfTokens.doubleCardPadding +
-      coverWidth * ShelfTokens.doubleCoverRatio +
+  return cellWidth /
+      (coverWidth * ShelfTokens.doubleCoverRatio +
+          shelfDoubleTextHeight(context));
+}
+
+double shelfDoubleTextHeight(BuildContext context) {
+  final scaler = MediaQuery.textScalerOf(context);
+  return ShelfTokens.doubleCardPadding +
       ShelfTokens.spaceS +
       scaler.scale(ShelfTokens.titleDouble) * ShelfTokens.titleLineHeight +
       ShelfTokens.spaceXS +
@@ -255,5 +364,4 @@ double shelfDoubleChildAspectRatio(
       6 +
       shelfKindTagHeight(context) +
       ShelfTokens.doubleCardPadding;
-  return cellWidth / cellHeight;
 }

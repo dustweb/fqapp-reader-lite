@@ -210,6 +210,67 @@ void main() {
     expect(store.entry?['textOffset'], greaterThan(0));
   });
 
+  for (final chapters in [false, true]) {
+    testWidgets(
+      'Expressive progress preview chapters=$chapters reads only local layout and dismisses on release',
+      (tester) async {
+        final style = AppThemeStyleStore();
+        addTearDown(style.dispose);
+        await style.select(AppThemeStyle.expressive);
+        final readerStore = _CountingReaderStore();
+        final loads = <String>[];
+        await _mountReader(
+          tester,
+          style,
+          readerStore: readerStore,
+          loads: loads,
+          chapters: _chapters(12),
+          rawPreferences: {
+            if (chapters)
+              ReaderMenuSettings.preferenceKey:
+                  '{"progressBarBehavior":"chapter"}',
+          },
+        );
+        await _toggleMenu(tester);
+        final bar = find.byKey(
+          ValueKey(
+            chapters ? 'reader-chapter-seek' : 'reader-page-progress-slider',
+          ),
+        );
+        final rect = tester.getRect(bar);
+        final before = readerStore.progressWrites;
+        final gesture = await tester.startGesture(
+          rect.centerLeft + const Offset(10, 0),
+        );
+        await tester.pump();
+        await gesture.moveTo(rect.center);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        final hint = find.byKey(const ValueKey('reader-seek-preview'));
+        expect(hint, findsOneWidget);
+        expect(tester.getRect(hint).bottom, lessThan(rect.center.dy));
+        if (chapters) {
+          expect(loads, isNot(contains('c7')));
+          expect(
+            find.descendant(of: hint, matching: find.textContaining('章')),
+            findsWidgets,
+          );
+        } else {
+          expect(
+            find.descendant(of: hint, matching: find.textContaining('长风破浪')),
+            findsOneWidget,
+          );
+        }
+        expect(readerStore.progressWrites, before);
+        await gesture.up();
+        await pumpReaderAndSettle(tester);
+        expect(hint, findsNothing);
+        expect(readerStore.progressWrites, greaterThan(before));
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
   group('阅读菜单进度条两侧上一章/下一章按钮', () {
     testWidgets('经典模式默认页码进度条两侧有上一章/下一章，首章末章禁用且走现有阅读位置逻辑', (tester) async {
       final styleStore = AppThemeStyleStore();

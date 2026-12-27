@@ -12,6 +12,7 @@ import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/comic_reader_page.dart';
 import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/widgets/comic/comic_chapter_bar.dart';
 import 'package:fqapp/widgets/comic/comic_image_tile.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
 import 'package:fqapp/widgets/home/home_sheet.dart';
@@ -41,6 +42,48 @@ void main() {
     oledModeNotifier.value = false;
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
+  });
+
+  testWidgets('窄屏大字下页码进度跟随翻页，跨章及减弱动态时直接更新', (tester) async {
+    Future<void> show(int page, {int chapter = 0, bool reduced = false}) {
+      return tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(
+              textScaler: const TextScaler.linear(1.8),
+              disableAnimations: reduced,
+            ),
+            child: Center(
+              child: SizedBox(
+                width: 320,
+                child: ComicChapterBar(
+                  chapterIndex: chapter,
+                  chapterCount: 3,
+                  visiblePage: page,
+                  pageCount: 8,
+                  onPrevious: null,
+                  onNext: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final rule = find.byKey(const ValueKey('comic-page-progress'));
+    await show(0);
+    expect(tester.getSize(rule), const Size(40, 1.5));
+    await show(5);
+    await tester.pump(const Duration(milliseconds: 70));
+    expect(tester.getSize(rule).width, inExclusiveRange(40, 240));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(rule).width, 240);
+    await show(0, chapter: 1);
+    expect(tester.getSize(rule).width, 40);
+    await show(7, chapter: 1, reduced: true);
+    expect(tester.getSize(rule).width, 320);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('墨水屏开关会重新包裹漫画图片并转灰度', (tester) async {

@@ -6,6 +6,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/desktop_platform.dart';
 import '../../models/media_item.dart' show Chapter;
 import '../app_ui/app_ui_scope.dart';
+import '../app_motion.dart';
 import '../drama_batch_download_button.dart';
 import '../home/home_cell_blocks.dart' show HomeBlockMore;
 import '../home/home_design.dart';
@@ -417,32 +418,35 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
       enabled: !episode.disabled,
       excludeSemantics: true,
       onTap: episode.disabled ? null : () => widget.onSelect(index),
-      child: Material(
-        color: tileColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: const BorderRadius.all(Radius.circular(8)),
-          side: border,
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: episode.disabled ? null : () => widget.onSelect(index),
-          child: Center(
-            child: Text(
-              episodeTileLabel(
-                index: index,
-                trailer: episode.trailer,
-                highlight: episode.highlight,
-                hasKnownIndex: episode.hasKnownIndex,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                fontWeight: isCurrent && !episode.disabled
-                    ? FontWeight.w500
-                    : FontWeight.normal,
-                color: textColor,
+      child: JellyPress(
+        enabled: !episode.disabled,
+        child: Material(
+          color: tileColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: const BorderRadius.all(Radius.circular(8)),
+            side: border,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: episode.disabled ? null : () => widget.onSelect(index),
+            child: Center(
+              child: Text(
+                episodeTileLabel(
+                  index: index,
+                  trailer: episode.trailer,
+                  highlight: episode.highlight,
+                  hasKnownIndex: episode.hasKnownIndex,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontWeight: isCurrent && !episode.disabled
+                      ? FontWeight.w500
+                      : FontWeight.normal,
+                  color: textColor,
+                ),
               ),
             ),
           ),

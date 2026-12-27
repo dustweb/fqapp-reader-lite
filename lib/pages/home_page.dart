@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../widgets/app_refresh_indicator.dart';
 import '../services/shell_layout.dart';
 import '../models/home_cell.dart';
 import '../models/search_discovery.dart';
@@ -41,6 +42,7 @@ import '../widgets/home/home_masthead.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_reading_row.dart';
 import '../widgets/home/home_shelf.dart';
+import '../widgets/home/poster_grid.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/home/ugc_story_feed.dart';
@@ -136,6 +138,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   }
 
   bool _hadContent = false;
+  final _loadingBodies = <int>{};
   final Map<int, List<Widget>> _tabBodies = {};
 
   /// 每个分类的 body 是按哪份状态建出来的。
@@ -180,6 +183,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   List<MediaItem>? _gridItems;
   int? _gridTabIndex;
   double? _gridWidth;
+  (double, bool)? _gridViewport;
   double? _gridTitleScale;
   double? _gridMetaScale;
 
@@ -196,6 +200,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   int? _blocksTabIndex;
   String? _blocksLeadKey;
   double? _blocksWidth;
+  (double, bool)? _blocksViewport;
   double? _blocksTitleScale;
   double? _blocksMetaScale;
 
@@ -277,6 +282,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       _presentationKey = presentationKey;
       _gridSliver = null;
       _blocksBody = null;
+      _loadingBodies.clear();
       _tabBodies.clear();
       _tabBodyKeys.clear();
     }
@@ -387,10 +393,29 @@ class _HomePageState extends ConsumerState<HomePage> {
     _scheduleExternalSync();
   }
 
+  // 补页间隔中请求已结束，但无法渲染的区块仍会回退到加载视图。
+  bool _refreshBlocked(HomeState state) =>
+      state.isLoading ||
+      state.isLoadMore ||
+      _loadingBodies.contains(state.tabIndex);
+
   /// 下拉与冷启动错误里的「重试」都走手动刷新：手动刷新会跳过续接快照，
   /// 用服务端的第一页整体替换列表（官方 `SaasClientReqType.Refresh`）。
-  Future<void> _refresh() =>
-      ref.read(homeProvider.notifier).load(manualRefresh: true);
+  Future<void> _refresh({int? target}) async {
+    final current = ref.read(homeProvider);
+    if (_refreshBlocked(current)) return;
+    final tab = current.tabIndex;
+    // 松手后的吸附动画期间，用户可能已经切到了其他分类。
+    if (target != null && (!_visible || target != tab)) return;
+    await ref.read(homeProvider.notifier).load(manualRefresh: true);
+    if (!mounted || !_visible) return;
+    final state = ref.read(homeProvider);
+    if (state.tabIndex == tab &&
+        state.error != null &&
+        (state.items.isNotEmpty || state.cells.isNotEmpty)) {
+      showRefreshFailure(context);
+    }
+  }
 
   /// 追加失败后 footer 的重试：`loadMore` 失败会把 `hasMore` 置 false，必须
   /// 让 notifier 先把游标恢复，否则重试会被「已经没有下一页」挡住。
@@ -663,6 +688,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
+  // A height-only resize can also change the column count and card direction.
+  (double, bool) get _posterViewport =>
+      (PosterGrid.availableHeight(context), PosterGrid.horizontal(context));
+
   /// 每个分类的 body：数据没变就直接复用上一次那份 sliver 列表。
   ///
   /// 切回一个建过的分类时，`selectTab` 发布的是同一份 `items` / `cells`
@@ -684,12 +713,14 @@ class _HomePageState extends ConsumerState<HomePage> {
       state.hasMore,
       state.error,
       _localRevision,
+      _posterViewport,
       gridWidth,
       textScale,
     );
     final cached = _tabBodies[tab];
     if (cached != null && _tabBodyKeys[tab] == key) return cached;
     FrameStats.mark('body build tab=$tab items=${state.items.length}');
+    _loadingBodies.remove(tab);
     final body = _contentSlivers(state, gridWidth);
     _tabBodies[tab] = body;
     _tabBodyKeys[tab] = key;
@@ -728,10 +759,9 @@ class _HomePageState extends ConsumerState<HomePage> {
               null
           ? Colors.transparent
           : palette.canvas,
-      child: RefreshIndicator(
-        color: HomePalette.accentOf(context),
-        backgroundColor: palette.surface,
-        onRefresh: _refresh,
+      child: AppRefreshIndicator(
+        loading: saved == null || _refreshBlocked(saved),
+        onRefresh: () => _refresh(target: target),
         child: CustomScrollView(
           key: const Key('home_feed'),
           controller: _scrollFor(target),
@@ -808,6 +838,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       ];
     }
     if (state.isLoading || state.hasMore) {
+      _loadingBodies.add(state.tabIndex);
       if (!state.isLoading &&
           state.tabIndex == ref.read(homeProvider).tabIndex) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _maybeLoadMore());
@@ -904,6 +935,7 @@ class _HomePageState extends ConsumerState<HomePage> {
         _blocksTabIndex == state.tabIndex &&
         _blocksLeadKey == leadKey &&
         _blocksWidth == gridWidth &&
+        _blocksViewport == _posterViewport &&
         _blocksTitleScale == titleScale &&
         _blocksMetaScale == metaScale) {
       return cached;
@@ -912,6 +944,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     _blocksTabIndex = state.tabIndex;
     _blocksLeadKey = leadKey;
     _blocksWidth = gridWidth;
+    _blocksViewport = _posterViewport;
     _blocksTitleScale = titleScale;
     _blocksMetaScale = metaScale;
 
@@ -950,7 +983,8 @@ class _HomePageState extends ConsumerState<HomePage> {
       // 只有网格前面还有别的块时才加分区头：短剧/漫剧/漫画/听书这些分类
       // 没有排行榜，网格就是第一段，再顶着分类名（「短剧」）当标题，等于把
       // 顶栏已经选中的标签又念了一遍。推荐页（tab 0）保留「为你推荐」。
-      if (slivers.isNotEmpty || state.tabIndex == 0) {
+      if (slivers.isNotEmpty ||
+          (state.tabIndex == 0 && !PosterGrid.shortWithLargeText(context))) {
         slivers.add(SliverToBoxAdapter(child: _gridHeader(state)));
       } else {
         // 没有分区头时网格直接顶在标签条下面：选中背景块的底边会和第一行
@@ -996,17 +1030,21 @@ class _HomePageState extends ConsumerState<HomePage> {
     final metaScale = scaler.scale(11);
     // 兜底网格只有在「前面还有继续阅读那一行」或者是推荐页时才带分区头；
     // 其余分类的网格就在标签条下面，标题会重复已选中的分类名。
-    final withHeader = lead != null || state.tabIndex == 0;
+    final withHeader =
+        lead != null ||
+        (state.tabIndex == 0 && !PosterGrid.shortWithLargeText(context));
     var sliver = _gridSliver;
     if (sliver == null ||
         !identical(_gridItems, state.items) ||
         _gridTabIndex != state.tabIndex ||
         _gridWidth != gridWidth ||
+        _gridViewport != _posterViewport ||
         _gridTitleScale != titleScale ||
         _gridMetaScale != metaScale) {
       _gridItems = state.items;
       _gridTabIndex = state.tabIndex;
       _gridWidth = gridWidth;
+      _gridViewport = _posterViewport;
       _gridTitleScale = titleScale;
       _gridMetaScale = metaScale;
       sliver = _gridSliver = _gridBody(entries, gridWidth);
@@ -1021,9 +1059,17 @@ class _HomePageState extends ConsumerState<HomePage> {
     ];
   }
 
-  Widget _gridHeader(HomeState state) => AppStyleTokens.of(context).isClassic
-      ? HomeSectionHeader(title: _gridTitle(state))
-      : HomeSectionLabel(code: _gridCode(state), title: _gridTitle(state));
+  Widget _gridHeader(HomeState state) {
+    if (!AppStyleTokens.of(context).isClassic) {
+      return HomeSectionLabel(code: _gridCode(state), title: _gridTitle(state));
+    }
+    final compact = PosterGrid.horizontal(context);
+    return HomeSectionHeader(
+      title: _gridTitle(state),
+      topPadding: compact ? 8 : homeSectionGap,
+      bottomPadding: compact ? 8 : homeHeaderGap,
+    );
+  }
 
   /// 分区编号：排行榜占了 01，网格就是 02；没有排行榜时网格自己从 01 起。
   String _gridCode(HomeState state) {
@@ -1045,6 +1091,12 @@ class _HomePageState extends ConsumerState<HomePage> {
         gridDelegate: homeShelfDelegate(context, gridWidth),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
+          final coverTag = (
+            identityHashCode(context),
+            item.kind,
+            item.id,
+            index,
+          );
           final key = '${item.kind}:${item.id}';
           return HomeEntrance(
             key: ValueKey(key),
@@ -1053,11 +1105,12 @@ class _HomePageState extends ConsumerState<HomePage> {
             animate: _entered.add(key),
             child: HomeMediaCard(
               item: item,
+              coverTag: coverTag,
               coverWidth: cardWidth,
               radius: radius,
               titleSize: classic ? 15 : homeCardTitleSize,
               archiveCode: classic ? null : homeFileCode(item),
-              onTap: () => _openItem(item),
+              onTap: () => _openItem(item, coverTag: coverTag),
             ),
           );
         }, childCount: entries.length),
@@ -1219,9 +1272,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
   }
 
-  void _openItem(MediaItem item) {
+  void _openItem(MediaItem item, {Object? coverTag}) {
     if (!_allowsCard(item)) return;
-    openBookDetail(context, item);
+    openBookDetail(context, item, coverTag: coverTag);
   }
 
   Future<void> _resumeItem(MediaItem item) async {

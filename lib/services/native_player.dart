@@ -12,6 +12,7 @@ import 'desktop_platform.dart'
     show isAndroidPlatform, isIOSPlatform, isMediaDesktop, isWindowsDesktop;
 import 'ios_audio_session.dart';
 import 'audio_preferences.dart';
+import 'book_cover_preferences.dart';
 import 'linux_platform.dart' show isLinuxDesktop;
 import 'player_preferences.dart';
 
@@ -175,6 +176,7 @@ class NativePlayer {
   /// A one-player override. Unlike the saved preference this forbids hardware
   /// fallback when a runtime recovery requires a software decoder.
   String? decoderOverride;
+  int? preloadOwner;
 
   static const _channel = AppMethodChannel('fqapp/native_player');
   static const _events = AppEventChannel('fqapp/native_player/events');
@@ -503,6 +505,8 @@ class NativePlayer {
 
   int? get textureId => _textureId;
   int? get playerId => _playerId;
+  bool _clearAudio = false;
+  int? get transcriptPlayerId => !_disposed && _clearAudio ? _playerId : null;
   bool get isCreated => _textureId != null && !_disposed;
 
   Duration _position = Duration.zero;
@@ -583,13 +587,29 @@ class NativePlayer {
     return _createFuture ??= _create(cdnUrl, keyHex, startMs);
   }
 
+  // A warm player and the visible one may overlap. The per-process attempt
+  // number links creation to the eventual media_kit id without any media data.
+  static int _nextVideoAttempt = 0;
+  late final int _videoAttempt = ++_nextVideoAttempt;
+  String get _videoContext =>
+      'attempt=$_videoAttempt${_playerId == null ? '' : ' id=$_playerId'}';
+
+  // Best effort before entering the native player and at lifecycle boundaries.
+  void _logWindowsVideoStage(String stage) {
+    if (!isWindowsDesktop || audioOnly) return;
+    AppLog.i('player-native', 'video stage=$stage $_videoContext');
+    unawaited(AppLog.instance.flush());
+  }
+
   Future<int> _create(String cdnUrl, String keyHex, int? startMs) async {
     _ensureGlobalListener();
+    _clearAudio = audioOnly && keyHex.isEmpty;
     _audioRateEngine = audioOnly ? AudioRateEngineCache.current : null;
     // An early native error can finish this future before the reply supplies an
     // id; observe it now, the await below still rethrows to create's caller.
     _createdCompleter.future.ignore();
     try {
+      _logWindowsVideoStage('create');
       final reply = _channel
           .invokeMapMethod<String, dynamic>('create', {
             'cdnUrl': cdnUrl,
@@ -600,6 +620,7 @@ class NativePlayer {
             // 初始化插件的测试与冷启动挂住；由 `DecoderPreferenceCache` 在启动/变更时维护。
             'videoDecoder': DecoderPreferenceCache.current.name,
             if (decoderOverride != null) 'decoderOverride': decoderOverride,
+            if (preloadOwner != null) 'preloadOwner': preloadOwner,
             // 纯音频播放器才带上变速引擎：视频用内建 Sonic（音频与视频必须同步计时），
             // 只有听书能选系统混音器变速（issue #129）。值同样取内存里的偏好（启动时
             // load 过），理由与解码器偏好相同：起播路径上不能 await 读盘。
@@ -651,7 +672,13 @@ class NativePlayer {
         _positionCtrl.add(_position);
       }
       return _textureId!;
-    } catch (_) {
+    } catch (error) {
+      if (isWindowsDesktop && !audioOnly && !_disposed) {
+        AppLog.w(
+          'player-native',
+          'video create failed (${error.runtimeType}) $_videoContext',
+        );
+      }
       _creationFailed = true;
       await _releaseNative();
       rethrow;
@@ -885,6 +912,7 @@ class NativePlayer {
     required String episode,
     required String chapterId,
     String coverUrl = '',
+    bool isBookCover = false,
     bool playing = true,
     bool? playWhenReady,
     bool hasPrev = true,
@@ -926,6 +954,11 @@ class NativePlayer {
       // plugin replies synchronously, while Future.timeout() leaves a
       // pending 10s timer that breaks widget tests under FakeAsync when
       // the fire-and-forget call is still in flight at test end.
+      // Android fetches notification artwork outside PosterCache.
+      final wifiOnly =
+          isAndroidPlatform &&
+          isBookCover &&
+          BookCoverPreferences.instance.value.wifiOnly;
       await _channel.invokeMethod<void>('startListenForeground', {
         if (isIOSPlatform || isLinuxDesktop || isAndroidPlatform)
           'owner': owner,
@@ -946,7 +979,13 @@ class NativePlayer {
         },
         'title': title,
         'episode': episode,
+        // Keep the URL as identity for an already loaded cover. A missing
+        // URL clears artwork, going offline only prevents new downloads.
         'coverUrl': coverUrl,
+        if (wifiOnly) ...{
+          'coverWifiOnly': true,
+          'coverOfflineOnly': BookCoverPreferences.instance.offlineOnly,
+        },
         'playing': playing,
         'hasPrev': hasPrev,
         'hasNext': hasNext,
@@ -1039,10 +1078,12 @@ class NativePlayer {
     _instances.remove(playerId);
     _syncWindowsAwake();
     _retire(playerId);
+    _logWindowsVideoStage('dispose');
     try {
       await _channel
           .invokeMethod<void>('dispose', {'id': playerId})
           .timeout(_methodTimeout);
+      _logWindowsVideoStage('disposed');
     } catch (error) {
       // 本地状态已摘除，原生 teardown 仍尽力而为：失败不吞掉诊断（日志里
       // 只留类型，异常文本可能带原生载荷），并清掉记忆化，让下一次释放
@@ -1197,6 +1238,7 @@ class NativePlayer {
         _buffering = value;
         _bufferingCtrl.add(_buffering);
       case 'firstFrame':
+        if (!_firstFrameRendered) _logWindowsVideoStage('firstFrame');
         _firstFrameRendered = true;
         _firstFrameCtrl.add(true);
       case 'videoSize':

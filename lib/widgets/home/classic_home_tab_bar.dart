@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../sliding_tab_indicator.dart';
+import '../expressive/expressive_button_group.dart';
 import 'home_design.dart';
 
 import 'home_tab_bar.dart' show HomeCategory, homeCategories;
@@ -209,8 +210,12 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
       _measuredStyle = labelStyle;
       _measuredDirection = direction;
       final widths = <double>[];
-      var rowHeight = ClassicHomeTabBar.barHeight;
-      final pad = palette.isMinimal ? 10.0 : ClassicHomeTabBar.labelPadding;
+      var rowHeight = palette.isExpressive ? 48.0 : ClassicHomeTabBar.barHeight;
+      final pad = palette.isExpressive
+          ? 15.0
+          : palette.isMinimal
+          ? 10.0
+          : ClassicHomeTabBar.labelPadding;
       for (final category in categories) {
         final painter = TextPainter(
           text: TextSpan(text: category.label, style: labelStyle),
@@ -237,7 +242,9 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
             builder: (context, constraints) {
               final viewport = constraints.maxWidth;
               _viewport = viewport;
-              final gap = _gapWidth(viewport, _widths);
+              final gap = palette.isExpressive
+                  ? 3.0
+                  : _gapWidth(viewport, _widths);
               _gap = gap;
               if (_centresGap != gap ||
                   _centres.length != _widths.length ||
@@ -267,60 +274,86 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                         // The selected background is one block that slides
                         // with the underline, so the whole selection travels
                         // as a single object.
-                        AnimatedPositioned(
-                          key: const ValueKey('home_tab_selection_block'),
-                          left:
-                              _tabCentre(_floatingPosition()) -
-                              _selectedBlockWidth() / 2,
-                          top: palette.isMinimal ? 4 : 0,
-                          width: _selectedBlockWidth(),
-                          height: palette.isMinimal ? rowHeight - 8 : rowHeight,
-                          duration: indicatorDuration,
-                          curve: Curves.easeOutCubic,
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: palette.isMinimal
-                                    ? palette.surface
-                                    : palette.ink.withValues(
-                                        alpha: palette.dark ? 0.10 : 0.055,
-                                      ),
-                                borderRadius: BorderRadius.circular(
-                                  palette.isMinimal ? 12 : 10,
+                        if (!palette.isExpressive)
+                          AnimatedPositioned(
+                            key: const ValueKey('home_tab_selection_block'),
+                            left:
+                                _tabCentre(_floatingPosition()) -
+                                _selectedBlockWidth() / 2,
+                            top: palette.isMinimal ? 4 : 0,
+                            width: _selectedBlockWidth(),
+                            height: palette.isMinimal
+                                ? rowHeight - 8
+                                : rowHeight,
+                            duration: indicatorDuration,
+                            curve: Curves.easeOutCubic,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: palette.isMinimal
+                                      ? palette.surface
+                                      : palette.ink.withValues(
+                                          alpha: palette.dark ? 0.10 : 0.055,
+                                        ),
+                                  borderRadius: BorderRadius.circular(
+                                    palette.isMinimal ? 12 : 10,
+                                  ),
+                                  border: palette.isMinimal
+                                      ? Border.all(
+                                          color: palette.line,
+                                          width: 0.6,
+                                        )
+                                      : null,
                                 ),
-                                border: palette.isMinimal
-                                    ? Border.all(
-                                        color: palette.line,
-                                        width: 0.6,
-                                      )
-                                    : null,
                               ),
                             ),
                           ),
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (
-                              var index = 0;
-                              index < categories.length;
-                              index++
-                            ) ...[
-                              if (index > 0) SizedBox(width: gap),
-                              _tab(
-                                index,
-                                _widths[index],
-                                rowHeight,
-                                duration,
-                                palette,
-                              ),
+                        if (palette.isExpressive)
+                          ExpressiveButtonGroup(
+                            height: rowHeight,
+                            segments: [
+                              for (
+                                var index = 0;
+                                index < categories.length;
+                                index++
+                              )
+                                ExpressiveSegment(
+                                  key:
+                                      widget.tabKeys != null &&
+                                          index < widget.tabKeys!.length
+                                      ? widget.tabKeys![index]
+                                      : ValueKey('home_category_$index'),
+                                  label: categories[index].label,
+                                  width: _widths[index],
+                                  selected: index == widget.selectedIndex,
+                                  onTap: () => widget.onSelect(index),
+                                ),
                             ],
-                          ],
-                        ),
+                          )
+                        else
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (
+                                var index = 0;
+                                index < categories.length;
+                                index++
+                              ) ...[
+                                if (index > 0) SizedBox(width: gap),
+                                _tab(
+                                  index,
+                                  _widths[index],
+                                  rowHeight,
+                                  duration,
+                                  palette,
+                                ),
+                              ],
+                            ],
+                          ),
                         // One sliding underline, like PiliPlus's home tab bar:
                         // it travels between the tab centres instead of each
                         // tab fading its own line in and out.
-                        if (!palette.isMinimal)
+                        if (!palette.isMinimal && !palette.isExpressive)
                           AnimatedPositioned(
                             key: const ValueKey('home_tab_indicator'),
                             left:
@@ -406,7 +439,13 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
   }
 
   TextStyle _labelStyle(bool selected, HomePalette palette) => TextStyle(
-    fontSize: palette.isMinimal
+    fontFamily: Theme.of(context).textTheme.labelLarge?.fontFamily,
+    fontFamilyFallback: Theme.of(
+      context,
+    ).textTheme.labelLarge?.fontFamilyFallback,
+    fontSize: palette.isExpressive
+        ? 15
+        : palette.isMinimal
         ? (selected ? 15 : 14.5)
         : (selected
               ? ClassicHomeTabBar.selectedSize

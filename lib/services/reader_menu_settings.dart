@@ -140,6 +140,14 @@ class ReaderMenuSettings {
         : effective.integer(key, fallback);
   }
 
+  bool get avoidCutout =>
+      flag('paddingDisplayCutouts') || !flag('readBodyToLh', true);
+
+  // A saved edge exclusion must leave the center of every 3×3 cell usable,
+  // even after rotation or entering split screen.
+  double tapEdgeInset(double shortestSide) =>
+      integer('pageTouchClick').clamp(0, shortestSide / 6).toDouble();
+
   List<String> strings(String key, [List<String> fallback = const []]) =>
       effective.strings(key, fallback);
 

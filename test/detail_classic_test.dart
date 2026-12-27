@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:material_3_expressive/material_3_expressive.dart'
+    show M3ESplitButton, M3EToolbar;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +36,7 @@ import 'package:fqapp/widgets/detail/detail_cover_tile.dart';
 import 'package:fqapp/widgets/audio/audio_offline_section.dart';
 import 'package:fqapp/widgets/chapter_cache_sheet.dart';
 import 'package:fqapp/widgets/home/home_design.dart';
+import 'package:fqapp/widgets/home/home_media_card.dart';
 import 'package:fqapp/widgets/detail/detail_archive.dart';
 import 'package:fqapp/widgets/detail/detail_hero.dart';
 import 'package:fqapp/widgets/detail/detail_reviews.dart';
@@ -91,6 +94,111 @@ void main() {
   });
 
   group('classic detail layout', () {
+    testWidgets(
+      'Expressive cover enters and returns from the live detail route',
+      (tester) async {
+        final store = AppThemeStyleStore()..value = AppThemeStyle.expressive;
+        addTearDown(store.dispose);
+        addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 800);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final tag = Object();
+        await tester.pumpWidget(
+          _host(
+            store: store,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => SizedBox(
+                  width: 115,
+                  child: HomeMediaCard(
+                    item: _book,
+                    coverTag: tag,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DetailPage(
+                          item: _book,
+                          coverTag: tag,
+                          readerStore: MemoryReaderStore(),
+                          chapterCache: MemoryChapterCache(),
+                          detailLoader: (id, {String tab = '小说'}) async => {
+                            'data': {'abstract': '故事简介'},
+                          },
+                          directoryLoader: (id, {String tab = '小说'}) async => [
+                            _chapters,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final cover = find.byWidgetPredicate((w) => w is Hero && w.tag == tag);
+        final initial = tester.getRect(cover);
+        await tester.tap(cover);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(find.byType(DetailPage), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(cover), isNot(initial));
+        await tester.tap(find.byKey(const Key('detail_classic_back')));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(cover), initial);
+      },
+    );
+
+    testWidgets(
+      'Expressive detail exposes the directory through the split action',
+      (tester) async {
+        if (_captureClassicDetail) {
+          final disabled = debugDisableShadows;
+          addTearDown(() => debugDisableShadows = disabled);
+          debugDisableShadows = false;
+        }
+        final store = await _pumpClassic(tester, withProgress: true);
+        addTearDown(store.dispose);
+        await store.select(AppThemeStyle.expressive);
+        await tester.pumpAndSettle();
+        expect(find.byType(M3EToolbar), findsOneWidget);
+        if (_captureClassicDetail) {
+          await _captureDetailScreenshot(tester, 'expressive-detail.png');
+        }
+        tester.view.physicalSize = const Size(393, 420);
+        await tester.pumpAndSettle();
+        final cover = find.byType(DetailCoverTile);
+        final original = tester.getRect(cover);
+        final scroll = tester
+            .widget<CustomScrollView>(find.byKey(const Key('detail_scroll')))
+            .controller!;
+        scroll.jumpTo(90);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(cover).width, lessThan(original.width));
+        expect(
+          tester.widget<Text>(find.byKey(const Key('detail_page_title'))).data,
+          _book.title,
+        );
+        scroll.jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(cover), original);
+        tester.view.physicalSize = const Size(393, 852);
+        await tester.pumpAndSettle();
+        final button = find.byType(M3ESplitButton<bool>);
+        final bounds = tester.getRect(button);
+        await tester.tapAt(bounds.centerRight - const Offset(18, 0));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('打开目录').hitTestable());
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('detail_directory_search')),
+          findsOneWidget,
+        );
+      },
+    );
     testWidgets('novel shows hero, 简介, 目录预览 and the fixed read bar', (
       tester,
     ) async {
@@ -1294,7 +1402,10 @@ Future<void> _captureDetailScreenshot(
     final image = await boundary.toImage(pixelRatio: 1);
     try {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      final file = File('build/review-740/$fileName');
+      final folder = fileName.startsWith('expressive-')
+          ? 'review-801-wide'
+          : 'review-740';
+      final file = File('build/$folder/$fileName');
       await file.parent.create(recursive: true);
       await file.writeAsBytes(bytes!.buffer.asUint8List());
     } finally {

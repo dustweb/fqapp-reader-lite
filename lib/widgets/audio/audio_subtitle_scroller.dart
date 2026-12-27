@@ -58,12 +58,65 @@ class _AccelerateDecelerateCurve extends Curve {
   double transformInternal(double t) => 0.5 - 0.5 * math.cos(math.pi * t);
 }
 
+/// Fixed-height inline rows only need the current source block and its
+/// neighbours. Keep overlapping blocks when reading across a boundary.
+class _InlineRows {
+  _InlineRows(this.source, this.layout);
+
+  final SubtitleTrack source;
+  final SubtitleTrack Function(int start, int end) layout;
+  static const _blockSize = 16;
+  final _blocks = <int, SubtitleTrack>{};
+  int _block = -1;
+  SubtitleTrack _rows = SubtitleTrack.empty;
+  bool _complete = false;
+
+  SubtitleTrack at(Duration position, int margin) {
+    if (_complete) return _rows;
+    final count = source.cues.length;
+    if (count <= 2 * _blockSize) {
+      _complete = true;
+      return _rows = layout(0, count);
+    }
+    final block = math.max(0, source.indexAt(position)) ~/ _blockSize;
+    final first = math.max(0, block - 1);
+    final last = math.min((count - 1) ~/ _blockSize, block + 1);
+    if (block != _block) {
+      _block = block;
+      _blocks.removeWhere((i, _) => i < first || i > last);
+      for (var i = first; i <= last; i++) {
+        final start = i * _blockSize;
+        _blocks.putIfAbsent(
+          i,
+          () => layout(start, math.min(count, start + _blockSize)),
+        );
+      }
+      _rows = SubtitleTrack([
+        for (var i = first; i <= last; i++) ..._blocks[i]!.cues,
+      ]);
+    }
+    final index = _rows.indexAt(position);
+    // Empty or punctuation-only cues can disappear during line breaking.
+    // Never leave a hole or highlight the wrong line at a window edge.
+    if ((first > 0 && index < margin) ||
+        ((last + 1) * _blockSize < count &&
+            _rows.cues.length - index <= margin)) {
+      _blocks.clear();
+      _complete = true;
+      _rows = layout(0, count);
+    }
+    return _rows;
+  }
+}
+
 class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     with SingleTickerProviderStateMixin {
   late final AnimationController _scroll;
   Object? _layoutKey;
+  Duration? _syncedPosition;
   Record? _rowsKey;
   Widget? _rows;
+  _InlineRows? _inline;
   SubtitleTrack _lines = SubtitleTrack.empty;
   List<double> _heights = const [];
   List<double> _offsets = const [];
@@ -93,6 +146,85 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     super.dispose();
   }
 
+  void _prepareLayout(
+    double width,
+    TextStyle style,
+    TextScaler scaler,
+    TextDirection direction,
+    Locale? locale,
+  ) {
+    if (widget.realBook) {
+      _singleLineHeight =
+          AudioSubtitleScroller.realRowHeight *
+          scaler.scale(widget.fontSize) /
+          widget.fontSize;
+      _inline = _InlineRows(
+        widget.track,
+        (start, end) => layoutInlineSubtitleLines(
+          track: widget.track,
+          startCue: start,
+          endCue: end,
+          width: width,
+          style: style,
+          textScaler: scaler,
+          textDirection: direction,
+          locale: locale,
+          duration: widget.duration,
+        ),
+      );
+      _heights = _offsets = const [];
+    } else {
+      _inline = null;
+      _lines = widget.track;
+      final painter = TextPainter(
+        textDirection: direction,
+        textScaler: scaler,
+        locale: locale,
+      );
+      try {
+        double measure(String text) {
+          painter.text = TextSpan(text: text, style: style);
+          painter.layout(maxWidth: width);
+          return painter.height;
+        }
+
+        _singleLineHeight = measure('\u5b57');
+        _heights = [for (final cue in _lines.cues) measure(cue.text)];
+      } finally {
+        painter.dispose();
+      }
+      var offset = 0.0;
+      _offsets = List<double>.filled(_heights.length, 0);
+      for (var i = 0; i < _heights.length; i++) {
+        _offsets[i] = offset;
+        offset += _heights[i];
+      }
+    }
+  }
+
+  void _updateWindow(_InlineRows inline, {required bool reset}) {
+    final visible = (widget.viewportHeight / _singleLineHeight).ceil();
+    final next = inline.at(widget.position, visible + widget.startLine);
+    if (identical(next, _lines)) return;
+    if (!reset && _shownIndex >= 0) {
+      final previous = _lines.cues[_shownIndex];
+      final anchor = next.cues.indexOf(previous);
+      if (anchor >= 0) {
+        // Rebase the running animation to the same physical row.
+        _scroll.value = _offset + (anchor - _shownIndex) * _singleLineHeight;
+      } else {
+        final direction = widget.position.inMilliseconds < previous.startMs
+            ? -1
+            : 1;
+        _scroll.value =
+            (next.indexAt(widget.position) - direction) * _singleLineHeight;
+      }
+    }
+    _shownIndex = -1;
+    _lines = next;
+    _rowsKey = null;
+  }
+
   void _syncLayout(
     double width,
     TextStyle style,
@@ -109,67 +241,48 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       locale,
       widget.realBook,
       widget.realBook ? widget.duration : Duration.zero,
+      widget.fontSize,
+      widget.realBook ? widget.viewportHeight : 0.0,
+      widget.startLine,
     );
     final changed = _layoutKey != key;
+    // Animation frames only change the paint offset. Reuse the selected rows
+    // until either the playback position or a layout input actually changes.
+    if (!changed && widget.position == _syncedPosition) return;
+    _syncedPosition = widget.position;
     _syncing = true;
     try {
       if (changed) {
         _layoutKey = key;
-        _lines = widget.realBook
-            ? layoutInlineSubtitleLines(
-                track: widget.track,
-                width: width,
-                style: style,
-                textScaler: scaler,
-                textDirection: direction,
-                locale: locale,
-                duration: widget.duration,
-              )
-            : widget.track;
-        final painter = TextPainter(
-          textDirection: direction,
-          textScaler: scaler,
-          locale: locale,
-        );
-        try {
-          if (widget.realBook) {
-            _singleLineHeight =
-                AudioSubtitleScroller.realRowHeight *
-                scaler.scale(widget.fontSize) /
-                widget.fontSize;
-            _heights = List<double>.filled(
-              _lines.cues.length,
-              _singleLineHeight,
-            );
-          } else {
-            double measure(String text) {
-              painter.text = TextSpan(text: text, style: style);
-              painter.layout(maxWidth: width);
-              return painter.height;
-            }
-
-            _singleLineHeight = measure('\u5b57');
-            _heights = [for (final cue in _lines.cues) measure(cue.text)];
-          }
-        } finally {
-          painter.dispose();
-        }
-        var offset = 0.0;
-        _offsets = List<double>.filled(_heights.length, 0);
-        for (var i = 0; i < _heights.length; i++) {
-          _offsets[i] = offset;
-          offset += _heights[i];
-        }
+        _prepareLayout(width, style, scaler, direction, locale);
       }
+      final inline = _inline;
+      if (inline != null) _updateWindow(inline, reset: changed);
       final index = _lines.indexAt(widget.position);
-      final target = index < 0 ? 0.0 : _offsets[index];
+      final target = index < 0 ? 0.0 : _rowOffset(index);
       if (changed || index < 0) {
         _scroll.value = target;
         _offset = target;
       } else if (index != _shownIndex) {
         // A paused seek may be the last update. Retarget in-flight animations
         // rather than depending on another player tick to catch up.
-        final delta = target - _offset;
+        var delta = target - _offset;
+        // For distant jumps the intervening rows have not been spoken.
+        // Show the destination immediately and animate the last row only.
+        final top = _baseOffset + delta;
+        if (inline != null &&
+            (top < 0 || top + _singleLineHeight > widget.viewportHeight)) {
+          delta = (delta.sign * _singleLineHeight)
+              .clamp(
+                -_baseOffset,
+                math.max(
+                  0.0,
+                  widget.viewportHeight - _singleLineHeight - _baseOffset,
+                ),
+              )
+              .toDouble();
+          _scroll.value = target - delta;
+        }
         if (delta.abs() < 0.5) {
           _scroll.value = target;
         } else {
@@ -188,6 +301,9 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
 
   int _firstRow() {
     final contentTop = _offset - _baseOffset;
+    if (_inline != null) {
+      return math.max(0, (contentTop / _singleLineHeight).ceil() - 1);
+    }
     var low = 0;
     var high = _offsets.length;
     while (low < high) {
@@ -227,7 +343,10 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
           return const SizedBox.shrink();
         }
         _syncLayout(constraints.maxWidth, style, scaler, direction, locale);
-        if (_lines.isEmpty) return _statusLine(style);
+        if (_lines.isEmpty ||
+            (_shownIndex < 0 && _lines.cues.first.endMs != null)) {
+          return _statusLine(style);
+        }
         final key = (
           _layoutKey,
           _shownIndex,
@@ -263,7 +382,10 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     );
   }
 
-  double _topOf(int index) => _baseOffset + _offsets[index] - _offset;
+  double _rowOffset(int index) =>
+      _inline != null ? index * _singleLineHeight : _offsets[index];
+
+  double _topOf(int index) => _baseOffset + _rowOffset(index) - _offset;
 
   Widget _statusLine(TextStyle style) {
     return Align(
@@ -318,7 +440,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       left: 0,
       right: 0,
       top: top,
-      height: _heights[index],
+      height: _inline != null ? _singleLineHeight : _heights[index],
       child: widget.onSeek == null
           ? content
           : Semantics(

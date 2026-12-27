@@ -4,6 +4,7 @@ import '../services/chapter_text_formatter.dart';
 import '../services/comment_image_saver.dart';
 import '../services/desktop_platform.dart';
 import 'reader/reader_illustration.dart';
+import 'expressive/expressive_motion.dart';
 
 class CommentImages extends StatelessWidget {
   const CommentImages({
@@ -29,14 +30,15 @@ class CommentImages extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final gallery =
+        (desktopGallery && isMediaDesktop) ||
+        (imageUrls.length > 1 && expressiveControls(context));
     final images = [
       for (final url in imageUrls) ChapterImage(url: url, alt: '评论配图'),
     ];
     Widget image(int index, {BoxFit? fit}) => ReaderIllustration(
       image: images[index],
-      gallery: desktopGallery && isMediaDesktop
-          ? (images: images, index: index)
-          : null,
+      gallery: gallery ? (images: images, index: index) : null,
       maxDecodeWidth: maxDecodeWidth,
       maxDecodeHeight: maxDecodeHeight,
       thumbnailFit: fit,

@@ -41,6 +41,7 @@ import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/cache/cache_list_anchor.dart';
 import '../widgets/cache/cache_page_widgets.dart';
 import '../widgets/home/home_design.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/shelf/shelf_design.dart';
 import '../widgets/wenku/wenku_ui.dart';
@@ -827,7 +828,7 @@ class _CachedBooksPageState extends State<CachedBooksPage> {
   }
 
   Widget _body(ColorScheme scheme, {required bool classic}) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const Center(child: PageLoadingIndicator());
     final count = _books.fold(0, (sum, item) => sum + item.stats.chapterCount);
     final textBytes = _books.fold(0, (sum, item) => sum + item.stats.byteCount);
     final imageBytes = _illustrationBytes?.values.fold(

@@ -35,6 +35,22 @@ class LegadoRuleEngine {
 
   final LegadoJsEngine _js;
 
+  static final _templateBracePattern = RegExp(r'\{\{([\s\S]*?)\}\}');
+  static final _putRulePattern = RegExp(r'@put:\{([^}]*)\}');
+  static final _jsTagPattern = RegExp(
+    r'<js>([\s\S]*?)</js>',
+    caseSensitive: false,
+  );
+  static final _simpleJsonPathPattern = RegExp(
+    r'^\$\.([A-Za-z0-9_$]+(?:\.[A-Za-z0-9_$]+)*)$',
+  );
+  static final _jsonKeyPattern = RegExp(r'^[a-zA-Z0-9_.\[\]]+$');
+  static final Map<String, JsonPath> _jsonPathCache = <String, JsonPath>{};
+
+  static const _jsonCacheMaxLength = 8192;
+  String? _lastJsonSource;
+  Object? _lastJsonValue;
+
   // Several independent selectors usually read the same immutable response.
   // Limit retention to one small document. Selector chains never mutate it.
   String? _lastSource;
@@ -105,6 +121,16 @@ class LegadoRuleEngine {
   }) async {
     final trimmed = rawRule.trim();
     if (trimmed.isEmpty) return '';
+
+    if (_simpleJsonPathPattern.hasMatch(trimmed)) {
+      final rawJson = content is String ? content : jsonEncode(content);
+      final values = _evalJsonPath(rawJson, trimmed, asElements: false);
+      var out = values.join('\n').trim();
+      if (isUrl && out.isNotEmpty) {
+        out = LegadoHttpClient.resolveUrl(ctx.baseUrl, out);
+      }
+      return out;
+    }
 
     final (ruleBody, putMap) = _extractPutRules(trimmed);
     if (putMap.isNotEmpty) {
@@ -275,7 +301,9 @@ class LegadoRuleEngine {
     required dynamic content,
     required LegadoJsContext ctx,
   }) async {
-    final matches = RegExp(r'\{\{([\s\S]*?)\}\}').allMatches(template).toList();
+    final matches = _templateBracePattern
+        .allMatches(template)
+        .toList(growable: false);
     if (matches.isEmpty) return template;
     final sb = StringBuffer();
     var last = 0;
@@ -326,8 +354,9 @@ class LegadoRuleEngine {
   static (String remaining, Map<String, String> puts) _extractPutRules(
     String rule,
   ) {
+    if (!rule.contains('@put:')) return (rule.trim(), const {});
     final puts = <String, String>{};
-    final out = rule.replaceAllMapped(RegExp(r'@put:\{([^}]*)\}'), (m) {
+    final out = rule.replaceAllMapped(_putRulePattern, (m) {
       final body = m.group(1) ?? '';
       for (final part in body.split(',')) {
         final idx = part.indexOf(':');
@@ -345,12 +374,15 @@ class LegadoRuleEngine {
   static List<({bool isJs, String text})> _splitJsSegments(String rule) {
     final segments = <({bool isJs, String text})>[];
     var rest = rule.trim();
+    if (!rest.contains('@js:') &&
+        !(rest.contains('<') && rest.toLowerCase().contains('<js>'))) {
+      return [(isJs: false, text: rest)];
+    }
 
     // First split any `<js>...</js>` blocks in order.
-    final tagRe = RegExp(r'<js>([\s\S]*?)</js>', caseSensitive: false);
-    if (tagRe.hasMatch(rest)) {
+    if (_jsTagPattern.hasMatch(rest)) {
       var cursor = 0;
-      for (final m in tagRe.allMatches(rest)) {
+      for (final m in _jsTagPattern.allMatches(rest)) {
         final before = rest.substring(cursor, m.start).trim();
         if (before.isNotEmpty) {
           segments.addAll(_splitAtJs(before));
@@ -586,13 +618,23 @@ class LegadoRuleEngine {
   static bool _looksLikeJsonKey(String rawStr, String rule) {
     final t = rawStr.trimLeft();
     if (!t.startsWith('{') && !t.startsWith('[')) return false;
-    return RegExp(r'^[a-zA-Z0-9_.\[\]]+$').hasMatch(rule) &&
+    return _jsonKeyPattern.hasMatch(rule) &&
         !rule.startsWith('class.') &&
         !rule.startsWith('tag.') &&
         !rule.startsWith('id.');
   }
 
   // ── JSONPath ─────────────────────────────────────────────────────────────
+
+  dynamic _decodeJsonCached(String rawJson) {
+    if (identical(rawJson, _lastJsonSource)) return _lastJsonValue;
+    final decoded = jsonDecode(rawJson);
+    if (rawJson.length <= _jsonCacheMaxLength) {
+      _lastJsonSource = rawJson;
+      _lastJsonValue = decoded;
+    }
+    return decoded;
+  }
 
   List<String> _evalJsonPath(
     String rawJson,
@@ -601,15 +643,28 @@ class LegadoRuleEngine {
   }) {
     dynamic decoded;
     try {
-      decoded = jsonDecode(rawJson);
+      decoded = _decodeJsonCached(rawJson);
     } catch (_) {
       return const [];
     }
+    final simple = _simpleJsonPathPattern.firstMatch(expr);
+    if (simple != null) {
+      Object? value = decoded;
+      for (final key in simple.group(1)!.split('.')) {
+        if (value is! Map || !value.containsKey(key)) return const [];
+        value = value[key];
+      }
+      return _jsonValuesToStrings(value, asElements: asElements);
+    }
     try {
-      final jp = JsonPath(expr);
-      final matches = jp.read(decoded);
+      var jp = _jsonPathCache[expr];
+      if (jp == null) {
+        jp = JsonPath(expr);
+        if (_jsonPathCache.length >= 256) _jsonPathCache.clear();
+        _jsonPathCache[expr] = jp;
+      }
       final out = <String>[];
-      for (final m in matches) {
+      for (final m in jp.read(decoded)) {
         final v = m.value;
         if (v == null) continue;
         if (asElements && v is List) {
@@ -627,6 +682,23 @@ class LegadoRuleEngine {
     } catch (_) {
       return const [];
     }
+  }
+
+  static List<String> _jsonValuesToStrings(
+    Object? value, {
+    required bool asElements,
+  }) {
+    if (value == null) return const [];
+    if (asElements && value is List) {
+      final out = <String>[];
+      for (final item in value) {
+        if (item == null) continue;
+        out.add(item is Map || item is List ? jsonEncode(item) : '$item');
+      }
+      return out;
+    }
+    if (value is Map || value is List) return [jsonEncode(value)];
+    return [value.toString()];
   }
 
   // ── XPath ────────────────────────────────────────────────────────────────
@@ -979,7 +1051,7 @@ class LegadoRuleEngine {
   // ── Top-level combinator splitting (ignores inside quotes/braces) ─────────
 
   static bool _containsTopLevel(String s, String op) =>
-      _splitTopLevel(s, op).length > 1;
+      s.contains(op) && _splitTopLevel(s, op).length > 1;
 
   static List<String> _splitTopLevel(String s, String op) {
     final out = <String>[];

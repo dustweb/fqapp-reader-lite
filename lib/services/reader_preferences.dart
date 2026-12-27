@@ -112,6 +112,16 @@ enum ReaderColumnMode {
 
 @immutable
 class ReaderPreferences {
+  Iterable<String> get backgroundPaths sync* {
+    if (useCustomImage && customImagePath.isNotEmpty) yield customImagePath;
+    for (final suffix in const ['', 'Night', 'EInk']) {
+      if (style.integer('bgType$suffix') == 2) {
+        final path = style.text('bgStr$suffix');
+        if (path.isNotEmpty) yield path;
+      }
+    }
+  }
+
   static Future<void>? _writes;
 
   static const List<double> fontSizes = <double>[

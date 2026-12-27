@@ -4,12 +4,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'app_refresh_indicator.dart';
 import '../models/media_item.dart';
 import '../models/real_drama_feed.dart';
 import '../pages/real_drama_provider.dart';
 import '../services/desktop_platform.dart';
 import 'home/home_design.dart';
 import 'home/home_media_card.dart';
+import 'home/poster_grid.dart';
 import 'tablet_layout.dart';
 
 /// 短剧页顶栏「真人剧」频道视图。
@@ -292,9 +294,20 @@ class _RealDramaChannelViewState extends ConsumerState<RealDramaChannelView> {
         : 3;
     final bottomPad = isWindowsDesktop ? 24.0 : widget.bottomInset + 20.0;
 
-    return RefreshIndicator(
-      color: accent,
-      onRefresh: () => ref.read(realDramaProvider.notifier).refresh(),
+    return AppRefreshIndicator(
+      key: ValueKey((state.selectedBoardId, state.selectedCategoryId)),
+      loading: !widget.active || state.loading || state.loadingMore,
+      onRefresh: () async {
+        await ref.read(realDramaProvider.notifier).refresh();
+        if (!context.mounted || !widget.active) return;
+        final next = ref.read(realDramaProvider);
+        if (next.error != null &&
+            next.items.isNotEmpty &&
+            next.selectedBoardId == state.selectedBoardId &&
+            next.selectedCategoryId == state.selectedCategoryId) {
+          showRefreshFailure(context);
+        }
+      },
       child: CustomScrollView(
         key: const Key('real_drama_grid'),
         controller: _scrollController,
@@ -303,11 +316,13 @@ class _RealDramaChannelViewState extends ConsumerState<RealDramaChannelView> {
           SliverPadding(
             padding: EdgeInsets.fromLTRB(horizontalPad, 6, horizontalPad, 12),
             sliver: SliverGrid(
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: columns,
-                crossAxisSpacing: wide && isWindowsDesktop ? 12 : 8,
-                mainAxisSpacing: 16,
-                childAspectRatio: wide ? 0.58 : 0.47,
+              gridDelegate: PosterGrid.dramaDelegate(
+                context,
+                side: horizontalPad,
+                columns: columns,
+                gap: wide && isWindowsDesktop ? 12 : 8,
+                rowGap: 16,
+                aspect: wide ? 0.58 : 0.47,
               ),
               delegate: SliverChildBuilderDelegate((context, index) {
                 final item = state.items[index];
@@ -682,80 +697,76 @@ class _RealDramaCard extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x0A000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 2),
+      child: PosterCard(
+        cover: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 8,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) => StoryCover(
+                    item: item,
+                    cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
+                    alignment: Alignment.topCenter,
                   ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
-                      ),
-                    ),
-                    if (rankValue != null && rankValue <= 99)
-                      Positioned(
-                        top: 6,
-                        left: 6,
-                        child: _RankBadge(rank: rankValue, eink: palette.eink),
-                      ),
-                    if (tagText.isNotEmpty)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xB3000000),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            tagText,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ),
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: palette.dark
-                              ? palette.line
-                              : const Color(0x0F000000),
-                          width: 0.5,
-                        ),
-                      ),
-                    ),
-                  ],
                 ),
-              ),
+                if (rankValue != null && rankValue <= 99)
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    child: _RankBadge(rank: rankValue, eink: palette.eink),
+                  ),
+                if (tagText.isNotEmpty)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xB3000000),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        tagText,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: palette.dark
+                          ? palette.line
+                          : const Color(0x0F000000),
+                      width: 0.5,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 7),
+        ),
+        details: [
           Text(
             item.title,
             maxLines: 2,
