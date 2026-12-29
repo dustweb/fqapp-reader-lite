@@ -2,9 +2,13 @@ import 'dart:convert';
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3ETabs, M3ESwitch, M3EProgressIndicator;
+    show M3ESlider, M3ESliderThumb, M3ETabs, M3ESwitch, M3EProgressIndicator;
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/services.dart';
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -23,14 +27,17 @@ import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_epub_document.dart';
 import 'package:fqapp/services/reader_preferences.dart';
+import 'package:fqapp/services/reader_search_options.dart';
 import 'package:fqapp/services/text_replacement_engine.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
 import 'package:fqapp/widgets/app_ui/app_ui_scope.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_value_slider.dart';
 import 'package:fqapp/widgets/reader/reader_bookmarks_panel.dart';
 import 'package:fqapp/widgets/reader/reader_classic_chrome.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_find_panel.dart';
+import 'package:fqapp/widgets/reader/reader_panel_scroll_anchor.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 import 'package:fqapp/widgets/reader/reader_paragraph_menu.dart';
@@ -57,6 +64,52 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     resetAppUiTestDiagnostics();
   });
+
+  testWidgets(
+    'Expressive slider respects system and performance motion settings',
+    (tester) async {
+      for (final (system, lite) in [
+        (true, false),
+        (false, true),
+        (false, false),
+      ]) {
+        double? committed;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: system),
+              child: PerformanceScope(
+                preferences: PerformancePreferences(enabled: lite),
+                child: Scaffold(
+                  body: ReaderExpressiveSlider(
+                    value: 0.5,
+                    min: 0,
+                    max: 1,
+                    divisions: 10,
+                    format: (v) => v.toString(),
+                    onChanged: (_) {},
+                    onChangeEnd: (v) => committed = v,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final slider = find.byType(M3ESlider);
+        final gesture = await tester.startGesture(tester.getCenter(slider));
+        await gesture.moveBy(const Offset(24, 0));
+        await gesture.moveBy(const Offset(80, 0));
+        await tester.pump();
+        expect(
+          tester.widget<M3ESliderThumb>(find.byType(M3ESliderThumb)).pressed,
+          !system && !lite,
+        );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(committed, greaterThan(0.5));
+      }
+    },
+  );
 
   group('目录', () {
     testWidgets('目录菜单位于工具栏下方，整行切换字数并反映当前状态', (tester) async {
@@ -922,40 +975,1129 @@ void main() {
   });
 
   group('章内查找', () {
-    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
-      testWidgets('章内查找桌面按钮按当前匹配位置前后翻找 ${style.name}', (tester) async {
-        final store = await _style(style);
+    ScrollPosition resultsPosition(WidgetTester tester) => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('reader-find-results')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
+
+    testWidgets('双向列表的锚点保留负偏移，重开后仍在原来的行', (tester) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      final memory = ReaderPanelScrollMemory();
+      final anchor = ReaderPanelScrollAnchor(controller, memory: memory);
+      const center = ValueKey('origin');
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: CustomScrollView(
+            center: center,
+            controller: controller,
+            slivers: [
+              SliverList.builder(
+                itemCount: 30,
+                itemBuilder: (_, i) => SizedBox(
+                  key: anchor.keyFor('${29 - i}', index: 29 - i),
+                  height: 60,
+                ),
+              ),
+              const SliverToBoxAdapter(
+                key: center,
+                child: SizedBox(height: 1200),
+              ),
+            ],
+          ),
+        ),
+      );
+      controller.jumpTo(-750);
+      await tester.pumpAndSettle();
+      anchor.capture();
+      expect(memory.initialOffset, -750);
+      final before = anchor.visibleRow;
+      expect(before, isNotNull);
+      controller.jumpTo(200);
+      await tester.pumpAndSettle();
+      anchor.restore();
+      await tester.pumpAndSettle();
+      expect(controller.offset, closeTo(-750, .5));
+      expect(anchor.visibleRow, before);
+    });
+
+    testWidgets('书斋查找从导航按钮用 Page Up 和 Page Down 翻动结果', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: List.generate(
+            50,
+            (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+          ),
+          preset: ReaderThemePreset.light,
+          initialQuery: 'a',
+        ),
+      );
+      final status = find.byKey(const ValueKey('reader-find-status'));
+      expect(tester.getSemantics(status).flagsCollection.isLiveRegion, isTrue);
+      final icon = find.descendant(
+        of: find.byKey(const ValueKey('reader-find-next')),
+        matching: find.byIcon(Icons.keyboard_arrow_down),
+      );
+      final focus = Focus.of(tester.element(icon));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      final first = find.byKey(const ValueKey('reader-find-result-0'));
+      expect(first.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+      expect(first.hitTestable(), findsNothing);
+      expect(focus.hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+      await tester.pumpAndSettle();
+      expect(first.hitTestable(), findsOneWidget);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+    testWidgets('书斋查找在矮窗口先用 Page Down 显示计数，再翻动结果', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: List.generate(
+            100,
+            (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+          ),
+          preset: ReaderThemePreset.light,
+          initialQuery: 'a',
+        ),
+        size: const Size(330, 205),
+      );
+      final icon = find.descendant(
+        of: find.byKey(const ValueKey('reader-find-next')),
+        matching: find.byIcon(Icons.keyboard_arrow_down),
+      );
+      Focus.of(tester.element(icon)).requestFocus();
+      await tester.pumpAndSettle();
+      final status = find.text('100 处匹配');
+      final header = Scrollable.of(tester.element(status)).position;
+      final resultScroll = find
+          .descendant(
+            of: find.byKey(const ValueKey('reader-find-results')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final results = tester.state<ScrollableState>(resultScroll).position;
+      // Focusing a partially clipped button may scroll it into view. Start
+      // from the top of the header while keeping focus on that same button.
+      header.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(status.hitTestable(), findsNothing);
+      final before = results.pixels;
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+      expect(status.hitTestable(), findsOneWidget);
+      expect(results.pixels, before);
+      expect(header.pixels, closeTo(header.maxScrollExtent, 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pumpAndSettle();
+      expect(results.pixels, greaterThan(before));
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+    testWidgets('书斋查找顶部优先处理滚轮，到边界后滚动结果', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: List.generate(
+            100,
+            (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+          ),
+          preset: ReaderThemePreset.light,
+          initialQuery: 'a',
+        ),
+      );
+      final title = find.text('章内查找');
+      final list = find.byKey(const ValueKey('reader-find-results'));
+      final resultScroll = find.descendant(
+        of: list,
+        matching: find.byType(Scrollable),
+      );
+      ScrollPosition results() =>
+          tester.state<ScrollableState>(resultScroll.first).position;
+      Future<void> wheel(Offset position, double delta) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.mouse,
+            position: position,
+            scrollDelta: Offset(0, delta),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final header = Scrollable.of(tester.element(title)).position;
+      expect(header.maxScrollExtent, 0);
+      final point = tester.getCenter(title);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await wheel(point, 100);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(results().pixels, 0);
+      await wheel(point, 100);
+      expect(results().pixels, 100);
+
+      results().jumpTo(0);
+      tester.view.physicalSize = const Size(330, 205);
+      await tester.pumpAndSettle();
+      final shortHeader = Scrollable.of(tester.element(title)).position;
+      expect(shortHeader.maxScrollExtent, greaterThan(0));
+      final shortPoint = tester.getCenter(title);
+      await wheel(shortPoint, 500);
+      expect(shortHeader.pixels, shortHeader.maxScrollExtent);
+      expect(results().pixels, 0);
+      await wheel(shortPoint, 100);
+      expect(results().pixels, 100);
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+    testWidgets(
+      '书斋查找标题上滑可浏览结果，回到顶部后下拉可以关闭弹层',
+      (tester) async {
+        final store = await _style(AppThemeStyle.archive);
         final launched = await _launch<ReaderFindPanelSelection>(
           tester,
           store,
-          const ReaderFindPanel(
-            paragraphs: [ReaderFindParagraph(start: 40, text: '😀 中文内容中文')],
+          ReaderFindPanel(
+            paragraphs: List.generate(
+              100,
+              (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+            ),
             preset: ReaderThemePreset.light,
-            autofocus: true,
+            initialQuery: 'a',
           ),
-          size: const Size(330, 580),
-          textScale: 1.3,
+          jellySheet: true,
         );
-        final field = find.byKey(const ValueKey('reader-find-field'));
-        final previous = find.byKey(const ValueKey('reader-find-previous'));
-        final next = find.byKey(const ValueKey('reader-find-next'));
-        expect(tester.widget<IconButton>(previous).onPressed, isNull);
-        await tester.enterText(field, '中文');
-        await tester.pump(const Duration(milliseconds: 200));
+        final title = find.text('章内查找');
+        final results = resultsPosition(tester);
+        final header = Scrollable.of(tester.element(title)).position;
+        expect(header.maxScrollExtent, 0);
+        expect(results.pixels, 0);
+        await tester.drag(title, const Offset(0, -150));
         await tester.pumpAndSettle();
-        expect(tester.widget<IconButton>(next).onPressed, isNotNull);
-        final backwards = style == AppThemeStyle.classic;
-        await tester.tap(backwards ? previous : next);
+        expect(results.pixels, greaterThan(0));
+        expect(launched.closed, isFalse);
+        await tester.drag(title, const Offset(0, 210));
         await tester.pumpAndSettle();
-        final session = launched.value!;
-        expect(session.selectedIndex, backwards ? 1 : 0);
+        expect(results.pixels, 0);
+        expect(launched.closed, isFalse);
+        await tester.drag(title, const Offset(0, 210));
+        await tester.pumpAndSettle();
+        expect(launched.closed, isTrue);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets(
+      '书斋查找矮窗口先拖动顶部，到边界后继续拖动结果',
+      (tester) async {
+        final store = await _style(AppThemeStyle.archive);
+        await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          ReaderFindPanel(
+            paragraphs: List.generate(
+              100,
+              (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+            ),
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+          ),
+          size: const Size(330, 240),
+          jellySheet: true,
+        );
+        final title = find.text('章内查找');
+        final header = Scrollable.of(tester.element(title)).position;
+        final results = resultsPosition(tester);
+        expect(header.maxScrollExtent, greaterThan(0));
+        await tester.drag(title, const Offset(0, -170));
+        await tester.pumpAndSettle();
+        expect(header.pixels, closeTo(header.maxScrollExtent, .5));
+        expect(results.pixels, 0);
+        final status = find.text('100 处匹配');
+        expect(status.hitTestable(), findsOneWidget);
+        await tester.drag(status, const Offset(0, -95));
+        await tester.pumpAndSettle();
+        expect(header.pixels, closeTo(header.maxScrollExtent, .5));
+        final after = results.pixels;
+        expect(after, greaterThan(0));
+
+        await tester.drag(status, const Offset(0, 170));
+        await tester.pumpAndSettle();
+        expect(header.pixels, closeTo(header.minScrollExtent, .5));
+        expect(results.pixels, after);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets(
+      '书斋查找标题支持触控板平移结果',
+      (tester) async {
+        final store = await _style(AppThemeStyle.archive);
+        await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          ReaderFindPanel(
+            paragraphs: List.generate(
+              100,
+              (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+            ),
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+          ),
+          size: const Size(800, 600),
+          jellySheet: true,
+        );
+        final title = find.text('章内查找');
+        final header = Scrollable.of(tester.element(title)).position;
+        final results = resultsPosition(tester);
+        expect(header.maxScrollExtent, 0);
+        expect(results.pixels, 0);
+        await tester.trackpadFling(title, const Offset(0, -140), 450);
+        await tester.pumpAndSettle();
+        expect(results.pixels, greaterThan(0));
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+      }),
+    );
+
+    testWidgets('章内查找双向滚动报告实际最上方结果的无障碍索引', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      final paragraphs = List.generate(
+        100,
+        (i) => ReaderFindParagraph(start: i * 10, text: 'abc $i'),
+      );
+      final matches = (await findInReader(paragraphs, 'a')).matches;
+      await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: paragraphs,
+          preset: ReaderThemePreset.light,
+          initialQuery: 'a',
+          previousSelection: ReaderFindPanelSelection(
+            query: 'a',
+            options: const ReaderSearchOptions(),
+            matches: matches,
+            selectedIndex: 50,
+          ),
+        ),
+      );
+      final list = find.byKey(const ValueKey('reader-find-results'));
+      final results = tester
+          .state<ScrollableState>(
+            find.descendant(of: list, matching: find.byType(Scrollable)).first,
+          )
+          .position;
+      for (final offset in [0.0, -120.0, -550.0, 120.0]) {
+        results.jumpTo(offset);
+        await tester.pumpAndSettle();
+        final first = _firstVisibleFindResult(tester, matches.length)!.$1;
+        var root = tester.getSemantics(list);
+        while (root.parent is SemanticsNode) {
+          root = root.parent!;
+        }
+        final scrollNodes = <SemanticsNode>[];
+        void visit(SemanticsNode node) {
+          if (node.scrollChildCount == matches.length) scrollNodes.add(node);
+          node.visitChildren((child) {
+            visit(child);
+            return true;
+          });
+        }
+
+        visit(root);
         expect(
-          session.matches[session.selectedIndex].start,
-          backwards ? 47 : 43,
+          scrollNodes.single.scrollIndex,
+          first,
+          reason: 'offset: $offset',
         );
+      }
+    });
+
+    testWidgets('经典查找只播报当前状态，非法正则和超长输入不显示无匹配', (tester) async {
+      final store = await _style(AppThemeStyle.classic);
+      await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 0, text: 'abc')],
+          preset: ReaderThemePreset.light,
+          initialQuery: '[',
+          initialOptions: ReaderSearchOptions(regularExpression: true),
+        ),
+      );
+      final status = find.byKey(const ValueKey('reader-find-status'));
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final empty = find.text('本章没有匹配文字');
+      expect(find.textContaining('正则表达式无效'), findsOneWidget);
+      expect(empty, findsNothing);
+      expect(tester.getSemantics(status).flagsCollection.isLiveRegion, isTrue);
+
+      await tester.enterText(field, 'z' * 121);
+      await tester.pumpAndSettle();
+      expect(find.text('查找文字请控制在 120 字以内'), findsOneWidget);
+      expect(empty, findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('reader-search-regex')));
+      tester
+          .widget<TextField>(field)
+          .controller!
+          .value = const TextEditingValue(
+        text: 'z',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange(start: 0, end: 1),
+      );
+      await tester.pump();
+      expect(find.text('完成输入后查找'), findsOneWidget);
+      expect(empty, findsNothing);
+      expect(tester.getSemantics(status).flagsCollection.isLiveRegion, isFalse);
+
+      await tester.enterText(field, 'z');
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(empty, findsOneWidget);
+    });
+
+    for (final style in [AppThemeStyle.classic, AppThemeStyle.archive]) {
+      testWidgets('章内查找缩放首帧保留浏览行的偏移和键盘焦点 ${style.name}', (tester) async {
+        final store = await _style(style);
+        final paragraphs = List.generate(
+          100,
+          (i) => ReaderFindParagraph(
+            start: i * 100,
+            text: 'a${'字' * (i.isEven ? 34 : 50)}',
+          ),
+        );
+        final matches = (await findInReader(paragraphs, 'a')).matches;
+        final launched = await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          ReaderFindPanel(
+            paragraphs: paragraphs,
+            initialQuery: 'a',
+            preset: ReaderThemePreset.light,
+            previousSelection: ReaderFindPanelSelection(
+              query: 'a',
+              options: const ReaderSearchOptions(),
+              matches: matches,
+              selectedIndex: 49,
+            ),
+          ),
+          size: const Size(420, 844),
+        );
+        final list = find.byKey(const ValueKey('reader-find-results'));
+        final scroll = find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first;
+        tester.state<ScrollableState>(scroll).position.jumpTo(217);
+        await tester.pumpAndSettle();
+        final before = _firstVisibleFindResult(tester, matches.length)!;
+        expect(before.$2, lessThan(-2));
+        final focusedIndex = before.$1 + 1;
+        final row = find.byKey(ValueKey('reader-find-result-$focusedIndex'));
+        final label = find
+            .descendant(of: row, matching: find.byType(RichText))
+            .first;
+        Focus.of(tester.element(label)).requestFocus();
+        await tester.pumpAndSettle();
+        expect(Focus.of(tester.element(label)).hasPrimaryFocus, isTrue);
+
+        tester.view.physicalSize = const Size(320, 844);
+        await tester.pump();
+        final firstFrame = _firstVisibleFindResult(tester, matches.length)!;
+        expect(firstFrame.$1, before.$1);
+        expect(firstFrame.$2, closeTo(before.$2, 1));
+        await tester.pumpAndSettle();
+        expect(row.hitTestable(), findsOneWidget);
+        expect(Focus.of(tester.element(label)).hasPrimaryFocus, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(launched.value?.selectedIndex, focusedIndex);
+      }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+      for (final backwards in [true, false]) {
+        testWidgets(
+          '章内查找${backwards ? '上一条' : '下一条'}与反向循环 ${style.name}',
+          (tester) async {
+            const size = Size(330, 580);
+            const scale = 1.3;
+            final store = await _style(style);
+            final launched = await _launch<ReaderFindPanelSelection>(
+              tester,
+              store,
+              const ReaderFindPanel(
+                paragraphs: [ReaderFindParagraph(start: 40, text: '😀 中文内容中文')],
+                preset: ReaderThemePreset.light,
+                autofocus: true,
+              ),
+              size: size,
+              textScale: scale,
+            );
+            final field = find.byKey(const ValueKey('reader-find-field'));
+            final previous = find.byKey(const ValueKey('reader-find-previous'));
+            final next = find.byKey(const ValueKey('reader-find-next'));
+            if (defaultTargetPlatform != TargetPlatform.linux) {
+              for (final button in [previous, next]) {
+                expect(
+                  tester.getSize(button).shortestSide,
+                  greaterThanOrEqualTo(48),
+                );
+              }
+            }
+            expect(tester.widget<IconButton>(previous).onPressed, isNull);
+            await tester.enterText(field, '中文');
+            await tester.pump(const Duration(milliseconds: 200));
+            await tester.pumpAndSettle();
+            expect(tester.widget<IconButton>(next).onPressed, isNotNull);
+            await tester.tap(backwards ? previous : next);
+            await tester.pumpAndSettle();
+            final session = launched.value!;
+            expect(session.selectedIndex, backwards ? 1 : 0);
+            expect(
+              session.matches[session.selectedIndex].start,
+              backwards ? 47 : 43,
+            );
+            expect(tester.takeException(), isNull);
+            final reopened = await _launch<ReaderFindPanelSelection>(
+              tester,
+              store,
+              ReaderFindPanel(
+                paragraphs: const [
+                  ReaderFindParagraph(start: 40, text: '😀 中文内容中文'),
+                ],
+                preset: ReaderThemePreset.light,
+                initialQuery: session.query,
+                previousSelection: session,
+              ),
+              size: size,
+              textScale: scale,
+            );
+            expect(
+              find.text('第 ${session.selectedIndex + 1} / 2 处匹配'),
+              findsOneWidget,
+            );
+            await tester.tap(backwards ? next : previous);
+            await tester.pumpAndSettle();
+            expect(reopened.value!.selectedIndex, backwards ? 0 : 1);
+          },
+          variant: const TargetPlatformVariant({
+            TargetPlatform.linux,
+            TargetPlatform.android,
+            TargetPlatform.iOS,
+          }),
+        );
+      }
+
+      testWidgets('截断后保留第 500 条的位置和提示，小窗口不溢出 ${style.name}', (tester) async {
+        final store = await _style(style);
+        final paragraphs = [ReaderFindParagraph(start: 0, text: 'a' * 501)];
+        final result = await findInReader(paragraphs, 'a');
+        await _launch<ReaderFindPanelSelection>(
+          tester,
+          store,
+          ReaderFindPanel(
+            paragraphs: paragraphs,
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+            previousSelection: ReaderFindPanelSelection(
+              query: 'a',
+              options: const ReaderSearchOptions(),
+              matches: result.matches,
+              selectedIndex: 499,
+            ),
+          ),
+          size: const Size(320, 640),
+          textScale: 1.5,
+        );
+        expect(find.text('第 500 / 500 处匹配 · 仅显示前 500 处'), findsOneWidget);
+        final last = find.byKey(const ValueKey('reader-find-result-499'));
+        expect(last.hitTestable(), findsOneWidget);
+        tester.view.physicalSize = const Size(320, 300);
+        await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-      }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+        expect(
+          tester
+              .getRect(last)
+              .overlaps(
+                tester.getRect(
+                  find.byKey(const ValueKey('reader-find-results')),
+                ),
+              ),
+          isTrue,
+        );
+        final next = find.byKey(const ValueKey('reader-find-next'));
+        await tester.ensureVisible(next);
+        await tester.pumpAndSettle();
+        expect(next.hitTestable(), findsOneWidget);
+      });
+
+      for (final (count, target) in [(3, 1), (3, 2), (50, 48), (50, 49)]) {
+        testWidgets('重开第 ${target + 1}/$count 条填满尾部并跨样式保留当前项 ${style.name}', (
+          tester,
+        ) async {
+          final store = await _style(style);
+          final paragraphs = List.generate(
+            count,
+            (i) => ReaderFindParagraph(
+              start: i * 100,
+              text: count == 3 ? 'abc' : 'a${'字' * (i.isEven ? 26 : 36)}',
+            ),
+          );
+          final result = await findInReader(paragraphs, 'a');
+          await _launch<ReaderFindPanelSelection>(
+            tester,
+            store,
+            ReaderFindPanel(
+              paragraphs: paragraphs,
+              preset: ReaderThemePreset.light,
+              initialQuery: 'a',
+              previousSelection: ReaderFindPanelSelection(
+                query: 'a',
+                options: const ReaderSearchOptions(),
+                matches: result.matches,
+                selectedIndex: target,
+              ),
+            ),
+          );
+          final list = find.byKey(const ValueKey('reader-find-results'));
+          Finder row(int i) => find.byKey(ValueKey('reader-find-result-$i'));
+          void verify() {
+            final bounds = tester.getRect(list);
+            expect(row(target).hitTestable(), findsOneWidget);
+            expect(row(target - 1).hitTestable(), findsOneWidget);
+            final last = tester.getRect(row(count - 1));
+            if (count == 3) {
+              expect(tester.getRect(row(0)).top, closeTo(bounds.top, 1));
+              expect(last.bottom, lessThanOrEqualTo(bounds.bottom + 1));
+              // The upper sliver builds backwards. Its semantic indices must
+              // still increase in visual order across the split.
+              for (var i = 0; i < count; i++) {
+                final indexed = find
+                    .ancestor(
+                      of: row(i),
+                      matching: find.byType(IndexedSemantics),
+                    )
+                    .first;
+                expect(tester.widget<IndexedSemantics>(indexed).index, i);
+                if (i > 0) {
+                  expect(
+                    tester.getTopLeft(row(i)).dy,
+                    greaterThan(tester.getTopLeft(row(i - 1)).dy),
+                  );
+                }
+              }
+            } else {
+              expect(last.bottom, closeTo(bounds.bottom, 1));
+            }
+          }
+
+          verify();
+          // Check each frame while resizing. Settling between widths would
+          // hide a one-frame reset of the tail alignment.
+          final widths = List.generate(16, (i) => 390.0 - i * 5);
+          for (final width in [...widths.skip(1), ...widths.reversed.skip(1)]) {
+            tester.view.physicalSize = Size(width, 844);
+            await tester.pump(const Duration(milliseconds: 16));
+            verify();
+          }
+          if (count != 3) {
+            tester.view.physicalSize = const Size(320, 844);
+            await tester.pump();
+            verify();
+            final wrapped = tester.getSize(row(count - 1)).height;
+            tester.view.physicalSize = const Size(760, 844);
+            await tester.pump();
+            verify();
+            expect(tester.getSize(row(count - 1)).height, lessThan(wrapped));
+            tester.view.physicalSize = const Size(390, 844);
+            await tester.pump();
+            verify();
+          }
+          await store.select(
+            style == AppThemeStyle.classic
+                ? AppThemeStyle.archive
+                : AppThemeStyle.classic,
+          );
+          await tester.pumpAndSettle();
+          verify();
+        });
+      }
+
+      for (final count in [7, 50]) {
+        testWidgets('拖动后缩放窗口重新对齐末条 $count ${style.name}', (tester) async {
+          final store = await _style(style);
+          final paragraphs = List.generate(
+            count,
+            (i) => ReaderFindParagraph(start: i * 5, text: 'abc'),
+          );
+          final result = await findInReader(paragraphs, 'a');
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          const large = Size(390, 844);
+          tester.view.physicalSize = large;
+          final panel = ReaderFindPanel(
+            paragraphs: paragraphs,
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+            previousSelection: ReaderFindPanelSelection(
+              query: 'a',
+              options: const ReaderSearchOptions(),
+              matches: result.matches,
+              selectedIndex: count - 1,
+            ),
+          );
+          Future<void> mount(double scale) async {
+            await tester.pumpWidget(
+              AppUiHost(
+                store: store,
+                home: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: Scaffold(body: panel),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          await mount(1);
+          final list = find.byKey(const ValueKey('reader-find-results'));
+          final last = find.byKey(ValueKey('reader-find-result-${count - 1}'));
+          void verifyLarge() {
+            expect(last.hitTestable(), findsOneWidget);
+            if (count == 7 && style == AppThemeStyle.classic) {
+              final first = find.byKey(const ValueKey('reader-find-result-0'));
+              expect(
+                tester.getRect(first).top,
+                closeTo(tester.getRect(list).top, 1),
+              );
+            } else {
+              expect(
+                tester.getRect(last).bottom,
+                closeTo(tester.getRect(list).bottom, 1),
+              );
+            }
+          }
+
+          verifyLarge();
+          // Drag against the end without moving the list.
+          await tester.drag(list, const Offset(0, -100));
+          await tester.pumpAndSettle();
+          tester.view.physicalSize = const Size(320, 300);
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsOneWidget);
+          await tester.drag(list, const Offset(0, 100));
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsNothing);
+          await tester.drag(list, const Offset(0, -160));
+          await tester.pumpAndSettle();
+          tester.view.physicalSize = large;
+          await tester.pumpAndSettle();
+          verifyLarge();
+          await mount(2);
+          expect(last.hitTestable(), findsOneWidget);
+          await mount(1);
+          verifyLarge();
+        });
+      }
+
+      for (final target in [249, 499]) {
+        testWidgets('第 ${target + 1} 条附近拖动时收起键盘，松手后尊重最后的浏览位置 ${style.name}', (
+          tester,
+        ) async {
+          final store = await _style(style);
+          final paragraphs = List.generate(
+            500,
+            (i) => ReaderFindParagraph(start: i * 100, text: 'a${'字' * 70}'),
+          );
+          final result = await findInReader(paragraphs, 'a');
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(390, 844);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetViewInsets);
+          const keyboard = FakeViewPadding(bottom: 650);
+          tester.view.viewInsets = keyboard;
+          await tester.pumpWidget(
+            AppUiHost(
+              store: store,
+              home: Scaffold(
+                body: ReaderFindPanel(
+                  paragraphs: paragraphs,
+                  preset: ReaderThemePreset.light,
+                  initialQuery: 'a',
+                  previousSelection: ReaderFindPanelSelection(
+                    query: 'a',
+                    options: const ReaderSearchOptions(),
+                    matches: result.matches,
+                    selectedIndex: target,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final list = find.byKey(const ValueKey('reader-find-results'));
+          final direction = target == 499 ? 1.0 : -1.0;
+          for (var i = 0; i < 4; i++) {
+            await tester.drag(list, Offset(0, 320 * direction));
+            await tester.pumpAndSettle();
+          }
+          for (final (keepDragging, sameFrame) in [
+            (false, false),
+            (true, false),
+            (false, true),
+            (true, true),
+          ]) {
+            tester.view.viewInsets = keyboard;
+            await tester.pumpAndSettle();
+            final height = tester.getSize(list).height;
+            final drag = await tester.startGesture(tester.getCenter(list));
+            await drag.moveBy(Offset(0, 30 * direction));
+            await tester.pump();
+            final start = _firstVisibleFindResult(tester, 500)!;
+            final rowHeight = tester
+                .getSize(find.byKey(ValueKey('reader-find-result-${start.$1}')))
+                .height;
+            // In compact mode all these one-line excerpts have the same height.
+            // Derive the expected row without pumping away the last drag event.
+            final distance = sameFrame ? 190.0 : 290.0;
+            await drag.moveBy(Offset(0, distance * direction));
+            final top = start.$2 + distance * direction;
+            final delta = (-top / rowHeight).floor();
+            final before = (start.$1 + delta, top + delta * rowHeight);
+            if (sameFrame) {
+              for (var bottom = 350; bottom > 0; bottom -= 25) {
+                tester.view.viewInsets = FakeViewPadding(
+                  bottom: bottom.toDouble(),
+                );
+                await tester.pump(const Duration(milliseconds: 16));
+              }
+            } else {
+              await tester.pump();
+            }
+            tester.view.resetViewInsets();
+            await tester.pumpAndSettle();
+            expect(tester.getSize(list).height, greaterThan(height));
+            if (keepDragging) {
+              final expanded = _firstVisibleFindResult(tester, 500)!;
+              await drag.moveBy(Offset(0, 480 * direction));
+              await tester.pumpAndSettle();
+              expect(
+                _firstVisibleFindResult(tester, 500)!.$1,
+                isNot(expanded.$1),
+              );
+            }
+            final expected = keepDragging
+                ? _firstVisibleFindResult(tester, 500)!
+                : before;
+            await drag.up();
+            await tester.pumpAndSettle();
+            final after = _firstVisibleFindResult(tester, 500)!;
+            expect(after.$1, expected.$1);
+            expect(after.$2, closeTo(expected.$2, 1));
+          }
+        });
+
+        testWidgets('浏览第 ${target + 1} 条附近时缩放往返保留顶部结果 ${style.name}', (
+          tester,
+        ) async {
+          final store = await _style(style);
+          final paragraphs = List.generate(
+            500,
+            (i) => ReaderFindParagraph(start: i * 100, text: 'a${'字' * 70}'),
+          );
+          final result = await findInReader(paragraphs, 'a');
+          final panel = ReaderFindPanel(
+            paragraphs: paragraphs,
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+            previousSelection: ReaderFindPanelSelection(
+              query: 'a',
+              options: const ReaderSearchOptions(),
+              matches: result.matches,
+              selectedIndex: target,
+            ),
+          );
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          Future<void> resize(Size size, [double scale = 1]) async {
+            tester.view.physicalSize = size;
+            await tester.pumpWidget(
+              AppUiHost(
+                store: store,
+                home: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: Scaffold(body: panel),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          const small = Size(390, 300);
+          const large = Size(390, 844);
+          await resize(small);
+          final list = find.byKey(const ValueKey('reader-find-results'));
+          for (var i = 0; i < 5; i++) {
+            await tester.drag(list, Offset(0, target == 499 ? 320 : -320));
+            await tester.pumpAndSettle();
+          }
+          final before = _firstVisibleFindResult(tester, 500)!;
+          expect(
+            before.$1,
+            target == 499 ? lessThan(target) : greaterThan(target),
+          );
+          final row = find.byKey(ValueKey('reader-find-result-${before.$1}'));
+          void verify() {
+            final rect = tester.getRect(row);
+            final bounds = tester.getRect(list);
+            expect(rect.top - bounds.top, closeTo(before.$2, 1));
+            expect(rect.bottom, greaterThan(bounds.top));
+          }
+
+          await resize(large);
+          verify();
+          final scrollable = find
+              .descendant(of: list, matching: find.byType(Scrollable))
+              .first;
+          final state = tester.state<ScrollableState>(scrollable);
+          for (final width in [380.0, 360.0, 340.0, 320.0]) {
+            await resize(Size(width, 844));
+            verify();
+            expect(tester.state<ScrollableState>(scrollable), same(state));
+          }
+          await resize(const Size(320, 844), 1.3);
+          verify();
+          await resize(small);
+          verify();
+        });
+
+        testWidgets('不等高结果直接定位到第 ${target + 1} 条并允许反向拖动 ${style.name}', (
+          tester,
+        ) async {
+          final store = await _style(style);
+          final paragraphs = List.generate(
+            500,
+            (i) => ReaderFindParagraph(
+              start: i * 100,
+              text: i < 20 ? 'a' : 'a${'x' * 70}',
+            ),
+          );
+          final result = await findInReader(paragraphs, 'a');
+          var searches = 0;
+          final panel = ReaderFindPanel(
+            paragraphs: paragraphs,
+            preset: ReaderThemePreset.light,
+            initialQuery: 'a',
+            previousSelection: ReaderFindPanelSelection(
+              query: 'a',
+              options: const ReaderSearchOptions(),
+              matches: result.matches,
+              selectedIndex: target,
+            ),
+            onCancellationStartedForTesting: (_) => searches++,
+          );
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          tester.view.physicalSize = const Size(320, 300);
+          await tester.pumpWidget(
+            AppUiHost(
+              store: store,
+              home: Scaffold(body: panel),
+            ),
+          );
+          final list = find.byKey(const ValueKey('reader-find-results'));
+          final row = find.byKey(ValueKey('reader-find-result-$target'));
+          await tester.pump();
+          await tester.pump();
+          expect(tester.getRect(list).overlaps(tester.getRect(row)), isTrue);
+          await tester.pumpAndSettle();
+          final excerpt = find.descendant(
+            of: row,
+            matching: find.byType(RichText),
+          );
+          expect(excerpt.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(excerpt).top,
+            greaterThanOrEqualTo(tester.getRect(list).top - 1),
+          );
+          expect(
+            tester.getRect(excerpt).bottom,
+            lessThanOrEqualTo(tester.getRect(list).bottom + 1),
+          );
+          tester.view.physicalSize = const Size(320, 640);
+          await tester.pumpAndSettle();
+          expect(row.hitTestable(), findsOneWidget);
+          final controller = tester
+              .widget<TextField>(
+                find.byKey(const ValueKey('reader-find-field')),
+              )
+              .controller!;
+          controller.selection = const TextSelection(
+            baseOffset: 0,
+            extentOffset: 1,
+          );
+          await tester.pump(const Duration(milliseconds: 220));
+          expect(searches, 1);
+          final scroll = tester
+              .state<ScrollableState>(
+                find
+                    .descendant(of: list, matching: find.byType(Scrollable))
+                    .first,
+              )
+              .position;
+          final before = scroll.pixels;
+          final drag = await tester.startGesture(tester.getCenter(list));
+          await drag.moveBy(const Offset(0, 25));
+          await tester.pump();
+          await drag.moveBy(const Offset(0, 50));
+          await tester.pump();
+          final held = scroll.pixels;
+          expect(held, lessThan(before));
+          for (var i = 0; i < 8; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(scroll.pixels, held);
+          }
+          await drag.up();
+          await tester.pumpAndSettle();
+          final browsed = scroll.pixels;
+          controller.text = '  a  ';
+          await tester.pump(const Duration(milliseconds: 220));
+          await tester.pumpAndSettle();
+          expect(searches, 1);
+          expect(scroll.pixels, browsed);
+          controller.clear();
+          await tester.pumpAndSettle();
+          expect(row, findsNothing);
+          expect(tester.takeException(), isNull);
+        });
+      }
     }
+
+    testWidgets('正则纠错后支持变长匹配，重开保留选项和精确位置', (tester) async {
+      final store = await _style(AppThemeStyle.archive);
+      const paragraphs = [ReaderFindParagraph(start: 10, text: 'A1 a2 A345')];
+      const pattern = r'A(\d+)';
+      final field = find.byKey(const ValueKey('reader-find-field'));
+      final previous = find.byKey(const ValueKey('reader-find-previous'));
+      final next = find.byKey(const ValueKey('reader-find-next'));
+      Future<void> waitForMatches() async {
+        // The bounded regex worker runs on a real isolate outside fake time.
+        final elapsed = Stopwatch()..start();
+        while (elapsed.elapsed < const Duration(seconds: 3) &&
+            tester.widget<IconButton>(next).onPressed == null &&
+            find.text('查找失败，请重试').evaluate().isEmpty) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<IconButton>(next).onPressed,
+          isNotNull,
+          reason:
+              '正则搜索未成功：${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data)}',
+        );
+      }
+
+      final opened = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        const ReaderFindPanel(
+          paragraphs: paragraphs,
+          preset: ReaderThemePreset.light,
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('reader-search-regex')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('reader-search-case')));
+      await tester.enterText(field, '[');
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
+      expect(find.textContaining('正则表达式无效'), findsOneWidget);
+      expect(tester.widget<IconButton>(previous).onPressed, isNull);
+      await tester.enterText(field, pattern);
+      await tester.pump(const Duration(milliseconds: 200));
+      await waitForMatches();
+      await tester.tap(previous);
+      await tester.pumpAndSettle();
+      final session = opened.value!;
+      expect(
+        session.options,
+        const ReaderSearchOptions(regularExpression: true, caseSensitive: true),
+      );
+      expect(session.matches, hasLength(2));
+      expect(session.selectedIndex, 1);
+      expect((session.matches.last.start, session.matches.last.end), (16, 20));
+      final reopened = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: paragraphs,
+          preset: ReaderThemePreset.light,
+          initialQuery: session.query,
+          initialOptions: session.options,
+          previousSelection: session,
+        ),
+      );
+      await waitForMatches();
+      expect(find.text('第 2 / 2 处匹配'), findsOneWidget);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(reopened.value!.selectedIndex, 0);
+      expect(reopened.value!.matches.first.start, 10);
+
+      final longText = '${'x' * 191}😀${'y' * 4000}';
+      final longResult = await _launch<ReaderFindPanelSelection>(
+        tester,
+        store,
+        ReaderFindPanel(
+          paragraphs: [ReaderFindParagraph(start: 10, text: longText)],
+          preset: ReaderThemePreset.light,
+          initialQuery: '.+',
+          initialOptions: session.options,
+        ),
+      );
+      await waitForMatches();
+      expect(find.text('${'x' * 191}😀…', findRichText: true), findsOneWidget);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(longResult.value!.matches.single.end, 10 + longText.length);
+    });
 
     testWidgets('章内查找不接管输入法选字、组合快捷键或无匹配的回车', (tester) async {
       final store = await _style(AppThemeStyle.archive);
@@ -1180,7 +2322,7 @@ void main() {
       final matchStart = body.start + body.text.indexOf(target);
       final expectedPage = layout.pageForOffset(matchStart);
 
-      // Chapter-local find remains an archive entry. Keep the same live route
+      // Open the archive entry first. Keep the same live route
       // and result offsets while switching its renderer to classic.
       await store.select(AppThemeStyle.archive);
       await tester.pumpAndSettle();
@@ -2578,6 +3720,7 @@ Future<_Launched<T>> _launch<T>(
   Widget panel, {
   Size size = const Size(390, 844),
   double textScale = 1,
+  bool jellySheet = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -2596,16 +3739,21 @@ Future<_Launched<T>> _launch<T>(
             body: Center(
               child: TextButton(
                 onPressed: () async {
-                  launched.value = await Navigator.of(context).push<T>(
-                    MaterialPageRoute(
-                      builder: (context) => MediaQuery(
-                        data: MediaQuery.of(
-                          context,
-                        ).copyWith(textScaler: TextScaler.linear(textScale)),
-                        child: panel,
-                      ),
-                    ),
-                  );
+                  launched.value = jellySheet
+                      ? await showJellySheet<T>(
+                          context: context,
+                          builder: (_) => panel,
+                        )
+                      : await Navigator.of(context).push<T>(
+                          MaterialPageRoute(
+                            builder: (context) => MediaQuery(
+                              data: MediaQuery.of(context).copyWith(
+                                textScaler: TextScaler.linear(textScale),
+                              ),
+                              child: panel,
+                            ),
+                          ),
+                        );
                   launched.closed = true;
                 },
                 child: const Text('open'),

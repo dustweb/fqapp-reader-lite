@@ -52,6 +52,7 @@ class SeriesDetailPage extends StatefulWidget {
     required this.seriesId,
     this.kind = 'video',
     this.title = '',
+    this.author = '',
     this.cover = '',
     this.episodes = const [],
     this.qualities = const [],
@@ -75,6 +76,7 @@ class SeriesDetailPage extends StatefulWidget {
 
   /// 详情接口回来前的兜底标题/封面（宿主播放页已拉过一次 seriesDetail）。
   final String title;
+  final String author;
   final String cover;
 
   /// 剧集目录：宿主已有，避免二次拉目录。
@@ -387,6 +389,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         context,
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage(
+            author: widget.author,
             bookId: widget.seriesId,
             kind: widget.kind,
             title: _titleText.isEmpty ? '当前视频' : _titleText,

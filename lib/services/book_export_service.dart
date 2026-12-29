@@ -7,8 +7,6 @@ import 'package:flutter/services.dart';
 
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
-import '../models/shuqi_book.dart';
-import '../models/text_replacement_rule.dart';
 import 'api_client.dart';
 import 'backend_transport.dart';
 import 'book_epub_export.dart';
@@ -21,6 +19,7 @@ import 'export_directory_preferences.dart';
 import 'imported_book_store.dart';
 import 'legado_book_service.dart';
 import 'legado_reader_bridge.dart';
+import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
 import 'library_store.dart';
 import 'platform_channel.dart';
@@ -30,6 +29,7 @@ import 'reader_chapter_order.dart';
 import 'shelf_cover_store.dart';
 import 'txt_text_pipeline.dart';
 import 'shuqi_reader_source.dart';
+import 'book_replacement_context.dart';
 import 'text_replacement_engine.dart';
 import 'text_replacement_store.dart';
 import 'transient_retry.dart';
@@ -270,7 +270,11 @@ bool _hasUsableChapterBody(String rawText, String chapterTitle) {
     if (exportChapterBody(rawText, chapterTitle: chapterTitle) != null) {
       return true;
     }
-    return ChapterContent.fromCacheText(rawText).blocks.isNotEmpty;
+    // Structured content such as image-only pages can still be exported to
+    // EPUB. A title and invisible paragraphs alone need a fresh fetch.
+    return ChapterContent.fromCacheText(
+      rawText,
+    ).blocks.any((block) => block is! ChapterParagraph);
   } on FormatException {
     return false;
   }
@@ -364,6 +368,7 @@ class BookExportSourceResolver {
     Future<List<Chapter>> Function()? directoryLoader,
     Set<String>? initialCachedChapterIds,
     ChapterCacheStore? cacheStore,
+    ApiClient? client,
   }) async {
     final title = item.title.trim().isEmpty ? '未命名书籍' : item.title.trim();
     final author = (authorOverride?.trim().isNotEmpty == true)
@@ -389,13 +394,17 @@ class BookExportSourceResolver {
       'book',
       source: item.source,
     );
+    final shuqiId = shuqiBookIdFromReaderId(readerId);
+    if (readerId.startsWith('shuqi:') && shuqiId == null) {
+      throw StateError('书旗缓存标识无效，请删除后重新缓存');
+    }
     final cachedIds =
         initialCachedChapterIds ?? await cache.cachedChapterIds(readerId);
 
     // Load Legado source metadata if needed so both directory and chapters share it.
     LegadoBookItem? legadoBook;
     LegadoBookSource? legadoSource;
-    Map<String, LegadoChapterItem>? legadoChapterMap;
+    LegadoReaderCatalogue? legadoCatalogue;
 
     List<Chapter>? chapters =
         (!refreshDirectory &&
@@ -413,32 +422,42 @@ class BookExportSourceResolver {
             LegadoSourceStore.instance.findByUrl(legadoBook.sourceUrl) ??
             LegadoSourceStore.instance.findByKey(item.source);
       }
-      if (legadoBook != null && legadoSource != null) {
+      if (legadoBook != null && legadoSource != null && legadoSource.enabled) {
         try {
           final service = LegadoBookService.instance;
-          if (legadoSource.needsBookInitialization) {
-            legadoBook = await service.bookInfo(legadoSource, legadoBook);
-          }
-          final toc = refreshDirectory
-              ? await service.refreshToc(legadoSource, legadoBook)
-              : await service.toc(legadoSource, legadoBook);
-          legadoChapterMap = {for (final c in toc) c.chapterId: c};
-          chapters ??= [
-            for (final c in toc)
-              Chapter(itemId: c.chapterId, title: c.title, volumeName: ''),
-          ];
+          final source = legadoSource;
+          final initial = legadoBook;
+          final (book, toc) = await LegadoBookService.withSession(
+            source,
+            () async {
+              LegadoReaderCatalogue.requireEnabled(source);
+              final book = source.needsBookInitialization
+                  ? await service.bookInfo(source, initial)
+                  : initial;
+              LegadoReaderCatalogue.requireEnabled(source);
+              final toc = refreshDirectory
+                  ? await service.refreshToc(source, book)
+                  : await service.toc(source, book);
+              return (book, toc);
+            },
+          );
+          legadoBook = book;
+          legadoCatalogue = LegadoReaderCatalogue(toc);
+          chapters ??= legadoCatalogue.chapters;
         } catch (_) {
           // Fall back to cached catalog below if offline.
         }
       }
+      offlineFallback = legadoCatalogue == null;
     } else if (chapters == null) {
       try {
         if (directoryLoader != null) {
           chapters = await directoryLoader();
-        } else if (item.source == shuqiSourceId ||
-            shuqiBookIdFromReaderId(readerId) != null) {
-          final rawId = shuqiBookIdFromReaderId(readerId) ?? contentId;
-          chapters = await loadShuqiDirectory(rawId);
+        } else if (shuqiId != null) {
+          chapters = await loadShuqiDirectory(
+            shuqiId,
+            loader: client?.shuqiToc,
+          );
         } else {
           chapters = await loadBookDirectory(contentId, source: item.source);
         }
@@ -482,17 +501,18 @@ class BookExportSourceResolver {
       if (LegadoReaderBridge.isLegadoItem(item)) {
         final src = legadoSource;
         final book = legadoBook;
-        final map = legadoChapterMap;
-        if (src == null || book == null || map == null) {
+        final catalogue = legadoCatalogue;
+        if (src == null || book == null) {
           throw StateError('书源信息不可用');
         }
-        final entry = map[chapter.itemId];
+        LegadoReaderCatalogue.requireEnabled(src);
+        if (catalogue == null) throw StateError('无法读取书源目录');
+        final entry = catalogue.chapterFor(chapter.itemId);
         if (entry == null) throw StateError('未找到章节地址');
-        final content = await LegadoBookService.instance.content(
-          src,
-          book,
-          entry,
-        );
+        final content = await LegadoBookService.withSession(src, () {
+          LegadoReaderCatalogue.requireEnabled(src);
+          return LegadoBookService.instance.content(src, book, entry);
+        });
         final text = content.paragraphs.isNotEmpty
             ? content.paragraphs.join('\n')
             : content.rawText;
@@ -500,12 +520,11 @@ class BookExportSourceResolver {
         return text;
       }
 
-      final shuqiId = shuqiBookIdFromReaderId(readerId);
-      if (shuqiId != null || item.source == shuqiSourceId) {
-        final rawBookId = shuqiId ?? contentId;
-        return ApiClient.instance.withCancellation(
+      if (shuqiId != null) {
+        return (client ?? ApiClient.instance).withCancellation(
           request,
-          () => loadShuqiChapter(rawBookId, chapter),
+          () =>
+              loadShuqiChapter(shuqiId, chapter, loader: client?.shuqiChapter),
         );
       }
 
@@ -526,9 +545,9 @@ class BookExportSourceResolver {
         return text;
       }
 
-      return ApiClient.instance.withCancellation(
+      return (client ?? ApiClient.instance).withCancellation(
         request,
-        () => loadChapterForDownload(chapter),
+        () => loadChapterForDownload(chapter, client: client),
       );
     }
 
@@ -983,7 +1002,7 @@ class BookExportRunner extends ValueNotifier<BookExportProgress> {
           source: source,
           chapterTitle: chapter.title,
           snapshot: TextReplacementStore.instance.snapshot,
-          context: TextReplacementContext(
+          context: bookReplacementContext(
             bookId: catalog.readerId,
             bookTitle: catalog.title,
           ),

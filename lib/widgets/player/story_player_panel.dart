@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
-import '../expressive/expressive_motion.dart';
+import '../expressive/expressive_button_group.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../services/poster_cache.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -536,10 +536,13 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
       scale.scale(14) + 22,
     );
     final showPaging = widget.episodes.length > _pageSize;
+    final pagingHeight = palette.builtInExpressive
+        ? math.max(48.0, scale.scale(14) * 1.6 + 16)
+        : 36.0;
     final headerHeight =
         12 +
         tabHeight +
-        (showPaging ? 36 : 0) +
+        (showPaging ? pagingHeight : 0) +
         (_hasHeader ? _headerHeight : 0);
     // A sheet-height change only needs layout. Keep the existing header and
     // lazy list children; state/data/text-scale changes create a fresh build.
@@ -558,7 +561,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
           // 外层 Expanded 给出有界高度，不需要 sheet 的 OverflowBox。
           return Column(
             children: [
-              if (showPaging) _pagingStrip(palette),
+              if (showPaging) _pagingStrip(palette, pagingHeight),
               Expanded(child: _episodes(palette)),
             ],
           );
@@ -650,7 +653,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   ],
                 ),
               ),
-              if (showPaging) _pagingStrip(palette),
+              if (showPaging) _pagingStrip(palette, pagingHeight),
               Expanded(child: _episodes(palette)),
             ],
           ),
@@ -724,37 +727,63 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
     );
   }
 
-  Widget _pagingStrip(HomePalette palette) => SizedBox(
-    key: const ValueKey('story-episode-pages'),
-    height: 36,
-    child: ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      children: [
-        for (var page = 0; page <= _lastPage; page++)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _jumpToPage(page),
-              child: Center(
-                child: Text(
-                  '${page * _pageSize + 1}-'
-                  '${math.min((page + 1) * _pageSize, widget.episodes.length)}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: page == _page
-                        ? FontWeight.bold
-                        : FontWeight.normal,
-                    color: page == _page ? palette.ink : palette.muted,
+  Widget _pagingStrip(HomePalette palette, double height) {
+    String label(int page) =>
+        '${page * _pageSize + 1}-'
+        '${math.min((page + 1) * _pageSize, widget.episodes.length)}';
+    if (palette.builtInExpressive) {
+      final size = MediaQuery.textScalerOf(context).scale(14);
+      return SingleChildScrollView(
+        key: const ValueKey('story-episode-pages'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: ExpressiveButtonGroup(
+          lightPills: true,
+          height: height,
+          segments: [
+            for (var page = 0; page <= _lastPage; page++)
+              ExpressiveSegment(
+                key: ValueKey('story-page-$page'),
+                label: label(page),
+                width: math.max(70, label(page).length * size * .67 + 20),
+                selected: page == _page,
+                onTap: () => _jumpToPage(page),
+              ),
+          ],
+        ),
+      );
+    }
+    return SizedBox(
+      key: const ValueKey('story-episode-pages'),
+      height: height,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          for (var page = 0; page <= _lastPage; page++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _jumpToPage(page),
+                child: Center(
+                  child: Text(
+                    label(page),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: page == _page
+                          ? FontWeight.bold
+                          : FontWeight.normal,
+                      color: page == _page ? palette.ink : palette.muted,
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 
   Widget _episodes(HomePalette palette) {
     if (widget.episodes.isEmpty) {
@@ -792,7 +821,7 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
 
   Widget _episodeTile(int index) {
     final palette = HomePalette.of(context);
-    final expressive = useExpressiveControls(context, palette);
+    final expressive = palette.builtInExpressive;
     final colors = Theme.of(context).colorScheme;
     final episode = widget.episodes[index];
     final active = index == (widget.playingIndex ?? widget.currentIndex);
@@ -845,8 +874,15 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: state.weight,
-                    color: expressive && active
-                        ? colors.onPrimaryContainer
+                    color: expressive
+                        ? switch (state) {
+                            EpisodeTileState.current =>
+                              colors.onPrimaryContainer,
+                            EpisodeTileState.watched => colors.onSurfaceVariant,
+                            EpisodeTileState.disabled =>
+                              colors.onSurface.withValues(alpha: .38),
+                            EpisodeTileState.normal => colors.onSurface,
+                          }
                         : _episodeTextColor(state, palette),
                   ),
                 ),
@@ -858,12 +894,20 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                   child: SizedBox(
                     width: 12,
                     height: 12,
-                    child: Lottie.asset(
-                      'assets/lottie/video_playing_orange.json',
-                      animate: widget.playing,
-                      repeat: true,
-                      fit: BoxFit.contain,
-                    ),
+                    child: expressive
+                        ? Icon(
+                            widget.playing
+                                ? Icons.equalizer_rounded
+                                : Icons.pause_rounded,
+                            size: 12,
+                            color: colors.onPrimaryContainer,
+                          )
+                        : Lottie.asset(
+                            'assets/lottie/video_playing_orange.json',
+                            animate: widget.playing,
+                            repeat: true,
+                            fit: BoxFit.contain,
+                          ),
                   ),
                 )
               else if (badge)
@@ -876,12 +920,17 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
                     height: 18,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: _currentBg,
+                      color: expressive ? colors.tertiaryContainer : _currentBg,
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Text(
+                    child: Text(
                       '新',
-                      style: TextStyle(fontSize: 10, color: _currentText),
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: expressive
+                            ? colors.onTertiaryContainer
+                            : _currentText,
+                      ),
                     ),
                   ),
                 ),
@@ -1035,7 +1084,8 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                       itemBuilder: (context, index) {
                         final episode = widget.episodes[index];
                         final active = index == playingIndex;
-                        final highlight = active && expressiveControls(context);
+                        final highlight =
+                            active && HomePalette.of(context).builtInExpressive;
                         final watched =
                             !active && widget.watched.contains(index);
                         return Semantics(
@@ -1095,12 +1145,22 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
                                       child: SizedBox(
                                         width: 12,
                                         height: 12,
-                                        child: Lottie.asset(
-                                          'assets/lottie/video_playing_orange.json',
-                                          animate: widget.playing,
-                                          repeat: true,
-                                          fit: BoxFit.contain,
-                                        ),
+                                        child: highlight
+                                            ? Icon(
+                                                widget.playing
+                                                    ? Icons.equalizer_rounded
+                                                    : Icons.pause_rounded,
+                                                size: 12,
+                                                color: Theme.of(
+                                                  context,
+                                                ).colorScheme.onPrimary,
+                                              )
+                                            : Lottie.asset(
+                                                'assets/lottie/video_playing_orange.json',
+                                                animate: widget.playing,
+                                                repeat: true,
+                                                fit: BoxFit.contain,
+                                              ),
                                       ),
                                     ),
                                 ],

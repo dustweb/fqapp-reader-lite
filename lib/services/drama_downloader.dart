@@ -1113,19 +1113,8 @@ class DramaDownloader extends ValueNotifier<List<DramaDownloadTask>> {
         qualityHeight: 0,
       );
     }
-    if (maxHeight == null) {
-      final known = source.variants.where((v) => v.qualityHeight > 0);
-      if (known.isEmpty) return source.variants.first;
-      return known.reduce((a, b) => a.qualityHeight >= b.qualityHeight ? a : b);
-    }
-    final known = source.variants.where((v) => v.qualityHeight > 0).toList();
-    if (known.isEmpty) {
-      return source.variants.first;
-    }
-    final fits = known.where((v) => v.qualityHeight <= maxHeight).toList()
-      ..sort((a, b) => b.qualityHeight.compareTo(a.qualityHeight));
-    if (fits.isNotEmpty) return fits.first;
-    return known.reduce((a, b) => a.qualityHeight <= b.qualityHeight ? a : b);
+    return pickDramaVariant(source.variants, maxHeight: maxHeight) ??
+        source.variants.first;
   }
 
   /// 默认取流：绕过播放页的 2 分钟缓存直接走 `/api/content`，下载器

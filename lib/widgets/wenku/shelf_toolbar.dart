@@ -59,6 +59,7 @@ class ShelfToolbar extends StatelessWidget {
     this.showFilter = true,
     this.showView = true,
     this.leading,
+    this.afterFilter,
   });
   final String category;
   final int count, activeFilters;
@@ -66,6 +67,7 @@ class ShelfToolbar extends StatelessWidget {
   final Key? categoryKey, filterKey, viewKey;
   final bool loading, showCategory, showFilter, showView;
   final Widget? leading;
+  final Widget? afterFilter;
 
   @override
   Widget build(BuildContext context) {
@@ -88,7 +90,8 @@ class ShelfToolbar extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final separateCount =
-              constraints.maxWidth < 340 && textScaler.scale(14) > 17;
+              (constraints.maxWidth < 340 && textScaler.scale(14) > 17) ||
+              (afterFilter != null && constraints.maxWidth < 420);
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -153,6 +156,10 @@ class ShelfToolbar extends StatelessWidget {
                         onPressed: onFilter,
                       ),
                     ),
+                    if (afterFilter != null) ...[
+                      const SizedBox(width: 4),
+                      afterFilter!,
+                    ],
                   ],
                   if (showView) ...[
                     const SizedBox(width: 4),

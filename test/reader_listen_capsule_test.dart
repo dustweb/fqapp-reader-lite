@@ -5,20 +5,31 @@ import 'package:fqapp/models/audio_extra.dart';
 import 'package:fqapp/models/chapter_media.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/audio_page.dart';
+import 'package:fqapp/pages/cached_book_reader.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/pages/tts_player_page.dart';
 import 'package:fqapp/services/audio_floating_routes.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/chapter_cache_store.dart' show CachedBook;
 import 'package:fqapp/services/chapter_text_formatter.dart';
 import 'package:fqapp/services/listening_session.dart';
+import 'package:fqapp/services/reader_style_store.dart';
 import 'package:fqapp/services/system_tts.dart';
 import 'package:fqapp/services/platform_capabilities.dart';
+import 'package:fqapp/widgets/reader/reader_listen_button.dart';
 import 'package:fqapp/widgets/reader/reader_listen_capsule.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/controlled_player.dart';
-import 'support/fakes.dart' show MemoryReaderStore;
+import 'support/fakes.dart'
+    show
+        MemoryChapterCache,
+        MemoryReaderStore,
+        disposeReaderPortTestConfiguration,
+        prepareReaderPortTestConfiguration,
+        pumpReaderAndSettle,
+        setSingleChapterPrefs;
 
 /// 阅读页菜单里那颗胶囊（`ReaderListenCapsuleHost`）的规矩：
 ///
@@ -28,6 +39,7 @@ import 'support/fakes.dart' show MemoryReaderStore;
 /// * 封面：回到书页。菜单就长在书页上，收起菜单即可，不另开控制页。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  tearDownAll(disposeReaderPortTestConfiguration);
   const more = ValueKey('reader-menu-more');
   const open = ValueKey('reader-menu-open');
   const toggle = ValueKey('reader-menu-toggle');
@@ -255,6 +267,83 @@ void main() {
     expect(app.openBookCalls, 1);
     expect(find.byType(ReaderPage), findsNothing);
     expect(find.byType(SystemTtsSettingsPage), findsNothing);
+  });
+
+  testWidgets('离线朗读退出书页后换章，长按悬浮封面回到当前章节的缓存正文', (tester) async {
+    setSingleChapterPrefs({'reader_page_mode': 'scroll'});
+    // 前面的朗读用例会在各自的假时钟里创建样式存储。让阅读页的首次
+    // 写入使用真实 I/O 所在的队列，避免等待已结束用例的 Future。
+    await tester.runAsync(() async {
+      ReaderStyleStore.instance.resetForTesting();
+    });
+    await prepareReaderPortTestConfiguration(tester);
+    final app = await _mount(tester, home: const Scaffold(body: Text('书架')));
+    final history = MemoryReaderStore();
+    final cache = MemoryChapterCache();
+    final book = CachedBook(
+      id: '12345',
+      title: '离线书',
+      chapters: [
+        Chapter(itemId: 'c1', title: '第一章', volumeName: ''),
+        Chapter(itemId: 'c2', title: '第二章', volumeName: ''),
+      ],
+    );
+    await cache.saveBook(book);
+    for (final chapter in book.chapters) {
+      await cache.write(
+        bookId: book.id,
+        chapterId: chapter.itemId,
+        title: chapter.title,
+        text: '${chapter.title}的离线正文。',
+        pinned: true,
+      );
+    }
+    final opened = openCachedBook(
+      tester.element(find.text('书架')),
+      book: book,
+      cache: cache,
+      readerStore: history,
+    );
+    await pumpReaderAndSettle(tester);
+    expect(find.textContaining('第一章的离线正文'), findsOneWidget);
+    await tester.tapAt(
+      tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
+    );
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byType(ReaderListenButton));
+    await _flush(tester);
+    expect(ListeningSession.instance.playing, isTrue);
+    app.navigator.currentState!.pop();
+    await _flush(tester);
+    expect(await opened, isTrue);
+    expect(find.byType(ReaderPage, skipOffstage: false), findsNothing);
+
+    const cover = ValueKey('audio-floating-open');
+    await tester.tap(find.byKey(cover));
+    await _flush(tester);
+    await tester.tap(find.byTooltip('下一章'));
+    await _flush(tester);
+    final tts = tester.widget<TtsPlayerPage>(find.byType(TtsPlayerPage)).tts;
+    expect(tts.spokenText, contains('第二章的离线正文'));
+    await tester.tap(find.byTooltip('收起朗读'));
+    await _flush(tester);
+    ttsCalls.clear();
+    await tester.longPress(find.byKey(cover));
+    // 阅读器的样式加载需要真实 I/O，播放动画又会持续调度帧。
+    final body = find.textContaining('第二章的离线正文');
+    for (var i = 0; i < 30 && body.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final reader = tester.widget<ReaderPage>(find.byType(ReaderPage));
+    expect(reader.localOnly, isTrue);
+    expect(reader.startIndex, 1);
+    expect(reader.chapterCache, same(cache));
+    expect(reader.readerStore, same(history));
+    expect(body, findsOneWidget);
+    expect(ListeningSession.instance.playing, isTrue);
+    expect(ttsCalls, isNot(contains('speak')));
+    expect(ttsCalls, isNot(contains('stop')));
   });
 
   testWidgets('暂停切到智能朗读：TTS 关掉，同一本书起作品音频', (tester) async {

@@ -43,7 +43,7 @@
 
 ## 5. 最小验证原型与测试结果
 
-本轮在 [theme_effect_sandbox.dart](file:///C:/Users/ch6vip/.paseo/worktrees/1lzucmq8/young-husky/lib/services/theme_effect_sandbox.dart) 中实现了纯 Dart 沙箱静态校验器（`ThemeEffectSandboxValidator`）与运行态熔断回退状态机（`ThemeEffectCircuitBreaker`），未接入任何 UI 或渲染器，并通过 [theme_effect_sandbox_test.dart](file:///C:/Users/ch6vip/.paseo/worktrees/1lzucmq8/young-husky/test/theme_effect_sandbox_test.dart) 完成全部 7 组最小验证：
+本轮在 [theme_effect_sandbox.dart](../lib/services/theme_effect_sandbox.dart) 中实现了纯 Dart 沙箱静态校验器（`ThemeEffectSandboxValidator`）与运行态熔断回退状态机（`ThemeEffectCircuitBreaker`），未接入任何 UI 或渲染器，并通过 [theme_effect_sandbox_test.dart](../test/theme_effect_sandbox_test.dart) 完成全部 7 组最小验证：
 
 1. **网络访问拦截**：含 `http://`、`fetch(`、`WebSocket` 的载荷全部被静态拒绝，返回可读拦截原因。
 2. **文件与通道访问拦截**：含 `dart:io`、`File(`、`MethodChannel`、`eval(` 的载荷全部被静态拒绝。

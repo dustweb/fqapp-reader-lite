@@ -1138,6 +1138,11 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   private var activeInteractive: Bool = false
   private var activeSourceUrl: String = ""
   private var captured: Bool = false
+  private var activeSourceRegex: NSRegularExpression?
+  private var matchedUrl = ""
+  private var captureDelay: TimeInterval = 0.9
+  private var mainStatus = 0
+  private var pageNumber = 0
 
   static func register(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "fqapp/legado_webview", binaryMessenger: messenger)
@@ -1181,6 +1186,22 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     let body = args["body"] as? String ?? ""
     let title = (args["title"] as? String ?? "Legado WebView").trimmingCharacters(in: .whitespacesAndNewlines)
     let initialCookie = (args["initialCookie"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let headers = args["headers"] as? [String: String] ?? [:]
+    let regex = (args["sourceRegex"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    do {
+      if regex.isEmpty {
+        activeSourceRegex = nil
+      } else {
+        activeSourceRegex = try NSRegularExpression(pattern: regex)
+      }
+    } catch {
+      result(FlutterError(code: "BAD_ARGUMENT", message: "书源资源地址正则表达式无效", details: nil))
+      return
+    }
+    matchedUrl = ""
+    mainStatus = 0
+    let delay = min(30000, max(0, args["webViewDelayTime"] as? Int ?? 0))
+    captureDelay = delay > 0 ? TimeInterval(delay) / 1000 : 0.9
     activeJs = (args["js"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     activeInteractive = (args["interactive"] as? Bool) ?? false
     activeSourceUrl = urlStr
@@ -1190,6 +1211,9 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     let webView = WKWebView(frame: .zero, configuration: config)
+    if let ua = headers.first(where: { $0.key.lowercased() == "user-agent" })?.value, !ua.isEmpty {
+      webView.customUserAgent = ua
+    }
     webView.navigationDelegate = self
     activeWebView = webView
 
@@ -1222,12 +1246,18 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     presentedNav = nav
     root.present(nav, animated: true)
 
-    let loadBlock = {
+    let loadBlock = { [weak self, weak webView] in
+      guard let self = self, let webView = webView, self.activeWebView === webView else { return }
       if !html.isEmpty {
         webView.loadHTMLString(html, baseURL: URL(string: urlStr))
       } else if let target = URL(string: urlStr) {
         var req = URLRequest(url: target)
         req.httpMethod = method
+        if !self.isProtectedHost(urlStr) {
+          for (key, value) in headers where !["cookie", "user-agent"].contains(key.lowercased()) {
+            req.setValue(value, forHTTPHeaderField: key)
+          }
+        }
         if method == "POST" {
           req.httpBody = body.data(using: .utf8)
         }
@@ -1266,8 +1296,35 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     captureAndFinish()
   }
 
+  private func matchResource(_ resource: String) {
+    guard matchedUrl.isEmpty, let regex = activeSourceRegex,
+          resource.hasPrefix("https://") || resource.hasPrefix("http://"),
+          !isProtectedHost(resource) else { return }
+    if regex.firstMatch(in: resource, range: NSRange(resource.startIndex..., in: resource)) != nil {
+      matchedUrl = resource
+    }
+  }
+
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    guard webView === activeWebView else { return }
+    pageNumber += 1
+    mainStatus = 0
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+               decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    if webView === activeWebView, let response = navigationResponse.response as? HTTPURLResponse {
+      if navigationResponse.isForMainFrame {
+        mainStatus = response.statusCode
+      }
+      if let url = response.url?.absoluteString, url != activeSourceUrl { matchResource(url) }
+    }
+    decisionHandler(.allow)
+  }
+
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    guard !captured, pendingResult != nil, !activeInteractive else { return }
+    guard webView === activeWebView, !captured, pendingResult != nil, !activeInteractive else { return }
+    let page = pageNumber
     webView.evaluateJavaScript("document.title + ' ' + (document.documentElement ? document.documentElement.outerHTML.slice(0, 1200) : '')") { [weak self] val, _ in
       guard let self = self else { return }
       let text = (val as? String ?? "").lowercased()
@@ -1277,8 +1334,9 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
         text.contains("人机验证") ||
         text.contains("确认您是真人")
       if !isChallenge {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-          if !self.captured && self.pendingResult != nil {
+        DispatchQueue.main.asyncAfter(deadline: .now() + self.captureDelay) { [weak self, weak webView] in
+          guard let self = self, let webView = webView else { return }
+          if self.activeWebView === webView && self.pageNumber == page && !self.captured && self.pendingResult != nil {
             self.captureAndFinish()
           }
         }
@@ -1290,12 +1348,24 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     guard !captured, let webView = activeWebView, pendingResult != nil else { return }
     captured = true
     let finalUrl = webView.url?.absoluteString ?? activeSourceUrl
-    webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") { [weak self] htmlVal, _ in
-      guard let self = self else { return }
+    // WKNavigationDelegate only sees navigation requests. The rendered page's
+    // resource timing entries also cover subresources from this invocation.
+    let resources = activeSourceRegex == nil ? "[]" :
+      "(window.performance && performance.getEntriesByType ? performance.getEntriesByType('resource').map(e => e.name) : [])"
+    let script = "[document.documentElement ? document.documentElement.outerHTML : '', " + resources + "]"
+    webView.evaluateJavaScript(script) { [weak self] value, _ in
+      guard let self = self, self.activeWebView === webView else { return }
+      let data = value as? [Any]
+      let htmlVal = data?.first
+      if let data = data, data.count > 1, let urls = data[1] as? [String] {
+        for url in urls where self.matchedUrl.isEmpty { self.matchResource(url) }
+      }
       let html = htmlVal as? String ?? ""
       let finishWithJs: (String) -> Void = { jsRes in
+        guard self.activeWebView === webView else { return }
         if !self.isProtectedHost(finalUrl), let host = URL(string: finalUrl)?.host?.lowercased() {
           webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+            guard self.activeWebView === webView else { return }
             let header = cookies
               .filter { host == $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() || host.hasSuffix("." + $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()) }
               .map { "\($0.name)=\($0.value)" }
@@ -1305,8 +1375,8 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
               "html": html,
               "cookie": header,
               "jsResult": jsRes,
-              "overrideUrl": "",
-              "statusCode": 200,
+              "overrideUrl": self.matchedUrl,
+              "statusCode": self.mainStatus,
             ])
           }
         } else {
@@ -1315,13 +1385,13 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
             "html": html,
             "cookie": "",
             "jsResult": jsRes,
-            "overrideUrl": "",
-            "statusCode": 200,
+            "overrideUrl": self.matchedUrl,
+            "statusCode": self.mainStatus,
           ])
         }
       }
       if !self.activeJs.isEmpty {
-        webView.evaluateJavaScript("(function(){ \(self.activeJs) })()") { res, _ in
+        webView.evaluateJavaScript(self.activeJs) { res, _ in
           finishWithJs(res.map { "\($0)" } ?? "")
         }
       } else {
@@ -1330,21 +1400,29 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
     }
   }
 
+  private func closeWebView() {
+    activeWebView?.navigationDelegate = nil
+    activeWebView?.stopLoading()
+    activeWebView = nil
+    activeJs = ""
+    activeSourceUrl = ""
+    activeSourceRegex = nil
+    matchedUrl = ""
+    presentedNav?.dismiss(animated: true)
+    presentedNav = nil
+  }
+
   private func complete(payload: [String: Any]) {
     let cb = pendingResult
     pendingResult = nil
-    presentedNav?.dismiss(animated: true)
-    presentedNav = nil
-    activeWebView = nil
+    closeWebView()
     cb?(payload)
   }
 
   private func finishCancelled() {
     let cb = pendingResult
     pendingResult = nil
-    presentedNav?.dismiss(animated: true)
-    presentedNav = nil
-    activeWebView = nil
+    closeWebView()
     cb?(FlutterError(code: "CANCELLED", message: "用户取消了 WebView 抓取", details: nil))
   }
 }

@@ -17,11 +17,11 @@
 
 | 两项设置：2 / 2 | 预加载改为 3 | 关闭进程重新打开：3 / 2 |
 | --- | --- | --- |
-| ![设置 2/2](screenshots/issue-521-settings.png) | ![设置 3/2](screenshots/issue-521-settings-3.png) | ![重启持久化](screenshots/issue-521-settings-restart-3.png) |
+| ![设置 2/2](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-settings.png) | ![设置 3/2](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-settings-3.png) | ![重启持久化](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-settings-restart-3.png) |
 
 | 首屏 2 条 | 首屏 3 条 |
 | --- | --- |
-| ![首屏 2 条](screenshots/issue-521-first-2.png) | ![首屏 3 条](screenshots/issue-521-first-3.png) |
+| ![首屏 2 条](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-first-2.png) | ![首屏 3 条](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-first-3.png) |
 
 ## 回复续页、末页、头像和回复对象
 
@@ -29,7 +29,7 @@
 
 | 首批 2 条 | 继续展开后 4 条 | 10 条末页 |
 | --- | --- | --- |
-| ![回复 2 条](screenshots/issue-521-replies-2.png) | ![回复 4 条](screenshots/issue-521-replies-4.png) | ![10 条末页](screenshots/issue-521-replies-final.png) |
+| ![回复 2 条](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-replies-2.png) | ![回复 4 条](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-replies-4.png) | ![10 条末页](https://raw.githubusercontent.com/ch6vip/novel-sound/2dc71470f5fe4efd9a6341b920530620c2d661c6/.github/screenshots/issue-521-replies-final.png) |
 
 最终 APK 的持久化日志同时记录了结果应用、组件构建和帧完成。下表只摘录计数与时序，不公开接口原始用户数据。
 

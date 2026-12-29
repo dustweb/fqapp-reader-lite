@@ -42,6 +42,10 @@ migrate_working_dir/
 /dist/
 /node_modules/
 
+# Keep screenshots from older test commands out of commits.
+/.github/pr-assets/
+/.github/screenshots/
+
 # Local APK checkpoints survive flutter clean and are kept outside source control.
 /release-archives/
 

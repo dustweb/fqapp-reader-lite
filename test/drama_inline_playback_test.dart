@@ -22,6 +22,7 @@ import 'package:fqapp/services/drama_mute_preferences.dart';
 import 'package:fqapp/services/drama_orientation.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
 import 'package:fqapp/services/player_preferences.dart';
+import 'package:fqapp/services/quality_memory.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shell_visibility.dart';
 import 'package:fqapp/services/swipe_guide_store.dart';
@@ -204,6 +205,7 @@ void main() {
   // has to exist before the first build.
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    QualityMemory.clearForTesting();
     // shellVisibleTab 是进程级单例：别的用例 pump 过壳层会残留一个下标，
     // 本页再直接 pump 单个页面时会被判成「隐藏」而不自动起播。每个用例开头复位。
     resetShellVisibility();
@@ -229,6 +231,7 @@ void main() {
   // The binding resets (surface size, lifecycle) live in _mount's tear-down:
   // `setSurfaceSize` asserts that the test is still running.
   tearDown(() async {
+    QualityMemory.clearForTesting();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('fqapp/native_player'),
@@ -637,6 +640,46 @@ void main() {
     expect(player.calls, contains('pause'));
     expect(player.disposed, isTrue);
     expect(find.byType(Texture), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('切回推荐流按新默认清晰度续播，保留当前集和进度', (tester) async {
+    await QualityMemory.setPreference(DramaPlaybackQuality.p720);
+    final session = _Session()
+      ..episodeCount = 3
+      ..variantNames = ['1080P', '720P', '540P'];
+    session.store.entry = {'episode': 2};
+    await _mount(tester, session);
+    final player = session.players.single;
+    expect(player.calls.first, endsWith('16-0-3-720P.mp4'));
+    player.emitPosition(const Duration(milliseconds: 17321));
+    await _flush(tester);
+
+    Future<void> changeQuality(DramaPlaybackQuality quality) async {
+      shellVisibleTab.value = 0;
+      await _flush(tester);
+      await QualityMemory.setPreference(quality);
+      shellVisibleTab.value = 1;
+      await _flush(tester);
+    }
+
+    await changeQuality(DramaPlaybackQuality.highest);
+    expect(player.disposed, isTrue);
+    expect(session.players, hasLength(2));
+    final highest = session.players.last;
+    expect(highest.calls.first, endsWith('16-0-3-1080P.mp4'));
+    expect(highest.createdStartMs, [17321]);
+    expect(highest.isPlaying, isTrue);
+    expect(QualityMemory.nameFor('16-0'), isNull);
+
+    await changeQuality(DramaPlaybackQuality.p1080);
+    expect(session.players, hasLength(2));
+    expect(highest.isPlaying, isTrue);
+
+    await changeQuality(DramaPlaybackQuality.automatic);
+    expect(session.players, hasLength(3));
+    expect(session.players.last.calls.first, endsWith('16-0-3.mp4'));
+    expect(session.players.last.createdStartMs, [17321]);
     expect(tester.takeException(), isNull);
   });
 

@@ -51,6 +51,9 @@ extension _AuthorPageClassic on _AuthorPageState {
 
   Widget _classicBody(HomePalette palette) {
     if (_loading) {
+      if (palette.builtInExpressive) {
+        return const DiscoveryLoading(author: true);
+      }
       return ListView(
         children: [
           const SizedBox(height: 80),
@@ -64,6 +67,21 @@ extension _AuthorPageClassic on _AuthorPageState {
     }
     final error = _error;
     if (error != null) {
+      if (palette.builtInExpressive) {
+        return ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            HomeStateView(
+              key: const Key('author_retry'),
+              icon: LucideIcons.user_x,
+              title: error,
+              actionLabel: '重试',
+              actionIcon: LucideIcons.refresh_cw,
+              onAction: _retry,
+            ),
+          ],
+        );
+      }
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
@@ -130,30 +148,59 @@ extension _AuthorPageClassic on _AuthorPageState {
                   ),
                 ),
               ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  homeGutter,
-                  0,
-                  homeGutter,
-                  28,
+              if (palette.builtInExpressive && constraints.maxWidth < 600)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    homeGutter,
+                    0,
+                    homeGutter,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  sliver: SliverList.builder(
+                    itemCount: works.length,
+                    itemBuilder: (context, index) {
+                      final work = works[index];
+                      final tag = ('author', widget.authorId, work.id, index);
+                      return KeyedSubtree(
+                        key: contentAnchorKey('works/work:${work.id}'),
+                        child: DetailedSearchResult(
+                          key: ValueKey('author_work_${work.id}'),
+                          query: '',
+                          item: _asItem(
+                            work,
+                          ).copyWith(creationStatus: work.creationStatus),
+                          coverTag: tag,
+                          onTap: () => _openWork(work, coverTag: tag),
+                        ),
+                      );
+                    },
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(
+                    homeGutter,
+                    0,
+                    homeGutter,
+                    28,
+                  ),
+                  sliver: SliverGrid(
+                    gridDelegate: homeShelfDelegate(context, width),
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final work = works[index];
+                      return KeyedSubtree(
+                        key: contentAnchorKey('works/work:${work.id}'),
+                        child: HomeMediaCard(
+                          key: ValueKey('author_work_${work.id}'),
+                          item: _asItem(work),
+                          coverWidth: cardWidth,
+                          showLength: true,
+                          onTap: () => _openWork(work),
+                        ),
+                      );
+                    }, childCount: works.length),
+                  ),
                 ),
-                sliver: SliverGrid(
-                  gridDelegate: homeShelfDelegate(context, width),
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final work = works[index];
-                    return KeyedSubtree(
-                      key: contentAnchorKey('works/work:${work.id}'),
-                      child: HomeMediaCard(
-                        key: ValueKey('author_work_${work.id}'),
-                        item: _asItem(work),
-                        coverWidth: cardWidth,
-                        showLength: true,
-                        onTap: () => _openWork(work),
-                      ),
-                    );
-                  }, childCount: works.length),
-                ),
-              ),
             ],
           ],
         );
@@ -209,28 +256,50 @@ extension _AuthorPageClassic on _AuthorPageState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
+                  if (palette.builtInExpressive)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
                           _displayName,
                           key: const Key('author_name'),
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: palette.ink,
-                            fontSize: 18,
+                            fontSize: 19,
                             fontWeight: FontWeight.w700,
-                            letterSpacing: -0.3,
                           ),
                         ),
-                      ),
-                      if (profile.level.isNotEmpty) ...[
-                        const SizedBox(width: 7),
-                        _LevelChip(text: profile.level),
+                        if (profile.level.isNotEmpty)
+                          _LevelChip(text: profile.level),
                       ],
-                    ],
-                  ),
+                    )
+                  else
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _displayName,
+                            key: const Key('author_name'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: palette.ink,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                        ),
+                        if (profile.level.isNotEmpty) ...[
+                          const SizedBox(width: 7),
+                          _LevelChip(text: profile.level),
+                        ],
+                      ],
+                    ),
                   if (facts.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
@@ -256,7 +325,11 @@ extension _AuthorPageClassic on _AuthorPageState {
             style: TextStyle(
               color: palette.ink,
               fontSize: 13.5,
-              height: palette.isMinimal ? 1.65 : 1.7,
+              height: palette.builtInExpressive
+                  ? 1.5
+                  : palette.isMinimal
+                  ? 1.65
+                  : 1.7,
             ),
           ),
         ],

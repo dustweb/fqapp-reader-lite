@@ -12,8 +12,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_source_manager_page.dart';
+import 'package:fqapp/services/app_theme.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
+
+img.Image _renderCode(QrCode qrCode) {
+  final qrImage = QrImage(qrCode);
+  const scale = 6;
+  const margin = 4;
+  final dim = (qrImage.moduleCount + margin * 2) * scale;
+  final raster = img.Image(width: dim, height: dim);
+  img.fill(raster, color: img.ColorRgb8(255, 255, 255));
+  for (var y = 0; y < qrImage.moduleCount; y++) {
+    for (var x = 0; x < qrImage.moduleCount; x++) {
+      if (qrImage.isDark(y, x)) {
+        img.fillRect(
+          raster,
+          x1: (x + margin) * scale,
+          y1: (y + margin) * scale,
+          x2: (x + margin + 1) * scale - 1,
+          y2: (y + margin + 1) * scale - 1,
+          color: img.ColorRgb8(0, 0, 0),
+        );
+      }
+    }
+  }
+  return raster;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -150,33 +176,45 @@ void main() {
         data: qrPayload,
         errorCorrectLevel: QrErrorCorrectLevel.L,
       );
-      final qrImage = QrImage(qrCode);
-      const scale = 6;
-      const margin = 4;
-      final dim = (qrImage.moduleCount + margin * 2) * scale;
-      final raster = img.Image(width: dim, height: dim);
-      img.fill(raster, color: img.ColorRgb8(255, 255, 255));
-      for (var y = 0; y < qrImage.moduleCount; y++) {
-        for (var x = 0; x < qrImage.moduleCount; x++) {
-          if (qrImage.isDark(y, x)) {
-            img.fillRect(
-              raster,
-              x1: (x + margin) * scale,
-              y1: (y + margin) * scale,
-              x2: (x + margin + 1) * scale - 1,
-              y2: (y + margin + 1) * scale - 1,
-              color: img.ColorRgb8(0, 0, 0),
-            );
-          }
-        }
-      }
+      final raster = _renderCode(qrCode);
       final pngBytes = Uint8List.fromList(img.encodePng(raster));
       final decodedText = LegadoSourceIo.decodeQrImageBytes(pngBytes);
+      expect(decodedText, qrPayload);
+      final mono = raster.convert(format: img.Format.uint1, numChannels: 1);
+      final monoBytes = img.encodePng(mono);
+      expect(monoBytes[24], 1, reason: 'PNG must have a one-bit channel');
+      expect(LegadoSourceIo.decodeQrImageBytes(monoBytes), qrPayload);
       final fromQr = LegadoBookSource.parseJsonText(decodedText);
       expect(fromQr, hasLength(1));
       expect(fromQr.first.bookSourceUrl, 'https://dead-source.test');
     },
   );
+
+  test('中文书源二维码保留穿插的字母与数字编码段', () {
+    final code = QrCode(5, QrErrorCorrectLevel.L)
+      ..addAlphaNumeric('HTTPS://')
+      ..addData('example.test/青山/')
+      ..addNumeric('20261229184691023456789')
+      ..addData('/书库');
+    expect(
+      LegadoSourceIo.decodeQrImageBytes(img.encodePng(_renderCode(code))),
+      'HTTPS://example.test/青山/20261229184691023456789/书库',
+    );
+  });
+
+  test('无二维码的图片返回可读提示', () {
+    final blank = img.Image(width: 100, height: 100);
+    expect(
+      () => LegadoSourceIo.decodeQrImageBytes(img.encodePng(blank)),
+      throwsA(
+        isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('未能识别二维码'),
+        ),
+      ),
+    );
+  });
 
   test(
     'LegadoSourceStore isolates cookies, login headers, and variables per source',
@@ -212,6 +250,54 @@ void main() {
     },
   );
 
+  testWidgets(
+    'M3 source filters distinguish no matches and restore both query and group',
+    (t) async {
+      t.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(320, 800);
+      addTearDown(t.view.reset);
+      final store = LegadoSourceStore.instance;
+      await store.upsertAll(LegadoBookSource.parseJsonText(sampleJsonArray));
+      await t.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.dark,
+            style: AppThemeStyle.expressive,
+          ),
+          home: const LegadoSourceManagerPage(),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.drag(find.byType(ListView).first, const Offset(-1500, 0));
+      await t.pumpAndSettle();
+      await t.tap(find.text('精选'));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('搜索书源'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), '不存在');
+      await t.pumpAndSettle();
+      expect(find.text('没有符合筛选条件的书源'), findsOneWidget);
+      await t.tap(find.text('重置筛选'));
+      await t.pumpAndSettle();
+      expect(find.text('全部').hitTestable(), findsOneWidget);
+      expect(find.text('社区测试源A'), findsOneWidget);
+      expect(find.text('失效测试源B'), findsOneWidget);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(highContrast: true);
+      await t.pumpAndSettle();
+      expect(
+        t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部')).selected,
+        isTrue,
+      );
+      expect(t.takeException(), isNull);
+    },
+  );
   testWidgets(
     'LegadoSourceManagerPage batch-validates and disables failed sources',
     (tester) async {

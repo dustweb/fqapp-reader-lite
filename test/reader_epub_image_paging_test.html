@@ -1,0 +1,97 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>EPUB image paging regression</title>
+<style>.publisher {text-indent:2em} .publisher img {border:3px solid green}</style>
+<!-- Open in Chromium or Android WebView. The title will show PASS or the first failure. -->
+<script src="../android/app/src/main/assets/reader_epub.js"></script>
+<body>
+<p id="illustration"><a href="#next"><span><img data-fq-epub-node="0"></span></a></p>
+<p id="next" style="break-before:column" data-fq-epub-node="1">正文<img width="12" height="12"></p>
+<p style="break-before:column"><svg data-fq-epub-node="2" width="1200" height="200" viewBox="0 0 1200 200">
+  <rect width="1200" height="200" fill="red"/>
+</svg>图一</p>
+<p style="break-before:column" data-fq-epub-node="3">后文</p>
+<script>
+'use strict';
+const events = [];
+window.FqReader = {event: json => events.push(JSON.parse(json))};
+const picture = document.querySelector('img'), icon = document.querySelector('#next img');
+const svg = document.querySelector('svg');
+const src = 'data:image/svg+xml,' + encodeURIComponent(svg.outerHTML.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
+picture.src = icon.src = src;
+const options = {paged:true, columns:1, indent:2, fontSize:18, paddingLeft:20, paddingRight:20};
+function check(ok, message) {
+  if (!ok) throw Error(message);
+}
+async function waitFor(type) {
+  for (let i = 0; i < 200; i++) {
+    const event = events.find(e => e.type === type || e.type === 'error');
+    if (event && event.type === 'error') throw Error(event.message);
+    if (event) return event;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error('Missing ' + type);
+}
+async function turn(index) {
+  events.length = 0;
+  window.__fqEpub.command({name:'page', index, requestId:'turn'});
+  const position = await waitFor('position');
+  check(position.pageIndex === index, 'Wrong page ' + position.pageIndex);
+  return position;
+}
+async function apply(overrides) {
+  events.length = 0;
+  window.__fqEpub.apply({...options, ...overrides});
+  await waitFor('ready');
+}
+async function run() {
+  window.__fqEpub.boot({docKey:'illustrated', section:0, contentRevision:1, options,
+    projection:{sourceLength:6, nodes:[
+      {element:1, text:'正文', runs:[[0,2,1,3,1]]},
+      {element:3, text:'后文', runs:[[0,2,4,6,1]]}
+    ], media:[{element:0,start:0,end:1},{element:2,start:3,end:4}]}});
+  const ready = await waitFor('ready');
+  check(ready.pageCount === 4 && picture.naturalWidth > 0, 'Fixture failed');
+  const second = await turn(1);
+  const right = picture.getBoundingClientRect().right;
+  check(right <= 0, 'Previous illustration leaks ' + right + 'px');
+  check(second.offset === 1, 'Previous image captured reading progress');
+  check(getComputedStyle(document.querySelector('#next')).textIndent === '36px', 'Lost text indent');
+  check(icon.getBoundingClientRect().width === 12, 'Inline icon resized');
+  await turn(3);
+  check(svg.getBoundingClientRect().right <= 0, 'Captioned SVG leaked');
+  await turn(0);
+  const box = picture.getBoundingClientRect();
+  check(Math.abs(box.left - 20) < .5 && Math.abs(box.right - innerWidth + 20) < .5, 'Standalone image lost column width ' + JSON.stringify(box));
+  await apply({columns:2, paddingLeft:12, paddingRight:8});
+  check(picture.getBoundingClientRect().right <= innerWidth / 2 - 8, 'Image overlaps second column');
+  await turn(1);
+  // WebView 83 omits the trailing padding from scrollWidth. On the last
+  // spread both columns can therefore be shifted right by that padding.
+  // Measure the actual gutter and ensure the previous page ends offscreen.
+  const nextColumn = document.querySelector('[data-fq-epub-node="3"]').getBoundingClientRect();
+  check(nextColumn.left - svg.getBoundingClientRect().right >= 12 + 8 - .5, 'SVG intrudes into the gutter');
+  check(document.querySelector('#next').getBoundingClientRect().right <= .5, 'Previous column leaked');
+  document.querySelector('#illustration').className = 'publisher';
+  await apply({features:{publisher:true}});
+  await turn(1);
+  check(picture.getBoundingClientRect().right <= 0, 'Publisher image leaked');
+  // A late image load need not change the total number of columns.
+  picture.src = src.replace('1200', '12');
+  await picture.decode();
+  await apply({features:{publisher:true}});
+  events.length = 0;
+  picture.src = src;
+  await picture.decode();
+  await waitFor('ready');
+  check(picture.getBoundingClientRect().right <= 0, 'Late publisher image leaked');
+  await apply({paged:false});
+  check(getComputedStyle(document.querySelector('#illustration')).textIndent === '36px', 'Paged styles persisted in scroll mode');
+}
+function finish(result) {
+  document.title = result;
+  document.body.innerText = result;
+}
+run().then(() => finish('PASS'), error => finish('FAIL ' + error));
+</script>

@@ -11,6 +11,8 @@ class LegadoBookSource {
   const LegadoBookSource({
     required this.bookSourceUrl,
     required this.bookSourceName,
+    this.variantName,
+    this.importedName,
     this.bookSourceGroup = '',
     this.bookSourceType = 0,
     this.bookSourceComment = '',
@@ -42,6 +44,15 @@ class LegadoBookSource {
 
   final String bookSourceUrl;
   final String bookSourceName;
+
+  /// Local identity metadata. Neither value is part of exported Legado JSON.
+  /// Existing sources retain their URL as the identity for shelf and cache IDs.
+  /// A sibling keeps its original discriminator even after a local rename.
+  final String? variantName;
+  final String? importedName;
+  String get sourceId => variantName == null
+      ? bookSourceUrl
+      : jsonEncode([bookSourceUrl, variantName]);
   final String bookSourceGroup;
 
   /// `0` = text novel, `1` = audio, `2` = image/comic, `3` = file.
@@ -81,19 +92,20 @@ class LegadoBookSource {
   /// Preserves any non-standard fields present in imported community JSON.
   final Map<String, dynamic> extraFields;
 
-  /// Stable collision-resistant ID derived from [bookSourceUrl] for isolated
+  /// Stable collision-resistant ID derived from [sourceId] for isolated
   /// cookie/session/variable storage and scoped book/shelf IDs.
   String get sourceKey {
-    final digest = sha256.convert(utf8.encode(bookSourceUrl.trim())).toString();
+    final digest = sha256.convert(utf8.encode(sourceId.trim())).toString();
     return 'legado_${digest.substring(0, 16)}';
   }
 
   /// Parsed group tags split by `,` / `，` / `;` / `；`.
-  List<String> get groups {
-    final raw = bookSourceGroup.trim();
+  List<String> get groups => splitGroups(bookSourceGroup);
+
+  static List<String> splitGroups(String raw) {
     if (raw.isEmpty) return const [];
     return raw
-        .split(RegExp(r'[,，;；\s]+'))
+        .split(RegExp(r'[,，;；]+'))
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toSet()
@@ -116,23 +128,27 @@ class LegadoBookSource {
 
   bool get supportsSearch =>
       searchUrl.trim().isNotEmpty &&
-      (ruleSearch?.bookList.trim().isNotEmpty ?? false);
+      ((ruleSearch?.bookList.trim().isNotEmpty ?? false) ||
+          // Some sources redirect an exact title straight to its detail page.
+          (ruleBookInfo?.name.trim().isNotEmpty ?? false));
 
   bool get supportsExplore =>
       enabledExplore &&
       exploreUrl.trim().isNotEmpty &&
-      (ruleExplore?.bookList.trim().isNotEmpty ??
-          ruleSearch?.bookList.trim().isNotEmpty ??
-          false);
+      ((ruleExplore?.bookList.trim().isNotEmpty ?? false) ||
+          (ruleSearch?.bookList.trim().isNotEmpty ?? false));
 
   String get typeLabel => switch (bookSourceType) {
     1 => '音频',
     2 => '漫画',
     3 => '文件',
+    4 => '视频',
     _ => '文本',
   };
 
   LegadoBookSource copyWith({
+    String? variantName,
+    String? importedName,
     String? bookSourceUrl,
     String? bookSourceName,
     String? bookSourceGroup,
@@ -164,6 +180,8 @@ class LegadoBookSource {
     Map<String, dynamic>? extraFields,
   }) {
     return LegadoBookSource(
+      variantName: variantName ?? this.variantName,
+      importedName: importedName ?? this.importedName,
       bookSourceUrl: bookSourceUrl ?? this.bookSourceUrl,
       bookSourceName: bookSourceName ?? this.bookSourceName,
       bookSourceGroup: bookSourceGroup ?? this.bookSourceGroup,
@@ -197,6 +215,8 @@ class LegadoBookSource {
   }
 
   static const _knownKeys = <String>{
+    '_fqVariantName',
+    '_fqImportedName',
     'bookSourceUrl',
     'bookSourceName',
     'bookSourceGroup',
@@ -227,7 +247,11 @@ class LegadoBookSource {
     'ruleComment',
   };
 
-  static String _asStr(dynamic v) => v == null ? '' : v.toString();
+  static String _asStr(dynamic v) => v == null
+      ? ''
+      : v is Map || v is List
+      ? jsonEncode(v)
+      : v.toString();
 
   static int _asInt(dynamic v, [int fallback = 0]) {
     if (v is int) return v;
@@ -247,15 +271,37 @@ class LegadoBookSource {
     return fallback;
   }
 
-  static Map<String, dynamic>? _asMap(dynamic v) {
-    if (v is Map) return v.cast<String, dynamic>();
-    return null;
+  // Older exports can contain a JSON-encoded object or an empty placeholder.
+  // Dropping a malformed rule would turn an update into a partial replacement.
+  static Map<String, dynamic>? _rule(String key, Object? value) {
+    if (value == null) return null;
+    if (value is String) {
+      final text = value.trim();
+      if (text.isEmpty || text == 'null') return null;
+      try {
+        value = jsonDecode(text);
+      } on FormatException {
+        throw FormatException('$key 格式无效');
+      }
+    }
+    if (value is Map) return value.cast<String, dynamic>();
+    throw FormatException('$key 格式无效');
   }
 
   static LegadoBookSource? tryFromJson(Map<String, dynamic> j) {
+    try {
+      return LegadoBookSource.fromJson(j);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  factory LegadoBookSource.fromJson(Map<String, dynamic> j) {
     final url = _asStr(j['bookSourceUrl']).trim();
     final name = _asStr(j['bookSourceName']).trim();
-    if (url.isEmpty || name.isEmpty) return null;
+    if (url.isEmpty || name.isEmpty) {
+      throw const FormatException('缺少名称或地址');
+    }
 
     final extras = <String, dynamic>{};
     for (final entry in j.entries) {
@@ -264,12 +310,12 @@ class LegadoBookSource {
       }
     }
 
-    final re = _asMap(j['ruleExplore']);
-    final rs = _asMap(j['ruleSearch']);
-    final bi = _asMap(j['ruleBookInfo']);
-    final rt = _asMap(j['ruleToc']);
-    final rc = _asMap(j['ruleContent']);
-    final rcm = _asMap(j['ruleComment']);
+    final re = _rule('ruleExplore', j['ruleExplore']);
+    final rs = _rule('ruleSearch', j['ruleSearch']);
+    final bi = _rule('ruleBookInfo', j['ruleBookInfo']);
+    final rt = _rule('ruleToc', j['ruleToc']);
+    final rc = _rule('ruleContent', j['ruleContent']);
+    final rcm = _rule('ruleComment', j['ruleComment']);
 
     return LegadoBookSource(
       bookSourceUrl: url,
@@ -360,8 +406,18 @@ class LegadoBookSource {
   }
 }
 
+// Preserve additional rule keys used by newer readers when editing a sibling field.
+Map<String, dynamic> _extraRuleFields(
+  Map<String, dynamic> json,
+  Set<String> known,
+) => {
+  for (final entry in json.entries)
+    if (!known.contains(entry.key)) entry.key: entry.value,
+};
+
 class LegadoExploreRule {
   const LegadoExploreRule({
+    this.extraFields = const {},
     this.bookList = '',
     this.name = '',
     this.author = '',
@@ -374,6 +430,7 @@ class LegadoExploreRule {
     this.wordCount = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String bookList;
   final String name;
   final String author;
@@ -389,6 +446,18 @@ class LegadoExploreRule {
 
   factory LegadoExploreRule.fromJson(Map<String, dynamic> j) =>
       LegadoExploreRule(
+        extraFields: _extraRuleFields(j, const {
+          'bookList',
+          'name',
+          'author',
+          'intro',
+          'kind',
+          'lastChapter',
+          'updateTime',
+          'bookUrl',
+          'coverUrl',
+          'wordCount',
+        }),
         bookList: _s(j['bookList']),
         name: _s(j['name']),
         author: _s(j['author']),
@@ -402,6 +471,7 @@ class LegadoExploreRule {
       );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (bookList.isNotEmpty) 'bookList': bookList,
     if (name.isNotEmpty) 'name': name,
     if (author.isNotEmpty) 'author': author,
@@ -417,6 +487,7 @@ class LegadoExploreRule {
 
 class LegadoSearchRule {
   const LegadoSearchRule({
+    this.extraFields = const {},
     this.checkKeyWord = '',
     this.bookList = '',
     this.name = '',
@@ -430,6 +501,7 @@ class LegadoSearchRule {
     this.wordCount = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String checkKeyWord;
   final String bookList;
   final String name;
@@ -445,6 +517,19 @@ class LegadoSearchRule {
   static String _s(dynamic v) => v == null ? '' : v.toString();
 
   factory LegadoSearchRule.fromJson(Map<String, dynamic> j) => LegadoSearchRule(
+    extraFields: _extraRuleFields(j, const {
+      'checkKeyWord',
+      'bookList',
+      'name',
+      'author',
+      'intro',
+      'kind',
+      'lastChapter',
+      'updateTime',
+      'bookUrl',
+      'coverUrl',
+      'wordCount',
+    }),
     checkKeyWord: _s(j['checkKeyWord']),
     bookList: _s(j['bookList']),
     name: _s(j['name']),
@@ -459,6 +544,7 @@ class LegadoSearchRule {
   );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (checkKeyWord.isNotEmpty) 'checkKeyWord': checkKeyWord,
     if (bookList.isNotEmpty) 'bookList': bookList,
     if (name.isNotEmpty) 'name': name,
@@ -475,6 +561,7 @@ class LegadoSearchRule {
 
 class LegadoBookInfoRule {
   const LegadoBookInfoRule({
+    this.extraFields = const {},
     this.init = '',
     this.name = '',
     this.author = '',
@@ -488,6 +575,7 @@ class LegadoBookInfoRule {
     this.canReName = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String init;
   final String name;
   final String author;
@@ -504,6 +592,19 @@ class LegadoBookInfoRule {
 
   factory LegadoBookInfoRule.fromJson(Map<String, dynamic> j) =>
       LegadoBookInfoRule(
+        extraFields: _extraRuleFields(j, const {
+          'init',
+          'name',
+          'author',
+          'intro',
+          'kind',
+          'lastChapter',
+          'updateTime',
+          'coverUrl',
+          'tocUrl',
+          'wordCount',
+          'canReName',
+        }),
         init: _s(j['init']),
         name: _s(j['name']),
         author: _s(j['author']),
@@ -518,6 +619,7 @@ class LegadoBookInfoRule {
       );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (init.isNotEmpty) 'init': init,
     if (name.isNotEmpty) 'name': name,
     if (author.isNotEmpty) 'author': author,
@@ -534,6 +636,7 @@ class LegadoBookInfoRule {
 
 class LegadoTocRule {
   const LegadoTocRule({
+    this.extraFields = const {},
     this.preUpdateJs = '',
     this.chapterList = '',
     this.chapterName = '',
@@ -546,6 +649,7 @@ class LegadoTocRule {
     this.nextTocUrl = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String preUpdateJs;
   final String chapterList;
   final String chapterName;
@@ -560,6 +664,18 @@ class LegadoTocRule {
   static String _s(dynamic v) => v == null ? '' : v.toString();
 
   factory LegadoTocRule.fromJson(Map<String, dynamic> j) => LegadoTocRule(
+    extraFields: _extraRuleFields(j, const {
+      'preUpdateJs',
+      'chapterList',
+      'chapterName',
+      'chapterUrl',
+      'formatJs',
+      'isVolume',
+      'isVip',
+      'isPay',
+      'updateTime',
+      'nextTocUrl',
+    }),
     preUpdateJs: _s(j['preUpdateJs']),
     chapterList: _s(j['chapterList']),
     chapterName: _s(j['chapterName']),
@@ -573,6 +689,7 @@ class LegadoTocRule {
   );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (preUpdateJs.isNotEmpty) 'preUpdateJs': preUpdateJs,
     if (chapterList.isNotEmpty) 'chapterList': chapterList,
     if (chapterName.isNotEmpty) 'chapterName': chapterName,
@@ -588,6 +705,7 @@ class LegadoTocRule {
 
 class LegadoContentRule {
   const LegadoContentRule({
+    this.extraFields = const {},
     this.content = '',
     this.title = '',
     this.nextContentUrl = '',
@@ -598,6 +716,7 @@ class LegadoContentRule {
     this.payAction = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String content;
   final String title;
   final String nextContentUrl;
@@ -611,6 +730,16 @@ class LegadoContentRule {
 
   factory LegadoContentRule.fromJson(Map<String, dynamic> j) =>
       LegadoContentRule(
+        extraFields: _extraRuleFields(j, const {
+          'content',
+          'title',
+          'nextContentUrl',
+          'webJs',
+          'sourceRegex',
+          'replaceRegex',
+          'imageStyle',
+          'payAction',
+        }),
         content: _s(j['content']),
         title: _s(j['title']),
         nextContentUrl: _s(j['nextContentUrl']),
@@ -622,6 +751,7 @@ class LegadoContentRule {
       );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (content.isNotEmpty) 'content': content,
     if (title.isNotEmpty) 'title': title,
     if (nextContentUrl.isNotEmpty) 'nextContentUrl': nextContentUrl,
@@ -642,6 +772,8 @@ class LegadoSourceCheckResult {
     this.stage = '',
     this.message = '',
     this.checkedAtMs = 0,
+    this.checkedGroups = const {},
+    this.failedGroups = const {},
   });
 
   final String sourceUrl;
@@ -650,6 +782,8 @@ class LegadoSourceCheckResult {
   final String stage;
   final String message;
   final int checkedAtMs;
+  final Set<String> checkedGroups;
+  final Set<String> failedGroups;
 }
 
 /// Optional comment/review rules for text sources that expose a comment API.
@@ -670,6 +804,7 @@ class LegadoSourceCheckResult {
 ///   whose replies are being paged.
 class LegadoCommentRule {
   const LegadoCommentRule({
+    this.extraFields = const {},
     this.ideas = '',
     this.comments = '',
     this.chapterComments = '',
@@ -677,6 +812,7 @@ class LegadoCommentRule {
     this.replies = '',
   });
 
+  final Map<String, dynamic> extraFields;
   final String ideas;
   final String comments;
   final String chapterComments;
@@ -693,6 +829,13 @@ class LegadoCommentRule {
 
   factory LegadoCommentRule.fromJson(Map<String, dynamic> j) =>
       LegadoCommentRule(
+        extraFields: _extraRuleFields(j, const {
+          'ideas',
+          'comments',
+          'chapterComments',
+          'reviews',
+          'replies',
+        }),
         ideas: _s(j['ideas']),
         comments: _s(j['comments']),
         chapterComments: _s(j['chapterComments']),
@@ -701,6 +844,7 @@ class LegadoCommentRule {
       );
 
   Map<String, dynamic> toJson() => {
+    ...extraFields,
     if (ideas.isNotEmpty) 'ideas': ideas,
     if (comments.isNotEmpty) 'comments': comments,
     if (chapterComments.isNotEmpty) 'chapterComments': chapterComments,

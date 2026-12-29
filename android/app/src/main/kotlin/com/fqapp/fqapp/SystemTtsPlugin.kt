@@ -66,10 +66,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     private var pending: MethodChannel.Result? = null
     private var timeout: Runnable? = null
     private var generation = 0
-    private var activeId: String? = null
-    // Every utterance the engine still owns. The reader queues a sentence ahead,
-    // so callbacks can arrive for more than one id at a time.
-    private val liveIds = mutableSetOf<String>()
+    private val utterances = TtsUtteranceQueue()
     private var ready = false
     private var focusRequest: AudioFocusRequest? = null
     private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
@@ -99,7 +96,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     }
 
     private fun interrupt() {
-        val id = activeId
+        val id = utterances.currentId
         stop()
         // Also cancels a Dart play intent while text or engine is loading.
         sink?.success(mapOf("type" to "interrupted", "id" to id, "keepFocus" to false))
@@ -112,7 +109,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
      */
     private fun transientPause() {
         focusTransient = true
-        val id = activeId
+        val id = utterances.currentId
         pauseKeepingFocus()
         sink?.success(mapOf("type" to "interrupted", "id" to id, "keepFocus" to true))
     }
@@ -120,7 +117,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
     /**
      * 只停引擎、**保留音频焦点**：暂停不是会话终止。走 [stop] 会 abandon
      * 焦点并让焦点回调的代际失效，电话挂断后系统再也不会发 GAIN，自动续播
-     * 就永远等不到。只有临时打断走这里；用户手动暂停、永久丢失焦点与
+     * 就永远等不到。临时打断和引擎空闲后的补读走这里。用户手动暂停、永久丢失焦点与
      * 真正结束会话（[shutdown]、切章前的 [stop]）都会弃焦点。
      */
     private fun pauseKeepingFocus() {
@@ -130,8 +127,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         pulseArmed = true
         cancelStallWatchdog()
         releasePulse()
-        activeId = null
-        liveIds.clear()
+        utterances.clear()
         try { tts?.stop() } catch (_: Exception) { }
     }
 
@@ -188,10 +184,15 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                     // Queued utterances follow the one playing; the first one of
                     // a new position replaces whatever the engine still holds.
                     val queue = call.argument<Boolean>("queue") == true
+                    val retry = call.argument<Boolean>("retryAfterIdle") == true
                     when {
                         !ready -> result.error("not_ready", "朗读引擎尚未就绪", null)
                         text.isBlank() || text.length > TextToSpeech.getMaxSpeechInputLength() || id.isEmpty() ->
                             result.error("invalid_text", "朗读片段为空或过长", null)
+                        // An in-flight append or retry cannot reclaim focus after a call
+                        // interrupts us. Keep the original listener for AUDIOFOCUS_GAIN.
+                        (queue || retry) && !focusGranted ->
+                            result.error("tts_interrupted", "朗读已被打断", focusTransient)
                         !requestFocus() -> result.error("audio_focus", "其他应用正在使用音频，请稍后继续", null)
                         else -> {
                             // 重新开始出声的时刻才打身份脉冲（见 pulseArmed）：
@@ -200,9 +201,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                                 pulseArmed = false
                                 playIdentityPulse()
                             }
-                            if (!queue) liveIds.clear()
-                            liveIds.add(id)
-                            activeId = id
+                            utterances.enqueue(id, append = queue)
                             val mode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
                             val synthesizer = checkNotNull(tts)
                             val gain = if (call.argument<Boolean>("balance") == true) {
@@ -229,7 +228,6 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
                                 armStallWatchdog()
                                 result.success(null)
                             } else {
-                                liveIds.remove(id)
                                 stop()
                                 result.error("speak_failed", "引擎无法朗读，请检查引擎设置或网络", null)
                             }
@@ -526,19 +524,16 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     private fun emit(token: Int, id: String?, type: String, start: Int = 0) {
         main.post {
-            if (token != generation || id == null || !liveIds.contains(id)) return@post
+            if (token != generation || id == null || !utterances.accept(id, type)) return@post
             sink?.success(mapOf("type" to type, "id" to id, "start" to start))
-            if (type == "start") activeId = id
-            if (type == "done" || type == "error" || type == "interrupted") liveIds.remove(id)
-            if (type == "engine_stopped") liveIds.remove(id)
             lastTtsEventAt = SystemClock.uptimeMillis()
-            if (liveIds.isEmpty()) cancelStallWatchdog() else armStallWatchdog()
+            armStallWatchdog()
         }
     }
 
     private fun armStallWatchdog() {
         cancelStallWatchdog()
-        if (liveIds.isEmpty()) return
+        if (utterances.currentId == null) return
         val check = Runnable { checkStall() }
         stallCheck = check
         main.postDelayed(check, TTS_STALL_POLL_MS)
@@ -551,22 +546,26 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
 
     private fun checkStall() {
         stallCheck = null
-        if (liveIds.isEmpty()) return
+        val id = utterances.currentId ?: return
         val speaking = try {
-            tts?.isSpeaking == true
+            tts?.isSpeaking
         } catch (_: Exception) {
-            false
+            null
         }
         val idleFor = SystemClock.uptimeMillis() - lastTtsEventAt
-        if (speaking || idleFor < TTS_STALL_TIMEOUT_MS) {
+        if (speaking == true || idleFor < TTS_STALL_TIMEOUT_MS) {
             val check = Runnable { checkStall() }
             stallCheck = check
             main.postDelayed(check, TTS_STALL_POLL_MS)
             return
         }
-        val id = activeId ?: liveIds.firstOrNull()
-        stop()
-        sink?.success(mapOf("type" to "error", "id" to id, "code" to "engine_timeout"))
+        // Unknown engine state is not proof of silence. Only an idle engine
+        // with uninterrupted focus may replay the unconfirmed sentence.
+        val canRetry = speaking == false && focusGranted && sink != null
+        if (canRetry) pauseKeepingFocus() else stop()
+        sink?.success(mapOf(
+            "type" to "error", "id" to id, "code" to "engine_timeout", "canRetry" to canRetry
+        ))
     }
 
     /**
@@ -687,8 +686,7 @@ class SystemTtsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, EventCha
         pulseArmed = true
         cancelStallWatchdog()
         releasePulse()
-        activeId = null
-        liveIds.clear()
+        utterances.clear()
         try { tts?.stop() } catch (_: Exception) { }
         releaseFocus()
     }

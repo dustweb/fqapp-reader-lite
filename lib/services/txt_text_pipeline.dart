@@ -188,8 +188,12 @@ String sanitizeTxtForImport(String text) => text
 /// Returns a display-safe copy while keeping one UTF-16 code unit for every
 /// removed control or BOM. This keeps selection and source-anchor offsets
 /// stable; zero-width spaces are removed at paragraph edges by the reader.
-String sanitizeTxtForDisplay(String text) =>
-    text.replaceAllMapped(_displayControls, (_) => '\u200B');
+/// [preserveBom] keeps an embedded U+FEFF intact until the reader renders it.
+String sanitizeTxtForDisplay(String text, {bool preserveBom = false}) =>
+    text.replaceAllMapped(
+      preserveBom ? _invalidControls : _displayControls,
+      (_) => '\u200B',
+    );
 
 final _invalidControls = RegExp(r'[\x00-\x08\x0B\x0E-\x1F\x7F-\x84\x86-\x9F]');
 final _displayControls = RegExp(

@@ -28,6 +28,284 @@ void main() {
     jsLib: 'function wrapPrefix(s) { return "[LIB]" + s; }',
   );
 
+  test('默认请求桌面版页面，保留书源和单次请求指定的浏览器标识', () {
+    LegadoRequestSpec build(
+      String url, [
+      Map<String, String> headers = const {},
+    ]) => LegadoHttpClient.buildRequestSpec(
+      url,
+      baseUrl: dummySource.bookSourceUrl,
+      sourceHeaders: headers,
+    );
+    final ua = build('/search').headers['User-Agent']!;
+    expect(ua, contains('Windows NT 10.0'));
+    expect(ua, isNot(contains('Mobile')));
+    const custom = {'User-Agent': 'Custom Mobile'};
+    expect(build('/search', custom).headers['User-Agent'], 'Custom Mobile');
+    final request = build('/search,{"headers":{"user-agent":"Page"}}', custom);
+    expect(request.headers.values, contains('Page'));
+    expect(request.headers.values, isNot(contains('Custom Mobile')));
+  });
+
+  test('搜索参数名和关键词保持原样，旧版占位符在 URL 和表单中仍可用', () {
+    final request = LegadoHttpClient.buildRequestSpec(
+      '/find?searchKey={{key}}&searchPage={{page}}&searchKeyType=all,'
+      '{"method":"POST","body":"searchKey=searchKey&searchPage=searchPage"}',
+      baseUrl: dummySource.bookSourceUrl,
+      key: 'a&searchPage',
+      page: 3,
+    );
+    expect(Uri.parse(request.url).queryParameters, {
+      'searchKey': 'a&searchPage',
+      'searchPage': '3',
+      'searchKeyType': 'all',
+    });
+    expect(request.body, 'searchKey=a%26searchPage&searchPage=3');
+  });
+
+  test('带冒号的 contains 选择器按节点文本筛选，不中断同一行的搜索结果', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final rules = service.ruleEngine;
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html =
+        '<table><tr><td>作者</td><td>最終更新日: 5月</td>'
+        '<td><a href="/a">Read More</a></td></tr></table>';
+    expect(
+      await rules.evalString(
+        'tag.td:contains(最終更新日:)',
+        content: html,
+        ctx: ctx,
+      ),
+      '最終更新日: 5月',
+    );
+    expect(
+      await rules.evalString(
+        'td:contains(read more)@a@href',
+        content: html,
+        ctx: ctx,
+      ),
+      '/a',
+    );
+    expect(
+      await rules.evalString('td:contains(缺失)@text', content: html, ctx: ctx),
+      isEmpty,
+    );
+  });
+
+  test('Jsoup 的属性正则按链接内容筛选目录，保留带引号的 CSS 匹配', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html =
+        '<a href="/read/1" class="item now">一</a><a href="/read/list">导航</a>'
+        '<a href="https://example.test/read/23.html">二</a><a>无链接</a>';
+    Future<List<String>> select(String rule) =>
+        service.ruleEngine.evalStringList(rule, content: html, ctx: ctx);
+    expect(await select(r'a[href~=/read/\d+]@text'), ['一', '二']);
+    expect(await select(r'a[href~=/read/[0-9]+$]@text'), ['一']);
+    expect(await select('a[class~="now"]@text'), ['一']);
+  });
+
+  test('text. 选择器匹配根节点自身文本，不将子元素文字归给外层链接', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    final rules = service.ruleEngine;
+    expect(
+      await rules.evalString(
+        'text.查看目录@href',
+        content: '<a href="toc/1">查看目录</a>',
+        ctx: ctx,
+      ),
+      'toc/1',
+    );
+    const html =
+        '<a href="/wrong"><b>Next</b></a>'
+        '<a href="/one">NeXt   Page<b>尾</b></a>'
+        '<a href="/two">Next</a>';
+    Future<List<String>> select(String rule) =>
+        rules.evalStringList(rule, content: html, ctx: ctx);
+    expect(await select('text.next@href'), ['/one', '/two']);
+    expect(await select('text.next page@href'), ['/one']);
+    expect(await select('text.NEXT.-1@href'), ['/two']);
+    expect(await select('tag.a@text.next@href'), ['/one', '/two']);
+  });
+
+  test('详情链接只取首个有效匹配，分页列表和普通多行文本保留全部结果', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final rules = service.ruleEngine;
+    const base = 'https://novel.example.test/search';
+    final ctx = LegadoJsContext(source: dummySource, baseUrl: base);
+    const html =
+        '<li><a href="">cover</a><a href="/1">first</a>'
+        '<a href="/1">again</a><a href="/2">other</a></li>';
+    const first = 'https://novel.example.test/1';
+    expect(
+      await rules.evalString('a@href', content: html, ctx: ctx, isUrl: true),
+      first,
+    );
+    expect(
+      rules.evalStringSync('a@href', content: html, baseUrl: base, isUrl: true),
+      first,
+    );
+    expect(
+      await rules.evalStringList(
+        'a@href',
+        content: html,
+        ctx: ctx,
+        isUrl: true,
+      ),
+      containsAllInOrder([first, 'https://novel.example.test/2']),
+    );
+    expect(
+      await rules.evalString('a@text', content: html, ctx: ctx),
+      'cover\nfirst\nagain\nother',
+    );
+  });
+
+  test('表格书单在二次解析行和单元格时保留标签、属性与作用范围', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final rules = service.ruleEngine;
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html =
+        '<table><tr><th>标题</th></tr>'
+        '<tr><td class="odd"><a href="/a">甲</a></td><td class="odd">作者甲</td></tr>'
+        '<tr><td class="odd"><a href="/b">乙</a></td><td class="odd">作者乙</td></tr></table>';
+    final rows = await rules.evalElements(
+      'tag.tbody@tag.tr!0',
+      content: html,
+      ctx: ctx,
+    );
+    expect(rows, hasLength(2));
+    expect(
+      await rules.evalString(
+        'class.odd.0@tag.a@text',
+        content: rows.first,
+        ctx: ctx,
+      ),
+      '甲',
+    );
+    expect(
+      await rules.evalString('class.odd.1@text', content: rows.last, ctx: ctx),
+      '作者乙',
+    );
+    expect(
+      await rules.evalString('//td[1]/a/@href', content: rows.last, ctx: ctx),
+      '/b',
+    );
+    final cells = await rules.evalElements('td', content: rows.first, ctx: ctx);
+    expect(
+      await rules.evalString('class.odd@text', content: cells.last, ctx: ctx),
+      '作者甲',
+    );
+  });
+
+  test('XPath 单斜杠从当前行的直接子节点取值，完整文档仍支持绝对路径', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final rules = service.ruleEngine;
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html =
+        '<html><body><div class="novelslist2"><ul><li>表头</li>'
+        '<li><span>类型</span><span><a href="/one">书名</a></span>'
+        '<div><span>类型</span><span><a href="/wrong">其他</a></span></div></li>'
+        '</ul></div></body></html>';
+    final rows = await rules.evalElements(
+      '//div[@class="novelslist2"]/ul/li[position() > 1]',
+      content: html,
+      ctx: ctx,
+    );
+    expect(rows, hasLength(1));
+    expect(
+      await rules.evalString(
+        '/span[2]/a/text()',
+        content: rows.single,
+        ctx: ctx,
+      ),
+      '书名',
+    );
+    expect(
+      await rules.evalString(
+        '/span[2]/a/@href',
+        content: rows.single,
+        ctx: ctx,
+      ),
+      '/one',
+    );
+    expect(
+      await rules.evalString(
+        '/html/body/div/ul/li[1]/text()',
+        content: html,
+        ctx: ctx,
+      ),
+      '表头',
+    );
+    expect(
+      await rules.evalString(
+        '/body/div/ul/li[1]/text()',
+        content: html,
+        ctx: ctx,
+      ),
+      '表头',
+    );
+  });
+
+  test('XPath 的 text() 按顺序提取直接文本节点，排除嵌套链接和脚本', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html = '<div id="c">甲<br>乙<a>链接</a>丙<script>脚本</script><br>丁</div>';
+    const rule = '//div[@id="c"]/text()';
+    expect(
+      await service.ruleEngine.evalStringList(rule, content: html, ctx: ctx),
+      ['甲', '乙', '丙', '丁'],
+    );
+    expect(
+      await service.ruleEngine.evalString(rule, content: html, ctx: ctx),
+      '甲\n乙\n丙\n丁',
+    );
+  });
+
+  test('XPath 的 html() 提取匹配节点内部标记并保留段落边界', () async {
+    final service = LegadoBookService();
+    addTearDown(service.close);
+    final ctx = LegadoJsContext(
+      source: dummySource,
+      baseUrl: dummySource.bookSourceUrl,
+    );
+    const html =
+        '<div class="content"><p>甲</p><br>乙<b>丙</b></div><aside>无关</aside>';
+    expect(
+      await service.ruleEngine.evalString(
+        "//div[@class='content']/html()",
+        content: html,
+        ctx: ctx,
+      ),
+      '<p>甲</p><br>乙<b>丙</b>',
+    );
+  });
+
   test(
     'RuleEngine supports CSS, Legado shorthand, XPath, JSONPath, Regex, combinators, and @put/@get',
     () async {

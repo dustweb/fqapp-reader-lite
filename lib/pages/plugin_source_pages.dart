@@ -21,14 +21,44 @@ import '../widgets/home/home_shelf.dart';
 import '../widgets/home/home_skeleton.dart';
 import '../widgets/home/home_tab_bar.dart';
 import '../widgets/plugin_capability_degraded.dart';
+import 'category_page.dart';
 import 'drama_page.dart';
 import 'legado_book_pages.dart';
 import 'plugin_novel_pages.dart';
+import 'rank_page.dart';
 import 'search_page.dart';
 
 bool get usingDefaultBookSource =>
     LegadoSourceStore.instance.activeSource == null &&
     PluginManager.instance.activePlugin == null;
+
+/// Keep the desktop shortcuts and home toolbar on the same book source.
+void openSourceDiscovery(BuildContext context, {required bool rankings}) {
+  final legado = LegadoSourceStore.instance.activeSource;
+  final plugin = PluginManager.instance.activePlugin;
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) {
+        if (legado != null) {
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(
+                "${legado.bookSourceName} · ${rankings ? '榜单' : '分类'}",
+              ),
+            ),
+            body: LegadoSourceHomeBody(source: legado),
+          );
+        }
+        if (plugin != null) {
+          return rankings
+              ? PluginSourceRankPage(plugin: plugin)
+              : PluginSourceCategoryPage(plugin: plugin);
+        }
+        return rankings ? const RankPage() : const CategoryPage();
+      },
+    ),
+  );
+}
 
 Future<void> openBookSourceSearch(
   BuildContext context, {

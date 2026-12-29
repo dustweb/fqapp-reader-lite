@@ -16,6 +16,9 @@ import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 
+import 'package:fqapp/widgets/shelf/shelf_folder_preview.dart';
+import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
+
 import 'support/fakes.dart';
 
 /// 书架分组：三 tab 共用归属、作者分类、移出保留归属、删本地书清归属、
@@ -75,6 +78,254 @@ void main() {
     await tester.tap(find.byKey(ValueKey(key)));
     await tester.pumpAndSettle();
   }
+
+  for (final (width, scale) in [
+    (260.0, 1.0),
+    (320.0, 1.2),
+    (320.0, 1.35),
+    (320.0, 2.0),
+  ]) {
+    testWidgets('文件夹标题与置顶按钮不挤占空间 $width / $scale', (tester) async {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(
+        () => groups.importGroups(names: ['科幻'], assignments: {}),
+      );
+      final id = groups.groups.keys.first;
+      setSingleChapterPrefs({
+        'shelfShowFolders': true,
+        'shelfLayout': 'grid',
+        'shelfGridDensity': 'small',
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(Brightness.light),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: const LibraryPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pin = find.byKey(ValueKey('shelf-folder-pin-$id'));
+      final title = find.descendant(of: cell(id), matching: find.text('科幻'));
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(pin), const Size(48, 48));
+      expect(
+        tester.getBottomRight(pin).dy,
+        lessThanOrEqualTo(tester.getTopLeft(title).dy),
+      );
+      final box = tester.renderObject<RenderBox>(title);
+      expect(box.constraints.maxWidth, tester.getSize(cell(id)).width);
+      await tester.runAsync(() async {
+        await tester.tap(pin);
+        await groups.whenIdle();
+      });
+      await tester.pumpAndSettle();
+      expect(groups.pinnedAt(id), isNotNull);
+      expect(view.state.category, '_all');
+    });
+  }
+
+  testWidgets('经典宫格切换未读章数后，文件夹与普通书的封面尺寸始终相同', (tester) async {
+    final id = await seed(tester);
+    setSingleChapterPrefs({
+      'shelfShowFolders': true,
+      'classic_bookshelf_layout': 0,
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(extensions: [const AppStyleTokens.classic()]),
+        home: const LibraryPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final show in [false, true]) {
+      await view.setShowUnreadCount(show);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSize(
+          find.descendant(
+            of: cell(id),
+            matching: find.byType(ShelfFolderPreview),
+          ),
+        ),
+        tester.getSize(find.byKey(const Key('bookshelf-cover')).first),
+      );
+    }
+  });
+
+  testWidgets('三种布局在一至四本时的封面位置和空位，换书不复用旧图', (tester) async {
+    final items = [
+      for (final id in ['a', 'b', 'c', 'd']) _item(id),
+    ];
+    Future<void> render(ShelfFolderStyle style, List<MediaItem> books) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 100,
+              height: 140,
+              child: ShelfFolderPreview(style: style, books: books),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final preview = find.byType(ShelfFolderPreview);
+    final covers = find.byType(ShelfCoverImage);
+    Rect rect(String id) => tester.getRect(
+      find.byWidgetPredicate((w) => w is ShelfCoverImage && w.item.id == id),
+    );
+    for (final style in ShelfFolderStyle.values) {
+      for (int n = 1; n <= 4; n++) {
+        await render(style, items.take(n).toList());
+        expect(covers, findsNWidgets(n));
+        final frame = tester.getRect(preview);
+        if (style == ShelfFolderStyle.stacked) {
+          if (n > 1) {
+            expect(rect('a').overlaps(rect('b')), isTrue);
+            expect(rect('a').top, greaterThan(rect('b').top));
+          } else {
+            expect(rect('a').center, frame.center);
+          }
+        } else {
+          expect(
+            rect('a').left - frame.left,
+            style == ShelfFolderStyle.grid ? 8 : 0,
+          );
+          if (n >= 2) expect(rect('b').left, greaterThan(rect('a').right));
+          if (n >= 3) expect(rect('c').top, greaterThan(rect('a').bottom));
+          if (n >= 4) {
+            expect(rect('d').topLeft, Offset(rect('b').left, rect('c').top));
+          }
+        }
+      }
+      await render(style, [items.first]);
+      final oldImage = tester.element(covers);
+      await render(style, [items.last]);
+      expect(oldImage.mounted, isFalse);
+    }
+  });
+
+  testWidgets('换书后等待新封面时不显示旧书图片', (tester) async {
+    Future<void> show(MediaItem item) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: SizedBox(
+              width: 100,
+              height: 140,
+              child: ShelfFolderPreview(
+                style: ShelfFolderStyle.grid,
+                books: [item],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await show(_item('a'));
+    final cover = find.byType(ShelfCoverImage);
+    final width = tester.getSize(cover).width;
+    final ratio = MediaQuery.devicePixelRatioOf(tester.element(cover));
+    Future<Completer<ImageInfo>> delay(String path) async {
+      final provider = shelfCoverImageProvider(path, width, ratio);
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final result = Completer<ImageInfo>();
+      imageCache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(result.future),
+      );
+      addTearDown(() => imageCache.evict(key));
+      return result;
+    }
+
+    final a = _item('a').copyWith(cover: '/folder-a.png');
+    final b = _item('b').copyWith(cover: '/folder-b.png');
+    final first = await delay(a.cover);
+    final second = await delay(b.cover);
+    final bitmap = (await tester.runAsync(
+      () => createTestImage(width: 4, height: 4, cache: false),
+    ))!;
+    addTearDown(bitmap.dispose);
+    first.complete(ImageInfo(image: bitmap.clone()));
+    await show(a);
+    final artwork = find.descendant(
+      of: cover,
+      matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+    );
+    expect(artwork, findsOneWidget);
+    await show(b);
+    expect(artwork, findsNothing);
+    second.complete(ImageInfo(image: bitmap.clone()));
+    await tester.pumpAndSettle();
+    expect(artwork, findsOneWidget);
+  });
+
+  testWidgets('宫格文件夹最多预览四本，切换样式保留数量和空组', (tester) async {
+    final id = await seed(tester);
+    await tester.runAsync(() async {
+      for (final key in ['d', 'e']) {
+        await ShelfStore.instance.add(_item(key));
+      }
+      await groups.assignKeys(['book:b', 'book:c', 'book:d', 'book:e'], id);
+      await LibraryStore.instance.addHistory({
+        'id': 'b',
+        'kind': 'book',
+        'title': '独立小说',
+        'time': DateTime.now().millisecondsSinceEpoch,
+      });
+    });
+    setSingleChapterPrefs({'shelfShowFolders': true, 'shelfLayout': 'grid'});
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    final preview = find.descendant(
+      of: cell(id),
+      matching: find.byType(ShelfFolderPreview),
+    );
+    expect(
+      tester.widget<ShelfFolderPreview>(preview).style,
+      ShelfFolderStyle.grid,
+    );
+    List<String> bookIds() => tester
+        .widget<ShelfFolderPreview>(preview)
+        .books!
+        .map((item) => item.id)
+        .toList();
+    await view.setSort(ShelfSort.title);
+    await tester.pumpAndSettle();
+    expect(bookIds(), ['b', 'd', 'e', 'c']);
+    await view.setFilter(ShelfReadingFilter.unread);
+    await tester.pumpAndSettle();
+    expect(bookIds(), ['d', 'e', 'c', 'a']);
+    await view.setFilter(ShelfReadingFilter.all);
+    await tester.pumpAndSettle();
+    for (final style in ShelfFolderStyle.values.reversed) {
+      final picked = showShelfFolderStyles(tester.element(cell(id)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(style.label));
+      await tester.pumpAndSettle();
+      await picked;
+      expect(tester.widget<ShelfFolderPreview>(preview).style, style);
+      expect(
+        find.descendant(of: cell(id), matching: find.byType(ShelfCoverImage)),
+        findsNWidgets(4),
+      );
+      expect(
+        find.descendant(of: cell(id), matching: find.text('5 本')),
+        findsOneWidget,
+      );
+      expect(find.text('0 本'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   testWidgets('默认平铺，分类开关持久化；同屏不重复，置顶只调整文件夹', (tester) async {
     final id = await seed(tester);
@@ -190,6 +441,63 @@ void main() {
     });
   }
 
+  Future<void> removeSelected(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final removed = Completer<void>();
+      final changes = ShelfStore.instance.listenable;
+      void onChanged() => removed.complete();
+      changes.addListener(onChanged);
+      try {
+        await tester.tap(find.byKey(const Key('shelf-remove-action')));
+        await removed.future.timeout(const Duration(seconds: 5));
+      } finally {
+        changes.removeListener(onChanged);
+      }
+    });
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('作品状态刷新后全选和移出不会误删刚隐藏的选择', (tester) async {
+    final store = ShelfStore.instance;
+    view.resetForTest();
+    final a = _item('a').copyWith(creationStatus: 1);
+    final b = _item('b').copyWith(creationStatus: 1);
+    await tester.runAsync(() async {
+      await store.add(a);
+      await store.add(b);
+    });
+    await view.setCreation(ShelfCreationFilter.ongoing);
+    await tester.pumpWidget(
+      MaterialApp(home: LibraryPage(cacheStore: MemoryChapterCache())),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(book('a'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 本'), findsOneWidget);
+
+    // A deliberate filter switch still keeps selections on a flat shelf.
+    await view.setCreation(ShelfCreationFilter.completed);
+    await tester.pumpAndSettle();
+    expect(book('a'), findsNothing);
+    await tester.runAsync(() => store.togglePin(b));
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 本'), findsOneWidget);
+    await view.setCreation(ShelfCreationFilter.ongoing);
+    await tester.pumpAndSettle();
+    expect(book('a'), findsOneWidget);
+
+    await tester.runAsync(() => store.backfillMetadata(a, creationStatus: 0));
+    await tester.pumpAndSettle();
+    expect(book('a'), findsNothing);
+    expect(book('b'), findsOneWidget);
+    expect(find.text('已选择 0 本'), findsOneWidget);
+    await tap(tester, 'shelf-select-all');
+    expect(find.text('已选择 1 本'), findsOneWidget);
+    await removeSelected(tester);
+    expect(store.recordOf(a)?.item.creationStatus, 0);
+    expect(store.recordOf(b), isNull);
+  });
+
   testWidgets('收起搜索后全选和移出只处理根目录可见的小说', (tester) async {
     final id = await seed(tester);
     await view.setShowFolders(true);
@@ -206,19 +514,7 @@ void main() {
     expect(find.text('已选择 0 本'), findsOneWidget);
     await tap(tester, 'shelf-select-all');
     expect(find.text('已选择 2 本'), findsOneWidget);
-    await tester.runAsync(() async {
-      final removed = Completer<void>();
-      final changes = ShelfStore.instance.listenable;
-      void onChanged() => removed.complete();
-      changes.addListener(onChanged);
-      try {
-        await tester.tap(find.byKey(const Key('shelf-remove-action')));
-        await removed.future.timeout(const Duration(seconds: 5));
-      } finally {
-        changes.removeListener(onChanged);
-      }
-    });
-    await tester.pumpAndSettle();
+    await removeSelected(tester);
     expect(ShelfStore.instance.records().map((r) => r.item.id), ['a']);
     expect(groups.groupOfKey('book:a'), id);
   });
@@ -339,7 +635,15 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(cell(id), findsOneWidget);
-      expect(find.text('山中来信'), findsNothing);
+      // 文字封面可在文件夹缩略图中显示书名，根目录不能重复展示独立书籍。
+      for (final prefix in ['book', 'grid', 'double', 'list']) {
+        expect(find.byKey(ValueKey('shelf-$prefix-book:a')), findsNothing);
+      }
+      final titles = find.text('山中来信');
+      expect(
+        find.descendant(of: cell(id), matching: titles),
+        findsNWidgets(titles.evaluate().length),
+      );
       await tester.ensureVisible(cell(id));
       await tester.pumpAndSettle();
       await tester.tap(cell(id));

@@ -466,6 +466,11 @@ extension _ReaderPageNavigation on _ReaderPageState {
       for (final block in layout.blocks)
         if (!block.isTitle && !block.isImage) block,
     ];
+    // Theme changes rebuild the sheet, but the chapter snapshot stays the same.
+    final paragraphs = [
+      for (final block in textBlocks)
+        ReaderFindParagraph(start: block.start, text: block.text),
+    ];
     // AI 快照的段落下标只对应正文块；查找面板仍可搜索代码块与表格，
     // 因此把快照下标映射到 textBlocks 后再交给面板。
     final snapshotBlocks = readerSnapshotBlocks(layout);
@@ -510,10 +515,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
         useRawSystemInsets: true,
         surfaceWrapper: (child) => _readerOverlay(preset, child),
         builder: (_) => ReaderFindPanel(
-          paragraphs: [
-            for (final block in textBlocks)
-              ReaderFindParagraph(start: block.start, text: block.text),
-          ],
+          paragraphs: paragraphs,
           preset: preset,
           autofocus: focusQuery,
           initialQuery:
@@ -522,7 +524,7 @@ extension _ReaderPageNavigation on _ReaderPageState {
               initialOptions ??
               _chapterFindSession?.options ??
               _readerSearchOptions,
-          previousSelection: isMediaDesktop ? _chapterFindSession : null,
+          previousSelection: _chapterFindSession,
           preferredParagraph: preferredParagraph,
           preferredOffset: preferredOffset,
         ),
@@ -742,10 +744,53 @@ extension _ReaderPageNavigation on _ReaderPageState {
     }
   }
 
+  Future<void> _openBookCache() async {
+    final action = widget.onCacheBook;
+    if (action == null) return _showCache();
+    if (_chapters.isEmpty) return;
+    _pauseAutoTurn();
+    final index = _joined ? _joinedKey.currentState?.position?.index : null;
+    await action(context, _chapters[index ?? _index]);
+  }
+
+  Future<void> _switchBookSource() async {
+    if (widget.onSwitchBookSource == null || _chapters.isEmpty) return;
+    _pauseAutoTurn();
+    await _persistProgress();
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    final joined = _joined ? _joinedKey.currentState?.position : null;
+    final chapter = _chapters[joined?.index ?? _index];
+    final layout = joined?.chapter.layout ?? _chapterLayout;
+    ReaderSourceAnchor? anchor;
+    if (_progressReady && !_loading && _error == null && layout != null) {
+      final offset = layout.sourceOffsetForDisplay(
+        joined == null ? _textOffset : layout.textOffsetAtScroll(joined.scroll),
+      );
+      final bodyStart = chapter.title.isEmpty ? 0 : chapter.title.length + 1;
+      if (offset >= bodyStart) {
+        anchor = (
+          before: layout.sourceTextInRange(
+            math.max(bodyStart, offset - 48),
+            offset,
+          ),
+          after: layout.sourceTextInRange(offset, offset + 48),
+          removeSameTitle: layout.spec.preferences.style.flag(
+            '_removeSameTitle',
+            true,
+          ),
+        );
+      }
+    }
+    await widget.onSwitchBookSource!(context, chapter, anchor);
+  }
+
   Future<void> _showClassicMore() async {
+    if (_moreChapterReady != null) return;
     _pauseAutoTurn();
     _readerPanelOpen = true;
     final preset = _effectivePreset;
+    final ready = _moreChapterReady = ValueNotifier(_chapterActionsReady);
+    Future<Object?>? sheetRemoved;
     final Object? action;
     try {
       action = await showModalBottomSheet<Object>(
@@ -761,37 +806,54 @@ extension _ReaderPageNavigation on _ReaderPageState {
         sheetAnimationStyle: _reduceReaderMotion
             ? AnimationStyle.noAnimation
             : null,
-        builder: (sheetContext) => _readerOverlay(
-          preset,
-          SafeArea(
-            top: false,
-            child: FutureBuilder<BookDetail>(
-              future: _loadReaderBookDetail(),
-              builder: (context, snapshot) => ReaderClassicMoreSheet(
-                title: widget.title,
-                author: snapshot.data?.author.name.isNotEmpty == true
-                    ? snapshot.data!.author.name
-                    : _shelfEntry.author,
-                onAuthor:
-                    _canOpenReaderAuthor &&
-                        snapshot.data?.author.id.trim().isNotEmpty == true
-                    ? () => Navigator.pop(sheetContext, snapshot.data!.author)
-                    : null,
-                cover: widget.cover,
-                preset: preset,
-                canBookmark:
-                    !_loading && _progressReady && _chapterLayout != null,
-                canSearch: _chapters.isNotEmpty,
-                showParagraphBubbles: _paragraphCommentsEnabled,
-                canDetails: _canOpenReaderDetails,
-                canRefreshChapter: _canRefreshCurrentOnlineChapter,
-                refreshingChapter: _refreshingCurrentChapter,
+        builder: (sheetContext) {
+          sheetRemoved ??= ModalRoute.of(sheetContext)?.completed;
+          return _readerOverlay(
+            preset,
+            SafeArea(
+              top: false,
+              child: FutureBuilder<BookDetail>(
+                future: _loadReaderBookDetail(),
+                builder: (context, snapshot) => ValueListenableBuilder<bool>(
+                  valueListenable: ready,
+                  builder: (context, chapterReady, _) => ReaderClassicMoreSheet(
+                    title: widget.title,
+                    author: snapshot.data?.author.name.isNotEmpty == true
+                        ? snapshot.data!.author.name
+                        : _shelfEntry.author,
+                    onAuthor:
+                        _canOpenReaderAuthor &&
+                            snapshot.data?.author.id.trim().isNotEmpty == true
+                        ? () =>
+                              Navigator.pop(sheetContext, snapshot.data!.author)
+                        : null,
+                    cover: widget.cover,
+                    preset: preset,
+                    canBookmark: chapterReady,
+                    canSearch: _chapters.isNotEmpty,
+                    canFind: chapterReady,
+                    showParagraphBubbles: _paragraphCommentsEnabled,
+                    canDetails: _canOpenReaderDetails,
+                    canRefreshChapter: _canRefreshCurrentOnlineChapter,
+                    canSwitchSource: widget.onSwitchBookSource != null,
+                    refreshingChapter: _refreshingCurrentChapter,
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       );
     } finally {
+      _moreChapterReady = null;
+      // The pop result arrives before the reverse animation unmounts the
+      // sheet. Keep its listenable alive without delaying the next action.
+      final removed = sheetRemoved;
+      if (removed == null) {
+        ready.dispose();
+      } else {
+        unawaited(removed.then<void>((_) => ready.dispose()));
+      }
       _releaseReaderPanelIfCurrent();
     }
     if (!mounted) return;
@@ -808,8 +870,20 @@ extension _ReaderPageNavigation on _ReaderPageState {
         await _addCurrentBookmark();
       case 'search':
         await _showFullSearch();
+      case 'find':
+        // The menu route completes before didChangeDependencies updates
+        // _routeCurrent. Let the reader regain focus before checking it.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        if (!_chapterActionsReady) {
+          _showMessage('正文尚未就绪，请稍后查找');
+          return;
+        }
+        await _showFind();
       case 'refresh-chapter':
         await _refreshCurrentOnlineChapter();
+      case 'switch-source':
+        await _switchBookSource();
     }
   }
 

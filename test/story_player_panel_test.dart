@@ -149,6 +149,26 @@ void main() {
     },
   );
 
+  testWidgets('Expressive paging strip fits throughout panel dismissal', (
+    t,
+  ) async {
+    await _mount(
+      t,
+      theme: AppTheme.createTheme(
+        Brightness.dark,
+        style: AppThemeStyle.expressive,
+      ),
+    );
+    await openEpisodes(t);
+    await t.tapAt(const Offset(20, 140));
+    await t.pump();
+    for (var i = 0; i < 20; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      expect(t.takeException(), isNull);
+    }
+    expect(find.byKey(const ValueKey('story-panel')), findsNothing);
+  });
+
   testWidgets(
     'Expressive episode grid keeps the active episode and selection',
     (t) async {
@@ -162,6 +182,25 @@ void main() {
         find.descendant(of: _episode(0), matching: find.byType(Material)).first,
       );
       expect(active.color, theme.colorScheme.primaryContainer);
+      expect(
+        find.descendant(of: _episode(0), matching: find.byType(Lottie)),
+        findsNothing,
+      );
+      expect(
+        t.widget<Text>(find.text('1-30')).style?.color,
+        theme.colorScheme.onPrimaryContainer,
+      );
+      expect(
+        t
+            .widget<Text>(
+              find
+                  .descendant(of: _episode(1), matching: find.byType(Text))
+                  .first,
+            )
+            .style
+            ?.color,
+        theme.colorScheme.onSurface,
+      );
       await t.tap(_episode(1));
       await t.pump(const Duration(milliseconds: 400));
       expect(fixture.selected, contains(1));

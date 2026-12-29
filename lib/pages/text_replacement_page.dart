@@ -33,8 +33,15 @@ const _allGroupSentinel = '__all__';
 const _ungroupedSentinel = '__ungrouped__';
 
 class TextReplacementPage extends StatefulWidget {
-  const TextReplacementPage({super.key, this.store});
+  const TextReplacementPage({
+    super.key,
+    this.store,
+    this.bookContext,
+    this.chapterResult,
+  });
   final TextReplacementStore? store;
+  final TextReplacementContext? bookContext;
+  final TextReplacementResult? chapterResult;
   @override
   State<TextReplacementPage> createState() => _TextReplacementPageState();
 }
@@ -48,6 +55,18 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
   bool _saving = false;
   String _selectedGroup = _allGroupSentinel;
   String _query = '';
+  bool _hitsOnly = false;
+
+  Map<String, int>? get _hits {
+    final result = widget.chapterResult;
+    if (result == null ||
+        result.error != null ||
+        result.snapshotRevision != _store.snapshot.revision) {
+      return null;
+    }
+    return result.ruleHits;
+  }
+
   final _searchCtrl = TextEditingController();
 
   /// One list for both presentations: the shell swaps around it, so the scroll
@@ -112,6 +131,7 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
       context: context,
       builder: (_) => _RuleEditor(
         rule: existing,
+        bookContext: widget.bookContext,
         existingGroups: groups,
         onSave: (rule) async {
           final rules = [..._store.snapshot.rules];
@@ -320,8 +340,10 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
   List<int> _filteredIndices(List<TextReplacementRule> rules) {
     final q = _query.trim().toLowerCase();
     final indices = <int>[];
+    final hits = _hitsOnly ? _hits : null;
     for (var i = 0; i < rules.length; i++) {
       final rule = rules[i];
+      if (hits != null && !hits.containsKey(rule.id)) continue;
       if (_selectedGroup == _ungroupedSentinel && rule.group.isNotEmpty) {
         continue;
       }
@@ -390,6 +412,7 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
             ),
           ];
 
+    final hits = _hits;
     final headerWidgets = <Widget>[
       KeyedSubtree(
         key: _anchor.keyFor('enabled'),
@@ -407,10 +430,24 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
                   ? null
                   : (enabled) => _update(snapshot.rules, enabled: enabled),
             ),
+            if (hits != null)
+              SettingsToggleRow(
+                key: const ValueKey('replacement-hits-only'),
+                icon: CupertinoIcons.doc_text_search,
+                title: '只看本章命中',
+                description:
+                    '本章命中 ${hits.length} 条规则，共 ${hits.values.fold<int>(0, (a, b) => a + b)} 次',
+                value: _hitsOnly,
+                onChanged: hits.isEmpty
+                    ? null
+                    : (value) => setState(() => _hitsOnly = value),
+              ),
           ],
         ),
       ),
       const SizedBox(height: 12),
+      if (hits == null && widget.chapterResult != null)
+        const SettingsHint('请返回阅读器重新加载本章，查看最新命中情况。'),
       SettingsHint(
         supportsSystemTts
             ? '支持 Legado ReplaceRule JSON 导入导出、分组、作用域、标题/正文/朗读开关及跨段匹配。'
@@ -635,6 +672,7 @@ class _TextReplacementPageState extends State<TextReplacementPage> {
 
   String _ruleMetaSummary(TextReplacementRule rule) {
     final tags = <String>[
+      if (_hits?[rule.id] case final count?) '本章命中 $count 次',
       if (rule.group.isNotEmpty) '分组:${rule.group}',
       if (rule.isRegex) '正则' else '普通文本',
       if (rule.scopeTitle) '标题',
@@ -892,10 +930,12 @@ class _PasteImportDialogState extends State<_PasteImportDialog> {
 class _RuleEditor extends StatefulWidget {
   const _RuleEditor({
     this.rule,
+    required this.bookContext,
     required this.existingGroups,
     required this.onSave,
   });
   final TextReplacementRule? rule;
+  final TextReplacementContext? bookContext;
   final List<String> existingGroups;
   final Future<void> Function(TextReplacementRule) onSave;
   @override
@@ -1176,13 +1216,42 @@ class _RuleEditorState extends State<_RuleEditor> {
                   ],
                 ),
               ],
+              if (widget.bookContext case final book?)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    if (book.bookId.isNotEmpty)
+                      ActionChip(
+                        label: const Text('仅本书'),
+                        tooltip: book.bookTitle,
+                        onPressed: _busy
+                            ? null
+                            : () => _scope.text = book.bookId,
+                      ),
+                    if (book.bookSource.isNotEmpty)
+                      ActionChip(
+                        label: const Text('仅此书源'),
+                        tooltip: book.bookSourceName.isEmpty
+                            ? book.bookSource
+                            : book.bookSourceName,
+                        onPressed: _busy
+                            ? null
+                            : () => _scope.text = book.bookSource,
+                      ),
+                    ActionChip(
+                      label: const Text('全部书籍'),
+                      onPressed: _busy ? null : _scope.clear,
+                    ),
+                  ],
+                ),
               TextField(
                 key: const ValueKey('replacement-scope'),
                 controller: _scope,
                 enabled: !_busy,
                 decoration: const InputDecoration(
                   labelText: '作用范围（可选）',
-                  helperText: '留空对全部书籍生效；多个书名/ID/来源用逗号分隔',
+                  helperText: '留空对全部书籍生效，多个书名、ID、来源或网址用逗号分隔',
+                  helperMaxLines: 3,
                 ),
               ),
               TextField(

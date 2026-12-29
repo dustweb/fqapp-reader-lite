@@ -849,6 +849,29 @@ void main() {
     expect(requests, 1);
   });
 
+  testWidgets('插件搜索直达聚合搜索后删除单条历史，返回只显示保留的记录', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'search_history_v1': ['雾港', '长安'],
+    });
+    await tester.pumpWidget(
+      const MaterialApp(home: PluginNovelSearchPage(plugin: officialPlugin)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('雾港'), findsOneWidget);
+    expect(find.text('长安'), findsOneWidget);
+    final entry = find.byKey(const Key('plugin_search_aggregated_entry'));
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('雾港'));
+    await tester.pumpAndSettle();
+    expect(find.text('雾港'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(entry, findsOneWidget);
+    expect(find.text('雾港'), findsNothing);
+    expect(find.text('长安'), findsOneWidget);
+  });
+
   testWidgets(
     'source search focuses on entry and retries only the submitted query',
     (tester) async {

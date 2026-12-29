@@ -6,6 +6,7 @@ import '../reader_numeric_control.dart';
 import 'reader_style_colors.dart';
 import '../reader_theme.dart';
 import '../reader_value_slider.dart';
+import 'reader_config_link.dart';
 import 'reader_settings_widgets.dart';
 
 enum ReaderTypographyCategory { all, font, paragraph, page }
@@ -30,6 +31,7 @@ class ReaderTypographySettings extends StatelessWidget {
     required this.value,
     required this.onChanged,
     required this.backgroundLocked,
+    this.nativeEpub = false,
     this.category = ReaderTypographyCategory.all,
     this.sliderBuilder,
     this.decorate,
@@ -39,6 +41,7 @@ class ReaderTypographySettings extends StatelessWidget {
   final ReaderPreferences value;
   final ValueChanged<ReaderPreferences> onChanged;
   final bool backgroundLocked;
+  final bool nativeEpub;
   final ReaderTypographyCategory category;
   final ReaderTypographySliderBuilder? sliderBuilder;
   final Widget Function(Widget)? decorate;
@@ -363,6 +366,16 @@ class ReaderTypographySettings extends StatelessWidget {
             format: (n) => '${n.toStringAsFixed(1)} 字高',
             apply: (prefs, n) => prefs.copyWith(paragraphSpacing: n * 10),
           ),
+          if (!nativeEpub && value.supportsBottomJustify)
+            _item(
+              ReaderSettingsSwitchRow(
+                key: const ValueKey('reader-bottom-justify'),
+                label: '底部对齐',
+                value: value.bottomJustify,
+                onChanged: (enabled) =>
+                    _apply((p) => p.withBottomJustify(enabled)),
+              ),
+            ),
         ],
         if (_shows(ReaderTypographyCategory.page)) ...[
           if (compact) ...[
@@ -383,38 +396,9 @@ class ReaderTypographySettings extends StatelessWidget {
             ),
           ),
           _item(
-            ReaderSettingsRow(
-              label: '双页模式',
-              child: ReaderSettingsChipRow(
-                children: [
-                  for (final mode in const {
-                    0: '单页',
-                    1: '双页',
-                    2: '横屏双页',
-                    3: '平板或横屏',
-                  }.entries)
-                    ReaderSettingsChip(
-                      label: mode.value,
-                      selected:
-                          value.style.integer(
-                            'doubleHorizontalPage',
-                            value.columnMode == ReaderColumnMode.single
-                                ? 0
-                                : value.columnMode == ReaderColumnMode.dual
-                                ? 1
-                                : 3,
-                          ) ==
-                          mode.key,
-                      onTap: () => _apply(
-                        (p) => p.copyWith(
-                          style: p.style.update({
-                            'doubleHorizontalPage': mode.key,
-                          }),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+            ReaderPageSpreadRow(
+              value: value.pageSpread,
+              onChanged: (spread) => _apply((p) => p.withPageSpread(spread)),
             ),
           ),
           for (final entry in const {
@@ -646,6 +630,7 @@ class ReaderTypographySettings extends StatelessWidget {
                 'paddingTop': 16,
                 'paddingBottom': 16,
                 'paragraphIndent': '　　',
+                'textBottomJustify': true,
                 'titleFont': '',
                 'titleFontFamily': '',
                 'titleBold': 400,

@@ -140,6 +140,13 @@ void main() {
         (_) {},
       );
 
+  Future<void> idleTimeout(Object? id) => event({
+    'type': 'error',
+    'id': id,
+    'code': 'engine_timeout',
+    'canRetry': true,
+  });
+
   SystemTtsPlayback session({
     Future<void> Function()? gate,
     String text = '正文。',
@@ -947,6 +954,248 @@ void main() {
   );
 
   testWidgets(
+    'confirmed Android idle replays only the unread range once and ignores stale callbacks',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final playback = session(text: '甲乙丙丁。下句。', chapterTitle: '');
+      try {
+        playback.start();
+        await tester.pump();
+        final first = spoken().first.arguments as Map;
+        final queued = spoken().last.arguments as Map;
+        await event({'type': 'range', 'id': first['id'], 'start': 2});
+        await idleTimeout(first['id']);
+        await tester.pump();
+        expect(playback.wantPlay, isTrue);
+        expect(playback.error, isNull);
+        expect(spoken().map((c) => (c.arguments as Map)['text']), [
+          '甲乙丙丁。',
+          '下句。',
+          '丙丁。',
+          '下句。',
+        ]);
+        final retry = spoken()[2].arguments as Map;
+        expect(retry['retryAfterIdle'], isTrue);
+        expect(retry['queue'], isFalse);
+        expect(retry['id'], isNot(first['id']));
+        await event({'type': 'done', 'id': queued['id']});
+        await idleTimeout(first['id']);
+        await event({'type': 'start', 'id': retry['id']});
+        await tester.pump();
+        expect(playback.spokenOffset, 2);
+        expect(spoken(), hasLength(4));
+        await idleTimeout(retry['id']);
+        await tester.pump();
+        expect(spoken(), hasLength(4));
+        expect(playback.error, contains('朗读引擎响应超时'));
+        expect(playback.wantPlay, isFalse);
+        await playback.resume();
+        await tester.pump();
+        expect((spoken()[4].arguments as Map)['text'], '丙丁。');
+        expect((spoken()[4].arguments as Map)['retryAfterIdle'], isNull);
+        await playback.pause();
+        await idleTimeout((spoken()[4].arguments as Map)['id']);
+        await tester.pump();
+        expect(playback.wantPlay, isFalse);
+        expect(spoken(), hasLength(6));
+      } finally {
+        await playback.close();
+        await tester.pump();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  for (final background in [false, true]) {
+    testWidgets(
+      'Android focus resume keeps the sentence retry limit (background=$background)',
+      (tester) async {
+        final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+        lifecycle(AppLifecycleState.resumed);
+        await AudioPreferences.instance.setBackgroundPlayback(false);
+        final playback = session(text: '甲乙丙丁。', chapterTitle: '');
+        try {
+          playback.start();
+          await tester.pump();
+          await idleTimeout((spoken().single.arguments as Map)['id']);
+          await tester.pump();
+          final retry = spoken().last.arguments as Map;
+          expect(retry['retryAfterIdle'], isTrue);
+          await event({'type': 'range', 'id': retry['id'], 'start': 2});
+          await event({
+            'type': 'interrupted',
+            'id': retry['id'],
+            'keepFocus': true,
+          });
+          await tester.pump();
+          expect(playback.wantPlay, isFalse);
+          if (background) lifecycle(AppLifecycleState.paused);
+          await event({'type': 'focus_resume'});
+          await tester.pump();
+          if (background) {
+            expect(spoken(), hasLength(2));
+            expect(playback.wantPlay, isFalse);
+            lifecycle(AppLifecycleState.resumed);
+            await tester.pump();
+          }
+          expect(playback.wantPlay, isTrue);
+          expect(spoken(), hasLength(3));
+          final resumed = spoken().last.arguments as Map;
+          expect(resumed['text'], '丙丁。');
+          expect(resumed['retryAfterIdle'], isNull);
+          await idleTimeout(resumed['id']);
+          await tester.pump();
+          expect(spoken(), hasLength(3));
+          expect(playback.wantPlay, isFalse);
+          expect(playback.error, contains('朗读引擎响应超时'));
+        } finally {
+          lifecycle(AppLifecycleState.resumed);
+          await playback.close();
+          await tester.pump();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets(
+    'Android manual restart, sentence completion and chapter change renew the idle retry',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final playback = session(
+        text: '甲。乙。',
+        chapterTitle: '',
+        loader: (_) async => '丙。',
+      );
+      Future<Object?> expectRetry(String text) async {
+        final cue = spoken()
+            .map((call) => call.arguments as Map)
+            .lastWhere((args) => args['text'] == text);
+        expect(cue['retryAfterIdle'], isNull);
+        final count = spoken().length;
+        await idleTimeout(cue['id']);
+        await tester.pump();
+        expect(playback.error, isNull);
+        expect(spoken().length, greaterThan(count));
+        final retry = spoken()[count].arguments as Map;
+        expect(retry['retryAfterIdle'], isTrue);
+        expect(retry['text'], text);
+        return retry['id'];
+      }
+
+      try {
+        playback.start();
+        await tester.pump();
+        await expectRetry('甲。');
+        await playback.pause();
+        await playback.resume();
+        final first = await expectRetry('甲。');
+        await event({'type': 'done', 'id': first});
+        await tester.pump();
+        await expectRetry('乙。');
+        await playback.openChapter(1);
+        await expectRetry('第二章\n');
+      } finally {
+        await playback.close();
+        await tester.pump();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  for (final transient in [true, false]) {
+    testWidgets(
+      'in-flight Android append cannot reclaim interrupted focus (transient=$transient)',
+      (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        var interrupt = true;
+        messenger.setMockMethodCallHandler(_methods, (call) async {
+          calls.add(call);
+          if (call.method == 'initialize') return 4000;
+          if (call.method == 'speak' &&
+              (call.arguments as Map)['queue'] == true &&
+              interrupt) {
+            interrupt = false;
+            throw PlatformException(
+              code: 'tts_interrupted',
+              details: transient,
+            );
+          }
+          return null;
+        });
+        final playback = session();
+        try {
+          playback.start();
+          await tester.pump();
+          expect(playback.wantPlay, isFalse);
+          expect(playback.error, isNull);
+          expect(calls.last.method, transient ? 'pause' : 'stop');
+          await event({'type': 'focus_resume'});
+          await tester.pump();
+          expect(playback.wantPlay, transient);
+          expect(spoken(), hasLength(transient ? 4 : 2));
+        } finally {
+          await playback.close();
+          await tester.pump();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets(
+    'engine timeout pauses at the queued sentence until a manual retry',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final playback = session(text: '甲乙丙丁。');
+      Future<void> timeout(Object? id) =>
+          event({'type': 'error', 'id': id, 'code': 'engine_timeout'});
+      try {
+        playback.start();
+        await tester.pump();
+        expect(spoken(), hasLength(2));
+        final title = spoken().first.arguments as Map;
+        final body = spoken().last.arguments as Map;
+        await event({'type': 'start', 'id': title['id']});
+        await event({'type': 'done', 'id': title['id']});
+        await tester.pump();
+        await timeout(title['id']);
+        await tester.pump();
+        expect(playback.wantPlay, isTrue);
+        expect(playback.error, isNull);
+
+        // The body never sends onStart. It still owns the timeout.
+        await timeout(body['id']);
+        await tester.pump();
+        expect(playback.wantPlay, isFalse);
+        expect(ListeningSession.instance.playing, isFalse);
+        expect(playback.error, contains('朗读引擎响应超时'));
+        expect(spoken(), hasLength(2));
+
+        await playback.resume();
+        await tester.pump();
+        expect(calls.where((c) => c.method == 'initialize'), hasLength(2));
+        final retry = spoken().last.arguments as Map;
+        expect(retry['id'], isNot(body['id']));
+        expect(retry['text'], '甲乙丙丁。');
+        expect(retry['queue'], isFalse);
+        await timeout(body['id']);
+        await event({'type': 'engine_stopped', 'id': body['id']});
+        await tester.pump();
+        expect(playback.error, isNull);
+        expect(playback.wantPlay, isTrue);
+        expect(ListeningSession.instance.playing, isTrue);
+      } finally {
+        await playback.close();
+        await tester.pump();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
     'chunk boundaries preserve an astral character and chapter text',
     (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -1597,6 +1846,109 @@ void main() {
       await tester.pump();
     }
   });
+
+  for (final started in [true, false]) {
+    testWidgets(
+      'Android missing done does not strand the next chapter (start=$started)',
+      (tester) async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        final playback = session(
+          text: '第一句。第二句。',
+          loader: (_) async => '末章正文。',
+        );
+        try {
+          playback.start();
+          await tester.pump();
+          final title = (spoken().first.arguments as Map)['id'];
+          final body = (spoken().last.arguments as Map)['id'];
+          await event({'type': 'start', 'id': title});
+          // Some engines start or even finish the body without reporting
+          // completion of the title. A range alone is not playback evidence.
+          await event({'type': 'range', 'id': body, 'start': 0});
+          await tester.pump();
+          expect(spoken(), hasLength(2));
+          if (started) {
+            await event({'type': 'start', 'id': body});
+            await tester.pump();
+            expect(spoken(), hasLength(3));
+            expect(playback.spokenOffset, 4);
+          }
+          await event({'type': 'done', 'id': body});
+          await tester.pump();
+          expect(playback.spokenOffset, 8);
+          expect(spoken(), hasLength(3));
+          final last = (spoken().last.arguments as Map)['id'];
+          await event({'type': 'error', 'id': title});
+          await event({'type': 'done', 'id': title});
+          await tester.pump();
+          expect(playback.error, isNull);
+          expect(playback.spokenOffset, 8);
+          // After the queue drains, engines without onStart can still
+          // report progress inside the next sentence.
+          await event({'type': 'range', 'id': last, 'start': 1});
+          await tester.pump();
+          expect(playback.spokenOffset, 9);
+          await event({'type': 'done', 'id': last});
+          await tester.pump();
+          expect(playback.index, 1);
+          expect(spoken().map((c) => (c.arguments as Map)['text']), [
+            '第一章\n',
+            '第一句。',
+            '第二句。',
+            '第二章\n',
+            '末章正文。',
+          ]);
+        } finally {
+          await playback.close();
+          await tester.pump();
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+
+  testWidgets(
+    'engine handoff after chapter timer starts the next readable text',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      SystemTtsPlayback create() => session(loader: (_) async => '末章正文。');
+      final first = create();
+      final next = create();
+      try {
+        first.start();
+        await tester.pump();
+        first.setSleepTimer(const SleepTimerChoice.endOfChapter());
+        for (final call in spoken()) {
+          await event({'type': 'done', 'id': (call.arguments as Map)['id']});
+          await tester.pump();
+        }
+        expect(first.completed, isTrue);
+        expect(first.wantPlay, isFalse);
+        final handoff = first.enginePosition;
+        await first.close();
+        calls.clear();
+        next.start(resumeAt: (index: handoff.index, offset: handoff.offset));
+        await tester.pump();
+        expect(next.chapter.itemId, 'c2');
+        expect(spoken().map((c) => (c.arguments as Map)['text']), [
+          '第二章\n',
+          '末章正文。',
+        ]);
+        for (final call in spoken()) {
+          await event({'type': 'done', 'id': (call.arguments as Map)['id']});
+          await tester.pump();
+        }
+        expect(next.completed, isTrue);
+        expect(next.enginePosition, (index: 1, offset: 0, sourceOffset: null));
+      } finally {
+        await first.close();
+        await next.close();
+        await tester.pump();
+      }
+    },
+  );
 
   testWidgets('one utterance per sentence drives the highlight', (
     tester,

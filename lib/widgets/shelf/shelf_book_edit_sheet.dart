@@ -16,6 +16,7 @@ import 'shelf_design.dart';
 enum ShelfQuickAction {
   pinToggle,
   editInfo,
+  switchSource,
   linkOriginalFile,
   moveCategory,
   exportEpub,
@@ -72,6 +73,14 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
             ),
+            if (item.kind == 'book' && item.id.startsWith('legado:'))
+              ListTile(
+                key: const Key('shelf-quick-switch-source'),
+                leading: const Icon(Icons.swap_horiz),
+                title: const Text('换源'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.switchSource),
+              ),
             if (defaultTargetPlatform == TargetPlatform.android &&
                 item.kind == 'book' &&
                 ImportedBookStore.isLocalBookId(item.id))
@@ -200,7 +209,7 @@ Future<bool> showShelfBookEditSheet(
     );
   }
 
-  await ShelfStore.instance.updateRecord(finalRecord);
+  await ShelfStore.instance.updateRecord(finalRecord, original: record);
   final groupStore = ShelfGroupStore.instance;
   final nextGroup = result.groupId;
   if (groupStore.isReady &&

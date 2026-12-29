@@ -28,6 +28,7 @@ extension _PlayerPageProgress on _PlayerPageState {
       'id': _page.bookId,
       'kind': _historyKind,
       'title': _page.title,
+      if (_page.author.trim().isNotEmpty) 'author': _page.author.trim(),
       'bookId': _page.bookId,
       'seriesId': _page.bookId,
       'episodeId': _page.eps[index].itemId,

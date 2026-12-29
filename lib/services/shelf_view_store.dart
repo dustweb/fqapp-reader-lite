@@ -40,8 +40,10 @@ class ShelfViewStore extends ChangeNotifier {
   static const String legacyLayoutKey = 'bookshelf_layout';
   static const String sortKey = 'shelfSort';
   static const String filterKey = 'shelfFilter';
+  static const String creationKey = 'shelfCreationFilter';
   static const String sourceKey = 'shelfSourceFilter';
   static const String gridDensityKey = 'shelfGridDensity';
+  static const String folderStyleKey = 'shelfFolderStyle';
   static const String foldersKey = 'shelfShowFolders';
   static const String unreadCountKey = 'shelfShowUnreadCount';
   static const String shelfPreferencesKey = 'shelfPreferences';
@@ -137,6 +139,9 @@ class ShelfViewStore extends ChangeNotifier {
 
       final sort = ShelfSort.parseOrDefault(prefs.get(sortKey));
       final filter = ShelfReadingFilter.parseOrDefault(prefs.get(filterKey));
+      final creation = ShelfCreationFilter.parseOrDefault(
+        prefs.get(creationKey),
+      );
       final source = ShelfSourceFilter.parseOrDefault(prefs.get(sourceKey));
       final density = BookGridDensity.parseOrAuto(prefs.get(gridDensityKey));
       final shelfPreferences = BookShelfPreferences.parseOrDefault(
@@ -158,9 +163,21 @@ class ShelfViewStore extends ChangeNotifier {
       if (_untouched(marks, 'mode')) next = next.copyWith(mode: mode);
       if (_untouched(marks, 'sort')) next = next.copyWith(sort: sort);
       if (_untouched(marks, 'filter')) next = next.copyWith(filter: filter);
+      if (_untouched(marks, 'creation')) {
+        next = next.copyWith(creation: creation);
+      }
       if (_untouched(marks, 'source')) next = next.copyWith(source: source);
       if (_untouched(marks, 'density')) {
         next = next.copyWith(density: density);
+      }
+      if (_untouched(marks, 'folderStyle')) {
+        final saved = prefs.get(folderStyleKey);
+        next = next.copyWith(
+          folderStyle: ShelfFolderStyle.values.firstWhere(
+            (style) => style.name == saved,
+            orElse: () => ShelfFolderStyle.grid,
+          ),
+        );
       }
       if (_untouched(marks, 'showFolders')) {
         next = next.copyWith(showFolders: prefs.get(foldersKey) == true);
@@ -247,6 +264,14 @@ class ShelfViewStore extends ChangeNotifier {
     await _writeString(filterKey, value.storageValue);
   }
 
+  Future<void> setCreation(ShelfCreationFilter value) async {
+    _touch('creation');
+    if (_state.creation == value) return;
+    _state = _state.copyWith(creation: value);
+    notifyListeners();
+    await _writeString(creationKey, value.name);
+  }
+
   Future<void> setSource(ShelfSourceFilter value) async {
     _touch('source');
     if (_state.source == value) return;
@@ -279,6 +304,16 @@ class ShelfViewStore extends ChangeNotifier {
     _state = _state.copyWith(shelfContent: next);
     notifyListeners();
     await _writeString(shelfContentKey, next.record);
+  }
+
+  Future<void> setFolderStyle(ShelfFolderStyle value) async {
+    _touch('folderStyle');
+    if (_state.folderStyle != value) {
+      _state = _state.copyWith(folderStyle: value);
+      notifyListeners();
+    }
+    // A failed save leaves the chosen style visible. Allow an explicit retry.
+    await _writeString(folderStyleKey, value.name);
   }
 
   Future<void> setShowFolders(bool value) async {

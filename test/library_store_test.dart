@@ -25,6 +25,81 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test('快照回滚跨批次保留物理键、覆盖顺序和排队写入，重开后可读', () async {
+    await store.init();
+    await store.addHistory({'id': 'obsolete'});
+    await store.markEpisodeWatched('obsolete', ['old']);
+    await store.accumulateReadTime('obsolete', 'book', 1);
+    final watched = {
+      for (var i = 0; i < 513; i++) 'series$i': {'ep$i': i},
+    };
+    final days = {
+      for (var i = 0; i < 513; i++) 'book$i': {'2026-9-8': i + 0.5},
+    };
+    final kinds = {for (final key in days.keys) key: 'book'};
+    final rollback = store.replaceAllForRollback(
+      history: [
+        {'id': '7', 'kind': 'book', 'title': '旧'},
+        for (var i = 0; i < 513; i++) {'id': 'book$i', 'kind': 'book'},
+        {'id': '7', 'kind': 'book', 'title': '新'},
+        {'id': '7', 'kind': 'audio', 'position': 1},
+        {'id': 'audio:7', 'contentId': '7', 'kind': 'audio', 'position': 2},
+        {'id': '7', 'kind': 'book', 'source': 'shuqi'},
+        {'id': ''},
+      ],
+      watched: watched,
+      readTimeDays: {...days, 'empty': {}},
+      readTimeKinds: kinds,
+    );
+    final queued = store.markEpisodeWatched('queue', ['queued']);
+    await Future.wait([rollback, queued]);
+    await Hive.close();
+    Hive.init(directory.path);
+    await store.init();
+
+    expect(Hive.box('history').length, 516);
+    expect(await store.historyEntry('obsolete'), isNull);
+    expect((await store.historyEntry('7'))?['title'], '新');
+    expect(await store.historyEntry('audio:7'), {
+      'id': 'audio:7',
+      'contentId': '7',
+      'kind': 'audio',
+      'source': 'fanqie',
+      'position': 2.0,
+    });
+    expect((await store.historyEntry('shuqi:7'))?['contentId'], '7');
+    final snapshot = await store.backupSnapshot();
+    expect(snapshot.watched.remove('queue')?.keys, ['queued']);
+    expect(snapshot.watched, watched);
+    expect(store.readTimeSnapshot(), days);
+    expect(store.readTimeKindSnapshot(), kinds);
+    expect(Hive.box('read_time').containsKey('empty'), isFalse);
+  });
+
+  test('重复键不掩盖回滚写入错误，后续写入重新计算历史保留上限', () async {
+    await store.init();
+    await store.addHistory({'id': 'old'});
+    await store.markEpisodeWatched('unmodified', ['ep']);
+    await expectLater(
+      store.replaceAllForRollback(
+        history: [
+          for (var i = 0; i < 256; i++)
+            {'id': 'book$i', 'kind': 'book', 'time': i},
+          {'id': 'duplicate', 'unsupported': Object()},
+          {'id': 'duplicate', 'title': 'valid'},
+        ],
+        watched: {},
+        readTimeDays: {},
+        readTimeKinds: {},
+      ),
+      throwsA(isA<HiveError>()),
+    );
+    expect(await store.watchedEpisodeIds('unmodified'), {'ep'});
+    await store.addHistory({'id': 'next', 'kind': 'book', 'time': 999});
+    expect(store.historySnapshot(), hasLength(50));
+    expect(await store.historyEntry('next'), isNotNull);
+  });
+
   test('撤销片尾只回滚本次停止记录和新增的听完标记', () async {
     await store.init();
     final audio = scopedHistoryStore(store, 'audio');

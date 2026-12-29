@@ -316,6 +316,38 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Expressive comic keeps the title clear and menus reachable at 320dp',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 760);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        _app(
+          store: _ComicStore(),
+          provider: _providerFor(portrait),
+          expressive: true,
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byTooltip('阅读模式').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('目录').hitTestable(), findsOneWidget);
+      await t.tap(find.byTooltip('更多漫画操作'));
+      await t.pumpAndSettle();
+      expect(find.text('刷新章节'), findsOneWidget);
+      expect(find.text('批量缓存章节'), findsOneWidget);
+      t.view.physicalSize = const Size(760, 320);
+      await t.pumpAndSettle();
+      await t.tap(find.text('阅读设置'));
+      await t.pumpAndSettle();
+      expect(find.text('默认阅读模式'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      await _leave(t);
+    },
+  );
+
   testWidgets('Expressive comic semantics seek one page within the chapter', (
     t,
   ) async {
@@ -329,6 +361,10 @@ void main() {
     );
     await t.pumpAndSettle();
     await _pickComicMode(t, ComicReadingMode.pageLeftToRight);
+    addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    t.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(highContrast: true);
+    await t.pumpAndSettle();
     final track = find.byKey(const Key('comic-scrub'));
     const increase = ui.SemanticsAction.increase;
     const decrease = ui.SemanticsAction.decrease;

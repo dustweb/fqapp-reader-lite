@@ -124,10 +124,9 @@ extension _ReaderPageVideo on _ReaderPageState {
       }
       // Hand navigation off before closing the menu cancels pending actions.
       _videoOpenRequest = null;
-      _setControlsVisible(false);
-      if (message != null) _showMessage(message);
-      _releaseSystemBarsForChildRoute();
+      _releaseSystemBarsForChildRoute(closeControls: true);
       try {
+        if (message != null) _showMessage(message);
         await Navigator.push<void>(
           context,
           MaterialPageRoute(

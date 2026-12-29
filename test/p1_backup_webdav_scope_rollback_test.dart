@@ -11,6 +11,7 @@ import 'package:fqapp/models/backup_extras.dart';
 import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/reader_marks_backup.dart';
+import 'package:fqapp/models/shelf_view_state.dart';
 import 'package:fqapp/models/text_replacement_rule.dart';
 import 'package:fqapp/models/webdav_sync_document.dart';
 import 'package:fqapp/pages/backup_snapshots_page.dart';
@@ -24,6 +25,7 @@ import 'package:fqapp/services/reader_underline_store.dart';
 import 'package:fqapp/services/secure_key_provider.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
+import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/services/sync/sync_document.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
 import 'package:fqapp/services/text_replacement_store.dart';
@@ -266,6 +268,57 @@ void main() {
       },
     );
   }
+
+  test('作品筛选随便携设置导出、同步和恢复，回滚旧快照时恢复默认值', () async {
+    final snapshots = BackupSnapshotStore(
+      supportDirectoryProvider: () async => tempDir,
+    );
+    final service = LibraryBackupService(snapshotStore: snapshots);
+    final view = ShelfViewStore.instance;
+    view.resetForTest();
+    addTearDown(view.resetForTest);
+    await view.setFilter(ShelfReadingFilter.unread);
+    final legacy = await snapshots.capture(reason: '仅含阅读筛选');
+    await view.setCreation(ShelfCreationFilter.completed);
+    final exported = await service.capture(
+      includeAi: false,
+      includeSettings: true,
+    );
+    final decoded = LibraryBackup.decode(exported.encode());
+    expect(decoded.settings!.values[ShelfViewStore.creationKey], 'completed');
+
+    const actor = '0123456789abcdef0123456789abcdef';
+    final document = SyncDocument();
+    for (final entry in SyncSnapshot.fromBackup(decoded).values.entries) {
+      document.change(entry.key, entry.value, actor: actor, wall: 1);
+    }
+    final slot = SyncSlot(actor, 1, document);
+    final received = SyncSlot.decode(slot.encode(), slot.filename).document;
+    final synced = SyncSnapshot.fromDocument(received).toBackup();
+    expect(synced.settings!.values[ShelfViewStore.creationKey], 'completed');
+
+    await snapshots.rollback(legacy.id);
+    expect(view.state.creation, ShelfCreationFilter.all);
+    expect(view.state.filter, ShelfReadingFilter.unread);
+    await service.restore(synced, captureSnapshot: false);
+    expect(view.state.creation, ShelfCreationFilter.completed);
+    await view.setCreation(ShelfCreationFilter.paused);
+    await service.restore(synced, captureSnapshot: false);
+    expect(view.state.creation, ShelfCreationFilter.paused);
+  });
+
+  test('同步设置中的未知作品状态回退到全部，阅读筛选仍生效', () async {
+    final view = ShelfViewStore.instance;
+    view.resetForTest();
+    addTearDown(view.resetForTest);
+    final backup = SyncSnapshot({
+      'st|${ShelfViewStore.creationKey}': {'v': 'unknown'},
+      'st|${ShelfViewStore.filterKey}': {'v': 'unread'},
+    }).toBackup();
+    await LibraryBackupService().restore(backup, captureSnapshot: false);
+    expect(view.state.creation, ShelfCreationFilter.all);
+    expect(view.state.filter, ShelfReadingFilter.unread);
+  });
 
   test(
     'Full 6-domain local backup captures, sanitizes secrets/paths, merges idempotently, and auto-snapshots before restore',
@@ -615,6 +668,10 @@ void main() {
         }
       }
 
+      expect(find.textContaining('不含任何密码或凭据'), findsNothing);
+      expect(find.textContaining('请求头'), findsOneWidget);
+      expect(find.textContaining('登录会话'), findsOneWidget);
+
       await tester.runAsync(
         () => tester.tap(find.byKey(const Key('snapshot-create-now'))),
       );
@@ -643,6 +700,13 @@ void main() {
         find.byKey(Key('snapshot-rollback-${created!.first.id}')),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('请求头'),
+        ),
+        findsOneWidget,
+      );
       await tester.runAsync(
         () => tester.tap(find.byKey(const Key('snapshot-rollback-confirm'))),
       );

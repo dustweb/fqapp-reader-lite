@@ -36,6 +36,12 @@ class HomePalette {
   bool get isClassic => style != AppThemeStyle.archive;
   bool get isMinimal => style == AppThemeStyle.minimal;
   bool get isExpressive => style == AppThemeStyle.expressive;
+  // Color and geometry stay stable when brightness or motion settings change.
+  bool get builtInExpressive => isExpressive && custom == null && !eink;
+
+  bool useExpressiveLayout(BuildContext context) =>
+      builtInExpressive && !MediaQuery.highContrastOf(context);
+
   final ColorScheme? _scheme;
   ColorScheme? get _expressive => isExpressive && custom == null
       ? _scheme ??

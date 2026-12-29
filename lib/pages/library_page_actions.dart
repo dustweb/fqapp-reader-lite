@@ -41,6 +41,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     final state = ShelfViewStore.instance.state;
     return (state.sort != ShelfSort.recentRead ? 1 : 0) +
         (state.filter != ShelfReadingFilter.all ? 1 : 0) +
+        (tab == 0 && state.creation != ShelfCreationFilter.all ? 1 : 0) +
         (state.source != ShelfSourceFilter.all ? 1 : 0);
   }
 
@@ -49,6 +50,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     _backCoordinator?.resetExit();
     setState(() {
       _tab = tab;
+      _classicFilterExpanded = false;
       // 编辑态与选中集合属于当前 tab，切 tab 时回到浏览态。
       _setEditing(false);
       _selected.clear();
@@ -57,6 +59,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
   }
 
   void _toggleShelfSearch() {
+    _backCoordinator?.resetExit();
     setState(() {
       if (_shelfSearchOpen) {
         _shelfSearchOpen = false;
@@ -65,6 +68,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         _shelfSearchController.clear();
         _shelfSearchFocusNode.unfocus();
       } else {
+        _classicFilterExpanded = false;
         _shelfSearchOpen = true;
       }
     });
@@ -245,6 +249,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         await _togglePinSingle(entry);
       case ShelfQuickAction.editInfo:
         await _editBookInfo(entry);
+      case ShelfQuickAction.switchSource:
+        await switchLegadoShelfBook(context, entry.item);
       case ShelfQuickAction.linkOriginalFile:
         await _linkOriginalFile(entry.item);
       case ShelfQuickAction.moveCategory:
@@ -514,10 +520,14 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
           child: ShelfFilterOptions(
             sort: view.state.sort,
             reading: view.state.filter,
+            creation: view.state.creation,
             source: view.state.source,
             cachedAvailable: _cacheScanComplete,
             onSort: (value) => _persist(() => view.setSort(value)),
             onReading: (value) => _persist(() => view.setFilter(value)),
+            onCreation: _tab == 0
+                ? (value) => _persist(() => view.setCreation(value))
+                : null,
             onSource: (value) => _persist(() => view.setSource(value)),
           ),
         ),
@@ -553,13 +563,17 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     final view = ShelfViewStore.instance;
     final scope = _scope;
     final keepFolder = _insideFolder;
-    await _persist(() => view.setSort(ShelfSort.recentRead));
-    await _persist(() => view.setFilter(ShelfReadingFilter.all));
-    await _persist(() => view.setSource(ShelfSourceFilter.all));
-    if (!keepFolder) {
-      await _persist(() => view.setCategoryOf(scope, ShelfCategory.all));
-    }
-    if (!mounted || _scope != scope) return;
+    // Apply all choices in the same frame. The store queues disk writes so
+    // a later tap cannot be undone by a reset waiting on an earlier write.
+    final pending = Future.wait([
+      _persist(() => view.setSort(ShelfSort.recentRead)),
+      _persist(() => view.setFilter(ShelfReadingFilter.all)),
+      if (scope == ShelfTabScope.shelf)
+        _persist(() => view.setCreation(ShelfCreationFilter.all)),
+      _persist(() => view.setSource(ShelfSourceFilter.all)),
+      if (!keepFolder)
+        _persist(() => view.setCategoryOf(scope, ShelfCategory.all)),
+    ]);
     _shelfSearchController.clear();
     setState(() {
       if (_tab == 2) _collectionFilter = null;
@@ -568,6 +582,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       _shelfSearchOpen = false;
       _pruneFolderSelection();
     });
+    await pending;
   }
 
   Future<void> _openMoreMenu(BuildContext anchor) async {
@@ -1106,15 +1121,17 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         break;
       default:
         entries = ShelfProjection.apply(
-          _shelfKindFilter == null && DramaFeaturePreferences.visible
+          _shelfKindFilter == null &&
+                  view.creation == ShelfCreationFilter.all &&
+                  DramaFeaturePreferences.visible
               ? _shelf
-              : [
-                  for (final entry in _shelf)
-                    if (DramaFeaturePreferences.allowsKind(entry.item.kind) &&
-                        (_shelfKindFilter == null ||
-                            entry.item.kind == _shelfKindFilter))
-                      entry,
-                ],
+              : _shelf.where(
+                  (entry) =>
+                      DramaFeaturePreferences.allowsKind(entry.kind) &&
+                      view.creation.matches(entry.item.creationStatus) &&
+                      (_shelfKindFilter == null ||
+                          entry.kind == _shelfKindFilter),
+                ),
           sort: view.sort,
           reading: view.filter,
           source: view.source,
@@ -1137,6 +1154,7 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
             store,
             includeEmpty:
                 view.filter == ShelfReadingFilter.all &&
+                view.creation == ShelfCreationFilter.all &&
                 view.source == ShelfSourceFilter.all &&
                 _shelfKindFilter == null,
           )

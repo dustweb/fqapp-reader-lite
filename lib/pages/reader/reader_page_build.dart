@@ -342,8 +342,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     if (!isMediaDesktop) {
       if (!TabletLayout.activeOf(context)) return _buildReaderSurface(context);
       final viewport = MediaQuery.sizeOf(context);
-      final spread =
-          _paged && _displayPreferences.columnMode.resolveColumns(viewport) > 1;
+      final spread = _paged && _displayPreferences.columnsFor(viewport) > 1;
       return ColoredBox(
         color: _effectiveBackgroundColor,
         child: TabletLayout.centered(
@@ -375,7 +374,7 @@ extension _ReaderPageBuild on _ReaderPageState {
               bounds.maxWidth,
               math.max(0, bounds.maxHeight - top),
             );
-            final columns = _displayPreferences.columnMode;
+            final preferences = _displayPreferences;
             final layout = DesktopReaderLayout.resolve(
               view: view,
               directory:
@@ -390,8 +389,9 @@ extension _ReaderPageBuild on _ReaderPageState {
                   .toDouble(),
               pageWidth: _desktopPageWidth,
               spreadAt: (size) =>
-                  !miniWindow && _paged && columns.resolveColumns(size) > 1,
-              protectSpread: columns == ReaderColumnMode.auto,
+                  !miniWindow && _paged && preferences.columnsFor(size) > 1,
+              protectSpread:
+                  preferences.effectiveColumnMode == ReaderColumnMode.auto,
             );
             _canDockDesktopComments =
                 !miniWindow && !_desktopImmersive && layout.canDockComments;
@@ -786,6 +786,20 @@ extension _ReaderPageBuild on _ReaderPageState {
         : 0,
   );
 
+  // Menu controls use the live safe area. A temporary navigation bar must
+  // not resize the page behind them (including EPUB and the turning sheet).
+  Widget _pageSafeArea(BuildContext context, {required Widget child}) {
+    final data = MediaQuery.of(context);
+    final immersive =
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !_preferences.showSystemNavigationBar;
+    return MediaQuery(
+      data: immersive ? readerImmersivePageInsets(data) : data,
+      child: SafeArea(minimum: _readerSafeMinimum, child: child),
+    );
+  }
+
   // The live reader filters the paper and text, leaving the header, footer
   // and controls unchanged. Use the same layers for moving sheets.
   Widget _filterPagePaper(Widget child) => ImageFiltered(
@@ -835,8 +849,8 @@ extension _ReaderPageBuild on _ReaderPageState {
     final effectiveFooter = _desktopImmersive
         ? null
         : footer ?? playerPlaceholder;
-    final sheetContent = SafeArea(
-      minimum: _readerSafeMinimum,
+    final sheetContent = _pageSafeArea(
+      context,
       child: Column(
         children: [
           ?header,
@@ -1131,6 +1145,7 @@ extension _ReaderPageBuild on _ReaderPageState {
     // theme tokens. Archive keeps the Wenku8/glass chrome untouched.
     final classic = AppUiScope.isClassic(context);
     final windowPadding = MediaQuery.paddingOf(context);
+    final barColor = _effectiveBackgroundColor;
     final overlayStyle = preset.isDark
         ? SystemUiOverlayStyle.light
         : SystemUiOverlayStyle.dark;
@@ -1156,8 +1171,11 @@ extension _ReaderPageBuild on _ReaderPageState {
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle.copyWith(
-          statusBarColor: _effectiveBackgroundColor,
-          systemNavigationBarColor: _effectiveBackgroundColor,
+          statusBarColor: barColor,
+          systemNavigationBarColor: barColor,
+          systemNavigationBarIconBrightness: barColor.computeLuminance() > 0.179
+              ? Brightness.dark
+              : Brightness.light,
         ),
         child: Theme(
           data: preset.theme(Theme.of(context)),
@@ -1172,8 +1190,8 @@ extension _ReaderPageBuild on _ReaderPageState {
                   fit: StackFit.expand,
                   children: [
                     Positioned.fill(child: _filteredReadingBackground(context)),
-                    SafeArea(
-                      minimum: _readerSafeMinimum,
+                    _pageSafeArea(
+                      context,
                       child: Column(
                         children: [
                           ?_buildReaderHeader(
@@ -1334,10 +1352,14 @@ extension _ReaderPageBuild on _ReaderPageState {
                     // style switch, so the pager/menu subtree is never recreated.
                     else
                       const SizedBox.shrink(),
-                    if (!desktop)
+                    if (!desktop || widget.onSwitchBookSource != null)
                       _menuEdge(
                         top: true,
-                        child: _buildToolbar(preset, classic: classic),
+                        child: _buildSourceToolbar(
+                          preset,
+                          classic: classic,
+                          desktop: desktop,
+                        ),
                       ),
                     if (_searchHighlight != null || _bookFindSession != null)
                       Positioned(
@@ -1494,6 +1516,38 @@ extension _ReaderPageBuild on _ReaderPageState {
     ),
   );
 
+  Widget _buildSourceToolbar(
+    ReaderThemePreset preset, {
+    required bool classic,
+    required bool desktop,
+  }) {
+    // Desktops have their own window caption, but share the source actions.
+    final toolbar = desktop
+        ? const SizedBox.shrink()
+        : _buildToolbar(preset, classic: classic);
+    if (widget.onSwitchBookSource == null || _chapters.isEmpty) return toolbar;
+    final index = _joined ? _joinedKey.currentState?.position?.index : null;
+    final chapter = _chapters[index ?? _index];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        toolbar,
+        if (_controlsVisible &&
+            !_loading &&
+            _error == null &&
+            ModalRoute.isCurrentOf(context) == true)
+          _ReaderSourceStrip(
+            key: ValueKey((widget.bookId, chapter.itemId, _loadGeneration)),
+            source: _shelfEntry.badge,
+            preset: preset,
+            isCached: () async => await _readChapterDiskCache(chapter) != null,
+            onSwitch: _switchBookSource,
+            onCache: _openBookCache,
+          ),
+      ],
+    );
+  }
+
   /// Wenku8's transparent header rides above the progressive edge; fqapp-only
   /// actions move to a real overflow menu instead of squeezing the book title.
   /// The classic style gets its own solid, two-line header.
@@ -1581,7 +1635,9 @@ extension _ReaderPageBuild on _ReaderPageState {
       valueListenable: ShelfStore.instance.listenable,
       builder: (context, _, _) => ReaderClassicToolbar(
         preset: preset,
-        showCache: !widget.localOnly && !_readerBookIsImported,
+        showCache:
+            widget.onCacheBook != null ||
+            (!widget.localOnly && !_readerBookIsImported),
         showComments:
             !_readerBookIsImported &&
             !_loading &&
@@ -1590,7 +1646,7 @@ extension _ReaderPageBuild on _ReaderPageState {
         commentsEnabled: _paragraphCommentsEnabled,
         inShelf: inShelf(_shelfEntry),
         onBack: () => Navigator.of(context).pop(),
-        onCache: () => unawaited(_showCache()),
+        onCache: () => unawaited(_openBookCache()),
         onToggleComments: _toggleParagraphComments,
         onShelf: () => unawaited(
           toggleShelf(context, _shelfEntry, onMessage: _showMessage),
@@ -1636,7 +1692,15 @@ extension _ReaderPageBuild on _ReaderPageState {
                 ? CrossAxisAlignment.stretch
                 : CrossAxisAlignment.center,
             children: [
-              if (!widget.localOnly && !_readerBookIsImported)
+              if (widget.onSwitchBookSource != null)
+                GlassMenuItem(
+                  key: ValueKey('${keyPrefix}reader-switch-source'),
+                  icon: Icons.swap_horiz,
+                  label: '换源',
+                  onPressed: () => Navigator.pop(menu, 'switch-source'),
+                ),
+              if (widget.onCacheBook != null ||
+                  (!widget.localOnly && !_readerBookIsImported))
                 GlassMenuItem(
                   key: ValueKey('${keyPrefix}reader-cache'),
                   icon: CupertinoIcons.tray_arrow_down,
@@ -1724,7 +1788,9 @@ extension _ReaderPageBuild on _ReaderPageState {
     if (!mounted) return;
     switch (action) {
       case 'cache':
-        await _showCache();
+        await _openBookCache();
+      case 'switch-source':
+        await _switchBookSource();
       case 'comments':
         await _showIdeas(focusParaIndex: _chapterEndParagraph());
       case 'refresh-chapter':
@@ -1929,6 +1995,18 @@ extension _ReaderPageBuild on _ReaderPageState {
               ),
             ),
             const SizedBox(height: 8),
+            if (widget.onSwitchBookSource != null &&
+                _shelfEntry.badge.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '当前书源 · ${_shelfEntry.badge}',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: textColor),
+                  textAlign: TextAlign.center,
+                ),
+              ),
           ],
           Text(
             _canSkipEmpty
@@ -1956,6 +2034,13 @@ extension _ReaderPageBuild on _ReaderPageState {
             alignment: WrapAlignment.center,
             spacing: 12,
             children: [
+              if (_chapters.isNotEmpty && widget.onSwitchBookSource != null)
+                TextButton.icon(
+                  key: const ValueKey('reader-error-switch-source'),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('换源'),
+                  onPressed: _switchBookSource,
+                ),
               if (_index > 0)
                 TextButton(onPressed: _prev, child: const Text('上一章')),
               if (_canSkipEmpty)
@@ -1972,6 +2057,88 @@ extension _ReaderPageBuild on _ReaderPageState {
       ),
     ),
   );
+}
+
+/// Read the disk cache once when the controls open. A chapter still in the
+/// reader's memory may already have been removed from offline storage.
+class _ReaderSourceStrip extends StatefulWidget {
+  const _ReaderSourceStrip({
+    super.key,
+    required this.source,
+    required this.preset,
+    required this.isCached,
+    required this.onSwitch,
+    required this.onCache,
+  });
+  final String source;
+  final ReaderThemePreset preset;
+  final Future<bool> Function() isCached;
+  final VoidCallback onSwitch;
+  final VoidCallback onCache;
+
+  @override
+  State<_ReaderSourceStrip> createState() => _ReaderSourceStripState();
+}
+
+class _ReaderSourceStripState extends State<_ReaderSourceStrip> {
+  late final _cached = widget.isCached();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = widget.preset.paletteOf(context);
+    final style = TextButton.styleFrom(foregroundColor: palette.textColor);
+    return Material(
+      color: palette.panelColor,
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextButton.icon(
+                key: const ValueKey('reader-source-name'),
+                style: style,
+                icon: const Icon(Icons.swap_horiz, size: 18),
+                label: Text(
+                  widget.source.isEmpty ? '换源' : widget.source,
+                  semanticsLabel: '当前书源 ${widget.source}，点击换源',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onPressed: widget.onSwitch,
+              ),
+            ),
+            Expanded(
+              child: FutureBuilder<bool>(
+                future: _cached,
+                builder: (context, state) => TextButton.icon(
+                  key: const ValueKey('reader-source-cache'),
+                  style: style,
+                  icon: Icon(
+                    state.data == true
+                        ? Icons.offline_pin_outlined
+                        : Icons.download_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    switch (state.data) {
+                      true => '本章已缓存',
+                      false => '本章未缓存',
+                      _ => '离线缓存',
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: widget.onCache,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _ReaderBackgroundCrop extends FlowDelegate {

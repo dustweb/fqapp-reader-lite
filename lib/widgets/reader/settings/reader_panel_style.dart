@@ -54,6 +54,11 @@ class ReaderPanelStyle {
   final ThemeData appTheme;
   final ThemeColors? colors;
 
+  bool get expressive =>
+      tokens.style == AppThemeStyle.expressive &&
+      !preset.isEink &&
+      colors == null;
+
   static const gutter = 16.0;
   static const rowPadding = EdgeInsets.symmetric(horizontal: 16);
 
@@ -96,9 +101,15 @@ class ReaderPanelStyle {
           )
         : null,
     borderRadius: BorderRadius.vertical(
-      top: Radius.circular(colors == null ? 22 : tokens.panelRadius),
+      top: Radius.circular(
+        expressive
+            ? 28
+            : colors == null
+            ? 22
+            : tokens.panelRadius,
+      ),
     ),
-    border: transparent
+    border: transparent || expressive
         ? null
         : Border(top: BorderSide(color: line, width: .6)),
   );
@@ -119,6 +130,14 @@ class ReaderPanelStyle {
       scaffoldBackgroundColor: background,
       canvasColor: surface,
       colorScheme: reader.colorScheme.copyWith(
+        primary: expressive ? appTheme.colorScheme.primary : null,
+        onPrimary: expressive ? appTheme.colorScheme.onPrimary : null,
+        primaryContainer: expressive
+            ? appTheme.colorScheme.primaryContainer
+            : null,
+        onPrimaryContainer: expressive
+            ? appTheme.colorScheme.onPrimaryContainer
+            : null,
         surface: surface,
         outlineVariant: line,
       ),
@@ -137,7 +156,9 @@ class ReaderPanelStyle {
         enabledBorder: border,
         focusedBorder: border.copyWith(
           borderSide: BorderSide(
-            color: colors?.accent ?? preset.accentColor,
+            color: expressive
+                ? appTheme.colorScheme.primary
+                : colors?.accent ?? preset.accentColor,
             width: 1.2,
           ),
         ),
@@ -180,7 +201,11 @@ class ReaderPanelCard extends StatelessWidget {
       color: transparent ? Colors.transparent : style.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(style.tokens.panelRadius),
-        side: transparent
+        side:
+            transparent ||
+                (style.expressive &&
+                    !MediaQuery.highContrastOf(context) &&
+                    !preset.isOled)
             ? BorderSide.none
             : BorderSide(color: style.line, width: preset.isEink ? 1 : .6),
       ),

@@ -7,10 +7,12 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../../services/app_theme.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/renderer_capabilities.dart';
 import '../../services/reader_menu_settings.dart';
 import '../app_motion.dart';
+import '../home/home_design.dart';
 import '../theme_backdrop.dart';
 import '../wenku/wenku_ui.dart' show PerformanceScope;
 import 'reader_theme.dart';
@@ -19,6 +21,14 @@ final ImageFilter _readerClassicPanelBlurFilter = ImageFilter.blur(
   sigmaX: 12,
   sigmaY: 12,
 );
+
+// Reader paper can be dark even when the rest of the app is light.
+ColorScheme? _menuColors(BuildContext context, ReaderThemePreset preset) {
+  if (preset.isEink || !HomePalette.of(context).builtInExpressive) return null;
+  return AppTheme.expressiveScheme(
+    preset.isDark ? Brightness.dark : Brightness.light,
+  );
+}
 
 class ReaderClassicToolbar extends StatelessWidget {
   const ReaderClassicToolbar({
@@ -49,86 +59,99 @@ class ReaderClassicToolbar extends StatelessWidget {
   final VoidCallback onMore;
 
   @override
-  Widget build(BuildContext context) => Material(
-    key: const ValueKey('reader-classic-toolbar'),
-    color: preset.paletteOf(context).panelColor,
-    surfaceTintColor: Colors.transparent,
-    child: SafeArea(
-      bottom: false,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        child: LayoutBuilder(
-          builder: (context, bounds) => SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: math.max(bounds.maxWidth, 352),
-              child: Row(
-                children: [
-                  _action(
-                    context,
-                    'reader-back-entry',
-                    LucideIcons.arrow_left,
-                    '返回书籍',
-                    onBack,
-                  ),
-                  Expanded(
-                    child: TextButton(
-                      key: const ValueKey('reader-shelf-button'),
-                      onPressed: onShelf,
-                      style: TextButton.styleFrom(
-                        foregroundColor: preset.paletteOf(context).textColor,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        minimumSize: const Size(48, 48),
+  Widget build(BuildContext context) {
+    final colors = _menuColors(context, preset);
+    return Material(
+      key: const ValueKey('reader-classic-toolbar'),
+      color: preset.paletteOf(context).panelColor,
+      surfaceTintColor: Colors.transparent,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: LayoutBuilder(
+            builder: (context, bounds) => SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: math.max(bounds.maxWidth, 352),
+                child: Row(
+                  children: [
+                    _action(
+                      context,
+                      'reader-back-entry',
+                      LucideIcons.arrow_left,
+                      '返回书籍',
+                      onBack,
+                    ),
+                    Expanded(
+                      child: TextButton(
+                        key: const ValueKey('reader-shelf-button'),
+                        onPressed: onShelf,
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors == null
+                              ? preset.paletteOf(context).textColor
+                              : inShelf
+                              ? colors.onPrimaryContainer
+                              : colors.primary,
+                          backgroundColor: inShelf
+                              ? colors?.primaryContainer
+                              : null,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: const Size(48, 48),
+                        ),
+                        child: Text(
+                          inShelf ? '已加书架' : '加入书架',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: colors == null ? 16 : 14,
+                            fontWeight: colors == null ? null : FontWeight.w600,
+                          ),
+                        ),
                       ),
-                      child: Text(
-                        inShelf ? '已加书架' : '加入书架',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 16),
+                    ),
+                    if (showCache)
+                      _action(
+                        context,
+                        'reader-cache',
+                        LucideIcons.download,
+                        '缓存',
+                        onCache,
                       ),
-                    ),
-                  ),
-                  if (showCache)
+                    if (showComments)
+                      _action(
+                        context,
+                        'reader-toolbar-chapter-comments',
+                        commentsEnabled
+                            ? LucideIcons.message_circle
+                            : LucideIcons.message_circle_off,
+                        commentsEnabled ? '段评开关：已开启' : '段评开关：已关闭',
+                        onToggleComments,
+                      ),
+                    if (onShare != null)
+                      _action(
+                        context,
+                        'reader-share',
+                        LucideIcons.share,
+                        '分享书籍链接',
+                        onShare,
+                      ),
                     _action(
                       context,
-                      'reader-cache',
-                      LucideIcons.download,
-                      '缓存',
-                      onCache,
+                      'reader-classic-more',
+                      LucideIcons.ellipsis_vertical,
+                      '更多阅读操作',
+                      onMore,
                     ),
-                  if (showComments)
-                    _action(
-                      context,
-                      'reader-toolbar-chapter-comments',
-                      commentsEnabled
-                          ? LucideIcons.message_circle
-                          : LucideIcons.message_circle_off,
-                      commentsEnabled ? '段评开关：已开启' : '段评开关：已关闭',
-                      onToggleComments,
-                    ),
-                  if (onShare != null)
-                    _action(
-                      context,
-                      'reader-share',
-                      LucideIcons.share,
-                      '分享书籍链接',
-                      onShare,
-                    ),
-                  _action(
-                    context,
-                    'reader-classic-more',
-                    LucideIcons.ellipsis_vertical,
-                    '更多阅读操作',
-                    onMore,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _action(
     BuildContext context,
@@ -145,7 +168,7 @@ class ReaderClassicToolbar extends StatelessWidget {
       constraints: const BoxConstraints.tightFor(width: 48, height: 48),
       icon: Icon(
         icon,
-        size: 24,
+        size: _menuColors(context, preset) == null ? 24 : 21,
         color: onTap == null
             ? preset.paletteOf(context).mutedTextColor
             : preset.paletteOf(context).textColor,
@@ -247,8 +270,19 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
   @override
   Widget build(BuildContext context) {
     final preset = widget.preset;
+    final colors = _menuColors(context, preset);
+    final reader = preset.theme(Theme.of(context));
     return Theme(
-      data: preset.theme(Theme.of(context)),
+      data: colors == null
+          ? reader
+          : reader.copyWith(
+              sliderTheme: reader.sliderTheme.copyWith(
+                activeTrackColor: colors.primary,
+                inactiveTrackColor: colors.surfaceContainerHighest,
+                thumbColor: colors.primary,
+                overlayColor: colors.primary.withValues(alpha: .12),
+              ),
+            ),
       child: OverlayPortal(
         controller: _bubble,
         overlayChildBuilder: (context) => Positioned(
@@ -314,7 +348,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                     : preset
                           .paletteOf(context)
                           .panelColor
-                          .withValues(alpha: .86),
+                          .withValues(alpha: colors == null ? .86 : 1),
                 surfaceTintColor: Colors.transparent,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -358,7 +392,8 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
                   top: Radius.circular(16),
                 ),
                 child:
-                    usesSoftwareGpuRendering ||
+                    colors != null ||
+                        usesSoftwareGpuRendering ||
                         !PerformanceScope.of(context).edgeBlur ||
                         MediaQuery.highContrastOf(context)
                     ? panelBody
@@ -427,6 +462,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
   );
 
   Widget _chapterSeekSlider(ReaderThemePreset preset) {
+    final colors = _menuColors(context, preset);
     final count = widget.chapterCount;
     final enabled = count > 1;
     final index = _seekIndex;
@@ -451,19 +487,17 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
       child: ExcludeSemantics(
         child: SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            trackHeight: 20,
-            activeTrackColor: preset
-                .paletteOf(context)
-                .mutedTextColor
-                .withValues(alpha: .25),
-            inactiveTrackColor: preset
-                .paletteOf(context)
-                .mutedTextColor
-                .withValues(alpha: .08),
-            thumbColor: preset.paletteOf(context).panelColor,
-            thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 12,
-              elevation: 3,
+            trackHeight: colors == null ? 20 : 7,
+            activeTrackColor:
+                colors?.primary ??
+                preset.paletteOf(context).mutedTextColor.withValues(alpha: .25),
+            inactiveTrackColor:
+                colors?.surfaceContainerHighest ??
+                preset.paletteOf(context).mutedTextColor.withValues(alpha: .08),
+            thumbColor: colors?.primary ?? preset.paletteOf(context).panelColor,
+            thumbShape: RoundSliderThumbShape(
+              enabledThumbRadius: colors == null ? 12 : 9,
+              elevation: colors == null ? 3 : 0,
             ),
             overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
             showValueIndicator: ShowValueIndicator.never,
@@ -621,6 +655,7 @@ class _ReaderClassicControlsState extends State<ReaderClassicControls> {
     child: JellyPress(
       enabled: onTap != null && !widget.preset.isEink,
       child: _ClassicAction(
+        colors: _menuColors(context, widget.preset),
         key: ValueKey(key),
         icon: icon,
         label: label,
@@ -711,6 +746,7 @@ class _RenderMeasureSize extends RenderProxyBox {
 class _ClassicAction extends StatelessWidget {
   const _ClassicAction({
     super.key,
+    required this.colors,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -720,6 +756,7 @@ class _ClassicAction extends StatelessWidget {
   final String label;
   final VoidCallback? onTap;
   final bool selected;
+  final ColorScheme? colors;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -728,10 +765,12 @@ class _ClassicAction extends StatelessWidget {
       onPressed: onTap,
       style: TextButton.styleFrom(
         foregroundColor: selected
-            ? Theme.of(context).colorScheme.primary
+            ? colors?.onPrimaryContainer ??
+                  Theme.of(context).colorScheme.primary
             : Theme.of(context).colorScheme.onSurface,
         backgroundColor: selected
-            ? Theme.of(context).colorScheme.primary.withValues(alpha: .12)
+            ? colors?.primaryContainer ??
+                  Theme.of(context).colorScheme.primary.withValues(alpha: .12)
             : null,
         minimumSize: const Size(48, 60),
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
@@ -739,7 +778,7 @@ class _ClassicAction extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 24),
+          Icon(icon, size: colors == null ? 24 : 21),
           const SizedBox(height: 3),
           Text(
             label,

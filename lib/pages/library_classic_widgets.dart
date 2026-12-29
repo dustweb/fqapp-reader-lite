@@ -313,10 +313,22 @@ class _ClassicGroupChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = active && !palette.eink;
+    Widget groupName(String text) => Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: ShelfTokens.subtitle,
+        fontWeight: FontWeight.w500,
+        color: accent ? HomePalette.accentOf(context) : palette.ink,
+      ),
+    );
+
     return Semantics(
       button: true,
       selected: active,
       label: '书架分组：$label',
+      value: count == null ? null : '$count 本',
       onTap: onTap,
       excludeSemantics: true,
       child: Tooltip(
@@ -336,27 +348,52 @@ class _ClassicGroupChip extends StatelessWidget {
               ),
               const SizedBox(width: 5),
               Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: ShelfTokens.subtitle,
-                    fontWeight: FontWeight.w500,
-                    color: accent ? HomePalette.accentOf(context) : palette.ink,
-                  ),
-                ),
+                child: showChevron
+                    ? LayoutBuilder(
+                        builder: (context, constraints) {
+                          // Keep the full group name for tooltips and screen readers.
+                          final em = MediaQuery.textScalerOf(
+                            context,
+                          ).scale(ShelfTokens.subtitle);
+                          final name =
+                              !active &&
+                                  constraints.maxWidth < em * label.length
+                              ? '全部'
+                              : label;
+                          // Lay out at least two characters and an ellipsis before
+                          // fitting the result into the space left by the count.
+                          return FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: math.max(
+                                  constraints.maxWidth,
+                                  em * 3 + 2,
+                                ),
+                              ),
+                              child: groupName(name),
+                            ),
+                          );
+                        },
+                      )
+                    : groupName(label),
               ),
               if (count != null) ...[
                 const SizedBox(width: 4),
-                Text(
-                  '$count',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: accent
-                        ? HomePalette.accentOf(context)
-                        : palette.muted,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 42),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: accent
+                            ? HomePalette.accentOf(context)
+                            : palette.muted,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -394,18 +431,24 @@ class _ClassicToolbarPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = active && !palette.eink;
+    final tonal = palette.useExpressiveLayout(context);
     return TextButton(
       onPressed: onTap,
       clipBehavior: Clip.antiAlias,
       style: TextButton.styleFrom(
-        backgroundColor: palette.soft,
+        backgroundColor: tonal && active
+            ? Color.alphaBlend(
+                palette.accentFill.withValues(alpha: .08),
+                palette.soft,
+              )
+            : palette.soft,
         foregroundColor: accent ? HomePalette.accentOf(context) : palette.ink,
-        minimumSize: const Size(_classicTouchTarget, 0),
+        minimumSize: Size(_classicTouchTarget, tonal ? 34 : 0),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         visualDensity: VisualDensity.standard,
         tapTargetSize: MaterialTapTargetSize.padded,
         shape: const StadiumBorder(),
-        side: palette.eink || active
+        side: palette.eink || (active && !tonal)
             ? BorderSide(
                 color: accent ? HomePalette.accentOf(context) : palette.line,
               )
@@ -448,6 +491,8 @@ class _ClassicEmptyNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final largeText = MediaQuery.textScalerOf(context).scale(1) > 1.4;
+    final tonal = palette.useExpressiveLayout(context);
+    final scheme = Theme.of(context).colorScheme;
     final sectionPadding = largeText ? 8.0 : ShelfTokens.screenPadding;
     final iconSize = largeText ? 24.0 : 48.0;
     final iconPadding = largeText ? 8.0 : 20.0;
@@ -480,13 +525,17 @@ class _ClassicEmptyNotice extends StatelessWidget {
             Container(
               padding: EdgeInsets.all(iconPadding),
               decoration: BoxDecoration(
-                color: palette.soft,
-                borderRadius: BorderRadius.circular(ShelfTokens.radiusCard),
+                color: tonal ? scheme.secondaryContainer : palette.soft,
+                borderRadius: BorderRadius.circular(
+                  tonal ? 24 : ShelfTokens.radiusCard,
+                ),
               ),
               child: Icon(
                 icon,
                 size: iconSize,
-                color: palette.eink
+                color: tonal
+                    ? scheme.onSecondaryContainer
+                    : palette.eink
                     ? Colors.black
                     : palette.muted.withValues(alpha: .65),
               ),
@@ -518,7 +567,11 @@ class _ClassicEmptyNotice extends StatelessWidget {
                   backgroundColor: palette.eink
                       ? palette.ink
                       : HomePalette.accentOf(context),
-                  foregroundColor: palette.eink ? palette.canvas : Colors.white,
+                  foregroundColor: palette.builtInExpressive
+                      ? scheme.onPrimary
+                      : palette.eink
+                      ? palette.canvas
+                      : Colors.white,
                   padding: EdgeInsets.symmetric(
                     horizontal: largeText ? 20 : 24,
                     vertical: largeText ? 8 : 12,

@@ -58,6 +58,8 @@
 
 先运行 `flutter pub get --enforce-lockfile`，再执行 `flutter analyze --no-pub`、`flutter test --no-pub` 以及改动涉及的平台检查。核心成品直接存放在 [prebuilt/core/](prebuilt/core/)，构建按当前 App 版本选择文件，不依赖校验清单。维护者更新核心时须在同一个 PR 中同步六库与对应的 FRB 绑定，保持与 App 版本及接口契约一致。
 
+验收截图或录屏请优先直接粘贴或拖入 GitHub 的 PR 描述或评论，上传前检查并遮盖个人信息。集成测试截图保存在本地 `build/pr-assets/`，无需提交。手动指定截图输出目录时也请使用该路径。
+
 保留 `lib/src/rust/` 的 FRB 生成 Dart 绑定，不手改生成代码，不修改 `test/fixtures/` 的期望值去凑测试通过。镜像环境（`PUB_HOSTED_URL` 非 pub.dev）可能改写 `pubspec.lock` 的 URL，提交前核对差异，不覆盖与本次工作无关的改动。
 
 ---

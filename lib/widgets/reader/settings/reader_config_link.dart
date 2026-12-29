@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/reader_preferences.dart';
 import '../reader_theme.dart';
 import 'reader_settings_widgets.dart';
 
@@ -99,4 +100,33 @@ class ReaderOptionRow extends StatelessWidget {
       child: ReaderConfigLink(title: title, value: options[selected]),
     );
   }
+}
+
+/// Show the active layout in one row, including older width-based modes.
+class ReaderPageSpreadRow extends StatelessWidget {
+  const ReaderPageSpreadRow({
+    super.key,
+    this.title = '双页模式',
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final ReaderPageSpread value;
+  final ValueChanged<ReaderPageSpread> onChanged;
+
+  @override
+  Widget build(BuildContext context) => ReaderOptionRow(
+    title: title,
+    value: value.name,
+    options: {
+      ReaderPageSpread.auto.name: '自动（大屏横向双页）',
+      ReaderPageSpread.single.name: '始终单页',
+      ReaderPageSpread.dual.name: '始终双页',
+      ReaderPageSpread.landscape.name: '横屏双页',
+      ReaderPageSpread.tablet.name: '平板或横屏双页',
+      ReaderPageSpread.wide.name: '宽屏双页',
+    },
+    onChanged: (name) => onChanged(ReaderPageSpread.values.byName(name)),
+  );
 }

@@ -96,7 +96,8 @@ extension _ReaderPageAutoRead on _ReaderPageState {
   }
 
   void _resumeAutoReadAfterMenu() {
-    if (_routeCurrent &&
+    if (_autoReadPointers.isEmpty &&
+        _routeCurrent &&
         _appActive &&
         !_controlsVisible &&
         !_readerPanelOpen &&
@@ -108,6 +109,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
 
   void _onAutoReadChanged() {
     if (!mounted || _autoReadDisposed) return;
+    if (!_autoRead.isRunning || _paged) _scrollController.stopAutoScroll();
     if (!_autoRead.isActive) {
       _autoReadResumeAfterGesture = false;
       _autoReadProgress.value = 0;
@@ -289,7 +291,8 @@ extension _ReaderPageAutoRead on _ReaderPageState {
       final position = _scrollController.position;
       final atEnd = position.pixels >= position.maxScrollExtent - .01;
       if (atEnd) {
-        if (_index >= _chapters.length - 1) {
+        if (_index >= _chapters.length - 1 ||
+            (_joined && _joinedKey.currentState?.lastChapterLaidOut == true)) {
           _stopAutoReadAtBookEnd();
           return false;
         }
@@ -305,12 +308,7 @@ extension _ReaderPageAutoRead on _ReaderPageState {
         }
         return _autoReadDiscretePage();
       }
-      _scrollController.jumpTo(
-        (position.pixels + pixels).clamp(
-          position.minScrollExtent,
-          position.maxScrollExtent,
-        ),
-      );
+      _scrollController.advance(pixels);
       return true;
     }
     final height = _chapterLayout!.spec.viewport.height;

@@ -54,6 +54,7 @@ class ReaderStyleStore extends ChangeNotifier {
     'justifyText',
     'style',
     'pageMode',
+    'columnMode',
     'pageTurnStyle',
     'instantSwipeTurn',
   };

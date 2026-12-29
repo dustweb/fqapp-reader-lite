@@ -71,7 +71,7 @@ extension _ComicReaderBuild on _ComicReaderPageState {
                 children: [
                   if (span != null &&
                       span.length > 1 &&
-                      useExpressiveControls(context, palette))
+                      expressiveInteractions(context))
                     SafeArea(
                       top: false,
                       bottom: false,

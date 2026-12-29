@@ -1,4 +1,7 @@
+import 'package:flutter/services.dart'
+    show FontLoader, JSONMessageCodec, SystemChannels, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,16 +22,18 @@ final _body = List.generate(
   (i) => '林舟读到第$i段。山间的清风吹过松林，溪水在石缝里流淌。抬眼望去，远处有几户人家。',
 ).join('\n');
 
-ReaderPage _reader(MemoryReaderStore store, {Chapter? chapter}) => ReaderPage(
-  bookId: 'local_first_page',
-  title: '长篇小说',
-  chapters: [chapter ?? _chapter],
-  startIndex: 0,
-  localOnly: true,
-  readerStore: store,
-  chapterCache: MemoryChapterCache(),
-  chapterLoader: (chapter) async => chapter.itemId == 'a' ? _body : '归途的正文。',
-);
+ReaderPage _reader(MemoryReaderStore store, {Chapter? chapter, String? body}) =>
+    ReaderPage(
+      bookId: 'local_first_page',
+      title: '长篇小说',
+      chapters: [chapter ?? _chapter],
+      startIndex: 0,
+      localOnly: true,
+      readerStore: store,
+      chapterCache: MemoryChapterCache(),
+      chapterLoader: (chapter) async =>
+          chapter.itemId == 'a' ? body ?? _body : '归途的正文。',
+    );
 
 Future<void> _waitForPreview(WidgetTester tester) async {
   for (var i = 0; i < 60 && _preview.evaluate().isEmpty; i++) {
@@ -141,6 +146,215 @@ void main() {
       greaterThanOrEqualTo(12000),
     );
   });
+
+  testWidgets('reopening restores the latest anchor and releases old lines', (
+    tester,
+  ) async {
+    final store = MemoryReaderStore();
+    Future<ReaderPagedView> open({Chapter? chapter}) async {
+      await pumpReaderWidget(
+        tester,
+        ProviderScope(
+          child: MaterialApp(home: _reader(store, chapter: chapter)),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+      return tester.widget<ReaderPagedView>(_pager);
+    }
+
+    Future<void> leave() async {
+      await tester.pumpWidget(
+        const ProviderScope(child: MaterialApp(home: SizedBox.shrink())),
+      );
+      await pumpReaderAndSettle(tester);
+    }
+
+    final initial = (await open()).layout;
+    await leave();
+    final middle = initial.pages.length ~/ 2;
+    final anchor = initial.pages[middle].start;
+    store.entry = {
+      ...store.entry!,
+      'positionVersion': 2,
+      'textOffset': initial.sourceOffsetForDisplay(anchor),
+    };
+    final resumed = await open();
+    expect(resumed.pageIndex, middle);
+    expect(
+      _fragments(resumed.layout.pages[middle]),
+      _fragments(initial.pages[middle]),
+    );
+    expect(resumed.layout.blocks[2], isNot(same(initial.blocks[2])));
+    expect(resumed.layout.blocks[2].lines, same(initial.blocks[2].lines));
+    final rect = tester.getRect(_pager);
+    await tester.tapAt(Offset(rect.right - 40, rect.center.dy));
+    await pumpReaderAndSettle(tester);
+    await leave();
+    final next = initial.pages[middle + 1].start;
+    expect(store.entry?['textOffset'], initial.sourceOffsetForDisplay(next));
+
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.system.name,
+      const JSONMessageCodec().encodeMessage({'type': 'memoryPressure'}),
+      (_) {},
+    );
+    final fresh = await open();
+    expect(fresh.pageIndex, middle + 1);
+    expect(fresh.layout.blocks[2].lines, isNot(same(initial.blocks[2].lines)));
+    await leave();
+    await tester.pump(const Duration(minutes: 1));
+    final expired = await open();
+    expect(
+      expired.layout.blocks[2].lines,
+      isNot(same(fresh.layout.blocks[2].lines)),
+    );
+    expect(expired.pageIndex, middle + 1);
+    await leave();
+    final revised = await open(
+      chapter: Chapter(
+        itemId: _chapter.itemId,
+        title: _chapter.title,
+        volumeName: _chapter.volumeName,
+        version: 'updated',
+      ),
+    );
+    expect(
+      revised.layout.blocks[2].lines,
+      isNot(same(expired.layout.blocks[2].lines)),
+    );
+    expect(revised.pageIndex, middle + 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a font loaded during sliced restore discards handed-off lines', (
+    tester,
+  ) async {
+    // Keep the spec stable even if the font changes the spacing glyph height.
+    SharedPreferences.setMockInitialValues({
+      'reader_page_mode': 'paged',
+      'reader_paragraph_spacing': 0.0,
+    });
+    const family = 'ReaderLateFont';
+    final theme = ThemeData(fontFamily: family);
+    final store = MemoryReaderStore();
+    final paragraphs = List.generate(
+      1000,
+      (i) =>
+          'Paragraph $i. A little more text to make sure that the width '
+          'of the font affects line wrapping.',
+    );
+    Future<void> open() => pumpReaderWidget(
+      tester,
+      ProviderScope(
+        child: MaterialApp(
+          theme: theme,
+          home: _reader(store, body: paragraphs.join('\n')),
+        ),
+      ),
+    );
+    Future<void> leave() async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(theme: theme, home: const SizedBox.shrink()),
+        ),
+      );
+      await pumpReaderAndSettle(tester);
+    }
+
+    await open();
+    await pumpReaderAndSettle(tester);
+    final initial = tester.widget<ReaderPagedView>(_pager).layout;
+    await leave();
+    // Measuring some edited paragraphs keeps the job in progress even on
+    // fast hosts. Both the first and last paragraphs still match the cache.
+    for (var i = 10; i < 360; i++) {
+      paragraphs[i] = paragraphs[i].replaceFirst('Paragraph', 'paragraph');
+    }
+    final saved = {...store.entry!, 'positionVersion': 2, 'textOffset': 14500};
+    store.entry = saved;
+    await open();
+    // Wait for chapter loading to finish and the first slice to take the cache.
+    final pending = find.byKey(const ValueKey('reader-layout-progress'));
+    for (var i = 0; i < 60 && pending.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(pending, findsOneWidget);
+    await tester.runAsync(() async {
+      final loader = FontLoader(family)
+        ..addFont(rootBundle.load('assets/fonts/RobotoMono-Medium.ttf'));
+      await loader.load();
+    });
+    await pumpReaderAndSettle(tester);
+    final resumed = tester.widget<ReaderPagedView>(_pager);
+    await leave();
+    await tester.pump(const Duration(minutes: 2));
+    store.entry = saved;
+    await open();
+    await pumpReaderAndSettle(tester);
+    final fresh = tester.widget<ReaderPagedView>(_pager);
+    expect(fresh.layout.spec, initial.spec);
+    expect(fresh.layout.pages.length, isNot(initial.pages.length));
+    expect(resumed.layout.pages.length, fresh.layout.pages.length);
+    expect(resumed.pageIndex, fresh.pageIndex);
+    for (final i in [1, initial.blocks.length - 1]) {
+      expect(
+        resumed.layout.blocks[i].lines,
+        isNot(same(initial.blocks[i].lines)),
+      );
+    }
+    expect(
+      _fragments(resumed.layout.pages[resumed.pageIndex]),
+      _fragments(fresh.layout.pages[fresh.pageIndex]),
+    );
+  });
+
+  testWidgets(
+    'height-only resize keeps a saved page and cancels stale reflow',
+    (tester) async {
+      const initialSize = Size(900, 560);
+      await tester.binding.setSurfaceSize(initialSize);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = MemoryReaderStore();
+      await pumpReaderWidget(tester, MaterialApp(home: _reader(store)));
+      await pumpReaderAndSettle(tester);
+      ReaderPagedView pager() => tester.widget<ReaderPagedView>(_pager);
+      Future<void> nextPage() async {
+        final rect = tester.getRect(_pager);
+        await tester.tapAt(Offset(rect.right - 40, rect.center.dy));
+        await pumpReaderAndSettle(tester);
+        await tester.pump(const Duration(milliseconds: 600));
+        await pumpReaderAndSettle(tester);
+      }
+
+      final original = pager().layout;
+      await nextPage();
+      final anchor = original.pages[1].start;
+      expect(store.entry?['textOffset'], anchor);
+
+      // Start a width-dependent reflow and return to the previous width before
+      // it finishes. Only the height differs from the still-visible layout.
+      await tester.binding.setSurfaceSize(const Size(360, 460));
+      await tester.pump();
+      await tester.binding.setSurfaceSize(const Size(900, 460));
+      await pumpReaderAndSettle(tester);
+      final resized = pager();
+      expect(resized.layout.blocks, same(original.blocks));
+      expect(resized.layout.pages.length, greaterThan(original.pages.length));
+      expect(resized.layout.pages[resized.pageIndex].start, anchor);
+      expect(store.entry?['textOffset'], anchor);
+      expect(_preview, findsNothing);
+
+      await tester.binding.setSurfaceSize(initialSize);
+      await pumpReaderAndSettle(tester);
+      expect(pager().layout, same(original));
+      expect(pager().pageIndex, 1);
+      await nextPage();
+      expect(pager().pageIndex, 2);
+      expect(store.entry?['textOffset'], original.pages[2].start);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('a new viewport or chapter discards the pending preview', (
     tester,

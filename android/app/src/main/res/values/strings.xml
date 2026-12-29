@@ -25,4 +25,14 @@
     <string name="ai_request_notification_text">正在连接模型…</string>
     <string name="ai_request_stop">停止全部</string>
     <string name="ai_request_progress">已处理 %1$d/%2$d 章 · %3$s</string>
+    <string name="legado_cache_channel">书源离线缓存</string>
+    <string name="legado_cache_multi">书源缓存 · %1$d 本书</string>
+    <string name="legado_cache_running">正在缓存 · 已保存 %1$d/%2$d 章</string>
+    <string name="legado_cache_paused">已暂停 · 已保存 %1$d/%2$d 章</string>
+    <string name="legado_cache_pause">暂停</string>
+    <string name="legado_cache_resume">继续</string>
+    <string name="legado_cache_cancel">取消</string>
+    <string name="legado_cache_pause_all">全部暂停</string>
+    <string name="legado_cache_resume_all">全部继续</string>
+    <string name="legado_cache_cancel_all">全部取消</string>
 </resources>

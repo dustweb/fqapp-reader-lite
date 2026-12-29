@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:ui' as ui show PictureRecorder, Picture;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart'
+    show RenderProxyBox, PaintingContext, ContainerLayer, BoxHitTestResult;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:material_ui/material_ui.dart';
 
@@ -1571,7 +1574,9 @@ class ReaderPagedViewState extends State<ReaderPagedView>
       progress: progress,
       accentColor:
           widget.autoReadAccentColor ?? Theme.of(context).colorScheme.primary,
-      current: RepaintBoundary(child: current),
+      // PageView's viewport already isolates the current page from the
+      // moving auto-read cover. Only the standalone preview needs a boundary.
+      current: current,
       next: next == null
           ? const SizedBox.shrink()
           : RepaintBoundary(child: next),
@@ -2043,7 +2048,9 @@ class ReaderPageContent extends StatelessWidget {
                   : fragment.block.isTable
                   ? spec.pageWidth
                   : spec.width,
-              height: spec.isVertical ? spec.pageHeight : fragment.height,
+              height: spec.isVertical
+                  ? spec.pageHeight
+                  : fragment.displayHeight,
               child: Builder(
                 builder: (context) {
                   final keySuffix = fragment.column == 0
@@ -2075,39 +2082,44 @@ class ReaderPageContent extends StatelessWidget {
                           selection: selection,
                           rangeUnderlines: rangeUnderlines,
                           narrationRange: narrationRange,
+                          fragment: fragment,
                           windowTop: fragment.sourceTop,
                           windowBottom: fragment.sourceTop + fragment.height,
                           child: text,
                         )
                       : text;
-                  final body = ClipRect(
-                    child: spec.isVertical
-                        ? OverflowBox(
-                            alignment: Alignment.topLeft,
-                            minWidth: fragment.block.height,
-                            maxWidth: fragment.block.height,
-                            minHeight: spec.viewport.height,
-                            maxHeight: spec.viewport.height,
-                            child: Transform.translate(
-                              offset: Offset(
-                                fragment.sourceTop +
-                                    fragment.height -
-                                    fragment.block.height,
-                                0,
-                              ),
-                              child: marked,
+                  final window = spec.isVertical
+                      ? OverflowBox(
+                          alignment: Alignment.topLeft,
+                          minWidth: fragment.block.height,
+                          maxWidth: fragment.block.height,
+                          minHeight: spec.viewport.height,
+                          maxHeight: spec.viewport.height,
+                          child: Transform.translate(
+                            offset: Offset(
+                              fragment.sourceTop +
+                                  fragment.height -
+                                  fragment.block.height,
+                              0,
                             ),
-                          )
-                        : OverflowBox(
-                            alignment: Alignment.topLeft,
-                            minHeight: fragment.block.height,
-                            maxHeight: fragment.block.height,
-                            child: Transform.translate(
-                              offset: Offset(0, -fragment.sourceTop),
-                              child: marked,
-                            ),
+                            child: marked,
                           ),
-                  );
+                        )
+                      : OverflowBox(
+                          alignment: Alignment.topLeft,
+                          minHeight: fragment.block.height,
+                          maxHeight: fragment.block.height,
+                          child: Transform.translate(
+                            offset: Offset(0, -fragment.sourceTop),
+                            child: marked,
+                          ),
+                        );
+                  // Spaced lines own their clips. Repainting a shared ClipRect
+                  // under multiple clips would reparent its retained layer
+                  // on every row when a bubble has a repaint boundary.
+                  final body = fragment.lineGap == 0
+                      ? ClipRect(child: window)
+                      : _SpacedLines(fragment: fragment, child: window);
                   if (fragment.block.isCode) return body;
                   return fragment.block.isImage || fragment.block.isTable
                       ? ReaderBlockContent(
@@ -2166,5 +2178,106 @@ class ReaderPageContent extends StatelessWidget {
           ? SingleChildScrollView(primary: false, child: content)
           : Align(alignment: Alignment.topLeft, child: content),
     );
+  }
+}
+
+/// Keep one paragraph layout, mark layer and bubble per fragment. Moving
+/// slices of their shared paint output preserves shaping and justification
+/// even when a page starts midway through a paragraph.
+class _SpacedLines extends SingleChildRenderObjectWidget {
+  const _SpacedLines({required this.fragment, required super.child});
+  final ReaderPageFragment fragment;
+
+  @override
+  _RenderSpacedLines createRenderObject(BuildContext context) =>
+      _RenderSpacedLines(fragment);
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderSpacedLines renderObject,
+  ) {
+    renderObject.fragment = fragment;
+  }
+}
+
+class _RenderSpacedLines extends RenderProxyBox {
+  _RenderSpacedLines(this._fragment);
+
+  ReaderPageFragment _fragment;
+  set fragment(ReaderPageFragment value) {
+    if (identical(value, _fragment)) return;
+    _fragment = value;
+    markNeedsPaint();
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final source =
+        _fragment.sourceY(position.dy + _fragment.sourceTop) -
+        _fragment.sourceTop;
+    return result.addWithPaintOffset(
+      offset: Offset(0, position.dy - source),
+      position: position,
+      hitTest: (result, point) =>
+          super.hitTestChildren(result, position: point),
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final f = _fragment;
+    // Record ordinary text only once per paint, including all its highlights.
+    // A composited inline widget requires Flutter's layer-aware clipping.
+    final picture = needsCompositing
+        ? null
+        : _ParagraphRecording.capture(child!, size);
+    try {
+      for (var i = f.firstLine; i <= f.lastLine;) {
+        final top = f.block.lines[i].top;
+        final shift = f.shiftForLine(i);
+        do {
+          i++;
+        } while (i <= f.lastLine && f.shiftForLine(i) == shift);
+        final rect = Rect.fromLTWH(
+          0,
+          top - f.sourceTop + shift,
+          size.width,
+          f.block.lines[i - 1].bottom - top,
+        );
+        context.pushClipRect(needsCompositing, offset, rect, (context, origin) {
+          if (picture == null) {
+            context.paintChild(child!, origin.translate(0, shift));
+          } else {
+            final canvas = context.canvas;
+            canvas.save();
+            canvas.translate(origin.dx, origin.dy + shift);
+            canvas.drawPicture(picture);
+            canvas.restore();
+          }
+        });
+      }
+    } finally {
+      picture?.dispose();
+    }
+  }
+}
+
+class _ParagraphRecording extends PaintingContext {
+  _ParagraphRecording(super.layer, super.bounds, this.canvas);
+
+  @override
+  final Canvas canvas;
+
+  static ui.Picture capture(RenderBox child, Size size) {
+    final recorder = ui.PictureRecorder();
+    final layer = ContainerLayer();
+    final recording = _ParagraphRecording(
+      layer,
+      Offset.zero & size,
+      Canvas(recorder),
+    );
+    recording.paintChild(child, Offset.zero);
+    layer.dispose();
+    return recorder.endRecording();
   }
 }

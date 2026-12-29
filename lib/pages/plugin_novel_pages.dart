@@ -71,6 +71,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   List<PluginDiscoverItem> _results = const [];
   List<String> _history = const [];
   bool _historyLoading = true;
+  int _historyGeneration = 0;
   bool _loading = false;
   bool _listView = true;
   Object? _error;
@@ -91,6 +92,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   @override
   void initState() {
     super.initState();
+    SearchHistoryStore.instance.addListener(_loadHistory);
     unawaited(_loadHistory());
     if (widget.initialQuery.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -100,21 +102,23 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   }
 
   Future<void> _loadHistory() async {
+    final generation = ++_historyGeneration;
     try {
       final loaded = await SearchHistoryStore.instance.load();
-      if (!mounted) return;
+      if (!mounted || generation != _historyGeneration) return;
       setState(() {
         _history = loaded;
         _historyLoading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _historyGeneration) return;
       setState(() => _historyLoading = false);
     }
   }
 
   @override
   void dispose() {
+    SearchHistoryStore.instance.removeListener(_loadHistory);
     _ctrl.dispose();
     super.dispose();
   }
@@ -141,8 +145,7 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
     });
     unawaited(() async {
       try {
-        final next = await SearchHistoryStore.instance.add(query);
-        if (mounted) setState(() => _history = next);
+        await SearchHistoryStore.instance.add(query);
       } catch (_) {}
     }());
     try {
@@ -166,14 +169,12 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
   Future<void> _clearHistory() async {
     try {
       await SearchHistoryStore.instance.clear();
-      if (mounted) setState(() => _history = const []);
     } catch (_) {}
   }
 
   Future<void> _removeHistory(String q) async {
     try {
-      final next = await SearchHistoryStore.instance.remove(q);
-      if (mounted) setState(() => _history = next);
+      await SearchHistoryStore.instance.remove(q);
     } catch (_) {}
   }
 
@@ -308,7 +309,21 @@ class _PluginNovelSearchPageState extends State<PluginNovelSearchPage> {
             child: Row(
               children: [
                 HomePressable(
-                  onTap: () => showBookSourceSwitcherSheet(context),
+                  onTap: () => showBookSourceSwitcherSheet(
+                    context,
+                    searchQuery: _ctrl.text.trim(),
+                    onSourceChanged: () {
+                      if (!mounted) return;
+                      _searchRevision++;
+                      unawaited(
+                        openBookSourceSearch(
+                          context,
+                          initialQuery: _ctrl.text.trim(),
+                          replace: true,
+                        ),
+                      );
+                    },
+                  ),
                   borderRadius: BorderRadius.circular(999),
                   child: Container(
                     padding: const EdgeInsets.symmetric(

@@ -16,7 +16,7 @@ class ReaderSystemBarsSession {
     private var window: Window? = null
     private var original: State? = null
     private var owner: String? = null
-    private var policy = Policy(false, false, false)
+    private var policy = Policy(false, true, false)
 
     fun attach(window: Window) {
         detach()
@@ -32,7 +32,7 @@ class ReaderSystemBarsSession {
     fun open(
         session: String,
         showStatusBar: Boolean = false,
-        showNavigationBar: Boolean = false,
+        showNavigationBar: Boolean = true,
         avoidCutout: Boolean = false,
     ) {
         val next = Policy(showStatusBar, showNavigationBar, avoidCutout)
@@ -63,4 +63,20 @@ class ReaderSystemBarsSession {
         original?.let { window?.restore(it) }
         original = null
     }
+}
+
+// Only change the two bars the reader owns, on entry and on restore.
+// systemBars() also includes the caption and, on newer versions, overlays.
+internal fun updateReaderBars(
+    status: Int,
+    navigation: Int,
+    visible: Int,
+    hide: (Int) -> Unit,
+    show: (Int) -> Unit,
+) {
+    val managed = status or navigation
+    val hidden = managed and visible.inv()
+    val shown = managed and visible
+    if (hidden != 0) hide(hidden)
+    if (shown != 0) show(shown)
 }

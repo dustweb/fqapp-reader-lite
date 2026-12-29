@@ -404,7 +404,11 @@ class NativePlayer {
             : raw is String
             ? raw
             : null;
-        if (isLinuxDesktop || (isAndroidPlatform && action == 'seekTo')) {
+        // Older Android runners sent untagged transport actions. When an
+        // owner is supplied, never deliver a delayed button to a new session.
+        final tagged = raw is Map && raw.containsKey('owner');
+        if (isLinuxDesktop ||
+            (isAndroidPlatform && (action == 'seekTo' || tagged))) {
           if (raw is! Map ||
               _remoteOwner == null ||
               raw['owner'] != _remoteOwner) {

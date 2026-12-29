@@ -311,9 +311,43 @@ class AppTheme {
     if (einkMode) return base;
     if (package == null) {
       if (style != AppThemeStyle.expressive) return _controls(base);
+      final colors = base.colorScheme;
       // Preserve predictive back and Cupertino's edge gesture.
       return _controls(
         base.copyWith(
+          dividerTheme: DividerThemeData(
+            color: colors.outlineVariant.withValues(alpha: .65),
+            thickness: .5,
+          ),
+          popupMenuTheme: PopupMenuThemeData(
+            color: colors.surfaceContainerHigh,
+            surfaceTintColor: Colors.transparent,
+            elevation: 3,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+              side: BorderSide(
+                color: colors.outlineVariant.withValues(alpha: .55),
+                width: .5,
+              ),
+            ),
+          ),
+          bottomSheetTheme: base.bottomSheetTheme.copyWith(
+            modalBackgroundColor: colors.surfaceContainerLow,
+            surfaceTintColor: Colors.transparent,
+            dragHandleColor: colors.onSurfaceVariant.withValues(alpha: .55),
+            dragHandleSize: const Size(36, 4),
+          ),
+          dialogTheme: base.dialogTheme.copyWith(
+            surfaceTintColor: Colors.transparent,
+            actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          ),
+          snackBarTheme: base.snackBarTheme.copyWith(
+            elevation: 2,
+            closeIconColor: colors.onInverseSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
           pageTransitionsTheme: PageTransitionsTheme(
             builders: {
               ...base.pageTransitionsTheme.builders,
@@ -353,7 +387,8 @@ class AppTheme {
     final textAccent =
         theme.extension<ThemeColors>() == null &&
             scheme.brightness == Brightness.light &&
-            !tokens.isStudy
+            !tokens.isStudy &&
+            !tokens.isExpressive
         ? accentStrong
         : scheme.primary;
     final secondary = button.copyWith(

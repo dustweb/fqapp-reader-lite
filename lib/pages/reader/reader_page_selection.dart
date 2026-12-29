@@ -405,7 +405,7 @@ extension _ReaderPageSelection on _ReaderPageState {
       columnWidth: layout.spec.width,
       spec: layout.spec,
     );
-    return entry.box.localToGlobal(anchor);
+    return entry.globalAnchor(anchor, line);
   }
 
   /// Opens the action bar for the current selection. The bar lives in the

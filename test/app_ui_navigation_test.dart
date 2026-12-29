@@ -80,6 +80,35 @@ void main() {
     }
   });
 
+  testWidgets('书源外部链接冷启动和热启动均先确认，取消后保留首页', (tester) async {
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.defaultRouteNameTestValue =
+        'legado://import/booksource?src=https%3A%2F%2Fbooks.example%2Ffirst';
+    addTearDown(dispatcher.clearDefaultRouteNameTestValue);
+    await pumpReaderWidget(
+      tester,
+      _withFakeHome(
+        FqApp(initializer: _isolatedStartup, backendStarter: () async {}),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    Future<void> cancelOffer(String origin) async {
+      expect(find.text('从外部链接导入书源'), findsOneWidget);
+      expect(find.textContaining(origin), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await pumpReaderAndSettle(tester);
+      expect(find.text('从外部链接导入书源'), findsNothing);
+      expect(find.byType(HomePage), findsOneWidget);
+    }
+
+    await cancelOffer('https://books.example');
+    await tester.binding.handlePushRoute(
+      'yuedu://booksource/importonline?src=https://second.example/books',
+    );
+    await pumpReaderAndSettle(tester);
+    await cancelOffer('https://second.example');
+  });
+
   testWidgets('Android Lite ignores an enabled short drama preference', (
     tester,
   ) async {

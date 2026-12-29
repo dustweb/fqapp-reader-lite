@@ -27,7 +27,7 @@ class CategoryDimRail extends StatelessWidget {
     return SizedBox(
       width: categoryDimRailWidth,
       child: ColoredBox(
-        color: palette.soft,
+        color: palette.builtInExpressive ? palette.canvas : palette.soft,
         child: ListView.builder(
           padding: EdgeInsets.only(
             bottom: MediaQuery.paddingOf(context).bottom,
@@ -35,6 +35,44 @@ class CategoryDimRail extends StatelessWidget {
           itemCount: titles.length,
           itemBuilder: (context, index) {
             final selected = index == selectedIndex;
+            if (palette.builtInExpressive) {
+              final scheme = Theme.of(context).colorScheme;
+              return Semantics(
+                selected: selected,
+                child: HomePressable(
+                  key: ValueKey('category_dim_$index'),
+                  onTap: () => onSelect(index),
+                  child: Container(
+                    alignment: Alignment.center,
+                    constraints: const BoxConstraints(minHeight: 44),
+                    margin: const EdgeInsets.fromLTRB(8, 4, 0, 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? scheme.primaryContainer : null,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Text(
+                      titles[index],
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: selected
+                            ? scheme.onPrimaryContainer
+                            : palette.muted,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             final einkSelected = palette.eink && selected;
             return GestureDetector(
               key: ValueKey('category_dim_$index'),

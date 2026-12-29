@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../pages/plugin_source_pages.dart';
 import '../services/desktop_platform.dart';
+import '../services/startup_preferences.dart';
 import 'desktop_app_frame.dart' show desktopTab;
 import 'desktop_shell_scope.dart';
 import 'home/home_design.dart';
@@ -211,7 +212,9 @@ class _DesktopWindowBarState extends State<DesktopWindowBar> {
                           ValueListenableBuilder<bool>(
                             valueListenable: DesktopShellState.onSearchPage,
                             builder: (context, inSearch, _) {
-                              if (tab == 1 || inSearch) {
+                              if (tab == 1 ||
+                                  tab == StartupPage.immersive.tabIndex ||
+                                  inSearch) {
                                 return const SizedBox.expand();
                               }
                               return Align(

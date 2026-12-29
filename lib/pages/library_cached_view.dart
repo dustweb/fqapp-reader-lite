@@ -572,6 +572,13 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     final tasks = _downloads.tasks
         .where((task) => DramaFeaturePreferences.allowsKind(task.kind))
         .toList(growable: false);
+    // Task changes can precede the next cache inventory notification.
+    final downloadingKeys = {
+      if (palette.builtInExpressive)
+        for (final task in tasks)
+          if (task.status == DownloadTaskStatus.downloading)
+            task.cachedContentKey,
+    };
     final activeCount = useExpressiveControls(context, palette)
         ? tasks.where((task) => task.isActive).length
         : 0;
@@ -814,7 +821,11 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: _buildCachedGroupCard(palette, group.items),
+                    child: _buildCachedGroupCard(
+                      palette,
+                      group.items,
+                      downloadingKeys,
+                    ),
                   ),
                 ),
               ],
@@ -962,6 +973,76 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     final summaryText =
         '全部缓存 · ${snapshot.entries.length} 项 · ${formatCacheBytes(snapshot.bytes)}';
     final hasEntries = snapshot.entries.isNotEmpty;
+    if (palette.builtInExpressive) {
+      final scheme = Theme.of(context).colorScheme;
+      return Material(
+        key: const ValueKey('library-cached-summary'),
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: scheme.primaryContainer,
+                    foregroundColor: scheme.onPrimaryContainer,
+                    child: const Icon(LucideIcons.hard_drive, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '本地缓存',
+                          style: TextStyle(
+                            color: palette.ink,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          summaryText,
+                          style: TextStyle(color: palette.muted, fontSize: 13),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (hasEntries)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      if (_kind != null)
+                        TextButton(
+                          onPressed: _clearing || _selecting
+                              ? null
+                              : _clearSelectedKind,
+                          child: Text('清空${ShelfKindFilter.labels[_kind]}'),
+                        ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: scheme.error,
+                        ),
+                        onPressed: _clearing || _selecting ? null : _clearAll,
+                        child: const Text('清空全部缓存'),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return DecoratedBox(
       key: const ValueKey('library-cached-summary'),
       decoration: BoxDecoration(
@@ -1108,18 +1189,27 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
   Widget _buildCachedGroupCard(
     HomePalette palette,
     List<CachedContent> items,
+    Set<String> downloadingKeys,
   ) => Material(
     color: palette.surface,
     clipBehavior: Clip.antiAlias,
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(16),
-      side: BorderSide(color: palette.line, width: 0.6),
+      side: palette.builtInExpressive
+          ? BorderSide.none
+          : BorderSide(color: palette.line, width: 0.6),
     ),
     child: Column(
       children: [
         for (var i = 0; i < items.length; i++) ...[
           if (i > 0) Divider(height: 1, indent: 68, color: palette.line),
-          _row(palette, items[i]),
+          _row(
+            palette,
+            items[i],
+            downloading: palette.builtInExpressive
+                ? downloadingKeys.contains(items[i].key)
+                : items[i].downloading,
+          ),
         ],
       ],
     ),
@@ -1149,10 +1239,16 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
     );
   }
 
-  Widget _row(HomePalette palette, CachedContent entry) {
+  Widget _row(
+    HomePalette palette,
+    CachedContent entry, {
+    required bool downloading,
+  }) {
     final subtitle =
-        '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${entry.downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
+        '已缓存 ${entry.progress} · ${formatCacheBytes(entry.bytes)}${entry.pinned ? ' · 固定下载' : ''}${downloading ? ' · 下载中' : ''}${entry.toneId == null ? '' : '\n音色 ${entry.toneId}'}${entry.typeUnknown ? '\n旧缓存未记录类型（短剧/漫剧）' : ''}';
     final canSelect = !_clearing && _exportable(entry);
+    final showProgress =
+        palette.builtInExpressive && downloading && entry.chapters.isNotEmpty;
     return InkWell(
       onLongPress: canSelect && !_selecting
           ? () => _toggleSelection(entry)
@@ -1193,6 +1289,21 @@ class _LibraryCachedViewState extends State<LibraryCachedView>
                       color: palette.muted,
                     ),
                   ),
+                  if (showProgress) ...[
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      semanticsLabel: '${entry.item.title} 本地缓存覆盖率',
+                      value:
+                          entry.chapters
+                              .where(
+                                (chapter) =>
+                                    entry.cachedIds.contains(chapter.itemId),
+                              )
+                              .length /
+                          entry.chapters.length,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ],
                 ],
               ),
             ),

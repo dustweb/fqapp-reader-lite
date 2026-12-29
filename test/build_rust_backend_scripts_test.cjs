@@ -278,15 +278,28 @@ test('the APK job keeps the measured Gradle worker limits', () => {
   );
 });
 
-test('workflow path filters are defined once and referenced by anchor', () => {
-  // push 和 pull_request 下各抄一份 paths 时，加一条路径要改两处，漏一处就会
-  // 变成「PR 跑、master 不跑」，而没有任何测试能发现。两个 workflow 现在都
-  // 只在 push 下定义 &anchor，pull_request 用 *anchor 引用。
-  const cases = [
-    { file: 'android-apk.yml', anchor: 'app_paths' },
-    { file: 'windows.yml', anchor: 'windows_paths' },
-    { file: 'native-crypto.yml', anchor: 'native_paths' },
-  ];
+test('platform PRs use the shared planner, with independent push filters', () => {
+  for (const file of [
+    'android-apk',
+    'windows',
+    'linux',
+    'ios',
+    'macos',
+    'format',
+  ]) {
+    const workflow = fs.readFileSync(
+      path.join(appDir, '.github', 'workflows', file + '.yml'),
+      'utf8',
+    );
+    assert.match(workflow, /^  workflow_call:/m);
+    assert.doesNotMatch(workflow, /^  pull_request:/m);
+    assert.match(workflow, /^  push:/m);
+    assert.match(workflow, /^    paths(?:-ignore)?:/m);
+  }
+});
+
+test('native workflow path filters are defined once and referenced by anchor', () => {
+  const cases = [{ file: 'native-crypto.yml', anchor: 'native_paths' }];
   for (const { file, anchor } of cases) {
     const workflow = fs.readFileSync(
       path.join(appDir, '.github', 'workflows', file),

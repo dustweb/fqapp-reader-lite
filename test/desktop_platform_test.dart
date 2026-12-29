@@ -77,7 +77,7 @@ void main() {
     var samples = 0;
     final diagnostics = WindowsAudioDiagnostics(
       id: 314,
-      boostEnabled: () => true,
+      boostDb: () => 9,
       readProperty: (key) async => switch (key) {
         'volume' => '50',
         'aid' => '2',
@@ -103,7 +103,7 @@ void main() {
     expect(text, contains('windows-audio'));
     expect(text, contains('id=314 reason=volume requested=80.0'));
     expect(text, contains('volume=50 mute=no aid=2'));
-    expect(text, contains('boostDb=6'));
+    expect(text, contains('boostDb=9'));
     expect(text, contains('sessionGain=0.25 peak=0.125'));
     diagnostics.schedule('seek');
     diagnostics.cancel();
@@ -118,6 +118,7 @@ void main() {
     final logs = <String>[];
     final diagnostics = WindowsAudioDiagnostics(
       id: 7,
+      boostDb: () => null,
       readProperty: (_) async => throw StateError('private media path'),
       sample: () async {
         if (pending.isCompleted) throw StateError('private device path');
@@ -135,6 +136,7 @@ void main() {
     await tester.pump(Duration.zero);
     expect(logs.single, contains('reason=manual slider=100.0'));
     expect(logs.single, contains('volume=?'));
+    expect(logs.single, contains('boostDb=?'));
     expect(logs.single, contains('coreAudio=unavailable'));
     expect(logs.single, isNot(contains('private')));
   });

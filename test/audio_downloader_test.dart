@@ -405,6 +405,20 @@ void main() {
     expect(cached.filePath, endsWith('ch1__toneA.m4a'));
   });
 
+  test(
+    'counter-only stores still retire externally removed chapters',
+    () async {
+      final engine = downloader();
+      await engine.enqueue(book: book(), chapters: book().chapters);
+      await settle(engine);
+      expect(engine.value, hasLength(2));
+      await store.removeChapter('ch1', toneId: 'toneA');
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.value.single.itemId, 'ch2');
+      expect(engine.value.single.status, AudioDownloadStatus.completed);
+    },
+  );
+
   test('resumes a half-written part file with a Range request', () async {
     final engine = downloader();
     final partFile = File(

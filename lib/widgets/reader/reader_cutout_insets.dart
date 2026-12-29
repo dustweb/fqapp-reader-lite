@@ -60,3 +60,14 @@ EdgeInsets _maxInsets(EdgeInsets a, EdgeInsets b) => EdgeInsets.fromLTRB(
   math.max(a.right, b.right),
   math.max(a.bottom, b.bottom),
 );
+
+/// Android draws the temporary navigation bar at the bottom or either side.
+/// Retain status/IME geometry and reapply physical cutouts even when the
+/// visible navigation bar previously covered the same edge.
+MediaQueryData readerImmersivePageInsets(MediaQueryData data) =>
+    readerMediaQueryWithCutoutInsets(
+      data.copyWith(
+        padding: EdgeInsets.only(top: data.padding.top),
+        viewPadding: EdgeInsets.only(top: data.viewPadding.top),
+      ),
+    );

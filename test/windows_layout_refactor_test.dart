@@ -320,12 +320,13 @@ void main() {
   });
 
   testWidgets(
-    'Windows Hongguo browse-all resolves the drama feed and auto-fills',
+    'Windows drama opens the saved channel directly and auto-fills the episode grid',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.windows;
       await tester.binding.setSurfaceSize(const Size(1280, 800));
       DramaChannelPreferences.reset();
       DramaChannelPreferences.load(await SharedPreferences.getInstance());
+      await DramaChannelPreferences.save(kChannelVideoEpisode);
       final requestedOffsets = <int>[];
 
       HomeNotifier makeNotifier({int initialTabIndex = 0}) => HomeNotifier(
@@ -398,10 +399,7 @@ void main() {
             ),
           ),
         );
-        expect(find.byKey(const Key('windows-hongguo-home')), findsOneWidget);
-        expect(requestedOffsets, isEmpty);
-        await tester.ensureVisible(find.text('浏览全部短剧与漫剧'));
-        await tester.tap(find.text('浏览全部短剧与漫剧'));
+        expect(find.byKey(const Key('windows-hongguo-home')), findsNothing);
         for (
           var attempt = 0;
           attempt < 30 &&

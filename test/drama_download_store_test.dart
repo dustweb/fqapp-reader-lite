@@ -153,7 +153,7 @@ void main() {
     final series1 = dramas.lastWhere((item) => item.drama.id == 'series1');
     expect(series1.drama.title, '测试剧');
     // 记录里的 index（这里是 1 / 0）和目录（ep1 在 ep2 前）相反：集序以
-    // 目录为准，见 cached_dramas_page.dart 的同一套规则。
+    // 目录为准。
     expect(series1.episodes.map((e) => e.itemId).toList(), ['ep1', 'ep2']);
     expect(series1.bytes, 2048);
   });

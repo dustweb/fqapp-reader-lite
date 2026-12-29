@@ -598,14 +598,38 @@ class AudioDownloader extends ValueNotifier<List<AudioDownloadTask>> {
     }
   }
 
-  void _onStoreChanged() => unawaited(_forgetRemovedDownloads());
+  void _onStoreChanged() {
+    final store = _store;
+    final removed = store is HiveAudioDownloadStore
+        ? store.removedChapters
+        : null;
+    if (removed == null) {
+      // A custom store may report deletions through its counter alone.
+      unawaited(_forgetRemovedDownloads());
+      return;
+    }
+    var changed = false;
+    for (final chapter in removed) {
+      final key = taskId(chapter.itemId, chapter.toneId);
+      // A live run still owns the key. _finish checks its record after release.
+      if (_tasks[key]?.snapshot.status != AudioDownloadStatus.completed ||
+          _runs.containsKey(key)) {
+        continue;
+      }
+      _tasks.remove(key);
+      changed = true;
+    }
+    if (changed) _publish();
+  }
 
   Future<void> _forgetRemovedDownloads({String? onlyKey}) async {
     final completed = [
-      for (final entry in _tasks.entries)
-        if (entry.value.snapshot.status == AudioDownloadStatus.completed &&
-            (onlyKey == null || entry.key == onlyKey))
-          entry,
+      if (onlyKey != null) ...[
+        if (_tasks[onlyKey] case final task?) MapEntry(onlyKey, task),
+      ] else
+        for (final entry in _tasks.entries)
+          if (entry.value.snapshot.status == AudioDownloadStatus.completed)
+            entry,
     ];
     try {
       for (final entry in completed) {

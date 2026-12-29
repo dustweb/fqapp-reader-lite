@@ -179,6 +179,7 @@ Future<void> openPluginMediaCard(
       directoryLoader: (_) async => chapters,
     ),
     'video' || 'manju' => PlayerPage(
+      author: media.author,
       bookId: loader.bookId,
       pluginMedia: loader,
       kind: kind,

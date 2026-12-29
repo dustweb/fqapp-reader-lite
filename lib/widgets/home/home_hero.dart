@@ -1,12 +1,9 @@
 import 'dart:async';
 
-import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3EFab, M3EFabColor, M3EFabSize;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
-import '../expressive/expressive_motion.dart';
 import '../app_motion.dart';
 import 'home_design.dart';
 
@@ -126,14 +123,35 @@ class _HomeHeroState extends State<HomeHero> {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final expressive = palette.isExpressive && !palette.eink;
-    final barHeight = expressive ? 56.0 : HomeHero.searchBarHeight;
-    final barRadius = expressive ? 28.0 : HomeHero.searchBarRadius;
-    final barBorder = expressive
+    final largeExpressive =
+        palette.isExpressive && !palette.eink && !palette.builtInExpressive;
+    final contrast =
+        palette.builtInExpressive && MediaQuery.highContrastOf(context);
+    // Pick the higher contrast of black and white on the actual dynamic fill.
+    final categoryInk = contrast
+        ? (palette.searchBar.computeLuminance() > 0.179
+              ? Colors.black
+              : Colors.white)
+        : palette.ink;
+    // Borrow space from the outer insets for 48dp targets around 44dp surfaces.
+    final extra = palette.builtInExpressive ? 2.0 : 0.0;
+    final trailing = widget.onCategory == null ? 0.0 : extra;
+    const insets = HomeHero.searchBarVerticalInsets;
+    final barHeight = largeExpressive ? 56.0 : HomeHero.searchBarHeight;
+    final barRadius = largeExpressive ? 28.0 : HomeHero.searchBarRadius;
+    final barBorder = largeExpressive
         ? null
-        : Border.all(color: palette.line, width: 0.8);
+        : Border.all(
+            color: contrast ? palette.ink : palette.line,
+            width: contrast ? 1.5 : 0.8,
+          );
     return Padding(
-      padding: HomeHero.searchBarVerticalInsets.copyWith(left: 16, right: 16),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        insets.top - extra,
+        16 - trailing,
+        insets.bottom - extra,
+      ),
       // 桌面宽窗里不再把搜索行拉满整条：2560 的窗口下一枚 2528 宽的空胶囊
       // 只剩一条灰带，「分类」还被推到窗口最右端。工具栏收到
       // [HomeHero.maxToolbarWidth]——约等于 6 张卡片的宽度，左端仍与网格、
@@ -143,13 +161,13 @@ class _HomeHeroState extends State<HomeHero> {
       child: Align(
         alignment: Alignment.centerLeft,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: HomeHero.maxToolbarWidth),
+          constraints: BoxConstraints(
+            maxWidth: HomeHero.maxToolbarWidth + trailing,
+          ),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final maxLeadingWidth = (constraints.maxWidth - 184).clamp(
-                104.0,
-                112.0,
-              );
+              final maxLeadingWidth = (constraints.maxWidth - trailing - 184)
+                  .clamp(104.0, 112.0);
               return Row(
                 children: [
                   if (widget.leading != null) ...[
@@ -167,6 +185,7 @@ class _HomeHeroState extends State<HomeHero> {
                       semanticLabel: HomeHero.searchHint,
                       child: Container(
                         height: barHeight,
+                        margin: EdgeInsets.symmetric(vertical: extra),
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         decoration: BoxDecoration(
                           color: palette.searchBar,
@@ -178,58 +197,52 @@ class _HomeHeroState extends State<HomeHero> {
                             Icon(
                               LucideIcons.search,
                               size: 18,
-                              color: HomePalette.accentOf(context),
+                              color: contrast
+                                  ? palette.ink
+                                  : HomePalette.accentOf(context),
                             ),
                             const SizedBox(width: 8),
-                            Expanded(child: _cueText(palette)),
+                            Expanded(
+                              child: _cueText(
+                                contrast ? palette.ink : palette.searchBarText,
+                              ),
+                            ),
                           ],
                         ),
                       ),
                     ),
                   ),
                   if (widget.onCategory != null) ...[
-                    const SizedBox(width: 8),
-                    if (useExpressiveControls(context, palette))
-                      Tooltip(
-                        message: HomeHero.categoryLabel,
-                        child: M3EFab(
-                          key: const Key('home_category_button'),
-                          size: M3EFabSize.regular,
-                          color: M3EFabColor.primaryFilled,
-                          elevation: 0,
-                          icon: const Icon(Icons.grid_view_rounded),
-                          onPressed: widget.onCategory,
-                        ),
-                      )
-                    else
-                      Tooltip(
-                        message: HomeHero.categoryLabel,
-                        excludeFromSemantics: true,
-                        child: HomePressable(
-                          key: const Key('home_category_button'),
-                          onTap: widget.onCategory!,
-                          borderRadius: BorderRadius.circular(barRadius),
-                          semanticLabel: HomeHero.categoryLabel,
-                          child: Container(
-                            width: barHeight,
-                            height: barHeight,
-                            decoration: BoxDecoration(
-                              color: expressive
-                                  ? palette.accentFill
-                                  : palette.searchBar,
-                              borderRadius: BorderRadius.circular(barRadius),
-                              border: barBorder,
-                            ),
-                            child: Icon(
-                              LucideIcons.layout_grid,
-                              size: 18,
-                              color: expressive
-                                  ? palette.onAccent
-                                  : palette.ink,
-                            ),
+                    SizedBox(width: 8 - extra),
+                    Tooltip(
+                      message: HomeHero.categoryLabel,
+                      excludeFromSemantics: true,
+                      child: HomePressable(
+                        key: const Key('home_category_button'),
+                        onTap: widget.onCategory!,
+                        borderRadius: BorderRadius.circular(barRadius),
+                        semanticLabel: HomeHero.categoryLabel,
+                        child: Container(
+                          margin: EdgeInsets.all(extra),
+                          width: barHeight,
+                          height: barHeight,
+                          decoration: BoxDecoration(
+                            color: largeExpressive
+                                ? palette.accentFill
+                                : palette.searchBar,
+                            borderRadius: BorderRadius.circular(barRadius),
+                            border: barBorder,
+                          ),
+                          child: Icon(
+                            LucideIcons.layout_grid,
+                            size: 18,
+                            color: largeExpressive
+                                ? palette.onAccent
+                                : categoryInk,
                           ),
                         ),
                       ),
+                    ),
                   ],
                 ],
               );
@@ -241,14 +254,14 @@ class _HomeHeroState extends State<HomeHero> {
   }
 
   /// Keep the old and new baselines one line apart throughout the swap.
-  Widget _cueText(HomePalette palette) {
+  Widget _cueText(Color color) {
     final text = _words.isEmpty ? HomeHero.searchHint : _words[_index];
     final word = Text(
       text,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       key: ValueKey<String>(text),
-      style: TextStyle(fontSize: 13.5, color: palette.searchBarText),
+      style: TextStyle(fontSize: 13.5, color: color),
     );
     if (!_rotate || _words.length < 2) return word;
     return ClipRect(

@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/backup_extras.dart';
+import '../models/legado_source_backup.dart';
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
 import 'library_store.dart';
@@ -87,7 +88,9 @@ class BackupSnapshotMeta {
 /// `<appSupport>/backup_snapshots/` with SHA-256 verification and max-10 retention.
 ///
 /// Captures full local library/shelf/stats/groups/marks/rules/themes/allowlisted
-/// settings (never credentials, tokens, passwords, or API keys).
+/// settings and community source definitions. Excludes separately stored app
+/// credentials, login sessions, tokens, passwords, and API keys. Source
+/// definitions may embed private URLs or credential-bearing request headers.
 class BackupSnapshotStore {
   BackupSnapshotStore({
     this.supportDirectoryProvider,
@@ -229,6 +232,14 @@ class BackupSnapshotStore {
     final omittedDomains = <String>[];
     final omittedLabels = <String>[];
 
+    LegadoSourceBackup? legado;
+    try {
+      legado = await LegadoSourceBackup.capture();
+    } catch (_) {
+      omittedDomains.add('legado');
+      omittedLabels.add('社区书源');
+    }
+
     Map<String, dynamic>? groups;
     if (ShelfGroupStore.instance.isReady) {
       groups = ShelfGroupStore.instance.exportOrganization();
@@ -331,6 +342,7 @@ class BackupSnapshotStore {
       if (selections != null)
         'selections': [for (final s in selections) s.toMap()],
       if (replacements != null) 'textReplacements': replacements.toJson(),
+      if (legado != null) 'legado': legado.toJson(),
       if (themes != null) 'themes': themes.toJson(),
       if (settings != null) 'settings': settings.toJson(),
       if (omittedDomains.isNotEmpty) 'omittedDomains': omittedDomains,
@@ -381,8 +393,12 @@ class BackupSnapshotStore {
     return meta;
   });
 
-  /// Verifies integrity and rolls back ALL captured local stores to [snapshotId].
-  Future<void> rollback(String snapshotId) => _enqueue(() async {
+  /// Manual rollback restores every captured store. Automatic recovery can
+  /// leave local sources alone when the failed operation never changed them.
+  Future<void> rollback(
+    String snapshotId, {
+    bool restoreLegado = true,
+  }) => _enqueue(() async {
     if (!_idPattern.hasMatch(snapshotId)) {
       throw const FormatException('快照标识无效');
     }
@@ -489,6 +505,13 @@ class BackupSnapshotStore {
           ]
         : const <ReaderRangeUnderline>[];
 
+    final hasLegado =
+        restoreLegado &&
+        decoded['legado'] != null &&
+        !omitted.contains('legado');
+    final legado = hasLegado
+        ? LegadoSourceBackup.fromJson(decoded['legado'])
+        : null;
     final hasReplacements =
         decoded['textReplacements'] != null &&
         !omitted.contains('textReplacements');
@@ -512,6 +535,7 @@ class BackupSnapshotStore {
     if (!LibraryStore.instance.isInitialized || !ShelfStore.instance.isReady) {
       throw StateError('本机数据尚未初始化，无法回滚快照');
     }
+    await legado?.preflightRestore();
     if (hasReplacements) {
       await TextReplacementEngine.instance.validateRules(replacements.rules);
     }
@@ -552,6 +576,7 @@ class BackupSnapshotStore {
       }
       await PortableSettingsStore.reloadAllInMemoryStores(sp);
     }
+    await legado?.restore(replace: true);
   });
 
   Future<void> delete(String snapshotId) => _enqueue(() async {

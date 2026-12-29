@@ -103,8 +103,32 @@ class SettingsHomeList extends StatelessWidget {
         ? _materialSearchField(context, fieldPadding, input)
         : Padding(padding: fieldPadding, child: input);
     final empty = query.isNotEmpty && results.isEmpty;
+    final message = Text('未找到匹配的设置项', style: TextStyle(color: palette.muted));
     final noResults = Center(
-      child: Text('未找到匹配的设置项', style: TextStyle(color: palette.muted)),
+      child: material
+          ? SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.search_off_rounded,
+                    size: 34,
+                    color: palette.accentText,
+                  ),
+                  const SizedBox(height: 12),
+                  message,
+                  TextButton(
+                    onPressed: () {
+                      search.clear();
+                      onSearchChanged('');
+                    },
+                    child: const Text('显示全部设置'),
+                  ),
+                ],
+              ),
+            )
+          : message,
     );
     final padding = EdgeInsets.fromLTRB(
       16,
@@ -344,7 +368,7 @@ class SettingsHomeList extends StatelessWidget {
     required List<SettingsCategoryRow> children,
   }) {
     // Keep the existing wrapping rows when readers request large type.
-    if (!useExpressiveControls(context, palette) ||
+    if (!palette.builtInExpressive ||
         MediaQuery.textScalerOf(context).scale(16) > 20 ||
         (children.any((row) => row.showValue) && _stackValues(context))) {
       return SettingsGroupCard(indent: indent, children: children);
@@ -641,26 +665,30 @@ class SettingsCategoryRow extends StatelessWidget {
       return Icon(_resolvedIcon(), size: desktop ? 18 : 20, color: color);
     }
     final scheme = Theme.of(context).colorScheme;
-    // Stable accents keep categories recognizable across search and locales.
-    // Match optical weight: a shield or headphones need more room than a disc.
-    final (glyph, accent, glyphSize) = switch (category.id) {
-      'appearance' => (Icons.palette_rounded, scheme.primary, 24.0),
-      'reading' => (Icons.auto_stories_rounded, const Color(0xFF009866), 23.0),
-      'media' => (Icons.headphones_rounded, const Color(0xFF8051E6), 27.0),
-      'general' => (Icons.verified_user_rounded, const Color(0xFF2476E0), 25.0),
-      'data' => (Icons.cloud_sync_rounded, const Color(0xFF008BA2), 24.0),
-      'extensions' => (Icons.extension_rounded, const Color(0xFFEA7900), 23.0),
-      'network' => (Icons.public_rounded, const Color(0xFF515ADF), 24.0),
-      'about' => (Icons.info_rounded, scheme.secondary, 23.0),
-      _ => (_resolvedIcon(), scheme.primary, 24.0),
+    // Use paired dynamic roles so shapes and glyphs remain legible across seeds.
+    final (glyph, glyphSize) = switch (category.id) {
+      'appearance' => (Icons.palette_rounded, 24.0),
+      'reading' => (Icons.auto_stories_rounded, 23.0),
+      'media' => (Icons.headphones_rounded, 27.0),
+      'general' => (Icons.verified_user_rounded, 25.0),
+      'data' => (Icons.cloud_sync_rounded, 24.0),
+      'extensions' => (Icons.extension_rounded, 23.0),
+      'network' => (Icons.public_rounded, 24.0),
+      'about' => (Icons.info_rounded, 23.0),
+      _ => (_resolvedIcon(), 24.0),
     };
-    final dark = scheme.brightness == Brightness.dark;
-    final background = selected
-        ? scheme.primary
-        : Color.lerp(scheme.surface, accent, dark ? .31 : .15)!;
-    final foreground = selected
-        ? scheme.onPrimary
-        : Color.lerp(scheme.onSurface, accent, dark ? .30 : .66)!;
+    final (background, foreground) = selected
+        ? (scheme.primary, scheme.onPrimary)
+        : switch (category.id) {
+            'media' || 'extensions' => (
+              scheme.tertiaryContainer,
+              scheme.onTertiaryContainer,
+            ),
+            'reading' ||
+            'data' ||
+            'about' => (scheme.secondaryContainer, scheme.onSecondaryContainer),
+            _ => (scheme.primaryContainer, scheme.onPrimaryContainer),
+          };
     final size = desktop ? 32.0 : 42.0;
     final icon = Icon(
       glyph,

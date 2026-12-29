@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -12,6 +13,9 @@ class _Transport implements SyncTransport {
   final _port = ReceivePort();
   final files = <String, Uint8List>{};
   String? interrupted;
+  int writes = 0;
+  int reads = 0;
+  bool corruptFirstRead = false;
 
   @override
   Future<void> prepare() async {}
@@ -21,12 +25,19 @@ class _Transport implements SyncTransport {
 
   @override
   Future<Uint8List?> read(String name) async {
+    reads++;
     if (name == interrupted) throw const SyncFailure('disconnected');
+    if (corruptFirstRead && reads == 1) {
+      final bytes = Uint8List.fromList(files[name]!);
+      bytes.last ^= 1;
+      return bytes;
+    }
     return files[name];
   }
 
   @override
   Future<void> write(String name, Uint8List bytes) async {
+    writes++;
     files[name] = bytes;
   }
 
@@ -59,6 +70,46 @@ void main() {
     exchange = SyncExchange(transport);
   });
   tearDown(() => transport.close());
+
+  test(
+    'large publish sends the call-time snapshot and retries only reads',
+    () async {
+      final outgoing = document.copy();
+      transport.files.remove(latest.filename);
+      transport.corruptFirstRead = true;
+      final pending = exchange.publish(SyncSlot(_device, 2, outgoing));
+      expect(transport.writes, 0);
+      outgoing.records['h|book|799']!.single.value!['textOffset'] = 1;
+      outgoing.change('h|book|0', null, actor: _device, wall: 3000);
+      await pending;
+      expect(transport.files[latest.filename], orderedEquals(encoded));
+      expect(transport.writes, 1);
+      expect(transport.reads, 2);
+    },
+  );
+
+  test('background encoding errors propagate before the first write', () async {
+    final invalid = document.copy()
+      ..change(
+        'h|book|bad',
+        {'number': double.nan},
+        actor: _device,
+        wall: 3000,
+      );
+    await expectLater(
+      exchange.publish(SyncSlot(_device, 2, invalid)),
+      throwsA(isA<JsonUnsupportedObjectError>()),
+    );
+    expect(transport.writes, 0);
+    expect(transport.reads, 0);
+  });
+
+  test('small snapshots start writing inline', () async {
+    final pending = exchange.publish(previous);
+    expect(transport.writes, 1);
+    await pending;
+    expect(transport.reads, 1);
+  });
 
   test('large slot retains progress and wins over the older slot', () async {
     final slots = await exchange.readAll();

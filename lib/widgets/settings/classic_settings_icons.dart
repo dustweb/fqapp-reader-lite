@@ -67,6 +67,7 @@ IconData classicSettingsIcon(String title, IconData fallback) =>
       '后台听书与保活' => LucideIcons.headphones,
       '听书变速引擎' => LucideIcons.gauge,
       '开启应用时默认静音' => LucideIcons.volume_x,
+      '音量增强' => LucideIcons.volume_2,
       '视频解码器' => LucideIcons.video,
       '启动默认页' => LucideIcons.house,
       '启动时自动打开上次阅读' => LucideIcons.book_open_check,

@@ -4,9 +4,9 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart' show computeHitSlop;
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3ESlider;
+    show M3ESlider, M3ESliderThumb;
 import 'package:material_ui/material_ui.dart';
-import '../expressive/expressive_motion.dart';
+import '../home/home_design.dart';
 
 import '../../services/reader_preferences.dart';
 import '../wenku/wenku_ui.dart';
@@ -160,7 +160,9 @@ class _ReaderValueSliderState extends State<ReaderValueSlider> {
             _pointerCancelled = _dragging;
             _finish();
           },
-          child: expressiveControls(context) && widget.preset?.isEink != true
+          child:
+              HomePalette.of(context).builtInExpressive &&
+                  widget.preset?.isEink != true
               ? ReaderExpressiveSlider(
                   key: widget.sliderKey,
                   value: _draft.clamp(widget.min, widget.max),
@@ -371,6 +373,10 @@ class _ReaderExpressiveSliderState extends State<ReaderExpressiveSlider> {
   @override
   Widget build(BuildContext context) {
     final settings = MediaQuery.gestureSettingsOf(context);
+    final reduceMotion =
+        MediaQuery.disableAnimationsOf(context) ||
+        PerformanceScope.reduceMotionOf(context) ||
+        !PerformanceScope.of(context).motion;
     return Listener(
       onPointerDown: (event) {
         if (_pointer != null) return;
@@ -388,6 +394,14 @@ class _ReaderExpressiveSliderState extends State<ReaderExpressiveSlider> {
       onPointerCancel: _release,
       onPointerUp: _release,
       child: M3ESlider(
+        thumbBuilder: reduceMotion
+            ? ({required context, required colors, required pressed}) =>
+                  M3ESliderThumb(
+                    key: const ValueKey('static-thumb'),
+                    color: colors.thumb,
+                    pressed: false,
+                  )
+            : null,
         enabled: widget.enabled,
         value: widget.value,
         min: widget.min,

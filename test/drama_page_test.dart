@@ -189,15 +189,6 @@ Future<void> _flush(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-Future<void> _leaveWindowsOrbit(
-  WidgetTester tester, {
-  required String channel,
-}) async {
-  if (find.byKey(const Key('windows-hongguo-home')).evaluate().isEmpty) return;
-  await tester.tap(find.widgetWithText(TextButton, channel));
-  await _flush(tester);
-}
-
 /// 横滑切标签的收尾：PageView 用 260ms 吸附到目标页。
 ///
 /// `_flush` 只推进 16ms，动画跑完之前页面还没落位，所以凡断言切换结果的
@@ -1249,7 +1240,6 @@ void main() {
       ),
     );
     await _flush(tester);
-    if (windows) await _leaveWindowsOrbit(tester, channel: '推荐');
     final feed = find.byKey(
       windows ? const ValueKey('desktop-feed-player') : const Key('drama_feed'),
     );
@@ -2416,7 +2406,7 @@ void main() {
     expect(playerPage.initialSeriesDetail?.title, '2-0 作品');
   });
 
-  testWidgets('Windows 双翼首页进入推荐后显示短剧 feed 与计数', (tester) async {
+  testWidgets('Windows 短剧直接显示推荐 feed 与计数', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2430,7 +2420,6 @@ void main() {
       ),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     expect(find.byKey(const ValueKey('desktop-feed-player')), findsOneWidget);
     expect(find.text('1 / 3'), findsOneWidget);
@@ -2448,7 +2437,6 @@ void main() {
       _scope(perTab: 3, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
     expect(find.text('1 / 3'), findsOneWidget);
 
     final pointer = TestPointer(1, PointerDeviceKind.mouse);
@@ -2507,7 +2495,6 @@ void main() {
       ),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
     for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
       await _flush(tester);
     }
@@ -2586,7 +2573,6 @@ void main() {
       ),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
     for (var attempt = 0; attempt < 30 && seams.players.isEmpty; attempt++) {
       await _flush(tester);
     }
@@ -2620,7 +2606,6 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     // The Hongguo control bar keeps its episode entry visible, while the
     // narrow layout opens the catalog as an overlay instead of a docked panel.
@@ -2647,7 +2632,6 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     expect(
       find.byKey(const Key('windows-hongguo-player-drawer')),
@@ -2685,7 +2669,6 @@ void main() {
       _scope(perTab: 2, child: MaterialApp(home: _Seams().page())),
     );
     await _flush(tester);
-    await _leaveWindowsOrbit(tester, channel: '推荐');
 
     // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
     expect(find.byKey(const Key('drama_search_button')), findsNothing);

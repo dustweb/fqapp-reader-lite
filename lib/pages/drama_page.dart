@@ -3,10 +3,7 @@ import '../widgets/desktop_volume_control.dart';
 import '../widgets/tablet_layout.dart';
 import '../widgets/shell_dock_spacing.dart';
 import '../widgets/video_player_chrome.dart';
-import '../widgets/windows_hongguo_home.dart';
 import '../widgets/desktop_shell_scope.dart';
-import 'category_page.dart';
-import 'rank_page.dart';
 import '../services/desktop_platform.dart';
 
 import 'dart:async';
@@ -456,7 +453,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
   final Set<int> _channelPointers = <int>{};
 
   int _channel = 0;
-  bool _windowsOrbit = true;
 
   /// The live horizontal swipe progress, handed from the swipe area to the
   /// channel strip so the indicator follows the finger.
@@ -776,7 +772,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
       // 官方不变量：只挂载选中频道的流（SeriesMallFragment.Fh/Gh 只
       // attach selectIndex 那个 fragment，Xg 在响应前一直 loading），
       // 这里对齐为"只加载选中频道的流"。
-      if (mounted && !(isWindowsDesktop && _windowsOrbit)) {
+      if (mounted) {
         final channel = _current;
         AppLog.i(
           'drama-tab',
@@ -957,7 +953,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     // 规则，不另开分支。
     final current = _channels[_channel];
     dramaLightPageNotifier.value = !current.playsInline;
-    if (current.isFeed && !(isWindowsDesktop && _windowsOrbit)) {
+    if (current.isFeed) {
       ref.read(dramaProvider.notifier).selectTab(current.tabIndex);
     }
     if (!current.playsInline) {
@@ -1098,10 +1094,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
   }
 
   void _syncInline() {
-    if (isWindowsDesktop && _windowsOrbit) {
-      if (_inline.activeId.value != null) unawaited(_inline.release());
-      return;
-    }
     // A refresh that swaps the feed out mid-drag never sends ScrollEnd, so the
     // latch is also cleared whenever the pager is demonstrably idle.
     final scrolling =
@@ -1222,55 +1214,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
         unawaited(_inline.releaseAll());
       }
     });
-  }
-
-  int _browseAllChannelIndex() {
-    for (final type in [kChannelVideoEpisode, kChannelVideo]) {
-      final index = _channels.indexWhere(
-        (channel) => channel.isFeed && channel.serverType == type,
-      );
-      if (index >= 0) return index;
-    }
-    final labelled = _channels.indexWhere(
-      (channel) => channel.isFeed && channel.label == '看剧',
-    );
-    if (labelled >= 0) return labelled;
-    return _channels.indexWhere((channel) => channel.isFeed);
-  }
-
-  void _showWindowsChannel(int index) {
-    final wasOrbit = isWindowsDesktop && _windowsOrbit;
-    final channel = _channels[index];
-    if (wasOrbit) setState(() => _windowsOrbit = false);
-    if (index != _channel) {
-      _selectChannel(index);
-    }
-    if (wasOrbit && channel.isFeed) {
-      if (_isPluginMode) {
-        unawaited(_loadPluginFeed(channel));
-      } else {
-        // The orbit does not load the legacy feed. Select it even when the
-        // channel strip already points at this channel; `selectTab` also starts
-        // loading when leaving the provider on a different initial tab.
-        final notifier = ref.read(dramaProvider.notifier);
-        notifier.selectTab(channel.tabIndex);
-        final state = ref.read(dramaProvider);
-        // `selectTab` is a no-op when the chosen tab already matches the
-        // provider's initial index, so start that first request if it is still
-        // an empty, not-yet-loaded state.
-        if (state.tabIndex == channel.tabIndex &&
-            state.items.isEmpty &&
-            !state.isLoading &&
-            state.hasMore &&
-            state.error == null) {
-          unawaited(notifier.load());
-        }
-      }
-    } else if (wasOrbit &&
-        channel.source == DramaChannelSource.realDrama &&
-        !_isPluginMode) {
-      unawaited(ref.read(realDramaProvider.notifier).ensureLoaded());
-    }
   }
 
   /// 排横滑切频道看门狗：从最近一次频道 pager 活动重新计时。收到 ScrollEnd
@@ -1466,15 +1409,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
     } finally {
       _modalOpen = false;
       if (mounted && _tickerEnabled) _resumeInline();
-    }
-  }
-
-  Future<void> _pushWindowsAuxiliaryRoute(Future<void> Function() push) async {
-    DesktopShellState.enterWindowsAuxiliaryRoute();
-    try {
-      await _pushOverFeed(push);
-    } finally {
-      DesktopShellState.exitWindowsAuxiliaryRoute();
     }
   }
 
@@ -1955,32 +1889,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
 
   @override
   Widget build(BuildContext context) {
-    if (isWindowsDesktop && _windowsOrbit) {
-      return WindowsHongguoHome(
-        channels: _channels.map((c) => c.label).toList(),
-        onChannel: _showWindowsChannel,
-        onBrowseAll: () {
-          final index = _browseAllChannelIndex();
-          if (index >= 0) _showWindowsChannel(index);
-        },
-        onSearch: () => _openSearch(category: SearchCategory.general),
-        onRank: () => unawaited(
-          _pushWindowsAuxiliaryRoute(
-            () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute<void>(builder: (_) => const RankPage())),
-          ),
-        ),
-        onCategory: () => unawaited(
-          _pushWindowsAuxiliaryRoute(
-            () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const CategoryPage()),
-            ),
-          ),
-        ),
-        onOpen: _openSeriesDetail,
-      );
-    }
     final channel = _current;
     final state = _isPluginMode
         ? (_pluginStates[channel.tabIndex] ??
@@ -2200,22 +2108,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
                     progress: progress,
                     pluginSource: widget.pluginSource,
                   ),
-                ),
-              ),
-            if (isWindowsDesktop &&
-                !DesktopPlatform.fullscreen.value &&
-                !DesktopPlatform.isMiniWindow &&
-                DesktopShellState.playerCleanScreen.value == null)
-              Positioned(
-                bottom: 12,
-                left: 16,
-                child: FilledButton.tonalIcon(
-                  onPressed: () {
-                    setState(() => _windowsOrbit = true);
-                    _syncInline();
-                  },
-                  icon: const Icon(Icons.blur_circular, size: 18),
-                  label: const Text('双星首页'),
                 ),
               ),
             // 「上滑查看更多视频」：官方挂在全屏容器上、`gravity=bottom|center`
@@ -2940,6 +2832,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
         context,
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage(
+            author: item.author,
             bookId: contentId,
             kind: item.kind,
             title: item.title,
@@ -2997,6 +2890,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
           context,
           MaterialPageRoute<void>(
             builder: (_) => SeriesDetailPage(
+              author: item.author,
               seriesId: item.seriesId ?? item.id,
               kind: item.kind,
               title: item.title,

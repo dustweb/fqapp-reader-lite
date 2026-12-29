@@ -19,6 +19,7 @@ import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
+import 'package:fqapp/widgets/shelf/book_collection_tiles.dart';
 import 'package:fqapp/widgets/shelf/shelf_design.dart';
 import 'package:fqapp/widgets/shelf/shelf_cover_image.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
@@ -28,6 +29,36 @@ import 'support/fakes.dart';
 const _captureDirectory = String.fromEnvironment('SHELF_CAPTURE_DIR');
 const _previewFont = String.fromEnvironment('SHELF_PREVIEW_FONT');
 const _boundaryKey = Key('shelf-overlay-preview');
+const _covers = [
+  '秋山书意-夜间.webp',
+  '山水墨影.jpg',
+  '竹影之韵.webp',
+  '午后沙滩.jpg',
+  '秋山书意-日间.webp',
+  '深宫魅影.jpg',
+];
+
+// Include ancestor FittedBox transforms when comparing the actual painted labels.
+Rect _paintedRect(WidgetTester tester, Finder finder) {
+  final box = tester.renderObject<RenderBox>(finder);
+  return MatrixUtils.transformRect(box.getTransformTo(null), box.paintBounds);
+}
+
+void _expectSeparateBadges(WidgetTester tester, Finder cover, String number) {
+  final bounds = _paintedRect(tester, cover);
+  final labels = [
+    for (final text in [number, '置顶', '完结'])
+      _paintedRect(tester, find.text(text)),
+  ];
+  for (final (i, rect) in labels.indexed) {
+    expect(rect.isEmpty, isFalse);
+    expect(bounds.contains(rect.topLeft), isTrue);
+    expect(bounds.contains(rect.bottomRight), isTrue);
+    for (final other in labels.skip(i + 1)) {
+      expect(rect.overlaps(other), isFalse, reason: '$rect overlaps $other');
+    }
+  }
+}
 
 Future<void> _loadFonts(WidgetTester tester) async {
   if (_captureDirectory.isEmpty) return;
@@ -58,6 +89,22 @@ Future<void> _loadFonts(WidgetTester tester) async {
       await (FontLoader(family)..addFont(rootBundle.load(asset))).load();
     }
   });
+}
+
+Future<void> _waitForCovers(WidgetTester tester, int count) async {
+  if (_captureDirectory.isEmpty) return;
+  final loaded = find.descendant(
+    of: find.byType(ShelfCoverImage),
+    matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+  );
+  for (var i = 0; i < 100 && loaded.evaluate().length < count; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+  expect(loaded, findsNWidgets(count));
+  await tester.pumpAndSettle();
 }
 
 Future<void> _capture(WidgetTester tester, String name, {Rect? region}) async {
@@ -134,10 +181,12 @@ void main() {
     WidgetTester tester, {
     required bool classic,
     required bool dark,
+    Size size = const Size(390, 844),
+    double scale = 1,
     ClassicShelfHeaderStyle headerStyle = ClassicShelfHeaderStyle.minimal,
   }) async {
     await ClassicShelfHeaderPreferences.instance.setStyle(headerStyle);
-    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
     await _loadFonts(tester);
@@ -151,9 +200,11 @@ void main() {
             style: classic ? AppThemeStyle.classic : AppThemeStyle.archive,
           ),
           builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(size: const Size(390, 844), disableAnimations: true),
+            data: MediaQuery.of(context).copyWith(
+              size: size,
+              textScaler: TextScaler.linear(scale),
+              disableAnimations: true,
+            ),
             child: child!,
           ),
           home: LibraryPage(cacheStore: MemoryChapterCache()),
@@ -170,20 +221,12 @@ void main() {
     ) async {
       await tester.runAsync(() async {
         final records = ShelfStore.instance.records();
-        const covers = [
-          '山水墨影.jpg',
-          '秋山书意-夜间.webp',
-          '竹影之韵.webp',
-          '午后沙滩.jpg',
-          '深宫魅影.jpg',
-          '秋山书意-日间.webp',
-        ];
         for (final (index, record) in records.indexed) {
           final item = record.item.copyWith(
             cover: _captureDirectory.isEmpty
                 ? ''
                 : File(
-                    'assets/reader/backgrounds/${covers[index]}',
+                    'assets/reader/backgrounds/${_covers[index]}',
                   ).absolute.path,
           );
           if (index == 0) {
@@ -212,26 +255,20 @@ void main() {
       for (final count in ['81', '34', '127', '1053']) {
         expect(find.text(count), findsOneWidget);
       }
+      expect(find.text('完结'), findsOneWidget);
+      expect(
+        tester
+            .getRect(find.text('完结'))
+            .overlaps(tester.getRect(find.text('1053'))),
+        isFalse,
+      );
       expect(find.text('0'), findsNothing);
       expect(find.text('69/150'), findsNothing);
       expect(find.text('第69章 · 共150章'), findsNothing);
       expect(tester.takeException(), isNull);
       if (_captureDirectory.isNotEmpty) {
         final covers = find.byType(ShelfCoverImage);
-        final loaded = find.descendant(
-          of: covers,
-          matching: find.byWidgetPredicate(
-            (w) => w is RawImage && w.image != null,
-          ),
-        );
-        for (var i = 0; i < 100 && loaded.evaluate().length < 6; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-        expect(loaded, findsNWidgets(6));
-        await tester.pumpAndSettle();
+        await _waitForCovers(tester, 6);
         final top = tester.getTopLeft(covers.first).dy;
         await _capture(
           tester,
@@ -252,6 +289,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('81'), findsOneWidget);
+        expect(find.text('完结'), findsOneWidget);
       }
       await tester.runAsync(() => store.setShowUnreadCount(false));
       await tester.pumpAndSettle();
@@ -460,6 +498,9 @@ void main() {
     testWidgets(
       'classic shelf header minimal filter card ($appearance) omits today',
       (tester) async {
+        // Tap writes run on the widget clock. Drain them below while it is
+        // running, then release that queue before the real-I/O tearDown.
+        addTearDown(ShelfViewStore.instance.resetForTest);
         await tester.runAsync(() async {
           await LibraryStore.instance.accumulateReadTime(
             'preview-0',
@@ -469,6 +510,19 @@ void main() {
           // Active filters used to move A's today text from the row into the
           // filter card; sorting by title also keeps the grid order stable.
           await ShelfViewStore.instance.setSort(ShelfSort.title);
+          for (final record in ShelfStore.instance.records()) {
+            final i = int.parse(record.item.id.split('-').last);
+            await ShelfStore.instance.add(
+              record.item.copyWith(
+                creationStatus: i.isEven ? 0 : 1,
+                cover: _captureDirectory.isEmpty
+                    ? ''
+                    : File(
+                        'assets/reader/backgrounds/${_covers[i]}',
+                      ).absolute.path,
+              ),
+            );
+          }
         });
         await pumpShelf(
           tester,
@@ -488,11 +542,181 @@ void main() {
         );
         expect(find.textContaining('今日'), findsNothing);
         expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const Key('classic-creation-completed')));
+        await tester.tap(find.byKey(const Key('classic-reading-unread')));
+        await tester.pumpAndSettle();
+        await completeReaderIo(tester, ShelfViewStore.instance.whenIdle);
+        expect(find.text('完结'), findsNWidgets(3));
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('shelf-group-chip')),
+            matching: find.text('3'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getSize(find.byKey(const Key('classic-shelf-filter-panel')))
+              .height,
+          lessThan(220),
+        );
+        await _waitForCovers(tester, 3);
         await _capture(
           tester,
           'classic-shelf-header-minimal-filter-$appearance',
         );
+        await tester.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+        await tester.pumpAndSettle();
+        expect(find.text('未读 · 已完结 · 按书名'), findsOneWidget);
+        await _capture(tester, 'classic-filter-summary-$appearance');
       },
     );
   }
+
+  for (final scale in [2.5, 3.0]) {
+    testWidgets(
+      'classic small cover separates badges and keeps group name at ${scale}x',
+      (tester) async {
+        await tester.runAsync(() async {
+          final shelf = ShelfStore.instance;
+          final item = shelf.records().first.item.copyWith(
+            ep: '共9章',
+            creationStatus: 0,
+            cover: _captureDirectory.isEmpty
+                ? ''
+                : File(
+                    'assets/reader/backgrounds/${_covers.first}',
+                  ).absolute.path,
+          );
+          await shelf.add(item);
+          await shelf.setPinnedKeys([ShelfStore.keyOf(item)], pinned: true);
+          await ShelfViewStore.instance.setShowUnreadCount(true);
+        });
+        await pumpShelf(
+          tester,
+          classic: true,
+          dark: false,
+          size: const Size(320, 568),
+          scale: scale,
+        );
+        await tester.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+        await tester.pumpAndSettle();
+        await _waitForCovers(tester, 1);
+        final cover = find.ancestor(
+          of: find.text('置顶'),
+          matching: find.byKey(const Key('bookshelf-cover')),
+        );
+        expect(tester.getSize(cover).width, closeTo(64, .01));
+        _expectSeparateBadges(tester, cover, '9');
+        final group = find.byKey(const Key('shelf-group-chip'));
+        final name = find.descendant(of: group, matching: find.text('全部'));
+        final count = find.descendant(of: group, matching: find.text('6'));
+        expect(
+          tester.renderObject<RenderParagraph>(name).didExceedMaxLines,
+          isFalse,
+        );
+        expect(_paintedRect(tester, name).width, greaterThan(0));
+        expect(
+          _paintedRect(tester, name).right,
+          lessThan(_paintedRect(tester, count).left),
+        );
+        expect(tester.getSemantics(group).label, '书架分组：全部书籍');
+        expect(tester.getSemantics(group).value, '6 本');
+        expect(tester.takeException(), isNull);
+        await _capture(tester, 'pin-$scale');
+      },
+    );
+  }
+
+  testWidgets(
+    'archive list separates progress, pin and completion on a small cover',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.archive,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 568),
+              textScaler: TextScaler.linear(3),
+            ),
+            child: Scaffold(
+              body: ShelfNovelRow(
+                item: ShelfStore.instance.records().first.item.copyWith(
+                  creationStatus: 0,
+                ),
+                badge: '1/9',
+                pinned: true,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      _expectSeparateBadges(tester, find.byType(ShelfCoverImage), '1/9');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('classic shelf filter scrolls within a short screen at 2x', (
+    tester,
+  ) async {
+    addTearDown(ShelfViewStore.instance.resetForTest);
+    await pumpShelf(
+      tester,
+      classic: true,
+      dark: false,
+      size: const Size(320, 568),
+      scale: 2,
+    );
+    final toggle = find.byKey(const Key('classic-shelf-filter-toggle'));
+    final group = find.byKey(const Key('shelf-group-chip'));
+    expect(
+      find.descendant(of: group, matching: find.text('全部')),
+      findsOneWidget,
+    );
+    expect(tester.getSemantics(group).label, '书架分组：全部书籍');
+    expect(tester.getSemantics(group).value, '6 本');
+    expect(toggle.hitTestable(), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const Key('classic-shelf-filter-panel'));
+    expect(tester.getSize(panel).height, lessThan(260));
+    final completed = find.byKey(const Key('classic-creation-completed'));
+    await tester.ensureVisible(completed);
+    await tester.pumpAndSettle();
+    await tester.tap(completed);
+    await tester.pumpAndSettle();
+    await completeReaderIo(tester, ShelfViewStore.instance.whenIdle);
+    expect(
+      ShelfViewStore.instance.state.creation,
+      ShelfCreationFilter.completed,
+    );
+    expect(
+      find.descendant(of: group, matching: find.text('0')),
+      findsOneWidget,
+    );
+    expect(tester.getSemantics(group).value, '0 本');
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(
+      tester.getRect(toggle).right,
+      lessThanOrEqualTo(
+        tester.getRect(find.byKey(const Key('shelf-in-search-toggle'))).left,
+      ),
+    );
+    final reset = find.byKey(const Key('classic-shelf-filter-reset'));
+    await tester.ensureVisible(reset);
+    await tester.pumpAndSettle();
+    await _capture(tester, 'classic-filter-narrow-large');
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    await completeReaderIo(tester, ShelfViewStore.instance.whenIdle);
+    expect(ShelfViewStore.instance.state.creation, ShelfCreationFilter.all);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -207,6 +207,9 @@ class SyncExchange {
   SyncExchange(this.transport);
   final SyncTransport transport;
   static const _backgroundDecodeBytes = 64 * 1024;
+  // A typical progress record is about 240 bytes. Use the count to avoid
+  // serializing the document just to decide where to encode it.
+  static const _backgroundEncodeRecords = 256;
 
   static SyncSlot? _decodeSlot(Uint8List bytes, String name) {
     try {
@@ -253,7 +256,11 @@ class SyncExchange {
   }
 
   Future<void> publish(SyncSlot slot) async {
-    final bytes = slot.encode();
+    // Send the slot before the first await so later edits cannot affect this
+    // upload. The bound method keeps the live transport in the caller.
+    final bytes = slot.document.records.length < _backgroundEncodeRecords
+        ? slot.encode()
+        : await Isolate.run(slot.encode);
     await transport.write(slot.filename, bytes);
     // Some cloud lists/download links briefly expose the prior committed
     // version. Retry reads only; never resend a write or accept stale bytes.

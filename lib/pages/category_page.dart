@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -6,7 +8,11 @@ import '../services/api_client.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/user_facing_error.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/category/category_dim_rail.dart';
+import '../widgets/discovery/expressive_discovery.dart';
+import '../widgets/expressive/expressive_button_group.dart';
+import '../widgets/home/home_loading_indicator.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
@@ -93,6 +99,9 @@ class _CategoryPageState extends State<CategoryPage> {
   /// 列数只在布局阶段变化，所以这里存成普通字段而不是 `setState`——它不
   /// 影响已经渲染的内容，只在下一帧的 `_sectionHeight` 里被读到。
   int _columns = _chipMinColumns;
+  double _rowHeight = 40;
+  double _headerHeight = 40;
+  final _positions = <int, ({double offset, Set<int> expanded})>{};
 
   @override
   void initState() {
@@ -142,6 +151,12 @@ class _CategoryPageState extends State<CategoryPage> {
 
   Future<void> _load({int? tab}) async {
     final target = tab ?? _tabValue;
+    if (_scroll.hasClients && HomePalette.of(context).builtInExpressive) {
+      _positions[_tabValue] = (
+        offset: _scroll.offset,
+        expanded: {..._expanded},
+      );
+    }
     final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
@@ -155,15 +170,34 @@ class _CategoryPageState extends State<CategoryPage> {
         await _load(tab: visibleChannel);
         return;
       }
+      final saved = HomePalette.of(context).builtInExpressive
+          ? _positions[target]
+          : null;
       setState(() {
         _tabValue = target;
         _front = front;
         _error = front.isEmpty ? '分类暂时没有内容，稍后再试' : null;
         _updateSections(visibleChannel);
+        if (saved != null) {
+          _expanded.addAll(saved.expanded.where((i) => i < _sections.length));
+        }
       });
-      // 频道重取后回到顶部（控制器复用，extent 已变，须等布局落地）。
+      // Wait for the new grid extent before restoring the M3 channel offset.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) _scroll.jumpTo(0);
+        if (!mounted || generation != _loadGeneration || !_scroll.hasClients) {
+          return;
+        }
+        // The lazy list initially estimates the unseen sections from the first
+        // one. Its estimate can be shorter than a restored expanded section.
+        final extent = math.max(
+          0.0,
+          _sectionOffset(_sections.length) +
+              16 +
+              MediaQuery.paddingOf(context).bottom -
+              _scroll.position.viewportDimension,
+        );
+        _scroll.jumpTo((saved?.offset ?? 0.0).clamp(0.0, extent));
+        if (saved != null) _onScroll();
       });
     } catch (error) {
       if (!mounted || generation != _loadGeneration) return;
@@ -221,7 +255,7 @@ class _CategoryPageState extends State<CategoryPage> {
               ? _collapsedCount
               : section.tiles.length);
     final rows = (visible / _columns).ceil();
-    return 16 + 24 + rows * 40.0;
+    return _headerHeight + rows * _rowHeight;
   }
 
   double _sectionOffset(int index) {
@@ -250,6 +284,14 @@ class _CategoryPageState extends State<CategoryPage> {
     final target = _sectionOffset(
       index,
     ).clamp(0.0, _scroll.position.maxScrollExtent).toDouble();
+    if (HomePalette.of(context).builtInExpressive &&
+        !AppMotion.enabled(context)) {
+      _programmaticScroll = true;
+      _scroll.jumpTo(target);
+      _programmaticScroll = false;
+      return;
+    }
+    final generation = _loadGeneration;
     _programmaticScroll = true;
     _scroll
         .animateTo(
@@ -259,7 +301,7 @@ class _CategoryPageState extends State<CategoryPage> {
         )
         .whenComplete(() {
           _programmaticScroll = false;
-          if (mounted && _selected != index) {
+          if (mounted && generation == _loadGeneration && _selected != index) {
             setState(() => _selected = index);
           }
         });
@@ -314,7 +356,9 @@ class _CategoryPageState extends State<CategoryPage> {
               onSelect: (v) => _load(tab: int.tryParse(v) ?? 1),
               onSearch: _openSearch,
             ),
-            if (_loading)
+            if (_loading && palette.builtInExpressive)
+              const Expanded(child: Center(child: PageLoadingIndicator()))
+            else if (_loading)
               Padding(
                 padding: const EdgeInsets.only(top: 120),
                 child: CircularProgressIndicator(
@@ -326,6 +370,7 @@ class _CategoryPageState extends State<CategoryPage> {
                 child: Center(
                   child: HomeStateView(
                     key: const Key('category_retry'),
+                    scrollable: palette.builtInExpressive,
                     icon: LucideIcons.cloud_off,
                     title: _error!,
                     actionLabel: '重试',
@@ -342,9 +387,24 @@ class _CategoryPageState extends State<CategoryPage> {
                 // 一颗的目标宽度加列，免得 chip 被拉成细长横条。
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final columns = _chipColumnsFor(
-                      constraints.maxWidth - categoryDimRailWidth - 32,
-                    );
+                    final width =
+                        constraints.maxWidth - categoryDimRailWidth - 32;
+                    final font = MediaQuery.textScalerOf(context).scale(14);
+                    final columns = palette.builtInExpressive
+                        ? math.min(
+                            _chipColumnsFor(width),
+                            (width / (font * 4 + 24)).floor().clamp(
+                              1,
+                              _chipMaxColumns,
+                            ),
+                          )
+                        : _chipColumnsFor(width);
+                    _rowHeight = palette.builtInExpressive
+                        ? math.max(48, font * 1.5 + 20)
+                        : 40;
+                    _headerHeight = palette.builtInExpressive
+                        ? math.max(48, font * 1.5 + 12)
+                        : 40;
                     _columns = columns;
                     return Row(
                       children: [
@@ -394,7 +454,7 @@ class _TopBar extends StatelessWidget {
     final inDesktopFrame =
         isWindowsDesktop && DesktopShellScope.hasFrameOf(context);
     return Container(
-      height: 48,
+      height: palette.builtInExpressive ? DiscoveryTabs.heightOf(context) : 48,
       decoration: isWindowsDesktop
           ? BoxDecoration(
               color: palette.canvas,
@@ -410,6 +470,9 @@ class _TopBar extends StatelessWidget {
           else
             IconButton(
               key: const Key('category_back'),
+              tooltip: palette.builtInExpressive
+                  ? MaterialLocalizations.of(context).backButtonTooltip
+                  : null,
               icon: Icon(
                 LucideIcons.chevron_left,
                 size: 24,
@@ -420,6 +483,18 @@ class _TopBar extends StatelessWidget {
           Expanded(
             child: tabs.isEmpty
                 ? const SizedBox.shrink()
+                : palette.builtInExpressive
+                ? DiscoveryTabs(
+                    segments: [
+                      for (final tab in tabs)
+                        ExpressiveSegment(
+                          key: ValueKey('category_tab_${tab.value}'),
+                          label: tab.name,
+                          selected: int.tryParse(tab.value) == selected,
+                          onTap: () => onSelect(tab.value),
+                        ),
+                    ],
+                  )
                 : ListView.separated(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.only(right: 8),
@@ -544,6 +619,7 @@ class _SectionView extends StatelessWidget {
     return Column(
       children: [
         _SectionHeader(
+          height: state._headerHeight,
           keyIndex: index,
           title: section.title,
           collapsible: collapsible,
@@ -552,6 +628,7 @@ class _SectionView extends StatelessWidget {
         ),
         for (var i = 0; i < visible.length; i += columns)
           _ChipRow(
+            height: state._rowHeight,
             tiles: visible.sublist(i, (i + columns).clamp(0, visible.length)),
             columns: columns,
             onSearch: onSearch,
@@ -565,6 +642,7 @@ class _SectionView extends StatelessWidget {
 /// 「展开/收起」（12sp + 12dp 箭头，官方 `CategoryLayoutKt` 766-786）。
 class _SectionHeader extends StatelessWidget {
   const _SectionHeader({
+    required this.height,
     required this.keyIndex,
     required this.title,
     required this.collapsible,
@@ -572,6 +650,7 @@ class _SectionHeader extends StatelessWidget {
     required this.onToggle,
   });
 
+  final double height;
   final int keyIndex;
   final String title;
   final bool collapsible;
@@ -581,6 +660,40 @@ class _SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (palette.builtInExpressive) {
+      return SizedBox(
+        height: height,
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+            if (collapsible)
+              TextButton.icon(
+                key: ValueKey('category_expand_toggle_$keyIndex'),
+                onPressed: onToggle,
+                icon: Icon(
+                  expanded ? LucideIcons.chevron_up : LucideIcons.chevron_down,
+                  size: 15,
+                ),
+                label: Text(expanded ? '收起' : '展开'),
+              ),
+          ],
+        ),
+      );
+    }
     final gray = palette.dark || palette.eink || palette.custom != null
         ? palette.muted
         : const Color(0xFF969696);
@@ -626,11 +739,13 @@ class _SectionHeader extends StatelessWidget {
 /// 保持前几颗不抢宽。列距 7dp。
 class _ChipRow extends StatelessWidget {
   const _ChipRow({
+    required this.height,
     required this.tiles,
     required this.columns,
     required this.onSearch,
   });
 
+  final double height;
   final List<CategoryTile> tiles;
   final int columns;
   final ValueChanged<String> onSearch;
@@ -644,6 +759,7 @@ class _ChipRow extends StatelessWidget {
         Expanded(
           child: i < tiles.length
               ? _CategoryChip(
+                  height: height,
                   tile: tiles[i],
                   onTap: () => onSearch(tiles[i].name),
                 )
@@ -659,7 +775,12 @@ class _ChipRow extends StatelessWidget {
 /// 圆角 6dp、底 #ECECEC、上下边距 6/4；内容水平居中，热门项左侧 16dp
 /// 近黑火苗（真机像素取证：官方火苗非橙，与文字同色系）。
 class _CategoryChip extends StatelessWidget {
-  const _CategoryChip({required this.tile, required this.onTap});
+  const _CategoryChip({
+    required this.height,
+    required this.tile,
+    required this.onTap,
+  });
+  final double height;
 
   final CategoryTile tile;
   final VoidCallback onTap;
@@ -667,6 +788,42 @@ class _CategoryChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (palette.builtInExpressive) {
+      return HomePressable(
+        key: ValueKey('category_tile_${tile.id}_${tile.name}'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(24),
+        semanticLabel: '搜索${tile.name}分类',
+        child: ExcludeSemantics(
+          child: Container(
+            height: height - 10,
+            margin: const EdgeInsets.symmetric(vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            decoration: BoxDecoration(
+              color: palette.soft,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (tile.hot) ...[
+                  Icon(LucideIcons.flame, size: 14, color: palette.accentText),
+                  const SizedBox(width: 2),
+                ],
+                Flexible(
+                  child: Text(
+                    tile.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: palette.ink),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final chipRadius = palette.isMinimal
         ? 8.0
         : palette.isArchive

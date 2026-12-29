@@ -1,6 +1,7 @@
 import 'package:material_3_expressive/material_3_expressive.dart'
     show M3EBadge, M3EBadgeAlignment;
 import 'package:material_ui/material_ui.dart';
+import 'expressive_motion.dart';
 
 /// Shared corners for long, lazily built lists of complex rows (e.g. sources).
 ShapeBorder groupedRowShape(int index, int length) => RoundedRectangleBorder(
@@ -28,7 +29,9 @@ class ExpressiveStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 180),
+      duration: expressiveMotionEnabled(context)
+          ? const Duration(milliseconds: 180)
+          : Duration.zero,
       child: M3EBadge(
         key: ValueKey((count, label)),
         count: count,

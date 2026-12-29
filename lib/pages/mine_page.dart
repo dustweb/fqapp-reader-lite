@@ -319,7 +319,7 @@ class _MinePageState extends State<MinePage> {
       return Scaffold(
         backgroundColor: background,
         appBar: AppBar(
-          toolbarHeight: 72,
+          toolbarHeight: palette.builtInExpressive ? 60 : 72,
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -338,7 +338,11 @@ class _MinePageState extends State<MinePage> {
               ],
               Text(
                 '我的',
-                style: palette.isExpressive
+                style: palette.builtInExpressive
+                    ? Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      )
+                    : palette.isExpressive
                     ? Theme.of(context).textTheme.headlineMediumEmphasized
                     : TextStyle(
                         fontSize: 27,
@@ -397,7 +401,7 @@ class _MinePageState extends State<MinePage> {
                         0,
                       ),
                       child: SurfacePanel(
-                        radius: 16,
+                        radius: palette.builtInExpressive ? 20 : 16,
                         child: ClassicMineHeatmap(
                           stats: _stats,
                           today: today,

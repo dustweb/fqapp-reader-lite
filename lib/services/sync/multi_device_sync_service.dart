@@ -22,6 +22,7 @@ import '../reader_bookmark_store.dart';
 import '../reader_underline_store.dart';
 import '../shelf_group_store.dart';
 import '../shelf_store.dart';
+import '../shelf_view_store.dart';
 import '../text_replacement_store.dart';
 import '../webdav_client.dart';
 import '../legacy_webdav_config_store.dart';
@@ -409,7 +410,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         entry.value as Map,
       );
     }
-    final snapshot = SyncSnapshot(values);
+    final snapshot = SyncSnapshot(values)..discardPreviewNavigationValue();
     for (final entry in snapshot.values.entries) {
       SyncSnapshot.validateKey(entry.key, entry.value);
     }
@@ -465,6 +466,7 @@ class MultiDeviceSyncService extends ChangeNotifier
     final parsedDocument = SyncDocument.fromJson(
       Map<String, dynamic>.from(document),
     );
+    SyncSnapshot.discardPreviewNavigation(parsedDocument);
     final documentSnapshot = SyncSnapshot.fromDocument(parsedDocument);
     if (syncJson(documentSnapshot.values) != syncJson(parsedDocument.visible)) {
       throw const FormatException('同步记录来源或内容无效');
@@ -1165,14 +1167,20 @@ class MultiDeviceSyncService extends ChangeNotifier
     // deletion into a fresh local add on next startup.
     await _persist(pending: desired.values);
     _pendingRecovery = desired.values;
+    var shelfValidated = false;
     try {
-      final shelfApplied = await ShelfStore.instance.applySyncedRecords(
-        incoming: backup.shelf,
-        acceptsCurrent: (shelf) => SyncSnapshot.fromBackup(
+      await ShelfStore.instance.reconcileSyncedRecords((shelf) {
+        final current = SyncSnapshot.fromBackup(
           LibraryBackup.capture(shelf: shelf, history: [], watched: {}),
-        ).sameDomain(_baseline, 's|'),
-      );
-      if (shelfApplied) _baseline.replaceDomain(desired, 's|');
+        );
+        final rows = current.sameDomain(_baseline, 's|')
+            ? backup.shelf
+            : desired.reconcileShelf(_baseline, current).toBackup().shelf;
+        shelfValidated = true;
+        return rows;
+      });
+      // Capture the racing local edits against the remote projection below.
+      _baseline.replaceDomain(desired, 's|');
       final libraryApplied = await LibraryStore.instance.applySyncedRecords(
         history: backup.history,
         watched: backup.watched,
@@ -1261,10 +1269,28 @@ class MultiDeviceSyncService extends ChangeNotifier
               !backup.themes!.isEmpty) {
             await PortableSettingsStore.applyTheme(sp, backup.themes!);
           }
-          if (settingsChanged &&
-              backup.settings != null &&
-              !backup.settings!.isEmpty) {
-            await PortableSettingsStore.applySettings(sp, backup.settings!);
+          if (settingsChanged) {
+            // Backup imports fill gaps. A synced filter is a live preference:
+            // apply a peer's edit only while the local value still matches
+            // what we captured. A racing local change is captured below.
+            const key = ShelfViewStore.creationKey;
+            const syncKey = SyncDocument.creationFilterKey;
+            final settings = <String, Object>{...?backup.settings?.values};
+            final next = settings.remove(key);
+            final previous = _baseline.values[syncKey]?['v'];
+            if (previous != next && sp.get(key) == previous) {
+              if (next is String) {
+                await sp.setString(key, next);
+              } else if (next == null) {
+                await sp.remove(key);
+              }
+            }
+            if (settings.isNotEmpty) {
+              await PortableSettingsStore.applySettings(
+                sp,
+                PortableSettingsBackup(values: settings),
+              );
+            }
           }
           await PortableSettingsStore.reloadAllInMemoryStores(sp);
           if (themesChanged) {
@@ -1279,9 +1305,15 @@ class MultiDeviceSyncService extends ChangeNotifier
       await _persist();
       await _capture(); // Capture user writes that raced the conditional apply.
     } catch (_) {
-      if (snapshot != null) {
+      // Validation can fail on an oversized union before any store write.
+      // Rolling back then would discard edits made after the backup.
+      if (shelfValidated && snapshot != null) {
         try {
-          await BackupSnapshotStore.instance.rollback(snapshot.id);
+          // Community sources are local-only and may have changed during sync.
+          await BackupSnapshotStore.instance.rollback(
+            snapshot.id,
+            restoreLegado: false,
+          );
         } catch (_) {}
       }
       rethrow;
@@ -1349,24 +1381,17 @@ class MultiDeviceSyncService extends ChangeNotifier
       final slots = await exchange.readAll(
         prepare: _config['provider'] != 'webdav-compat',
       );
-      late SyncSlot outgoing;
-      await _serial(() async {
+      final (outgoing, fingerprint, publishedVersion) = await _serial(() async {
         await _capture();
-        final merged = _document.copy();
-        for (final slot in slots.values) {
-          merged.merge(slot.document);
-        }
-        final desired = SyncSnapshot.fromDocument(merged);
+        final (merged, desired) = await _reconcileSlots(_document, slots);
         _document = merged;
         if ((slots[_actor]?.sequence ?? 0) > _sequence) {
           _sequence = slots[_actor]!.sequence;
         }
         await _applyMerged(desired);
-        outgoing = SyncSlot(_actor, _sequence + 1, _document.copy());
+        // Applying remote changes can capture concurrent local writes.
+        return _prepareSlot(_actor, _sequence + 1, _document);
       });
-      final fingerprint = sha256
-          .convert(utf8.encode(syncJson(outgoing.document.toJson())))
-          .toString();
       // Recreate our slots if a user intentionally changed/emptied the folder.
       final didPublish =
           fingerprint != _published || !slots.containsKey(_actor);
@@ -1378,8 +1403,7 @@ class MultiDeviceSyncService extends ChangeNotifier
         _published = fingerprint;
         lastSuccess = DateTime.now();
         await _persist();
-        if (syncJson(_document.toJson()) !=
-            syncJson(outgoing.document.toJson())) {
+        if (await _documentVersion(_document) != publishedVersion) {
           _schedule();
         }
       });
@@ -1412,6 +1436,32 @@ class MultiDeviceSyncService extends ChangeNotifier
 
   static Future<String> _documentVersion(SyncDocument document) =>
       Isolate.run(() => syncJson(document.toJson()));
+
+  // Only send document data to the worker. The live transports and journal
+  // remain on the main isolate, and the serial queue still owns each update.
+  static Future<(SyncDocument, SyncSnapshot)> _reconcileSlots(
+    SyncDocument local,
+    Map<String, SyncSlot> slots,
+  ) => Isolate.run(() {
+    final merged = local.copy();
+    for (final slot in slots.values) {
+      SyncSnapshot.discardPreviewNavigation(slot.document);
+      merged.merge(slot.document);
+    }
+    return (merged, SyncSnapshot.fromDocument(merged));
+  });
+
+  static Future<(SyncSlot, String, String)> _prepareSlot(
+    String actor,
+    int sequence,
+    SyncDocument document,
+  ) => Isolate.run(() {
+    final slot = SyncSlot(actor, sequence, document.copy());
+    // Reuse the exact fingerprint input to check for edits during upload.
+    final version = syncJson(slot.document.toJson());
+    final fingerprint = sha256.convert(utf8.encode(version)).toString();
+    return (slot, fingerprint, version);
+  });
 
   static Future<(SyncDocument, SyncSnapshot)> _reconcileWebDav(
     SyncDocument merged,

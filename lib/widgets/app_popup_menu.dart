@@ -4,6 +4,8 @@ import 'dart:ui' show SemanticsRole;
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_theme.dart';
+import 'home/home_design.dart';
+import 'app_motion.dart';
 import '../services/theme_package.dart';
 
 /// Route-backed menus keep the existing PopupMenuItem actions, back navigation
@@ -114,7 +116,11 @@ Future<T?> showAppMenu<T>({
   final popup = PopupMenuTheme.of(context);
   final labels = MaterialLocalizations.of(context);
   final monochrome = eink || einkModeNotifier.value;
-  final instant = monochrome || MediaQuery.disableAnimationsOf(context);
+  final expressive = HomePalette.of(context).builtInExpressive;
+  final instant =
+      monochrome ||
+      MediaQuery.disableAnimationsOf(context) ||
+      (expressive && !AppMotion.enabled(context));
   Rect buttonBounds() => MatrixUtils.transformRect(
     button.getTransformTo(overlay),
     Offset.zero & button.size,
@@ -138,7 +144,11 @@ Future<T?> showAppMenu<T>({
                 popup.shape ??
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             clipBehavior: Clip.antiAlias,
-            elevation: monochrome ? 0 : 6,
+            elevation: monochrome
+                ? 0
+                : expressive
+                ? popup.elevation ?? 3
+                : 6,
             shadowColor: Colors.black.withValues(
               alpha: theme.brightness == Brightness.dark ? .5 : .22,
             ),

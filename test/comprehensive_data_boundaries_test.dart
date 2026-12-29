@@ -21,6 +21,8 @@ import 'package:hive_ce/hive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
+import 'support/startup_storage.dart';
+
 void main() {
   for (final scenario in <({Object value, ThemeMode expected})>[
     (value: 1, expected: ThemeMode.system),
@@ -52,7 +54,7 @@ void main() {
         };
         await tester.runAsync(() async {
           directory = await tempRoot.createTemp('fqapp-theme-boundary-');
-          Hive.init(directory.path);
+          await prepareStartupStorage(directory);
           final history = await Hive.openBox<dynamic>('history');
           await Hive.openBox<dynamic>('read_time');
           // The bootstrap also opens the 加入书架 box; pre-opening it here keeps
@@ -100,7 +102,7 @@ void main() {
           themeModeNotifier.value = ThemeMode.system;
           DramaFeaturePreferences.instance.enabled.value = true;
           await tester.runAsync(() async {
-            await Hive.close();
+            await closeStartupStorage();
             if (directory.absolute.parent.path != tempRoot.path) {
               throw StateError('Temporary directory escaped its parent');
             }
@@ -113,9 +115,7 @@ void main() {
             home: app.AppBootstrap(child: Text('local data ready')),
           ),
         );
-        // 等真实启动链走完:骨架在位时 pumpAndSettle 会一直推进到闸门放行,
-        // 有界推进等不到这里的真实 I/O(见 test/support/pump_until.dart)。
-        await tester.pumpAndSettle();
+        await settleAfterStorage(tester, 'local data ready');
 
         expect(find.text('local data ready'), findsOneWidget);
         expect(themeModeNotifier.value, scenario.expected);

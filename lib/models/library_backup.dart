@@ -5,6 +5,7 @@ import '../services/library_store.dart';
 import '../services/shelf_group_store.dart';
 import '../services/shelf_store.dart';
 import 'backup_extras.dart';
+import 'legado_source_backup.dart';
 import 'media_item.dart';
 import 'plugin_media_identity.dart';
 import 'reader_marks_backup.dart';
@@ -42,6 +43,7 @@ class LibraryBackup {
   final ReaderMarksBackup? readingMarks;
   final ReadingStatsBackup? readingStats;
   final TextReplacementsBackup? textReplacements;
+  final LegadoSourceBackup? legado;
   final ThemeBackup? themes;
   final PortableSettingsBackup? settings;
 
@@ -56,6 +58,7 @@ class LibraryBackup {
     this.readingMarks,
     this.readingStats,
     this.textReplacements,
+    this.legado,
     this.themes,
     this.settings,
   });
@@ -88,6 +91,7 @@ class LibraryBackup {
     ReaderMarksBackup? readingMarks,
     ReadingStatsBackup? readingStats,
     TextReplacementsBackup? textReplacements,
+    LegadoSourceBackup? legado,
     ThemeBackup? themes,
     PortableSettingsBackup? settings,
   }) {
@@ -162,6 +166,7 @@ class LibraryBackup {
       if (textReplacements != null && !textReplacements.isEmpty)
         'textReplacements': textReplacements.toJson(),
       if (themes != null && !themes.isEmpty) 'themes': themes.toJson(),
+      if (legado != null) 'legado': legado.toJson(),
       if (settings != null && !settings.isEmpty) 'settings': settings.toJson(),
       'ai': ?aiData,
     });
@@ -376,6 +381,9 @@ class LibraryBackup {
           : ReaderMarksBackup.fromJson(raw['readingMarks']),
       readingStats: _readingStats(raw['readingStats']),
       textReplacements: _textReplacements(raw['textReplacements']),
+      legado: raw['legado'] == null
+          ? null
+          : LegadoSourceBackup.fromJson(raw['legado']),
       themes: _themes(raw['themes']),
       settings: _settings(raw['settings']),
     );
@@ -438,6 +446,7 @@ class LibraryBackup {
       payload['textReplacements'] = replacements.toJson();
     }
     final themeData = themes;
+    if (legado != null) payload['legado'] = legado!.toJson();
     if (themeData != null && !themeData.isEmpty) {
       payload['themes'] = themeData.toJson();
     }

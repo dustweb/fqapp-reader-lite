@@ -235,12 +235,11 @@ extension _ShuqiActions on _ShuqiDetailPageState {
       if (result == null || !mounted) return;
     }
     if (!identical(chapters, _chapters)) return;
-    // WholeBookDownload.start replaces the active batch, including paused tasks.
-    final active = WholeBookDownload.active?.value;
+    final active = WholeBookDownload.taskForBook(_readerId)?.value;
     if (active != null && (active.running || active.paused)) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('已有小说下载任务，请先在下载管理中完成或取消')));
+      ).showSnackBar(const SnackBar(content: Text('本书已有下载任务，可在下载管理中查看')));
       return;
     }
     final load = _chapterLoader;

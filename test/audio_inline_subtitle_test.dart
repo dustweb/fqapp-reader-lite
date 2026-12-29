@@ -409,26 +409,171 @@ void main() {
     expect(find.text('row 810'), findsNothing);
   });
 
-  testWidgets('manuscript retains unsplit cues and its starting line', (
-    tester,
-  ) async {
-    final long = SubtitleTrack([SubtitleCue(startMs: 0, text: '文稿' * 30)]);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SizedBox(
-            width: 300,
-            height: 400,
-            child: AudioSubtitleScroller(
-              track: long,
-              position: Duration.zero,
-              viewportHeight: 400,
-              startLine: 3,
+  Future<void> manuscript(
+    WidgetTester tester,
+    SubtitleTrack cues,
+    int second, {
+    double width = 300,
+    double scale = 1,
+    AudioPageTheme theme = AudioPageTheme.fallback,
+    ValueChanged<int>? onSeek,
+  }) => tester.pumpWidget(
+    MaterialApp(
+      home: AudioPageThemeScope(
+        theme: theme,
+        child: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+          child: Scaffold(
+            backgroundColor: theme.canvas,
+            body: SizedBox(
+              width: width,
+              height: 400,
+              child: AudioSubtitleScroller(
+                track: cues,
+                position: Duration(seconds: second),
+                viewportHeight: 400,
+                startLine: 3,
+                statusText: '等待字幕',
+                onSeek: onSeek,
+              ),
             ),
           ),
         ),
       ),
-    );
+    ),
+  );
+
+  testWidgets('manuscript only measures nearby cues on open, seek and resize', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final source = _CountedCues();
+      final long = SubtitleTrack(source);
+      final current = find.byKey(const Key('audio-subtitle-current'));
+      int? selected;
+      for (final (second, width, scale) in [
+        (500, 300.0, 1.0),
+        (997, 300.0, 1.0),
+        (2, 300.0, 1.0),
+        (2, 128.0, 2.0),
+        (990, 128.0, 2.0),
+      ]) {
+        source.touched.clear();
+        final theme = scale > 1
+            ? AudioPageTheme.fallbackDark
+            : AudioPageTheme.fallback;
+        await manuscript(
+          tester,
+          long,
+          second,
+          width: width,
+          scale: scale,
+          theme: theme,
+          onSeek: (ms) => selected = ms,
+        );
+        expect(source.touched.length, lessThan(64));
+        expect(tester.widget<Text>(current).data, 'row $second');
+        expect(tester.widget<Text>(current).style!.color, theme.ink);
+        expect(tester.getTopLeft(current).dy, inInclusiveRange(0, 399));
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(current),
+        isSemantics(
+          label: 'row 990',
+          isButton: true,
+          isSelected: true,
+          hasTapAction: true,
+        ),
+      );
+      await tester.tap(current);
+      expect(selected, 990000);
+      expect(
+        tester.getBottomLeft(find.text('row 989')).dy,
+        tester.getTopLeft(current).dy,
+      );
+      await tester.tap(find.text('row 991'));
+      expect(selected, 991000);
+      await manuscript(
+        tester,
+        long,
+        991,
+        width: 128,
+        scale: 2,
+        theme: AudioPageTheme.fallbackDark,
+        onSeek: (ms) => selected = ms,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(current).data, 'row 991');
+      expect(
+        tester.getSemantics(find.text('row 990')),
+        isSemantics(label: 'row 990', isButton: true, isSelected: false),
+      );
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets(
+    'manuscript retargets a multiline scroll from its current offset',
+    (tester) async {
+      const cues = SubtitleTrack([
+        SubtitleCue(startMs: 0, text: '第一句\n第二行\n第三行'),
+        SubtitleCue(startMs: 1000, text: '短句'),
+        SubtitleCue(startMs: 2000, text: '下一段'),
+      ]);
+      final first = find.text(cues.cues.first.text);
+      final second = find.text('短句');
+      await manuscript(tester, cues, 0);
+      final start = tester.getTopLeft(first).dy;
+      final height = tester.getSize(first).height;
+      expect(tester.getTopLeft(second).dy, start + height);
+      await manuscript(tester, cues, 1);
+      expect(tester.getTopLeft(first).dy, start);
+      await tester.pump();
+      await tester.pump(AudioSubtitleScroller.animationFor(height) ~/ 2);
+      final middle = tester.getTopLeft(second).dy;
+      expect(middle, closeTo(start + height / 2, 0.01));
+      await manuscript(tester, cues, 0);
+      expect(tester.getTopLeft(second).dy, closeTo(middle, 0.01));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(first).dy, start);
+      await manuscript(tester, cues, 1);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(second).dy, start);
+      expect(tester.getBottomLeft(first).dy, start);
+    },
+  );
+
+  testWidgets('manuscript clears the highlight in a recognition gap', (
+    tester,
+  ) async {
+    const cues = SubtitleTrack([
+      SubtitleCue(startMs: 0, endMs: 1000, text: '第一句'),
+      SubtitleCue(startMs: 2000, endMs: 3000, text: ''),
+      SubtitleCue(startMs: 3000, endMs: 4000, text: '第三句'),
+    ]);
+    final current = find.byKey(const Key('audio-subtitle-current'));
+    await manuscript(tester, cues, 0);
+    final start = tester.getTopLeft(current).dy;
+    await manuscript(tester, cues, 1);
+    expect(current, findsNothing);
+    expect(find.text('等待字幕'), findsOneWidget);
+    await manuscript(tester, cues, 3);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(current).data, '第三句');
+    expect(tester.getTopLeft(current).dy, start);
+    await manuscript(tester, SubtitleTrack.empty, 0);
+    expect(find.text('等待字幕'), findsOneWidget);
+  });
+
+  testWidgets('manuscript retains unsplit cues and its starting line', (
+    tester,
+  ) async {
+    final long = SubtitleTrack([SubtitleCue(startMs: 0, text: '文稿' * 30)]);
+    await manuscript(tester, long, 0);
     expect(find.text('文稿' * 30), findsOneWidget);
     expect(tester.getSize(find.text('文稿' * 30)).height, greaterThan(40));
   });

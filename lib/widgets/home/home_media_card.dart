@@ -137,7 +137,9 @@ class StoryCover extends StatelessWidget {
         fit: fit,
         alignment: alignment,
         memCacheWidth: cacheWidth.clamp(1, 1200),
-        fadeInDuration: MediaQuery.disableAnimationsOf(context)
+        fadeInDuration:
+            MediaQuery.disableAnimationsOf(context) ||
+                (palette.builtInExpressive && !expressiveMotionEnabled(context))
             ? Duration.zero
             : const Duration(milliseconds: 120),
         placeholder: (_, _) => fallback,

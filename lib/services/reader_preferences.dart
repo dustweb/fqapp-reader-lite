@@ -110,6 +110,10 @@ enum ReaderColumnMode {
   };
 }
 
+/// The first four indices are the portable doubleHorizontalPage values.
+/// The other layouts retain the desktop width thresholds on older profiles.
+enum ReaderPageSpread { single, dual, landscape, tablet, auto, wide }
+
 @immutable
 class ReaderPreferences {
   Iterable<String> get backgroundPaths sync* {
@@ -207,6 +211,11 @@ class ReaderPreferences {
   static const _showSystemStatusBarKey = 'reader_show_system_status_bar';
   static const _showSystemNavigationBarKey =
       'reader_show_system_navigation_bar';
+  // Older peers reject the entire sync document on an unknown settings key.
+  // Keep the wire key and boolean type. Mark new saves inside the existing
+  // style JSON so an old auto-saved false doesn't opt users into immersion.
+  static const _navigationMarker = '_navigationBarV2';
+  static const _previewNavigationKey = 'reader_show_system_navigation_bar_v2';
   static const _followSystemBrightnessKey = 'reader_follow_system_brightness';
   static const _brightnessKey = 'reader_brightness';
   static const _negativeBrightnessKey = 'reader_negative_brightness';
@@ -391,6 +400,20 @@ class ReaderPreferences {
   final bool videoChapterSync;
   final bool desktopSidebarOpen;
 
+  // Keep this in the layout style so independent books, presets and backup
+  // snapshots all use the same setting, including pre-existing profiles.
+  bool get bottomJustify => style.flag('textBottomJustify', true);
+
+  ReaderPreferences withBottomJustify(bool enabled) =>
+      copyWith(style: style.update({'textBottomJustify': enabled}));
+
+  // Negative leading can place glyphs across line boundaries, so keep
+  // those paragraphs intact until the reader restores normal spacing.
+  bool get supportsBottomJustify =>
+      lineHeight >= 1 &&
+      pageMode == ReaderPageMode.paged &&
+      textLayoutMode == ReaderTextLayoutMode.horizontal;
+
   double get paddingLeft => style.number('paddingLeft', horizontalPadding);
   double get paddingRight => style.number('paddingRight', horizontalPadding);
   double get paddingTop => style.number('paddingTop', verticalPadding);
@@ -401,17 +424,49 @@ class ReaderPreferences {
       ? 2
       : 0;
 
+  ReaderPageSpread get pageSpread {
+    final mode = style.values['doubleHorizontalPage'];
+    if (mode is num && mode.isFinite) {
+      final index = mode.toInt();
+      return index >= 0 && index <= 3
+          ? ReaderPageSpread.values[index]
+          : ReaderPageSpread.single;
+    }
+    return switch (columnMode) {
+      ReaderColumnMode.single => ReaderPageSpread.single,
+      ReaderColumnMode.dual => ReaderPageSpread.wide,
+      ReaderColumnMode.auto => ReaderPageSpread.auto,
+    };
+  }
+
+  ReaderColumnMode get effectiveColumnMode => switch (pageSpread) {
+    ReaderPageSpread.single => ReaderColumnMode.single,
+    ReaderPageSpread.dual || ReaderPageSpread.wide => ReaderColumnMode.dual,
+    _ => ReaderColumnMode.auto,
+  };
+
+  ReaderPreferences withPageSpread(ReaderPageSpread spread) => switch (spread) {
+    ReaderPageSpread.auto || ReaderPageSpread.wide => copyWith(
+      columnMode: spread == ReaderPageSpread.auto
+          ? ReaderColumnMode.auto
+          : ReaderColumnMode.dual,
+      style: style.remove(['doubleHorizontalPage']),
+    ),
+    _ => copyWith(style: style.update({'doubleHorizontalPage': spread.index})),
+  };
+
   int columnsFor(Size viewport) {
     if (textLayoutMode == ReaderTextLayoutMode.vertical) return 1;
     if (pageMode == ReaderPageMode.scroll) return 1;
-    final mode = style.values['doubleHorizontalPage'];
-    if (mode is! num) return columnMode.resolveColumns(viewport);
     final landscape = viewport.width > viewport.height;
-    return switch (mode.toInt()) {
-      1 => 2,
-      2 => landscape ? 2 : 1,
-      3 => viewport.shortestSide >= 600 || landscape ? 2 : 1,
-      _ => 1,
+    return switch (pageSpread) {
+      ReaderPageSpread.auto ||
+      ReaderPageSpread.wide => columnMode.resolveColumns(viewport),
+      ReaderPageSpread.dual => 2,
+      ReaderPageSpread.landscape => landscape ? 2 : 1,
+      ReaderPageSpread.tablet =>
+        viewport.shortestSide >= 600 || landscape ? 2 : 1,
+      ReaderPageSpread.single => 1,
     };
   }
 
@@ -436,7 +491,7 @@ class ReaderPreferences {
     bool? showReadingInfo,
     ReaderInfoMode readingInfoMode = ReaderInfoMode.compact,
     this.showSystemStatusBar = true,
-    this.showSystemNavigationBar = false,
+    this.showSystemNavigationBar = true,
     this.followSystemBrightness = true,
     this.brightness = 0.5,
     this.negativeBrightness = 0,
@@ -1012,10 +1067,11 @@ class ReaderPreferences {
       (value) => value.name == rawPreset,
       orElse: () => ReaderThemePreset.light,
     );
+    final savedStyle = hasSavedLayout
+        ? _readReaderStyle(preferences.getString(_styleKey))
+        : defaults.style;
     final snapshot = ReaderPreferences(
-      style: hasSavedLayout
-          ? _readReaderStyle(preferences.getString(_styleKey))
-          : defaults.style,
+      style: savedStyle.remove(const [_navigationMarker]),
       fontSize: _number(preferences, _fontSizeKey) ?? defaultFontSize,
       fontWeight: (_number(preferences, _fontWeightKey) ?? 400).round(),
       lineHeight:
@@ -1062,8 +1118,9 @@ class ReaderPreferences {
       ),
       showSystemStatusBar:
           _boolean(preferences, _showSystemStatusBarKey) ?? true,
-      showSystemNavigationBar:
-          _boolean(preferences, _showSystemNavigationBarKey) ?? false,
+      showSystemNavigationBar: savedStyle.flag(_navigationMarker)
+          ? _boolean(preferences, _showSystemNavigationBarKey) ?? true
+          : _boolean(preferences, _previewNavigationKey) ?? true,
       followSystemBrightness:
           _boolean(preferences, _followSystemBrightnessKey) ?? true,
       brightness: _number(preferences, _brightnessKey) ?? 0.5,
@@ -1164,7 +1221,10 @@ class ReaderPreferences {
     await Future.wait<bool>([
       preferences.setString(
         _styleKey,
-        jsonEncode(_durableReaderStyle(value.style)),
+        jsonEncode({
+          ..._durableReaderStyle(value.style),
+          _navigationMarker: true,
+        }),
       ),
       preferences.setDouble(_fontSizeKey, value.fontSize),
       preferences.setInt(_fontWeightKey, value.fontWeight),
@@ -1197,6 +1257,8 @@ class ReaderPreferences {
       preferences.setBool(_showReadingInfoKey, value.showReadingInfo),
       preferences.setString(_readingInfoModeKey, value.readingInfoMode.name),
       preferences.setBool(_showSystemStatusBarKey, value.showSystemStatusBar),
+      if (preferences.containsKey(_previewNavigationKey))
+        preferences.remove(_previewNavigationKey),
       preferences.setBool(
         _showSystemNavigationBarKey,
         value.showSystemNavigationBar,

@@ -305,6 +305,20 @@ double shelfGridChildAspectRatio(
           shelfGridTextHeight(context, showInfo));
 }
 
+double shelfGridCoverWidth(
+  BuildContext context,
+  double cellWidth,
+  double cellHeight,
+  bool showInfo,
+) => math.min(
+  cellWidth,
+  math.max(
+    1.0,
+    (cellHeight - shelfGridTextHeight(context, showInfo)) /
+        ShelfTokens.gridCoverRatio,
+  ),
+);
+
 double shelfGridTextHeight(BuildContext context, bool showInfo) {
   final scaler = MediaQuery.textScalerOf(context);
   return shelfGridTitleGap(context) +

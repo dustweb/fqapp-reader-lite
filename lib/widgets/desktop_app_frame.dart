@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'expressive/expressive_motion.dart';
 
 import '../services/shell_layout.dart';
+import '../services/startup_preferences.dart';
 import '../pages/settings_page.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_feature_preferences.dart';
@@ -20,6 +21,18 @@ import 'expressive/expressive_navigation.dart';
 import 'home/home_design.dart';
 
 final desktopTab = DesktopTabs();
+
+// Keep mobile tab IDs and the user's saved ordering intact.
+List<int> _desktopDestinations(bool showDrama) {
+  final ids = [...ShellLayoutStore.instance.value.visibleIds(showDrama)];
+  if (isWindowsDesktop) {
+    ids.insert(
+      ids.indexOf(StartupPage.home.tabIndex) + 1,
+      StartupPage.immersive.tabIndex,
+    );
+  }
+  return ids;
+}
 
 /// 桌面端主导航用保活的标签页，不会为切换标签创建路由。
 class DesktopTabs extends ValueNotifier<int> {
@@ -42,9 +55,7 @@ class DesktopTabs extends ValueNotifier<int> {
   }
 
   void back() {
-    final visible = ShellLayoutStore.instance.value.visibleIds(
-      DramaFeaturePreferences.visible,
-    );
+    final visible = _desktopDestinations(DramaFeaturePreferences.visible);
     while (_previous.isNotEmpty) {
       final tab = _previous.removeLast();
       if (visible.contains(tab)) {
@@ -69,6 +80,7 @@ class DesktopAppFrame extends StatefulWidget {
     (icon: LucideIcons.clapperboard, label: '短剧'),
     (icon: LucideIcons.library_big, label: '书架'),
     (icon: LucideIcons.circle_user_round, label: '我的'),
+    (icon: Icons.blur_circular, label: '沉浸首页'),
   ];
 
   @override
@@ -293,9 +305,7 @@ class _DesktopNavPane extends StatelessWidget {
               return ValueListenableBuilder<bool>(
                 valueListenable: DramaFeaturePreferences.visibility,
                 builder: (context, showDrama, _) {
-                  final ids = ShellLayoutStore.instance.value.visibleIds(
-                    showDrama,
-                  );
+                  final ids = _desktopDestinations(showDrama);
                   final settings = DesktopShellState.onSettingsPage.value;
                   return M3ENavigationRail(
                     type: expanded
@@ -384,10 +394,9 @@ class _DesktopNavPane extends StatelessWidget {
                                           child: Column(
                                             children: [
                                               for (final i
-                                                  in ShellLayoutStore
-                                                      .instance
-                                                      .value
-                                                      .visibleIds(showDrama))
+                                                  in _desktopDestinations(
+                                                    showDrama,
+                                                  ))
                                                 _FluentNavItem(
                                                   key: ValueKey(
                                                     'desktop-nav-tab-$i',

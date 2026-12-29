@@ -54,6 +54,42 @@ void main() {
 
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
+  testWidgets('段落设置可关闭默认启用的底部对齐', (tester) async {
+    final changes = await _openSheet(tester);
+    await openReaderSettingsCategory(tester, 'paragraph');
+    final row = find.byKey(const ValueKey('reader-bottom-justify'));
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(changes.last.bottomJustify, isFalse);
+    await backToReaderSettingsCategories(tester);
+    await openReaderSettingsCategory(tester, 'font');
+    final reset = find.byKey(const ValueKey('reader-restore-defaults'));
+    await tester.ensureVisible(reset);
+    await tester.tap(reset);
+    await tester.pumpAndSettle();
+    expect(changes.last.bottomJustify, isTrue);
+  });
+
+  for (final mode in ['原版 EPUB', '滚动', '竖排', '负行距']) {
+    testWidgets('$mode 不显示底部对齐开关', (tester) async {
+      await _openSheet(
+        tester,
+        nativeEpub: mode == '原版 EPUB',
+        initial: ReaderPreferences(
+          lineHeight: mode == '负行距' ? .8 : 1.2,
+          pageMode: mode == '滚动' ? ReaderPageMode.scroll : ReaderPageMode.paged,
+          textLayoutMode: mode == '竖排'
+              ? ReaderTextLayoutMode.vertical
+              : ReaderTextLayoutMode.horizontal,
+        ),
+      );
+      await openReaderSettingsCategory(tester, 'paragraph');
+      expect(find.byKey(const ValueKey('reader-bottom-justify')), findsNothing);
+    });
+  }
+
   for (final style in AppThemeStyle.values) {
     testWidgets('Linux ${style.name} 操作设置隐藏音量键且保留已有偏好', (tester) async {
       final store = AppThemeStyleStore()..value = style;
@@ -1196,6 +1232,17 @@ void main() {
       await tester.tap(blue);
       await tester.pumpAndSettle();
       expect(changed.last.themePreset, ReaderThemePreset.mistBlue);
+      final dark = find.byKey(const ValueKey('reader-theme-dark'));
+      await tester.ensureVisible(dark);
+      await tester.tap(dark);
+      await tester.pumpAndSettle();
+      final night = ReaderPreferences.fromJson(changed.last.toJson());
+      expect(night.themePreset, ReaderThemePreset.dark);
+      expect(night.dayPreset, ReaderThemePreset.mistBlue);
+      expect(
+        night.switchReaderMode(night.dayPreset).effectiveBackgroundColor,
+        ReaderThemePreset.mistBlue.backgroundColor,
+      );
       expect(tester.takeException(), isNull);
     });
 
@@ -1584,6 +1631,7 @@ Future<List<ReaderPreferences>> _openSheet(
   ReaderPreferences initial = const ReaderPreferences(),
   Size size = const Size(390, 844),
   double scale = 1,
+  bool nativeEpub = false,
   bool einkOverride = false,
   bool oledOverride = false,
   AppThemeStyleStore? store,
@@ -1618,6 +1666,7 @@ Future<List<ReaderPreferences>> _openSheet(
                 onFollowSystem: () {},
                 autoTurnActive: false,
                 onAutoTurn: () {},
+                nativeEpub: nativeEpub,
                 einkOverride: einkOverride,
                 oledOverride: oledOverride,
               ),

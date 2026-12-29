@@ -80,6 +80,75 @@ void main() {
     expect(index.spans[1].start, layout.blocks[2].start);
   });
 
+  test('长章中后面的精确命中优先，跨段字幕与重复句仍按顺序匹配', () {
+    final layout = layoutWith([
+      '船到了，准备出发。',
+      '快来，看海！',
+      '春江花月，还有江花月夜。',
+      for (var i = 0; i < 320; i++) '路旁第$i棵树上有一只青鸟。',
+      '快来看海',
+      '快来看海',
+      '山里的小',
+      '溪汇入江河。',
+    ]);
+    final index = CueIndex.build(
+      layout: layout,
+      track: const SubtitleTrack([
+        SubtitleCue(startMs: 0, text: '船到了准备出发'),
+        // 四字片段分别存在，整句没有出现，不能误报命中。
+        SubtitleCue(startMs: 500, text: '春江花月夜'),
+        SubtitleCue(startMs: 1000, text: '快来看海'),
+        SubtitleCue(startMs: 2000, text: '快来看海'),
+        SubtitleCue(startMs: 3000, text: '小溪汇入江河。'),
+      ]),
+    );
+    final tail = layout.blocks.sublist(layout.blocks.length - 4);
+    expect(index.spans.map((span) => (span.start, span.end)), [
+      (layout.blocks[1].start, layout.blocks[1].end),
+      (tail[0].start, tail[0].end),
+      (tail[1].start, tail[1].end),
+      (tail[2].end - 1, tail[3].end),
+    ]);
+  });
+
+  test('去标点时跨插图映射 UTF-16，尾标点不越段，漏句不移动游标', () {
+    final layout = ReaderChapterLayout(
+      title: '山间晨读',
+      content: ChapterContent(
+        blocks: const [
+          ChapterParagraph('👋，早上好'),
+          ChapterImage(url: 'image'),
+          ChapterParagraph('小🐦！？”'),
+          ChapterParagraph('湖面，清澈'),
+          ChapterParagraph('。下一段。'),
+        ],
+      ),
+      spec: ReaderLayoutSpec(
+        viewport: const Size(350, 640),
+        textScaler: TextScaler.noScaling,
+        preferences: const ReaderPreferences(),
+        fontFamily: null,
+      ),
+    );
+    final index = CueIndex.build(
+      layout: layout,
+      track: const SubtitleTrack([
+        SubtitleCue(startMs: 0, text: '👋早上好小🐦'),
+        SubtitleCue(startMs: 1500, text: '这里没写'),
+        SubtitleCue(startMs: 3000, text: '湖面清澈'),
+        SubtitleCue(startMs: 4500, text: '。下一段。'),
+      ]),
+    );
+    final blocks = layout.blocks;
+    expect(index.spans.map((s) => (s.cueIndex, s.start, s.end)), [
+      (0, blocks[1].start, blocks[3].end),
+      (2, blocks[4].start, blocks[4].end),
+      (3, blocks[5].start, blocks[5].end),
+    ]);
+    expect(index.spanAtPositionMs(3100)?.cueIndex, 2);
+    expect(index.spanAtChar(blocks[3].start)?.cueIndex, 0);
+  });
+
   testWidgets('一句跨两段也能给出完整区间', (tester) async {
     final layout = layoutWith(['他把电视打开，屏幕上一片雪白', '的信号在跳，像是谁在敲门。']);
     final track = SubtitleTrack([

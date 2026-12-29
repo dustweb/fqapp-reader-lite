@@ -23,12 +23,15 @@ import '../services/platform_capabilities.dart';
 import '../services/drama_feature_preferences.dart';
 import '../services/startup_preferences.dart';
 import '../services/desktop_platform.dart';
+import '../services/desktop_volume_boost.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/player_layout_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/quality_memory.dart';
 import '../services/book_open_preferences.dart';
 import '../services/classic_shelf_header_preferences.dart';
 import '../services/shelf_view_store.dart';
+import '../widgets/shelf/shelf_folder_preview.dart';
 import '../services/boss_key_preferences.dart';
 import '../services/playback_hotkey_preferences.dart';
 import '../services/drama_mute_preferences.dart';
@@ -46,6 +49,7 @@ import '../widgets/settings/settings_archive_rows.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/settings/settings_home_list.dart';
 import '../widgets/settings/settings_presentation.dart';
+import '../widgets/settings/video_gain_dialog.dart';
 import '../widgets/wenku/wenku_ui.dart';
 import 'about_page.dart';
 import 'app_lock_settings_page.dart';
@@ -337,6 +341,14 @@ class _SettingsPageState extends State<SettingsPage> {
               _themeTransitionItem(),
               if (!AppStyleTokens.of(context).isArchive)
                 _shelfHeaderStyleItem(),
+              SettingsItem(
+                id: SettingsItemId.folderStyle,
+                icon: Icons.folder_outlined,
+                title: '书架文件夹样式',
+                subtitle: '在书架分类中开启文件夹后，应用于宫格和双列',
+                keywords: const ['四宫格', '极简', '书籍堆叠', '分组'],
+                onTap: (context, _) => showShelfFolderStyles(context),
+              ),
               _shelfUnreadCountItem(
                 isMaterialSettings(HomePalette.of(context)),
               ),
@@ -345,6 +357,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 systemBrightness: MediaQuery.platformBrightnessOf(context),
               ))
                 _oledModeItem(),
+              if (isAndroidPlatform)
+                SettingsItem(
+                  id: SettingsItemId.rendererCompatibility,
+                  icon: Icons.display_settings_outlined,
+                  title: '兼容渲染模式',
+                  subtitle: '遇到花屏或闪烁时可开启',
+                  keywords: const ['竖纹', '黑线', '图形', 'GPU', 'Impeller'],
+                  rowBuilder: (_) => const _RendererCompatibilityRow(),
+                ),
             ],
           ),
         ],
@@ -492,7 +513,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   _dramaFeatureItem(),
                   if (dramaVisible) ...[
                     if (!isMediaDesktop) _playerLayoutItem(),
+                    _dramaPlaybackQualityItem(),
                     _muteWhenColdStartItem(),
+                    if (isMediaDesktop) _videoGainItem(),
                     if (isAndroidPlatform) ...[
                       _dramaPreloadItem(),
                       _dramaPreloadItem(wifiOnly: true),
@@ -1284,7 +1307,7 @@ class _SettingsPageState extends State<SettingsPage> {
     keywords: const ['听书', '朗读', '声音', '人声', '语音'],
     trailingBuilder: (context) => ListenableBuilder(
       listenable: AudioPreferences.instance.defaultVoice,
-      builder: (context, _) => _DefaultVoiceTrailing(
+      builder: (context, _) => _MediaSettingTrailing(
         label: AudioPreferences.instance.defaultVoice.value.label,
       ),
     ),
@@ -1450,7 +1473,11 @@ class _SettingsPageState extends State<SettingsPage> {
     id: SettingsItemId.startupTab,
     icon: CupertinoIcons.home,
     title: '启动默认页',
-    subtitle: '选择应用启动时默认进入的页面',
+    subtitle: isWindowsDesktop
+        ? '选择首页、沉浸首页、短剧或书架，重启后生效'
+        : isAndroidPlatform
+        ? '选择应用启动时默认进入的页面'
+        : '应用启动时默认进入首页、书架或短剧；入口隐藏时自动回退书架',
     rowBuilder: (context) => ListenableBuilder(
       listenable: Listenable.merge([
         StartupPreferences.instance.defaultPage,
@@ -1470,6 +1497,8 @@ class _SettingsPageState extends State<SettingsPage> {
           valueLabel: effective.label,
           options: {
             if (tabs.contains(0)) StartupPage.home: StartupPage.home.label,
+            if (isWindowsDesktop)
+              StartupPage.immersive: StartupPage.immersive.label,
             StartupPage.shelf: StartupPage.shelf.label,
             if (tabs.contains(1)) StartupPage.drama: StartupPage.drama.label,
           },
@@ -1628,6 +1657,61 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ── 短剧 ──────────────────────────────────────────────────────────────
 
+  SettingsItem _dramaPlaybackQualityItem() {
+    const title = '默认清晰度';
+    const icon = LucideIcons.monitor_play;
+    return SettingsItem(
+      id: SettingsItemId.dramaPlaybackQuality,
+      icon: icon,
+      title: title,
+      subtitle: '短剧在线播放画质',
+      keywords: [
+        '默认播放清晰度',
+        '短剧全局清晰度',
+        '全局画质',
+        '短剧清晰度',
+        '默认画质',
+        '短剧画质',
+        '分辨率',
+        for (final choice in DramaPlaybackQuality.values) choice.label,
+      ],
+      rowBuilder: (context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder<DramaPlaybackQuality>(
+            valueListenable: QualityMemory.preference,
+            builder: (context, value, _) =>
+                GlassSettingMenu<DramaPlaybackQuality>(
+                  key: const ValueKey('settings-drama-playback-quality'),
+                  icon: icon,
+                  label: title,
+                  value: value,
+                  options: {
+                    for (final choice in DramaPlaybackQuality.values)
+                      choice: choice.label,
+                  },
+                  reduceMotion: MediaQuery.disableAnimationsOf(context),
+                  onChanged: (choice) async {
+                    try {
+                      await QualityMemory.setPreference(choice);
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('默认清晰度保存失败，已保留原设置')),
+                      );
+                    }
+                  },
+                ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SettingsHint('下次播放生效，手动选择优先。下载设置不变。', fontSize: 12.5),
+          ),
+        ],
+      ),
+    );
+  }
+
   SettingsItem _dramaPreloadItem({bool wifiOnly = false}) {
     final prefs = DramaCachePreferences.instance;
     final flag = wifiOnly ? prefs.preloadWifiOnly : prefs.preload;
@@ -1691,6 +1775,20 @@ class _SettingsPageState extends State<SettingsPage> {
         onChanged: DramaMutePreferences.instance.set,
       ),
     ),
+  );
+
+  SettingsItem _videoGainItem() => SettingsItem(
+    id: SettingsItemId.videoVolumeBoost,
+    icon: CupertinoIcons.volume_up,
+    title: '音量增强',
+    subtitle: '调整视频播放音量，不影响听书和朗读',
+    keywords: const ['短剧', '声音', '增益', '分贝', 'dB'],
+    trailingBuilder: (_) => ValueListenableBuilder<int>(
+      valueListenable: DesktopVideoGain.instance,
+      builder: (context, db, _) =>
+          _MediaSettingTrailing(label: db == 0 ? '关闭' : '+$db dB'),
+    ),
+    onTap: (context, _) => showVideoGainDialog(context),
   );
 
   /// 视频解码器（issue #92）：硬解异常的机型可以手动切软解。
@@ -1778,10 +1876,10 @@ class _BackendRouteTrailing extends StatelessWidget {
   }
 }
 
-class _DefaultVoiceTrailing extends StatelessWidget {
+class _MediaSettingTrailing extends StatelessWidget {
   final String label;
 
-  const _DefaultVoiceTrailing({required this.label});
+  const _MediaSettingTrailing({required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -1808,6 +1906,97 @@ class _DefaultVoiceTrailing extends StatelessWidget {
         const SizedBox(width: 4),
         Icon(LucideIcons.chevron_right, size: 18, color: palette.muted),
       ],
+    );
+  }
+}
+
+class _RendererCompatibilityRow extends StatefulWidget {
+  const _RendererCompatibilityRow();
+
+  @override
+  State<_RendererCompatibilityRow> createState() =>
+      _RendererCompatibilityRowState();
+}
+
+class _RendererCompatibilityRowState extends State<_RendererCompatibilityRow> {
+  RendererCompatibility? _setting;
+  Timer? _readTimeout;
+  bool _readFailed = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _readTimeout?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (_readTimeout?.isActive ?? false) return;
+    if (_readFailed) setState(() => _readFailed = false);
+    // Each attempt owns its timer. Ignore replies after a timeout or disposal,
+    // even if a retry has already started.
+    final timeout = _readTimeout = Timer(rendererProbeTimeout, () {
+      setState(() => _readFailed = true);
+    });
+    try {
+      final setting = await getRendererCompatibility();
+      if (timeout.isActive) setState(() => _setting = setting);
+    } catch (_) {
+      if (timeout.isActive) setState(() => _readFailed = true);
+    } finally {
+      timeout.cancel();
+    }
+  }
+
+  void _notify(String message) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _save(bool enabled) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await setRendererCompatibility(enabled);
+      if (!mounted) return;
+      setState(() => _setting = (enabled: enabled, automatic: false));
+      _notify('完全退出应用再打开后，将${enabled ? '开启' : '关闭'}兼容渲染模式');
+    } catch (_) {
+      if (mounted) _notify('未能保存兼容渲染设置，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final setting = _setting;
+    if (setting == null) {
+      return SettingsRow(
+        title: '兼容渲染模式',
+        icon: Icons.display_settings_outlined,
+        subtitle: _readFailed ? '未能读取设置，点按重试' : '正在读取设置…',
+        onTap: _readFailed ? _load : null,
+        showChevron: false,
+      );
+    }
+    return SettingsToggleRow(
+      key: const ValueKey('settings-renderer-compatibility'),
+      icon: Icons.display_settings_outlined,
+      title: '兼容渲染模式',
+      description: setting.automatic
+          ? '此设备已自动开启兼容渲染，无法关闭'
+          : '遇到花屏或闪烁时可开启，可能影响流畅度。更改后请完全退出应用再打开。',
+      value: setting.automatic || setting.enabled,
+      optimistic: false,
+      onChanged: setting.automatic || _saving ? null : _save,
     );
   }
 }

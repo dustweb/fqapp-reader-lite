@@ -20,6 +20,19 @@ class ReaderSystemBarsSessionTest {
         }
     }
 
+    @Test fun applyAndRestoreNeverChangeTheCaptionOrSystemOverlays() {
+        val status = 1
+        val navigation = 2
+        val otherTypes = 4 or 0x200
+        for (visible in 0..3) {
+            val hidden = mutableListOf<Int>()
+            val shown = mutableListOf<Int>()
+            updateReaderBars(status, navigation, visible or otherTypes, { hidden.add(it) }, { shown.add(it) })
+            assertEquals(if (visible == 3) emptyList() else listOf(3 xor visible), hidden)
+            assertEquals(if (visible == 0) emptyList() else listOf(visible), shown)
+        }
+    }
+
     @Test fun repeatedEntryAndFocusRestoreTheOriginalBarsAndCutoutMode() {
         val session = ReaderSystemBarsSession()
         val window = Window()
@@ -28,10 +41,11 @@ class ReaderSystemBarsSessionTest {
         session.open("reader")
         session.open("reader")
         assertEquals(1, window.hides)
-        window.state = original // The OS/Flutter restored bars on focus gain.
+        assertEquals(2, window.state.visibleTypes)
+        window.state = original.copy(visibleTypes = 0) // Lost navigation while unfocused.
         session.reapply()
         assertEquals(2, window.hides)
-        assertEquals(0, window.state.visibleTypes)
+        assertEquals(2, window.state.visibleTypes)
         assertEquals(3, window.state.cutoutMode)
         session.close("reader")
         assertEquals(original, window.state)
@@ -45,11 +59,11 @@ class ReaderSystemBarsSessionTest {
         val window = Window()
         val original = window.state
         session.attach(window)
-        session.open("reader", true)
+        session.open("reader", true, showNavigationBar = false)
         assertEquals(1, window.state.visibleTypes)
-        session.open("reader", false)
+        session.open("reader", false, showNavigationBar = false)
         assertEquals(0, window.state.visibleTypes)
-        session.open("reader", true)
+        session.open("reader", true, showNavigationBar = false)
         window.state = original
         session.reapply()
         assertEquals(1, window.state.visibleTypes)
@@ -66,7 +80,7 @@ class ReaderSystemBarsSessionTest {
         session.open("reader", showStatusBar = true, showNavigationBar = true)
         session.open("reader", showStatusBar = true, showNavigationBar = true, avoidCutout = true)
         assertEquals(ReaderSystemBarsSession.State(3, 2, 2), window.state)
-        session.open("reader", avoidCutout = true)
+        session.open("reader", showNavigationBar = false, avoidCutout = true)
         assertEquals(ReaderSystemBarsSession.State(0, 2, 2), window.state)
         window.state = original
         session.reapply()
@@ -81,7 +95,7 @@ class ReaderSystemBarsSessionTest {
         val session = ReaderSystemBarsSession()
         val first = Window()
         session.attach(first)
-        session.open("reader", true)
+        session.open("reader", true, showNavigationBar = false)
         session.detach()
         assertEquals(ReaderSystemBarsSession.State(3, 1, 0), first.state)
         val second = Window(ReaderSystemBarsSession.State(2, 0, 2))
@@ -96,10 +110,10 @@ class ReaderSystemBarsSessionTest {
         val window = Window()
         val original = window.state
         session.attach(window)
-        session.open("old")
+        session.open("old", showNavigationBar = false)
         session.open("new")
         session.close("old")
-        assertEquals(0, window.state.visibleTypes)
+        assertEquals(2, window.state.visibleTypes)
         assertEquals(0, window.restores)
         session.close("new")
         assertEquals(original, window.state)
@@ -114,7 +128,7 @@ class ReaderSystemBarsSessionTest {
         assertEquals(ReaderSystemBarsSession.State(3, 1, 0), first.state)
         val second = Window(ReaderSystemBarsSession.State(2, 0, 2))
         session.attach(second)
-        assertEquals(0, second.state.visibleTypes)
+        assertEquals(2, second.state.visibleTypes)
         session.clear()
         assertEquals(ReaderSystemBarsSession.State(2, 0, 2), second.state)
     }

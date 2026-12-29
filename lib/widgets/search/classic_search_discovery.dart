@@ -5,7 +5,9 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/search_discovery.dart';
 import '../home/home_design.dart';
+import '../expressive/expressive_motion.dart';
 import '../home/home_shelf.dart';
+import 'expressive_search.dart';
 import 'search_discovery.dart' show splitSearchHighlight;
 import '../settings/settings_widgets.dart';
 
@@ -193,7 +195,30 @@ class ClassicHotSearchBoard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const HomeSectionHeader(title: '热搜榜'),
+        if (useExpressivePhoneSearch(context))
+          Padding(
+            padding: const EdgeInsets.fromLTRB(homeGutter, 24, homeGutter, 12),
+            child: Row(
+              children: [
+                Icon(
+                  LucideIcons.flame,
+                  size: 21,
+                  color: HomePalette.of(context).accentText,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  '热搜榜',
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    color: HomePalette.of(context).ink,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          const HomeSectionHeader(title: '热搜榜'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
           child: Column(
@@ -224,56 +249,158 @@ class _HotRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final top = rank <= 3;
+    final phone = useExpressivePhoneSearch(context);
+    final scheme = Theme.of(context).colorScheme;
+    final scale = MediaQuery.textScalerOf(context).scale(14);
+    final badge = entry.badge;
+    final hot = badge == '热';
+    final badgeFill = hot ? scheme.errorContainer : scheme.primaryContainer;
+    final badgeInk = hot ? scheme.onErrorContainer : scheme.onPrimaryContainer;
     return HomePressable(
       key: ValueKey('search_hot_${entry.title}'),
       semanticLabel: '搜索 ${entry.title}',
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
-      child: SizedBox(
-        height: 44,
+      child: Container(
+        height: phone ? math.max(48, scale * 2 + 12) : 44,
+        decoration: phone
+            ? BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: palette.line.withValues(alpha: .55),
+                    width: .5,
+                  ),
+                ),
+              )
+            : null,
         child: Row(
           children: [
-            SizedBox(
-              width: 22,
-              child: Text(
-                '$rank',
-                style: TextStyle(
-                  color: top ? HomePalette.accentOf(context) : palette.muted,
-                  fontSize: top ? 14 : 12.5,
-                  height: 1.1,
-                  fontWeight: top ? FontWeight.w800 : FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+            if (phone) ...[
+              Container(
+                alignment: Alignment.center,
+                width: scale + 12,
+                height: scale + 12,
+                decoration: top
+                    ? BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      )
+                    : null,
+                child: Text(
+                  '$rank',
+                  style: TextStyle(
+                    color: top ? scheme.onPrimaryContainer : palette.muted,
+                    fontSize: 14,
+                    fontWeight: top ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
               ),
-            ),
-            Expanded(
-              child: Text(
-                entry.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: palette.ink,
-                  fontSize: 13.5,
-                  height: 1.3,
-                  fontWeight: top ? FontWeight.w600 : FontWeight.w500,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        entry.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: top ? FontWeight.w700 : FontWeight.w500,
+                          color: palette.ink,
+                        ),
+                      ),
+                    ),
+                    if (badge.isNotEmpty && scale <= 20) ...[
+                      const SizedBox(width: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 70),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: badgeFill,
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            badge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: badgeInk,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ),
-            if (entry.badge.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              _HotBadge(text: entry.badge),
-            ],
-            if (entry.hotValue.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              Text(
-                entry.hotValue,
-                style: TextStyle(
-                  color: palette.muted,
-                  fontSize: 11,
-                  height: 1.2,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              if (entry.hotValue.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * .27,
+                  ),
+                  child: Text(
+                    entry.hotValue,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: palette.muted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ] else ...[
+              SizedBox(
+                width: 22,
+                child: Text(
+                  '$rank',
+                  style: TextStyle(
+                    color: top ? HomePalette.accentOf(context) : palette.muted,
+                    fontSize: top ? 14 : 12.5,
+                    height: 1.1,
+                    fontWeight: top ? FontWeight.w800 : FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
+              Expanded(
+                child: Text(
+                  entry.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: palette.ink,
+                    fontSize: 13.5,
+                    height: 1.3,
+                    fontWeight: top ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (entry.badge.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                _HotBadge(text: entry.badge),
+              ],
+              if (entry.hotValue.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  entry.hotValue,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 11,
+                    height: 1.2,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ],
           ],
         ),
@@ -419,7 +546,16 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
         _historyHeader(context),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-          child: _historyBody(context),
+          child:
+              useExpressivePhoneSearch(context) &&
+                  expressiveMotionEnabled(context)
+              ? AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  alignment: AlignmentDirectional.topStart,
+                  curve: Curves.easeOutCubic,
+                  child: _historyBody(context),
+                )
+              : _historyBody(context),
         ),
         if (filter.isEmpty && hot.isNotEmpty)
           ClassicHotSearchBoard(hot: hot, onSelect: onSearch),
@@ -451,14 +587,23 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 foregroundColor: palette.muted,
               ),
-              child: const Text(
-                '清空',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                  height: 1.2,
-                ),
-              ),
+              child: useExpressivePhoneSearch(context)
+                  ? const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.delete_outline_rounded, size: 15),
+                        SizedBox(width: 5),
+                        Text('清空', style: TextStyle(fontSize: 13)),
+                      ],
+                    )
+                  : const Text(
+                      '清空',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.2,
+                      ),
+                    ),
             ),
           ),
       ],
@@ -486,7 +631,7 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
     if (visible.isEmpty) return _message(context, '没有匹配的搜索记录');
     return Wrap(
       spacing: 8,
-      runSpacing: 8,
+      runSpacing: useExpressivePhoneSearch(context) ? 4 : 8,
       children: [for (final query in visible) _historyChip(context, query)],
     );
   }
@@ -496,6 +641,7 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
   /// 窄屏先收缩文字，删除按钮始终保留独立的触控区域。
   Widget _historyChip(BuildContext context, String query) {
     final palette = HomePalette.of(context);
+    final phone = useExpressivePhoneSearch(context);
     final chipRadius = palette.isMinimal ? 10.0 : 999.0;
     final height = (MediaQuery.textScalerOf(context).scale(12.5) * 1.2 + 12)
         .clamp(44.0, double.infinity);
@@ -503,51 +649,71 @@ class ClassicSearchDiscoveryView extends StatelessWidget {
       key: ValueKey('search_history_$query'),
       height: height,
       child: Material(
-        color: palette.soft,
+        color: phone ? Colors.transparent : palette.soft,
         borderRadius: BorderRadius.circular(chipRadius),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+        child: Stack(
           children: [
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 220),
-                child: InkWell(
-                  onTap: () => onSearch(query),
-                  borderRadius: BorderRadius.horizontal(
-                    left: Radius.circular(chipRadius),
+            if (phone)
+              Positioned.fill(
+                top: 4,
+                bottom: 4,
+                child: Ink(
+                  decoration: BoxDecoration(
+                    color: palette.soft,
+                    borderRadius: BorderRadius.circular(chipRadius),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 14),
-                    child: Center(
-                      widthFactor: 1,
-                      child: Text(
-                        query,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.2,
-                          color: palette.ink,
+                ),
+              ),
+
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: InkWell(
+                      onTap: () => onSearch(query),
+                      borderRadius: BorderRadius.horizontal(
+                        left: Radius.circular(chipRadius),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 14),
+                        child: Center(
+                          widthFactor: 1,
+                          child: Text(
+                            query,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: phone ? 13.5 : 12.5,
+                              height: 1.2,
+                              color: palette.ink,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ),
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: Tooltip(
-                message: '删除 $query',
-                child: InkWell(
-                  onTap: () => onRemoveHistory(query),
-                  customBorder: const CircleBorder(),
-                  child: Center(
-                    child: Icon(LucideIcons.x, size: 13, color: palette.muted),
+                SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Tooltip(
+                    message: '删除 $query',
+                    child: InkWell(
+                      onTap: () => onRemoveHistory(query),
+                      customBorder: const CircleBorder(),
+                      child: Center(
+                        child: Icon(
+                          LucideIcons.x,
+                          size: 13,
+                          color: palette.muted,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         ),

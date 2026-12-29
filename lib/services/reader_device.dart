@@ -193,7 +193,7 @@ class ReaderDevice {
   Future<void> setImmersive(
     bool enabled, {
     bool showStatusBar = false,
-    bool showNavigationBar = false,
+    bool showNavigationBar = true,
     bool avoidCutout = false,
   }) async {
     if (_closed) return;

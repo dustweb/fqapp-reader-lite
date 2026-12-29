@@ -8,11 +8,13 @@ class MissingTextChapters extends StatelessWidget {
   const MissingTextChapters({
     super.key,
     required this.chapters,
+    this.fetchErrors = const {},
     this.onRetry,
     this.onRetryAll,
   });
 
   final List<Chapter> chapters;
+  final Map<String, String> fetchErrors;
   final ValueChanged<Chapter>? onRetry;
   final VoidCallback? onRetryAll;
 
@@ -45,7 +47,19 @@ class MissingTextChapters extends StatelessWidget {
                   final chapter = chapters[index];
                   return Row(
                     children: [
-                      Expanded(child: Text(chapter.title)),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(chapter.title),
+                            if (fetchErrors.isNotEmpty)
+                              Text(
+                                fetchErrors[chapter.itemId] ?? '正文为空',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                          ],
+                        ),
+                      ),
                       if (onRetry != null)
                         TextButton(
                           key: ValueKey('retry-missing-text-${chapter.itemId}'),

@@ -390,11 +390,11 @@ class _DetailPageState extends State<DetailPage> {
     _tab = _isVideo ? '短剧' : kindLabels[widget.item.kind] ?? '小说';
     // A whole-book download outlives this page: coming back re-attaches to the
     // same batch instead of starting a second one.
-    final active = WholeBookDownload.active;
+    final active = WholeBookDownload.taskForBook(_readerId);
     if (active != null) {
       if (!active.value.running && !active.value.paused) {
         WholeBookDownload.release(active);
-      } else if (active.book.id == _readerId) {
+      } else {
         _download = active;
         active.addListener(_onDownloadChanged);
       }
@@ -642,6 +642,7 @@ class _DetailPageState extends State<DetailPage> {
           title: nextBook?.title,
           cover: nextBook?.cover,
           author: nextBook?.author.name,
+          creationStatus: keepDetail ? null : nextBook?.creationStatus,
           ep: completeVideoEp,
           refreshCover: true,
         ),
@@ -2667,7 +2668,6 @@ class _DetailPageState extends State<DetailPage> {
     final palette = HomePalette.of(context);
     final progress = _downloadProgress;
     final cached = _cachedBook != null;
-    final active = WholeBookDownload.active;
     final bookTask = WholeBookDownload.taskForBook(_readerId);
     void retryText(BuildContext sheetContext, [Chapter? chapter]) {
       if (bookTask == null ||
@@ -2746,20 +2746,23 @@ class _DetailPageState extends State<DetailPage> {
                     onRetry: (chapter) => retryText(sheetContext, chapter),
                     onRetryAll: () => retryText(sheetContext),
                   ),
-                if (active != null &&
-                    active.book.id == _readerId &&
-                    (active.value.isCompleted || active.value.incomplete) &&
-                    active.value.missingIllustrationChapters.isNotEmpty)
+                if (bookTask != null &&
+                    (bookTask.value.isCompleted || bookTask.value.incomplete) &&
+                    bookTask.value.missingIllustrationChapters.isNotEmpty)
                   MissingIllustrationChapters(
-                    chapters: active.value.missingIllustrationChapters,
+                    chapters: bookTask.value.missingIllustrationChapters,
                     onRetry: () {
-                      if (!identical(WholeBookDownload.active, active) ||
-                          active.value.running) {
+                      if (!identical(
+                            WholeBookDownload.taskForBook(_readerId),
+                            bookTask,
+                          ) ||
+                          bookTask.value.running ||
+                          bookTask.value.paused) {
                         return;
                       }
                       Navigator.pop(sheetContext);
-                      _attachDownload(active);
-                      unawaited(active.retryMissingIllustrations());
+                      _attachDownload(bookTask);
+                      unawaited(bookTask.retryMissingIllustrations());
                     },
                   ),
                 DetailSheetOption(
@@ -3156,6 +3159,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     final page = switch (widget.item.kind) {
       'video' || 'manju' => PlayerPage(
+        author: widget.item.author,
         bookId: _contentId,
         kind: widget.item.kind,
         title: widget.item.title,

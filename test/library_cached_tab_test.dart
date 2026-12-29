@@ -209,6 +209,36 @@ void main() {
     bytes: bytes,
   );
 
+  testWidgets('M3 缓存支持窄屏大字号及书籍分类清空操作', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 840);
+    addTearDown(t.view.reset);
+    addTearDown(() => t.pumpWidget(const SizedBox.shrink()));
+    library.replace(CachedLibrarySnapshot([entry('book', '已缓存书籍', 200)]));
+    await pumpReaderWidget(
+      t,
+      MaterialApp(
+        theme: AppTheme.createTheme(
+          Brightness.dark,
+          style: AppThemeStyle.expressive,
+        ),
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(
+            ctx,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Scaffold(body: LibraryCachedView(library: library)),
+      ),
+    );
+    await settle(t);
+    await t.tap(cachedChip('book'));
+    await settle(t);
+    expect(find.text('清空小说'), findsOneWidget);
+    expect(find.text('清空全部缓存'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('横竖屏已缓存最后一行和底栏只保留一份间距', (t) async {
     t.view
       ..devicePixelRatio = 1
@@ -512,18 +542,21 @@ void main() {
     'a verified novel opens without another scan and refreshes on return',
     (tester) async {
       await tester.runAsync(seed);
-      novels.start = Future.value((
-        book: novels.memory.catalogs['cached']!,
-        index: 1,
-      ));
+      final pending = Completer<({CachedBook book, int index})?>();
+      novels.start = pending.future;
       await pumpReaderWidget(tester, app(classic: false));
       await settle(tester);
       await tester.tap(find.text('已缓存'));
       await settle(tester);
       final scans = library.loads;
       final idLookups = novels.idLookups;
-      await tester.tap(find.byKey(const ValueKey('cached-book:cached:')));
+      final row = find.byKey(const ValueKey('cached-book:cached:'));
+      await tester.tap(row);
+      await tester.tap(row);
+      pending.complete((book: novels.memory.catalogs['cached']!, index: 1));
       await settle(tester);
+      expect(novels.verifications, 1);
+      expect(find.byType(ReaderPage, skipOffstage: false), findsOneWidget);
       expect(novels.checkedBook, 'cached');
       expect(novels.checkedIds, {'available'});
       expect(library.loads, scans);
@@ -907,12 +940,15 @@ class _WidgetChapterCache extends ChapterCacheStore {
   Set<String>? checkedIds;
   int idLookups = 0;
 
+  int verifications = 0;
+
   @override
   Future<({CachedBook book, int index})?> verifiedBookStart(
     String bookId, {
     required Set<String> expectedIds,
     required bool reversed,
   }) async {
+    verifications++;
     checkedBook = bookId;
     checkedIds = expectedIds;
     return start;

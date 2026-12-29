@@ -501,7 +501,8 @@
     else if (o.color) root.style.setProperty('color', String(o.color));
     if (off('paragraph')) set(root, 'line-height', number(o.lineHeight, 1.5));
     for (const el of [body, ...body.querySelectorAll('*')]) {
-      if(el.closest('[data-fq-reader-runtime]'))continue;
+      // Older WebViews expose MathML as plain Elements without inline styles.
+      if (!el.style || el.closest('[data-fq-reader-runtime]')) continue;
       if (off('font')) { set(el, 'font-family', family); set(el, 'font-weight', number(o.fontWeight, 400)); set(el, 'font-style', 'normal'); }
       if (off('size')) set(el, 'font-size', `${number(o.fontSize, 20)}px`);
       if (overrideColor) set(el, 'color', el.tagName === 'A' ? (o.accentColor || '#5577bb') : (o.color || '#222'));
@@ -510,6 +511,14 @@
         set(el, 'margin-top', 0); set(el, 'margin-bottom', `${number(o.paragraphSpacingPx, number(o.paragraphSpacing, 12))}px`); set(el, 'padding', 0);
         set(el, 'line-height', number(o.lineHeight, 1.5)); set(el, 'letter-spacing', `${number(o.letterSpacing, 0)}px`);
         set(el, 'text-align', o.justify ? 'justify' : 'start'); set(el, 'text-indent', `${number(o.indent, 2)}em`);
+      }
+    }
+    if (o.paged && off('paragraph')) {
+      // A full-width illustration is not a line of prose. Its containing
+      // paragraph may include a link or span around the image.
+      for (const image of body.querySelectorAll('img,svg')) {
+        const block = image.closest('p,div,section,article,li,blockquote');
+        if (block && !block.textContent.trim()) set(block, 'text-indent', 0);
       }
     }
     if (off('title')) for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
@@ -539,12 +548,106 @@
       set(body, 'overflow', 'hidden');
       set(body, 'scroll-behavior', 'auto'); set(body, 'scroll-snap-type', 'none');
       set(body, 'overflow-anchor', 'none');
-      css += 'body p,body li{orphans:2;widows:2}';
+      css += `
+        body p,body li{orphans:2;widows:2}
+        body *{overflow-wrap:anywhere!important}`;
     } else {
       set(root, 'height', 'auto'); set(root, 'overflow-x', 'hidden'); set(root, 'overflow-y', o.embedded ? 'hidden' : 'auto');
       set(body, 'height', 'auto'); set(body, 'width', '100%'); set(body, 'column-count', 'auto');
     }
     style.textContent = css;
+  }
+  function columnStride() {
+    return innerWidth / (number(options.columns, 1) === 2 ? 2 : 1);
+  }
+  // Multicol scrollWidth includes overflowing descendants, even if there
+  // is no new column. Reflow the source boxes before counting pages or
+  // mapping offsets. Do not clip a long line (it would become unreadable).
+  function constrainColumns() {
+    const stride = columnStride();
+    const inset = number(options.paddingLeft, 0);
+    const columnWidth = Math.max(1, stride - inset - number(options.paddingRight, 0));
+    const scroll = pageX();
+    const crossesColumn = el => {
+      const rect = el.getBoundingClientRect(), x = rect.left + scroll;
+      const start = Math.floor((x + .5) / stride) * stride + inset;
+      return x < start - .5 || x + rect.width > start + columnWidth + .5;
+    };
+    const changes = [];
+    const tables = [];
+    // Gather computed values first. Interleaved writes would lay out the
+    // entire chapter once for every element with a publisher override.
+    for (const el of document.body.querySelectorAll('*')) {
+      if (!el.style || el.ownerSVGElement || el.hasAttribute('data-fq-reader-runtime')) continue;
+      const s = getComputedStyle(el);
+      if (s.display === 'none') continue;
+      const fix = (key, value) => changes.push([el, key, value]);
+      if (s.whiteSpace === 'pre') fix('white-space', 'pre-wrap');
+      if (s.whiteSpace === 'nowrap') fix('white-space', 'normal');
+      // Fixed boxes and ink outside the border box bypass the column gap.
+      if (s.position === 'fixed') fix('position', 'static');
+      if (s.boxShadow !== 'none') fix('box-shadow', 'none');
+      if (s.textShadow !== 'none') fix('text-shadow', 'none');
+      if (s.transform !== 'none' && crossesColumn(el)) fix('transform', 'none');
+      if (s.position === 'relative' && s.left !== 'auto' && crossesColumn(el)) {
+        fix('left', 'auto');
+        fix('right', 'auto');
+      }
+
+      const left = parseFloat(s.marginLeft) || 0, right = parseFloat(s.marginRight) || 0;
+      if (left < 0 || left >= columnWidth) fix('margin-left', '0');
+      if (right < 0 || right >= columnWidth) fix('margin-right', '0');
+      if (el.tagName === 'TABLE') tables.push(el);
+      // A text-only MathML token can occupy the full column plus the
+      // first-line indent. Leave actual mathematical expressions intact.
+      if (el.matches('math') && el.children.length === 1 &&
+          el.firstElementChild.matches('mtext') && el.firstElementChild.style && crossesColumn(el)) {
+        fix('display', 'inline');
+        changes.push([el.firstElementChild, 'display', 'inline']);
+      }
+      if (s.display === 'inline' || el.matches('img,svg')) continue;
+      const indent = s.display === 'inline-block'
+        ? Math.max(0, parseFloat(getComputedStyle(el.parentElement).textIndent) || 0) : 0;
+      const extra = indent + (left > 0 && left < columnWidth ? left : 0) +
+        (right > 0 && right < columnWidth ? right : 0);
+      if (el.offsetWidth + extra > columnWidth + .5) {
+        fix('box-sizing', 'border-box');
+        fix('min-width', '0');
+        fix('max-width', extra ? `calc(100% - ${extra}px)` : '100%');
+      }
+    }
+    for (const [el, key, value] of changes) el.style.setProperty(key, value, 'important');
+
+    // A table with more columns than can fit even one glyph per cell
+    // cannot shrink using table layout. Keep each row together in DOM
+    // order and let its cells wrap onto additional lines.
+    const wide = tables.filter(table => table.offsetWidth > columnWidth + .5);
+    for (const table of wide) {
+      table.style.setProperty('display', 'block', 'important');
+      for (const el of table.querySelectorAll('thead,tbody,tfoot,tr,th,td,caption')) {
+        el.style.setProperty('display', el.matches('th,td') ? 'inline-block' : 'block', 'important');
+        el.style.setProperty('width', 'auto', 'important');
+        el.style.setProperty('max-width', '100%', 'important');
+        el.style.setProperty('box-sizing', 'border-box', 'important');
+      }
+    }
+  }
+  // A percentage max-width ignores first-line indentation, borders and
+  // publisher offsets. Fit only overflowing images, before indexing pages.
+  function columnImageLimits() {
+    if (!options.paged) return [];
+    const stride = columnStride();
+    const scroll = pageX(), padding = number(options.paddingRight, 0);
+    const changes = [];
+    for (const image of document.body.querySelectorAll('img,svg')) {
+      if (image.ownerSVGElement) continue;
+      const rect = image.getBoundingClientRect();
+      if (!usable(rect)) continue;
+      const left = rect.left + scroll;
+      const available = (Math.floor((left + .5) / stride) + 1) * stride - padding - left;
+      if (available > 0 && rect.width > available) changes.push([image, available]);
+    }
+    return changes;
   }
   function adaptPublisherViewport() {
     if(!options.embedded)return;
@@ -592,6 +695,13 @@
         image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }); setTimeout(resolve, 1500);
       })));
       await raf(); await raf(); if (mine !== generation) return;
+      if (options.paged) constrainColumns();
+      // Batch writes to avoid a forced layout per image.
+      for (const [image, available] of columnImageLimits()) {
+        image.style.setProperty('box-sizing', 'border-box', 'important');
+        image.style.setProperty('min-width', '0', 'important');
+        image.style.setProperty('max-width', `min(100%, ${available}px)`, 'important');
+      }
       go(target); await raf(); await raf(); if (mine !== generation) return;
       busy = false; layoutSignature = signature();
       const ready = report('ready', false, requestId);
@@ -615,7 +725,14 @@
   }
   function scheduleReflow(reason) {
     pageEntries = null;
-    clearTimeout(reflowTimer); reflowTimer = setTimeout(() => { if (signature() !== layoutSignature || reason === 'font'||reason==='stylesheet') settle(savedOffset, reason); }, 70);
+    // An image loaded after the layout timeout can spill into an existing
+    // column without changing scrollWidth.
+    const lateImage = reason === 'image' && !busy && options.paged;
+    clearTimeout(reflowTimer);
+    reflowTimer = setTimeout(() => {
+      if (signature() !== layoutSignature || reason === 'font' || reason === 'stylesheet' ||
+          (lateImage && !busy && columnImageLimits().length)) settle(savedOffset, reason);
+    }, 70);
   }
   function gesture(active) {
     clearTimeout(gestureTimer);

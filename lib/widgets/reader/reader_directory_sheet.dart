@@ -27,6 +27,7 @@ import '../../services/reader_menu_settings.dart';
 import '../../services/reader_preferences.dart';
 import '../../services/app_style_tokens.dart';
 import '../system_insets_scope.dart';
+import '../../services/book_replacement_context.dart';
 import '../../services/text_replacement_engine.dart';
 import '../../services/text_replacement_store.dart';
 import '../app_ui/app_ui_scope.dart';
@@ -467,7 +468,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     });
     if (!_preferences.useReplace) return;
     final snapshot = _replacementStore.snapshot;
-    final bookContext = TextReplacementContext(
+    final bookContext = bookReplacementContext(
       bookId: widget.bookId,
       bookTitle: widget.title,
       bookAuthor: widget.author,
@@ -1763,7 +1764,11 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
 
   Widget _volumeRow(_TocPalette palette, _TocRow row) {
     final collapsed = _collapsedVolumes.contains(row.key);
-    final left = widget.embedded ? 12.0 : 16.0;
+    final left = palette.expressive
+        ? 20.0
+        : widget.embedded
+        ? 12.0
+        : 16.0;
     return Semantics(
       expanded: !collapsed,
       button: true,
@@ -1835,13 +1840,15 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
     final status = _statusFor(chapter);
     final titleColor = current
         ? palette.accent
-        : cached || palette.eink
+        : cached || palette.eink || palette.expressive
         ? palette.ink
         : palette.ink.withValues(alpha: palette.dark ? 0.72 : 0.76);
     final metaColor = current
         ? palette.accent
         : palette.eink
         ? palette.ink
+        : palette.expressive
+        ? palette.muted
         : palette.muted.withValues(alpha: 0.7);
     final tag = [
       if (chapter.tag.trim().isNotEmpty) chapter.tag.trim(),
@@ -1853,7 +1860,11 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
           AiChapterCheckState.unchecked => '',
         },
     ].join(' · ');
-    final left = widget.embedded ? 12.0 : 16.0;
+    final left = palette.expressive
+        ? 20.0
+        : widget.embedded
+        ? 12.0
+        : 16.0;
     final highlightInset = widget.embedded ? 6.0 : 8.0;
     final highlightColor = palette.eink
         ? Colors.transparent
@@ -1893,7 +1904,7 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                 alignment: Alignment.centerLeft,
                 margin: EdgeInsets.only(left: left, right: 20),
                 padding: const EdgeInsets.only(right: 8),
-                decoration: current || widget.embedded
+                decoration: current || widget.embedded || palette.expressive
                     ? null
                     : BoxDecoration(
                         border: Border(
@@ -1905,7 +1916,14 @@ class _ReaderDirectorySheetState extends State<ReaderDirectorySheet>
                       ),
                 child: Row(
                   children: [
-                    if (current && !widget.embedded) ...[
+                    if (current && palette.expressive) ...[
+                      Icon(
+                        LucideIcons.book_open,
+                        size: 16,
+                        color: palette.accent,
+                      ),
+                      const SizedBox(width: 8),
+                    ] else if (current && !widget.embedded) ...[
                       Container(
                         width: 6,
                         height: 6,
@@ -2292,6 +2310,8 @@ class _TocPalette {
   final bool dark;
 
   bool get isArchive => style == AppThemeStyle.archive;
+  bool get expressive =>
+      style == AppThemeStyle.expressive && !eink && packageRadius == null;
   final double? packageRadius;
   double get cardRadius => packageRadius ?? (isArchive ? 4 : 20);
   double get controlRadius => switch (style) {
@@ -2302,7 +2322,11 @@ class _TocPalette {
     AppThemeStyle.expressive => 24,
   };
   double get coverRadius => isArchive ? 4 : 8;
-  double get rowHighlightRadius => isArchive ? 4 : 10;
+  double get rowHighlightRadius => expressive
+      ? 20
+      : isArchive
+      ? 4
+      : 10;
 
   factory _TocPalette.resolve(BuildContext context, ReaderThemePreset preset) {
     final appStyle = AppUiScope.of(context);

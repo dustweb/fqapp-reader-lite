@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import 'classic_search_source_switch.dart';
+import '../expressive/expressive_button_group.dart';
+import 'expressive_search.dart';
 
 /// 经典搜索页的范围条：清爽文字频道签 + 尾缘渐隐 + 来源切换。
 ///
@@ -44,6 +46,37 @@ class ClassicSearchScopeBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
     final height = heightFor(context);
+    if (useExpressivePhoneSearch(context)) {
+      if (shuqi) return const SizedBox.shrink();
+      final font = MediaQuery.textScalerOf(context).scale(15);
+      return LayoutBuilder(
+        builder: (context, box) {
+          final width = math.max(
+            font * 2 + 18,
+            (box.maxWidth - 24 - 3 * (categories.length - 1)) /
+                categories.length,
+          );
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: ExpressiveButtonGroup(
+              lightPills: true,
+              height: math.max(48, font * 1.4 + 24),
+              segments: [
+                for (final (i, category) in categories.indexed)
+                  ExpressiveSegment(
+                    key: ValueKey('search-tab-$category'),
+                    width: width,
+                    label: category,
+                    selected: i == selectedIndex,
+                    onTap: () => onSelectCategory(i),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    }
     final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);

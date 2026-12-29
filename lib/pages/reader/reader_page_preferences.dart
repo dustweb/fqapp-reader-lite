@@ -197,6 +197,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
     );
   }
 
+  // A menu can close and reopen before an async lookup finishes. Only the
+  // latest request from the same menu (or direct shortcut) may open a panel.
+  bool _canOpenPendingPanel(int generation) =>
+      !_poppingRoute &&
+      !_leavingForChildRoute &&
+      generation == _panelRequestGeneration &&
+      ModalRoute.of(context)?.isCurrent != false;
+
   void _releaseReaderPanelIfCurrent() {
     if (!mounted || !_readerPanelOpen) return;
     if (_routeCurrent) {
@@ -206,9 +214,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
     }
   }
 
-  void _releaseSystemBarsForChildRoute() {
+  void _releaseSystemBarsForChildRoute({bool closeControls = false}) {
     _readerPanelOpen = false;
     _leavingForChildRoute = true;
+    if (closeControls) _setControlsVisible(false);
     _syncDesktopShell();
     _syncSystemBars();
   }
@@ -226,6 +235,14 @@ extension _ReaderPagePreferences on _ReaderPageState {
       readerHasConfiguredTips(_preferences.style) &&
       _preferences.style.integer('headerMode', 2) == 1;
 
+  // Keep system navigation reachable while operating the reader, even
+  // when the user explicitly chose to hide it on the reading surface.
+  bool get _showReaderNavigation =>
+      _preferences.showSystemNavigationBar ||
+      _controlsVisible ||
+      _readerPanelOpen ||
+      _ideasSheetOpen;
+
   void _syncSystemBars({bool force = false}) {
     if (!_preferencesReady) return;
     final request = (
@@ -237,7 +254,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
           _chapters.isNotEmpty,
       showStatusBar:
           _preferences.showSystemStatusBar && !_headerReplacesStatusBar,
-      showNavigationBar: _preferences.showSystemNavigationBar,
+      showNavigationBar: _showReaderNavigation,
       avoidCutout: _menuSettings.avoidCutout,
     );
     if (!force && request == _lastSystemBarsRequest) return;
@@ -292,10 +309,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
     _setState(() {
       _preferences = preferences;
       _preferencesReady = true;
-      if (preferences.themePreset != ReaderThemePreset.dark) {
-        _dayTheme = preferences.themePreset;
-      }
+      _menuSettings = _menuSettings.forReaderPreset(preferences.themePreset);
     });
+    _syncSystemTheme();
     _syncDesktopShell();
     if (_controlsVisible) _loadReaderMenuData();
     _syncVolumeKeyEnabled();
@@ -525,7 +541,10 @@ extension _ReaderPagePreferences on _ReaderPageState {
 
   void _setControlsVisible(bool visible) {
     if (visible) _pauseAutoTurn();
-    if (visible != _controlsVisible) _dismissReaderNotice();
+    if (visible != _controlsVisible) {
+      ++_panelRequestGeneration;
+      _dismissReaderNotice();
+    }
     if (!visible) {
       _cancelVideoOpen();
       _finishChapterPreview();
@@ -538,6 +557,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     } else {
       unawaited(_chrome.reverse());
     }
+    _syncSystemBars();
     _syncVolumeKeyEnabled();
     if (!visible) _resumeAutoReadAfterMenu();
   }
@@ -604,6 +624,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
   void _previewPreferences(
     ReaderPreferences preferences, {
     bool desktopFontChange = false,
+    bool applyingThemeMode = false,
   }) {
     if (!preferences.showVideoButton ||
         preferences.videoChapterSync != _preferences.videoChapterSync) {
@@ -646,14 +667,20 @@ extension _ReaderPagePreferences on _ReaderPageState {
         preferences.showParagraphBubbles != _preferences.showParagraphBubbles;
     final autoReadModeChanged =
         preferences.autoReadPageMode != _preferences.autoReadPageMode;
+    final manualTheme =
+        !applyingThemeMode &&
+        _preferences.themePreset != preferences.themePreset;
     if (autoReadModeChanged) _resetAutoRead();
     _setState(() {
       if (joinChanged) _chapterLayout = null;
       _preferences = preferences.normalized();
-      _cancelTurnIfScrolling();
-      if (_preferences.themePreset != ReaderThemePreset.dark) {
-        _dayTheme = _preferences.themePreset;
+      if (manualTheme) {
+        _menuSettings = _menuSettings.forReaderPreset(
+          _preferences.themePreset,
+          manual: true,
+        );
       }
+      _cancelTurnIfScrolling();
       // 刷新间隔或刷新模式改变时清零计数，避免沿用旧阈值导致久不刷新或立刻刷新。
       if (intervalChanged || refreshModeChanged) _einkPageCounter = 0;
       if (commentsChanged && !_preferences.showParagraphBubbles) {
@@ -663,6 +690,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
         ++_ideasRevision;
       }
     });
+    if (manualTheme) _saveMenuSettings();
     _autoRead.secondsPerPage = _preferences.autoTurnSeconds;
     _syncDesktopShell();
     _syncSystemBars();
@@ -696,7 +724,11 @@ extension _ReaderPagePreferences on _ReaderPageState {
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
-          builder: (_) => TextReplacementPage(store: _replacementStore),
+          builder: (_) => TextReplacementPage(
+            store: _replacementStore,
+            bookContext: _replacementContext,
+            chapterResult: _loading || _chapters.isEmpty ? null : _replacement,
+          ),
         ),
       );
     } finally {
@@ -713,6 +745,7 @@ extension _ReaderPagePreferences on _ReaderPageState {
     // Navigation to a different page still releases that ownership.
     try {
       await showReaderSettingsSheet(
+        nativeEpub: _nativeEpub,
         context: context,
         initialValue: _preferences,
         onChanged: _previewPreferences,
@@ -826,11 +859,9 @@ extension _ReaderPagePreferences on _ReaderPageState {
       _showMessage('全局 OLED 纯黑已开启，先在 设置 → 外观 关闭它再切换背景');
       return;
     }
-    final nextPreset = _preferences.themePreset == ReaderThemePreset.dark
-        ? _dayTheme
-        : ReaderThemePreset.dark;
-    _previewPreferences(_preferences.switchReaderMode(nextPreset));
-    unawaited(_savePreferences());
+    _selectReaderTheme(
+      _preferences.themePreset == ReaderThemePreset.dark ? 'day' : 'night',
+    );
   }
 
   Future<void> _showCache() async {

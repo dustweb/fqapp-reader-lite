@@ -50,7 +50,10 @@ class DetailHero extends StatelessWidget {
   /// 分组卡片模式：将封面、精简元信息、核心指标条与标签收进一张纯白卡片。
   final bool card;
 
+  final bool expressiveBook;
+
   const DetailHero({
+    this.expressiveBook = false,
     this.coverTag,
     this.collapseController,
     super.key,
@@ -75,11 +78,9 @@ class DetailHero extends StatelessWidget {
     final stacked = MediaQuery.textScalerOf(context).scale(16) > 26;
     final centered = desktop && !compactDesktop && !horizontalDesktop;
     final tags = detail?.tags ?? const <String>[];
-    final rows = _rows(
-      palette,
-      centered: centered,
-      includeTags: !tagsBelowCover,
-    );
+    final rows = expressiveBook
+        ? _bookRows(palette)
+        : _rows(palette, centered: centered, includeTags: !tagsBelowCover);
     // #477：书名与作者支持长按复制（具体交互与中文选区的取舍见 CopyableText）。
     final info = Column(
       crossAxisAlignment: centered
@@ -93,7 +94,9 @@ class DetailHero extends StatelessWidget {
             textKey: const Key('detail_book_title'),
             style: TextStyle(
               color: palette.ink,
-              fontSize: horizontalDesktop
+              fontSize: expressiveBook
+                  ? 24
+                  : horizontalDesktop
                   ? 24
                   : desktop
                   ? 22
@@ -110,6 +113,7 @@ class DetailHero extends StatelessWidget {
       ],
     );
     final tile = DetailCoverTile(
+      expressiveBook: expressiveBook,
       item: item,
       desktop: desktop,
       compact: compactDesktop,
@@ -149,6 +153,40 @@ class DetailHero extends StatelessWidget {
             ],
           );
 
+    if (expressiveBook) {
+      final metrics = _cardMetrics();
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+        child: Column(
+          children: [
+            masthead,
+            if (metrics.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              Row(
+                key: const Key('detail_rating_line'),
+                children: [
+                  for (final (i, metric) in metrics.indexed) ...[
+                    if (i > 0)
+                      Container(width: 1, height: 24, color: palette.line),
+                    Expanded(
+                      child: _HeroMetricCell(
+                        palette: palette,
+                        value: metric.value,
+                        label: metric.label,
+                        starred: metric.starred,
+                        expressiveBook: true,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+            const SizedBox(height: 16),
+            Divider(height: 1, color: palette.line),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: desktop
           ? horizontalDesktop
@@ -286,12 +324,52 @@ class DetailHero extends StatelessWidget {
     );
   }
 
+  List<Widget> _bookRows(HomePalette palette) {
+    final book = detail;
+    final rank = book?.rankLabel ?? '';
+    final tags = <String>{
+      if (book != null && book.category.isNotEmpty) book.category,
+      ...?book?.tags,
+    };
+    return [
+      if (book?.author.name.isNotEmpty == true || item.author.trim().isNotEmpty)
+        _MetaLine(
+          palette: palette,
+          author: book?.author,
+          fallbackAuthor: item.author,
+          parts: const [],
+          onOpenAuthor: onOpenAuthor,
+          centered: false,
+          expressiveBook: true,
+        ),
+      if (tags.isNotEmpty)
+        _HeroTags(tags: tags.toList(), centered: false, wrap: true, card: true),
+      if (rank.isNotEmpty)
+        Row(
+          children: [
+            Icon(LucideIcons.trophy, size: 16, color: palette.accentText),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                rank,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: palette.accentText,
+                ),
+              ),
+            ),
+          ],
+        ),
+    ];
+  }
+
   List<({String value, String label, bool starred})> _cardMetrics() {
     final result = <({String value, String label, bool starred})>[];
     final score = detail?.scoreLabel ?? '';
     final readers = detail?.readLabel ?? '';
     final words = detail?.wordLabel ?? '';
-    final status = detail?.statusLabel ?? '';
+    final status = expressiveBook ? '' : detail?.statusLabel ?? '';
     if (score.isNotEmpty) {
       result.add((value: score, label: '评分', starred: true));
     }
@@ -299,13 +377,15 @@ class DetailHero extends StatelessWidget {
       final clean = readers.replaceAll('人在读', '').replaceAll('在读', '').trim();
       result.add((
         value: clean.isEmpty ? readers : clean,
-        label: '人在读',
+        label: expressiveBook ? '在读' : '人在读',
         starred: false,
       ));
     }
     if (words.isNotEmpty) {
       result.add((
-        value: words,
+        value: expressiveBook && words.endsWith('字')
+            ? words.substring(0, words.length - 1)
+            : words,
         label: status.isEmpty ? '字数' : status,
         starred: false,
       ));
@@ -371,7 +451,9 @@ class _HeroMetricCell extends StatelessWidget {
   final String label;
   final bool starred;
 
+  final bool expressiveBook;
   const _HeroMetricCell({
+    this.expressiveBook = false,
     required this.palette,
     required this.value,
     required this.label,
@@ -388,7 +470,11 @@ class _HeroMetricCell extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (starred) ...[
-              Icon(LucideIcons.star, size: 13, color: detailStarColor(palette)),
+              Icon(
+                expressiveBook ? Icons.star_rounded : LucideIcons.star,
+                size: expressiveBook ? 19 : 13,
+                color: detailStarColor(palette),
+              ),
               const SizedBox(width: 3),
             ],
             Flexible(
@@ -398,7 +484,7 @@ class _HeroMetricCell extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: palette.ink,
-                  fontSize: 15,
+                  fontSize: expressiveBook ? 18 : 15,
                   fontWeight: FontWeight.w600,
                   height: 1.25,
                   fontFeatures: detailNumericFeatures,
@@ -538,7 +624,9 @@ class _MetaLine extends StatelessWidget {
   final VoidCallback? onOpenAuthor;
   final bool centered;
 
+  final bool expressiveBook;
   const _MetaLine({
+    this.expressiveBook = false,
     required this.palette,
     required this.author,
     required this.fallbackAuthor,
@@ -558,7 +646,11 @@ class _MetaLine extends StatelessWidget {
         name.isNotEmpty &&
         author?.id.isNotEmpty == true &&
         onOpenAuthor != null;
-    final style = TextStyle(color: palette.muted, fontSize: 12, height: 1.5);
+    final style = TextStyle(
+      color: expressiveBook ? palette.ink : palette.muted,
+      fontSize: expressiveBook ? 14 : 12,
+      height: 1.5,
+    );
     final children = <Widget>[
       if (name.isNotEmpty)
         canOpen

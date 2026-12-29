@@ -11,16 +11,22 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     final generation = ++_readerNavigationGeneration;
     _pauseAutoTurn();
     _takeOverListening();
-    _setControlsVisible(false);
+    final request = ++_panelRequestGeneration;
     try {
       await _replacementStore.load();
     } catch (_) {
-      if (mounted && generation == _readerNavigationGeneration) {
+      if (mounted &&
+          _canOpenPendingPanel(request) &&
+          generation == _readerNavigationGeneration) {
         _showMessage('替换设置暂时无法读取，请重试');
       }
       return;
     }
-    if (!mounted || generation != _readerNavigationGeneration) return;
+    if (!mounted ||
+        !_canOpenPendingPanel(request) ||
+        generation != _readerNavigationGeneration) {
+      return;
+    }
     final bookConfig = ReaderStyleStore.instance.book(widget.bookId);
     final storedSnapshot = _replacementStore.snapshot;
     final snapshot = bookConfig.flag('useReplaceRule', true)
@@ -35,6 +41,7 @@ extension _ReaderPageFullSearch on _ReaderPageState {
     ReaderFullSearchPanelSelection? session;
     _readerPanelOpen = true;
     try {
+      _setControlsVisible(false);
       session = await showJellySheet<ReaderFullSearchPanelSelection>(
         context: context,
         reduceMotion: _reduceReaderMotion,

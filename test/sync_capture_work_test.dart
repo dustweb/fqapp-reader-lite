@@ -6,6 +6,63 @@ import 'package:fqapp/services/sync/sync_capture_work.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
 
 void main() {
+  test(
+    'shelf reconciliation replays field edits without reviving old rows',
+    () {
+      final original = <String, dynamic>{
+        'addedAt': 1,
+        'note': 'before',
+        'editedFields': ['note'],
+        'pinnedAt': 5,
+        'creationStatus': 1,
+      };
+      final refreshed = {...original, 'creationStatus': 0};
+      final replaced = {...original, 'addedAt': 2};
+      final before = SyncSnapshot({
+        for (final id in [
+          'edit',
+          'remove',
+          'remoteDelete',
+          'replaced',
+          'readd',
+        ])
+          's|book|$id': original,
+      });
+      final desired = SyncSnapshot({
+        's|book|edit': {
+          ...original,
+          'cover': 'manual',
+          'editedFields': ['cover', 'note'],
+        },
+        's|book|remove': refreshed,
+        's|book|replaced': replaced,
+        's|book|readd': refreshed,
+        's|book|new': original,
+      });
+      final live = SyncSnapshot({
+        's|book|edit': {...refreshed, 'cover': 'automatic'}
+          ..remove('note')
+          ..remove('editedFields')
+          ..remove('pinnedAt'),
+        's|book|remoteDelete': refreshed,
+        's|book|replaced': refreshed,
+        's|book|readd': replaced,
+      });
+      expect(desired.reconcileShelf(before, live).values, {
+        's|book|edit': {
+          'addedAt': 1,
+          'cover': 'manual',
+          'editedFields': ['cover'],
+          'creationStatus': 0,
+        },
+        's|book|replaced': replaced,
+        's|book|readd': replaced,
+        's|book|new': original,
+      });
+      expect(desired.values['s|book|edit']!['note'], 'before');
+    },
+  );
+
   testWidgets('reading updates batch until idle or the 30-second deadline', (
     tester,
   ) async {

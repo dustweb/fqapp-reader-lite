@@ -41,12 +41,23 @@ class BookUpdateSnapshot {
     this.title = '',
     this.cover = '',
     this.author = '',
+    this.creationStatus = -1,
   });
+
+  factory BookUpdateSnapshot.fromDetail(BookDetail detail) =>
+      BookUpdateSnapshot(
+        chapterCount: detail.serialCount,
+        title: detail.title,
+        cover: detail.cover,
+        author: detail.author.name,
+        creationStatus: detail.creationStatus,
+      );
 
   final int chapterCount;
   final String title;
   final String cover;
   final String author;
+  final int creationStatus;
 }
 
 Future<BookUpdateSnapshot> loadBookUpdateSnapshot(
@@ -69,12 +80,7 @@ Future<BookUpdateSnapshot> loadBookUpdateSnapshot(
   final detail = BookDetail.fromPayload(
     await ApiClient.instance.detail(bookId),
   );
-  return BookUpdateSnapshot(
-    chapterCount: detail.serialCount,
-    title: detail.title,
-    cover: detail.cover,
-    author: detail.author.name,
-  );
+  return BookUpdateSnapshot.fromDetail(detail);
 }
 
 /// 一轮批量更新探测：把 `bookIds` 的详情一次性拿回来。
@@ -103,12 +109,7 @@ Future<Map<String, BookUpdateSnapshot>> loadBookUpdateSnapshots(
   for (final row in rows) {
     final detail = BookDetail.fromPayload(row);
     if (detail.bookId.isEmpty) continue;
-    out[detail.bookId] = BookUpdateSnapshot(
-      chapterCount: detail.serialCount,
-      title: detail.title,
-      cover: detail.cover,
-      author: detail.author.name,
-    );
+    out[detail.bookId] = BookUpdateSnapshot.fromDetail(detail);
   }
   return out;
 }

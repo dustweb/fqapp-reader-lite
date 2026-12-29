@@ -162,7 +162,7 @@ extension _ReaderPageSelectionOverlay on _ReaderPageState {
         _selectionOverlayKey.currentContext?.findRenderObject() as RenderBox?;
     if (overlayBox == null || !overlayBox.attached) return null;
     final origin = overlayBox.globalToLocal(
-      entry.box.localToGlobal(Offset(caret.x, caret.top)),
+      entry.globalAnchor(Offset(caret.x, caret.top), line),
     );
     return (
       x: origin.dx,

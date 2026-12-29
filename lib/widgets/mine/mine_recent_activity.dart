@@ -41,6 +41,8 @@ enum _Filter {
   const _Filter(this.label);
   final String label;
 
+  bool get visible => this == all || DramaFeaturePreferences.allowsKind(name);
+
   bool accepts(Map<String, dynamic> entry) {
     final kind = entry['kind']?.toString() ?? 'book';
     if (!DramaFeaturePreferences.allowsKind(kind)) return false;
@@ -152,10 +154,7 @@ class _MineRecentActivityState extends State<MineRecentActivity> {
   }
 }
 
-_Filter _visibleFilter(_Filter filter) =>
-    !DramaFeaturePreferences.visible && filter == _Filter.video
-    ? _Filter.all
-    : filter;
+_Filter _visibleFilter(_Filter filter) => filter.visible ? filter : _Filter.all;
 
 class _AllRecent extends StatefulWidget {
   const _AllRecent({required this.initial});
@@ -180,7 +179,7 @@ class _AllRecentState extends State<_AllRecent> {
             child: ListenableBuilder(
               listenable: Listenable.merge([
                 store.historyListenable,
-                DramaFeaturePreferences.instance.enabled,
+                DramaFeaturePreferences.visibility,
               ]),
               builder: (context, _) {
                 final filter = _visibleFilter(_filter);
@@ -254,7 +253,7 @@ class _Filters extends StatelessWidget {
       child: Row(
         children: [
           for (final filter in _Filter.values)
-            if (filter != _Filter.video || DramaFeaturePreferences.visible)
+            if (filter.visible)
               Semantics(
                 selected: filter == selected,
                 button: true,

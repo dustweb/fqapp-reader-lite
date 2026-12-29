@@ -353,6 +353,7 @@ void main() {
                   'author': '作者甲',
                   'thumb_url': freshCover,
                   'serial_count': '120',
+                  'creation_status': '0',
                 },
               },
               directoryLoader: (id, {String tab = '小说'}) async => const [],
@@ -363,6 +364,7 @@ void main() {
         await pumpReaderAndSettle(tester);
 
         expect(ShelfStore.instance.recordOf(book)!.item.cover, freshCover);
+        expect(ShelfStore.instance.recordOf(book)!.item.creationStatus, 0);
 
         // User-edited cover must not be overwritten by DetailPage.
         const userCover = 'https://custom.example/user-edited.jpg';
@@ -370,15 +372,7 @@ void main() {
           final existing = ShelfStore.instance.recordOf(book)!;
           await ShelfStore.instance.updateRecord(
             existing.copyWith(
-              item: MediaItem(
-                id: book.id,
-                title: book.title,
-                cover: userCover,
-                author: book.author,
-                badge: book.badge,
-                ep: book.ep,
-                kind: book.kind,
-              ),
+              item: existing.item.copyWith(cover: userCover),
               editedFields: const {'cover'},
             ),
           );
@@ -410,6 +404,7 @@ void main() {
         );
         await pumpReaderAndSettle(tester);
         expect(ShelfStore.instance.recordOf(book)!.item.cover, userCover);
+        expect(ShelfStore.instance.recordOf(book)!.item.creationStatus, 0);
 
         // Series detail also writes back refreshed cover for shelved drama.
         final drama = MediaItem(

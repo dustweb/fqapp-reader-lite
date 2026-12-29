@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -149,6 +150,40 @@ void main() {
     expect(enabled.floatingOrder, legacy.floatingOrder);
     expect(enabled.bottomTools, legacy.bottomTools);
   });
+
+  testWidgets(
+    'Expressive chrome follows the reader brightness and leaves e-ink monochrome',
+    (t) async {
+      await t.binding.setSurfaceSize(const Size(400, 840));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      for (final preset in [ReaderThemePreset.dark, ReaderThemePreset.eink]) {
+        await t.pumpWidget(
+          _chromeHarness(
+            const Size(400, 840),
+            [],
+            preset: preset,
+            style: AppThemeStyle.expressive,
+          ),
+        );
+        await t.pumpAndSettle();
+        final button = t.widget<TextButton>(
+          find.byKey(const ValueKey('reader-shelf-button')),
+        );
+        final tint = button.style?.backgroundColor?.resolve({});
+        final slider = SliderTheme.of(
+          t.element(find.byKey(const ValueKey('reader-chapter-seek'))),
+        );
+        if (preset == ReaderThemePreset.dark) {
+          final colors = AppTheme.expressiveScheme(Brightness.dark);
+          expect(tint, colors.primaryContainer);
+          expect(slider.activeTrackColor, colors.primary);
+        } else {
+          expect(tint, isNull);
+          expect(slider.trackHeight, 20);
+        }
+      }
+    },
+  );
 
   for (final style in AppThemeStyle.values) {
     testWidgets('$style 默认完整八工具四列两行且正文无侧栏', (tester) async {
@@ -654,6 +689,7 @@ void main() {
       'classic-reader-add-bookmark': '添加书签',
       'classic-reader-bookmarks': '书签管理',
       'classic-reader-full-search': '全文搜索',
+      'classic-reader-find': '本章查找',
       'classic-reader-refresh-chapter': '刷新本章',
     }.entries) {
       final button = find.byKey(ValueKey(entry.key));
@@ -666,7 +702,7 @@ void main() {
     }
     expect(
       find.descendant(of: sheet, matching: find.byType(TextButton)),
-      findsNWidgets(5),
+      findsNWidgets(6),
     );
     for (final label in ['评分', '加入书架', '缓存', '本章评论']) {
       expect(
@@ -687,6 +723,85 @@ void main() {
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('经典更多菜单打开时正文加载完成，本章查找随之可用', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    final pending = Completer<String>();
+    await _mountReader(
+      tester,
+      store,
+      disableAnimations: true,
+      waitForChapter: false,
+      chapterLoader: (_) => pending.future,
+    );
+    // The loading indicator keeps scheduling frames until pending completes.
+    Future<void> pumpLoading() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
+    await pumpLoading();
+    if (!_controlsOpen()) {
+      await tester.tapAt(tester.getCenter(find.byType(ReaderPage)));
+      await pumpLoading();
+    }
+    await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+    await pumpLoading();
+    final entry = find.byKey(const ValueKey('classic-reader-find'));
+    final fullSearch = find.byKey(const ValueKey('classic-reader-full-search'));
+    expect(tester.widget<TextButton>(entry).onPressed, isNull);
+    expect(tester.widget<TextButton>(fullSearch).onPressed, isNotNull);
+    pending.complete('章节内容已完成加载。');
+    await pumpReaderAndSettle(tester);
+    expect(tester.widget<TextButton>(entry).onPressed, isNotNull);
+    await tester.tap(entry);
+    await pumpReaderAndSettle(tester);
+    expect(find.byKey(const ValueKey('reader-find-field')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('经典更多菜单退出中销毁阅读页不会继续打开查找', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    await _mountReader(tester, store);
+    await _openControls(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+    await pumpReaderAndSettle(tester);
+    final entry = find.byKey(const ValueKey('classic-reader-find'));
+    final route = ModalRoute.of(tester.element(entry))!;
+    await tester.tap(entry);
+    expect(route.isCurrent, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpReaderAndSettle(tester);
+    expect(find.byKey(const ValueKey('reader-find-field')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('经典更多菜单的本章查找可以直接跳转到末条', (tester) async {
+    final store = AppThemeStyleStore();
+    addTearDown(store.dispose);
+    await store.select(AppThemeStyle.classic);
+    await _mountReader(tester, store);
+    await _openControls(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-classic-more')));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('classic-reader-find')));
+    await pumpReaderAndSettle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-find-field')),
+      '经典外壳',
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await pumpReaderAndSettle(tester);
+    await tester.tap(find.byKey(const ValueKey('reader-find-previous')));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('经典外壳  30/30'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -713,6 +828,7 @@ void main() {
                     preset: ReaderThemePreset.light,
                     canBookmark: ready,
                     canSearch: ready,
+                    canFind: ready,
                   ),
                 );
               },
@@ -727,6 +843,7 @@ void main() {
       'classic-reader-add-bookmark': 'bookmark',
       'classic-reader-bookmarks': 'bookmarks',
       'classic-reader-full-search': 'search',
+      'classic-reader-find': 'find',
     }.entries) {
       await tester.tap(find.text('open'));
       await pumpReaderAndSettle(tester);
@@ -751,6 +868,7 @@ void main() {
     for (final key in [
       'classic-reader-add-bookmark',
       'classic-reader-full-search',
+      'classic-reader-find',
     ]) {
       expect(
         tester.widget<TextButton>(find.byKey(ValueKey(key))).onPressed,
@@ -2180,6 +2298,7 @@ Future<void> _mountReader(
   Map<String, Object> preferences = const {},
   bool disableAnimations = false,
   bool audioScope = false,
+  bool waitForChapter = true,
 }) async {
   SharedPreferences.setMockInitialValues(preferences);
   tester.view.physicalSize = size;
@@ -2230,15 +2349,16 @@ Future<void> _mountReader(
       home: page,
     ),
   );
-  await pumpReaderAndSettle(tester);
+  if (waitForChapter) await pumpReaderAndSettle(tester);
 }
 
 Widget _chromeHarness(
   Size size,
   List<String> fired, {
   ReaderThemePreset preset = ReaderThemePreset.light,
+  AppThemeStyle style = AppThemeStyle.classic,
 }) => MaterialApp(
-  theme: AppTheme.createTheme(Brightness.light, style: AppThemeStyle.classic),
+  theme: AppTheme.createTheme(Brightness.light, style: style),
   home: MediaQuery(
     data: MediaQueryData(size: size, textScaler: const TextScaler.linear(2)),
     child: Scaffold(

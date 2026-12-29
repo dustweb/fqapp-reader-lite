@@ -1078,7 +1078,11 @@ String normalizeChapterText(
 /// Splits plain text from either the network or an existing offline cache.
 /// Soft line wrapping and the two-character first-line indent are display
 /// concerns, so cached text keeps its content and internal spacing intact.
-List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
+List<String> splitChapterParagraphs(
+  String text, {
+  String chapterTitle = '',
+  bool preserveBom = false,
+}) {
   final paragraphs = <String>[];
   var start = 0;
   var needsCleanup = false;
@@ -1100,7 +1104,10 @@ List<String> splitChapterParagraphs(String text, {String chapterTitle = ''}) {
     if (i > start) {
       var line = text.substring(start, i);
       if (needsCleanup) {
-        line = sanitizeTxtForDisplay(line).replaceAll('\u00a0', ' ');
+        line = sanitizeTxtForDisplay(
+          line,
+          preserveBom: preserveBom,
+        ).replaceAll('\u00a0', ' ');
       }
       final paragraph = _trimParagraph(line);
       if (paragraph.isNotEmpty) paragraphs.add(paragraph);

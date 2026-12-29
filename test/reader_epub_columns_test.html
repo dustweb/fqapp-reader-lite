@@ -1,0 +1,153 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>EPUB column regression</title>
+<style>
+  section + section { break-before: column }
+  p { text-indent: 2em }
+</style>
+<script src="../android/app/src/main/assets/reader_epub.js"></script>
+<body>
+<script>
+'use strict';
+// Every probe occupies one column, followed by a clean column. In a
+// spread, put clean columns on both sides to catch both directions.
+const query = new URLSearchParams(location.search);
+const columns = query.has('spread') ? 2 : 1;
+const publisher = query.has('publisher');
+const flow = query.has('flow');
+const ink = '#d91333';
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260">' +
+  '<rect width="900" height="260" fill="' + ink + '"/></svg>';
+const url = 'data:image/svg+xml;base64,' + btoa(svg);
+const long = '0123456789'.repeat(6);
+const probes = {
+  pre: '<pre>  const x = ' + long + '\n  end</pre>',
+  nowrap: '<p style="white-space:nowrap">' + long + '</p>',
+  link: '<p><a style="white-space:nowrap" href="#end">' + long + '</a></p>',
+  table: '<table width="600"><tr><td>first</td><td>middle</td><td>last</td></tr></table>',
+  cells: '<table><tr>' + '<td nowrap>abc</td>'.repeat(20) + '</tr></table>',
+  list: '<ul style="width:600px"><li>' + long + '</li></ul>',
+  block: '<div style="width:620px">' + long + '</div>',
+  math: '<p><math><mtext>' + long + '</mtext></math></p>',
+  negative: '<p><img style="margin-left:-52px" src="' + url + '"></p>',
+  scale: '<p><img style="transform-origin:left;transform:scale(1.5)" src="' + url + '"></p>',
+  centered: '<p><img style="transform:scale(1.25)" src="' + url + '"></p>',
+  fixed: '<div style="position:fixed;top:0;left:0">fixed</div>',
+  background: '<div style="width:100vw;height:90px;background-image:url(' + url + ');background-size:cover">background</div>',
+  shadow: '<p style="text-shadow:56px 0 #d91333;box-shadow:36px 0 #d91333">' + long + '</p>',
+  rule: '<hr style="width:600px;height:6px;background:#d91333"><p>end</p>'
+};
+const nodes = [], media = [], events = [], slots = [];
+let lengthInBook = 0, id = 0;
+function column(name, html, marked) {
+  const section = document.createElement('section');
+  section.innerHTML = html;
+  document.body.appendChild(section);
+  const slot = {section, name, marked, start:lengthInBook};
+  slots.push(slot);
+  for (const el of section.querySelectorAll('*')) {
+    el.setAttribute('data-fq-epub-node', String(++id));
+    if (el.tagName === 'IMG') {
+      media.push({element:id, start:lengthInBook, end:++lengthInBook});
+      lengthInBook++;
+    }
+    for (const child of el.childNodes) {
+      if (child.nodeType !== Node.TEXT_NODE) continue;
+      const text = child.data;
+      nodes.push({element:id, text, runs:[[0,text.length,lengthInBook,lengthInBook+text.length,1]]});
+      lengthInBook += text.length + 1;
+    }
+  }
+}
+if (flow) {
+  // A natural break exercises the offset inside a paragraph, independent
+  // of the explicit column breaks used to isolate the individual probes.
+  document.querySelector('style').textContent = '';
+  column('pre', probes.pre, true);
+  for (let i = 0; i < 35; i++) {
+    column('body', '<p>' + i + ' Read this line after a page turn. '.repeat(3) + '</p>', false);
+  }
+} else {
+  for (const [name, html] of Object.entries(probes)) {
+    if (columns === 2) column(name, '<p>before</p>', false);
+    column(name, html, true);
+    column(name, '<p>clean</p>', false);
+    if (columns === 2) column(name, '<p>after</p>', false);
+  }
+  // An oversized rule at the very end used to add a blank page.
+  column('tail', probes.rule, true);
+  if (columns === 2) column('tail', probes.rule, true);
+}
+window.FqReader = {event: json => events.push(JSON.parse(json))};
+function check(value, message) {
+  if (!value) throw Error(message);
+}
+async function wait(type) {
+  for (let i = 0; i < 240; i++) {
+    const item = events.find(e => e.type === type || e.type === 'error');
+    if (item) {
+      check(item.type !== 'error', item.message);
+      return item;
+    }
+    await new Promise(requestAnimationFrame);
+  }
+  throw Error('Missing ' + type);
+}
+async function show(index, restore) {
+  events.length = 0;
+  const slot = slots[index * columns];
+  window.__fqEpub.command(restore
+    ? {name:'goTo',offset:slot.start,requestId:'restore'}
+    : {name:'page',index,requestId:'turn'});
+  const result = await wait('position');
+  check(result.pageIndex === index && result.offset === slot.start,
+    slot.name + ' wrong anchor ' + [result.pageIndex,result.offset] + ' expected ' + [index,slot.start]);
+  return slot.name;
+}
+async function run() {
+  const options = {paged:true,columns,indent:2,fontSize:18,forceColor:true,color:ink,accentColor:ink,
+    paddingLeft:20,paddingRight:20,background:'#fff',features:{publisher}};
+  const offset = Number(query.get('offset') || 0);
+  window.__fqEpub.boot({docKey:'columns',section:0,contentRevision:1,options,offset,
+    projection:{nodes,media,sourceLength:lengthInBook}});
+  const ready = await wait('ready');
+  for (const slot of slots) {
+    if (!slot.marked) slot.section.querySelector('p').style.setProperty('color','#222','important');
+  }
+  if (flow) {
+    let result = ready;
+    if (offset === 0) {
+      events.length = 0;
+      window.__fqEpub.command({name:'next',requestId:'flow'});
+      result = await wait('position');
+    }
+    check(result.pageIndex === 1 && result.offset >= slots[1].start, 'Resumed on a previous line');
+    check(!offset || result.offset === offset, 'Changed saved offset');
+    window.pixelProbe = {offset:result.offset};
+    return;
+  }
+  check(ready.pageCount === slots.length / columns, 'Unexpected pages ' + ready.pageCount);
+  const stride = innerWidth / columns;
+  for (const [index, slot] of slots.entries()) {
+    // Check source glyphs too. A clip over the gutter must never pass by
+    // simply hiding the end of a line or dropping the final table cells.
+    const walker = document.createTreeWalker(slot.section, NodeFilter.SHOW_TEXT);
+    let text;
+    while ((text = walker.nextNode())) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const rects = Array.from(range.getClientRects());
+      check(rects.length && rects.every(r => r.left >= index * stride - .5 && r.right <= (index + 1) * stride + .5),
+        slot.name + ' text outside column ' + index);
+    }
+  }
+  check(getComputedStyle(document.querySelector('pre')).whiteSpace === 'pre-wrap', 'Code lost whitespace');
+  check(document.querySelectorAll('td').length === 23, 'Missing table cells');
+  await show(1);
+  await show(0);
+  await show(1, true);
+  window.pixelProbe = {show, count:ready.pageCount, columns};
+}
+run().then(() => { document.title = 'PASS'; }, e => { document.title = 'FAIL ' + e; });
+</script>

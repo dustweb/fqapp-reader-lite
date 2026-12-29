@@ -533,6 +533,63 @@ void main() {
     expect(players, hasLength(2));
   });
 
+  test(
+    'feed uses current quality even when revisiting a parked series',
+    () async {
+      await QualityMemory.setPreference(DramaPlaybackQuality.p720);
+      final players = <ControlledNativePlayer>[];
+      final session = InlineVideoPlayback(
+        directoryLoader: (id, tab) async => [
+          [Chapter(itemId: '$id-1', title: '第 1 集', volumeName: '剧集')],
+        ],
+        contentLoader: (itemId, tab) async => {
+          'video_url': 'https://example.invalid/$itemId-default.mp4',
+          'variants': [
+            for (final height in [1080, 720])
+              {
+                'name': '${height}P',
+                'url': 'https://example.invalid/$itemId-$height.mp4',
+                'quality_height': height,
+              },
+          ],
+        },
+        playerFactory: () {
+          final player = ControlledNativePlayer();
+          players.add(player);
+          return player;
+        },
+        historyStore: MemoryReaderStore(),
+      );
+      addTearDown(session.dispose);
+      await session.activate(_series('a'));
+      expect(
+        players.single.calls.first,
+        'create:https://example.invalid/a-1-720.mp4',
+      );
+      await session.switchVariant(session.currentVariant!);
+      expect(players, hasLength(1));
+      expect(QualityMemory.nameFor('a'), '720P');
+      await session.activate(_series('b'));
+      await QualityMemory.setPreference(DramaPlaybackQuality.highest);
+      expect(players, hasLength(2));
+      await session.activate(_series('a'));
+      expect(
+        players.last.calls.first,
+        'create:https://example.invalid/a-1-1080.mp4',
+      );
+      await session.activate(_series('b'));
+      expect(
+        players.last.calls.first,
+        'create:https://example.invalid/b-1-1080.mp4',
+      );
+      final previousCount = players.length;
+      await QualityMemory.setPreference(DramaPlaybackQuality.p1080);
+      await session.activate(_series('a'));
+      expect(players, hasLength(previousCount));
+      expect(session.currentVariant?.name, '1080P');
+    },
+  );
+
   test('quality choice carries to the next episode by name (#60)', () async {
     final players = <ControlledNativePlayer>[];
     Map<String, dynamic> payload(String itemId) => {
@@ -574,6 +631,18 @@ void main() {
       players.single.calls,
       contains('create:https://example.invalid/a-1-720.mp4'),
     );
+
+    // 自动和 720P 指向同一条流，切换偏好无需重新创建播放器。
+    for (final quality in [
+      DramaPlaybackQuality.p720,
+      DramaPlaybackQuality.automatic,
+    ]) {
+      await session.pause();
+      await QualityMemory.setPreference(quality);
+      await session.resume();
+      expect(players, hasLength(1));
+      expect(players.single.isPlaying, isTrue);
+    }
 
     await session.switchVariant(
       const EpisodeVariant(
@@ -742,6 +811,7 @@ void main() {
     expect(session.playing.value, isFalse);
     expect(session.wantsPlay, isTrue, reason: 'EOF must remain replayable');
     expect(store.entry?['episodeId'], 'a-3');
+    expect(store.entry?['author'], '演员');
     expect(store.entry?['episode'], 2);
     expect(
       store.entry?['position'],

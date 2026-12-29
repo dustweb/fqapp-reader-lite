@@ -5,7 +5,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
-import '../expressive/expressive_motion.dart';
+import '../home/home_design.dart';
 
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -14,7 +14,6 @@ import '../../services/reader_device.dart';
 import '../../services/reader_background_library.dart';
 import 'settings/reader_background_gallery.dart';
 import '../../services/reader_preferences.dart';
-import '../../services/reader_config_values.dart';
 import '../app_ui/app_ui_scope.dart';
 import '../system_insets_scope.dart';
 import '../wenku/wenku_ui.dart';
@@ -50,6 +49,7 @@ Future<void> showReaderSettingsSheet({
   required bool autoTurnActive,
   required VoidCallback? onAutoTurn,
   ValueChanged<TransitionRoute<dynamic>>? onRoute,
+  bool nativeEpub = false,
   bool einkOverride = false,
   bool oledOverride = false,
   VoidCallback? onTextReplacement,
@@ -97,6 +97,7 @@ Future<void> showReaderSettingsSheet({
           onFollowSystem: onFollowSystem,
           autoTurnActive: autoTurnActive,
           onAutoTurn: onAutoTurn,
+          nativeEpub: nativeEpub,
           einkOverride: einkOverride,
           oledOverride: oledOverride,
           onTextReplacement: onTextReplacement,
@@ -130,6 +131,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
     required this.onFollowSystem,
     required this.autoTurnActive,
     required this.onAutoTurn,
+    this.nativeEpub = false,
     this.einkOverride = false,
     this.oledOverride = false,
     this.onTextReplacement,
@@ -156,6 +158,7 @@ class ReaderAppearanceSheet extends StatefulWidget {
   final VoidCallback onFollowSystem;
   final bool autoTurnActive;
   final VoidCallback? onAutoTurn;
+  final bool nativeEpub;
   final bool einkOverride;
   final bool oledOverride;
   final VoidCallback? onTextReplacement;
@@ -311,21 +314,6 @@ class _ReaderAppearanceSheetState
     );
   }
 
-  ReaderConfigValues _themeStyle(ReaderThemePreset theme) {
-    final suffix = theme.isEink
-        ? 'EInk'
-        : theme.isDark
-        ? 'Night'
-        : '';
-    return value.style.remove(['textColor$suffix']).update({
-      'bgType$suffix': 0,
-      'bgStr$suffix':
-          '#${theme.backgroundColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-      'textAccentColor$suffix':
-          '#${theme.accentColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
-    });
-  }
-
   Future<void> _openGallery({String? modeSuffix, VoidCallback? refresh}) async {
     if (_backgroundLocked) return;
     _flushAll();
@@ -372,13 +360,7 @@ class _ReaderAppearanceSheetState
   }
 
   void _disableBackgroundImage() {
-    _apply(
-      value.copyWith(
-        useCustomImage: false,
-        clearCustomImagePath: true,
-        style: _themeStyle(value.themePreset),
-      ),
-    );
+    _apply(value.selectPaperPreset(value.themePreset));
     flushPreferences();
   }
 
@@ -508,7 +490,8 @@ class _ReaderAppearanceSheetState
 
   /// Brightness: the old Material [Slider] plus 跟随系统. Dragging goes to the
   /// page immediately; release settles the device write and the last value.
-  bool get _expressive => !_reduceMotion && expressiveControls(context);
+  bool get _expressive =>
+      !_displayPreset.isEink && HomePalette.of(context).builtInExpressive;
 
   Widget _levelSlider({
     required Key key,
@@ -751,14 +734,7 @@ class _ReaderAppearanceSheetState
         key: ValueKey('reader-theme-${choice.name}'),
         onTap: _backgroundLocked
             ? null
-            : () => _apply(
-                value.copyWith(
-                  themePreset: choice,
-                  clearCustomBackground: true,
-                  useCustomImage: false,
-                  style: _themeStyle(choice),
-                ),
-              ),
+            : () => _apply(value.selectPaperPreset(choice)),
         borderRadius: BorderRadius.circular(diameter / 2),
         child: Container(
           width: diameter,
@@ -1007,6 +983,7 @@ class _ReaderAppearanceSheetState
   Future<void> _openMore() async {
     _flushAll();
     final result = await showReaderMoreSettings(
+      nativeEpub: widget.nativeEpub,
       context: context,
       initialValue: value,
       einkOverride: widget.einkOverride,
@@ -1059,6 +1036,7 @@ class _ReaderAppearanceSheetState
               onClose: _flushAll,
               children: [
                 ReaderTypographySettings(
+                  nativeEpub: widget.nativeEpub,
                   value: value,
                   backgroundLocked: _backgroundLocked,
                   onPickTitleFont: widget.onPickFont,
@@ -1216,6 +1194,7 @@ class _ReaderAppearanceSheetState
 
   Widget _typography(ReaderTypographyCategory category) =>
       ReaderTypographySettings(
+        nativeEpub: widget.nativeEpub,
         value: value,
         onChanged: _apply,
         backgroundLocked: _backgroundLocked,
@@ -1660,14 +1639,7 @@ class _ReaderAppearanceSheetState
                           value.customBackgroundColor == null)),
               onPressed: _backgroundLocked
                   ? null
-                  : () => _apply(
-                      value.copyWith(
-                        themePreset: choice,
-                        clearCustomBackground: true,
-                        useCustomImage: false,
-                        style: _themeStyle(choice),
-                      ),
-                    ),
+                  : () => _apply(value.selectPaperPreset(choice)),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

@@ -18,7 +18,10 @@ class DetailIdRow extends StatelessWidget {
   /// Optional caption after the id, e.g. a sequence label.
   final String? note;
 
+  final bool expressiveBook;
+
   const DetailIdRow({
+    this.expressiveBook = false,
     super.key,
     required this.id,
     this.note,
@@ -70,7 +73,16 @@ class DetailIdRow extends StatelessWidget {
                 ),
               );
             },
-            child: Text('复制', style: mono),
+            child: expressiveBook
+                ? SizedBox.square(
+                    dimension: 48,
+                    child: Icon(
+                      Icons.copy_rounded,
+                      size: 16,
+                      color: palette.muted,
+                    ),
+                  )
+                : Text('复制', style: mono),
           ),
         ],
       ),

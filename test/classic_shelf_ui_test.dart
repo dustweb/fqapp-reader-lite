@@ -1037,7 +1037,7 @@ void main() {
         find.byKey(const Key('classic-shelf-active-filters')),
         findsOneWidget,
       );
-      expect(find.text('已筛选 · 想读'), findsOneWidget);
+      expect(find.text('想读 · 本地导入'), findsOneWidget);
       final clear = tester
           .widget<TextButton>(
             find.byKey(const Key('classic-shelf-clear-filters')),

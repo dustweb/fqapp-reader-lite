@@ -580,7 +580,7 @@ MuMu 实例 `0` / Android 12 / `127.0.0.1:16385` 已在公共修复包 `a9e68a0d
 <details>
 <summary>用 Python 3 复算表格</summary>
 
-[逐轮计时 CSV](.github/pr-assets/10wh-mumu-samples.csv) 每行记录一次进程内一项操作的计时。`run` 为各套件的运行顺序，`us_1` 至 `us_9` 按采样顺序记录去掉预热后的微秒数，空字段无样本。在仓库根目录运行以下代码可复核已有统计。
+[逐轮计时 CSV](docs/benchmarks/10wh-mumu-samples.csv) 每行记录一次进程内一项操作的计时。`run` 为各套件的运行顺序，`us_1` 至 `us_9` 按采样顺序记录去掉预热后的微秒数，空字段无样本。在仓库根目录运行以下代码可复核已有统计。
 
 ```python
 import csv
@@ -588,7 +588,7 @@ from collections import defaultdict
 from statistics import median
 
 data = defaultdict(list)
-with open(".github/pr-assets/10wh-mumu-samples.csv", encoding="utf-8", newline="") as f:
+with open("docs/benchmarks/10wh-mumu-samples.csv", encoding="utf-8", newline="") as f:
     for row in csv.DictReader(f):
         key = row["suite"], row["operation"], row["variant"]
         data[key].extend(int(v) for k, v in row.items() if k.startswith("us_") and v)
@@ -1019,7 +1019,7 @@ App 通过 `ApiClient` 调用后端 **`/api/v1/*` 业务路由**（Rust 核心 `
 - 分页跨章回翻以章末文字位置为锚点；段评气泡异步到达并增加页数后仍停在末页，不沿用首次排版的末页起点。用户实际翻页后恢复普通页首锚点，显式「上一章」按钮仍进入章首
 - 滑动/覆盖翻页按起手以来的手指位移推进，页面从屏幕边沿进入，不因触点位置瞬间跳动；反向拖动退回起手位置，单次手势最多推进一页，接手未结束的翻页动画时保留当前页面位移。章节边界沿用原有翻章路径
 - 分页按当前字体、字号、留白与窗口尺寸计算，保留完整文本行；页脚显示本章真实页码，排版变化和横竖屏切换后重新计算
-- 页眉显示书名与章节，页脚显示章节序号、全书进度、时间和电量；可在排版面板关闭阅读信息。全书百分比按章节与章内位置估算
+- 页眉显示书名与章节，页脚显示章节序号、全书进度、时间和电量；可在排版面板关闭阅读信息。全书百分比按章节与章内位置估算。隐藏页脚前后的正文可用高度见 [#662 布局测量数据](docs/benchmarks/reader-footer-662-measurements.json)（Windows 上的 Flutter 组件测试）
 - 字号、字重、字距、行距、段距、标题大小与对齐、上下左右留白和四种阅读背景实时预览并保存
 - 设置 → 更多设置 → 显示提供「正文对话高亮」，默认关闭，独立于听书的「朗读句高亮」；样式可选自动、背景、下划线，自动在墨水屏使用下划线
 - 对话按成对的 `“”`、`‘’`、`「」`、`『』` 和英文双引号识别，可跨段落；未闭合引号不延伸高亮到章末。标记使用替换后的显示文本与已有字形坐标，不改正文、复制内容、段评和播放定位，也不因开关或样式变化重新分页；分页、滚动及连续阅读的相邻章节共用这一路径

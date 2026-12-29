@@ -41,6 +41,7 @@ class DownloadTaskItem {
     this.progress,
     this.failedUnits = 0,
     this.missingTextChapters = const [],
+    this.textFetchErrors = const {},
     this.errorMessage,
     this.canPause = false,
     this.canResume = false,
@@ -69,6 +70,7 @@ class DownloadTaskItem {
   final double? progress;
   final int failedUnits;
   final List<Chapter> missingTextChapters;
+  final Map<String, String> textFetchErrors;
   final String detailText;
   final String? errorMessage;
   final bool canPause;
@@ -269,7 +271,7 @@ class DownloadManager {
               ? '已保存 ${state.completed} 章正文，其中 $missingImages 章插图未下载完，可补下重试'
               : (state.message ?? '下载完成 · 共 ${state.completed} 章，可离线阅读'),
         DownloadTaskStatus.incomplete =>
-          '已保存 ${state.completed}/${state.total} 章，${state.missingTextChapters.length} 章正文为空'
+          '已保存 ${state.completed}/${state.total} 章，${state.missingTextSummary}'
               '${missingImages > 0 ? '，$missingImages 章缺图' : ''}',
         DownloadTaskStatus.failed =>
           '已保存 ${state.completed}/${state.total} 章，可点击重试继续下载',
@@ -285,6 +287,7 @@ class DownloadManager {
           status: status,
           completedUnits: state.completed,
           missingTextChapters: state.missingTextChapters,
+          textFetchErrors: state.textFetchErrors,
           totalUnits: state.total,
           unitLabel: '章',
           progress: progress,

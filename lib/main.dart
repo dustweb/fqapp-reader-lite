@@ -17,6 +17,7 @@ import 'widgets/desktop_shell_scope.dart';
 import 'services/native_player.dart';
 import 'services/desktop_platform.dart';
 import 'services/desktop_listening_volume.dart';
+import 'services/desktop_volume_boost.dart';
 import 'services/platform_capabilities.dart';
 import 'services/platform_channel.dart';
 
@@ -37,11 +38,13 @@ import 'services/linux_platform.dart';
 import 'services/ios_platform.dart';
 
 import 'pages/home_page.dart';
+import 'pages/windows_immersive_page.dart';
 import 'pages/api_service_page.dart';
 import 'pages/audio_page.dart';
 import 'pages/cached_library_page.dart';
 import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
+import 'pages/legado_import_link.dart';
 import 'pages/mine_page.dart';
 import 'pages/plugin_source_pages.dart';
 import 'pages/theme_page.dart';
@@ -74,6 +77,7 @@ import 'services/drama_mute_preferences.dart';
 import 'services/drama_orientation.dart';
 import 'services/player_panel_preferences.dart';
 import 'services/player_preferences.dart';
+import 'services/quality_memory.dart';
 import 'services/pip_service.dart';
 import 'services/player_layout_preferences.dart';
 import 'services/backend_service.dart';
@@ -95,6 +99,8 @@ import 'services/home_feed_cache.dart';
 import 'services/haptic_preferences.dart';
 import 'services/library_store.dart';
 import 'services/last_read_launcher.dart';
+import 'services/legado_cache_foreground.dart';
+import 'services/legado_cache_queue.dart';
 import 'services/legado_source_store.dart';
 import 'services/legacy_ui_notice.dart';
 import 'services/plugin_manager.dart';
@@ -375,6 +381,7 @@ Future<void> _loadLocalData() async {
     // 解码器偏好必须先进内存：`NativePlayer.create` 在起播路径上直接读它，
     // 不能在那里再 await 读盘（见 DecoderPreferenceCache 的说明）。
     optional(DecoderPreferenceCache.load),
+    optional(QualityMemory.load),
     // 播放器独立音量同理：起播与解除静音直接读内存里的档位。
     optional(PlayerPanelPreferences.loadVolumeLevel),
     if (isMediaDesktop) optional(DesktopListeningVolume.load),
@@ -390,6 +397,8 @@ Future<void> _loadLocalData() async {
     optional(() async => TabletPreferences.instance.load(await spFuture)),
     themeStyleFuture,
   ]);
+  LegadoCacheForeground.instance.install();
+  await optional(LegadoCacheQueue.instance.restore);
   unawaited(optional(AudioPreferences.instance.load));
   // Until the saved profile loads, retain history so a startup write cannot
   // turn old cloud records into deletions.
@@ -444,6 +453,7 @@ Future<void> _loadLocalData() async {
     // Apply the saved visibility before any shell pages mount.
     DramaFeaturePreferences.instance.load(sp);
     DramaMutePreferences.instance.loadFrom(sp);
+    if (isMediaDesktop) DesktopVideoGain.instance.loadFrom(sp);
     DramaOrientation.load(sp);
     // Load startup default page & auto-resume after drama visibility so hidden
     // entry fallback resolves cleanly on the very first shell frame.
@@ -544,6 +554,10 @@ class _FqAppState extends State<FqApp> {
       ? DesktopPlatform.navigatorKey
       : GlobalKey<NavigatorState>();
   final _localDataReady = Completer<void>();
+  late final _sourceLinks = LegadoImportLinks(
+    _navigatorKey,
+    _localDataReady.future,
+  );
   bool _lastMaterialEink = einkModeNotifier.value;
   Color? _lastExpressiveSeed;
 
@@ -551,6 +565,7 @@ class _FqAppState extends State<FqApp> {
   void initState() {
     super.initState();
     AiRequestForeground.onOpen = _aiTaskRoutes.open;
+    _sourceLinks.attach();
     _appearanceLifecycle = AppLifecycleListener(onResume: _refreshAccent);
   }
 
@@ -576,6 +591,7 @@ class _FqAppState extends State<FqApp> {
 
   @override
   void dispose() {
+    _sourceLinks.dispose();
     if (AiRequestForeground.onOpen == _aiTaskRoutes.open) {
       AiRequestForeground.onOpen = null;
     }
@@ -770,21 +786,23 @@ class _FqAppState extends State<FqApp> {
                         AppLocalizations.delegate,
                         ...GlobalMaterialLocalizations.delegates,
                       ],
-                      home: AndroidBackGuard(
-                        controller: _androidBack,
-                        child: AppBootstrap(
-                          backendStarter:
-                              widget.backendStarter ??
-                              BackendService.instance.start,
-                          initializer: _initializeData,
-                          child: RootShell(
-                            backendStarter: widget.backendStarter,
-                            takeReturnedInstall: Platform.isAndroid
-                                ? AndroidUpdatePlatform.takeReturnedInstall
-                                : null,
-                          ),
-                        ),
-                      ),
+                      // A cold-start source link still opens the normal shell.
+                      // The observer offers the preview after the stores open.
+                      onGenerateInitialRoutes:
+                          LegadoImportLinks.handles(
+                            WidgetsBinding
+                                .instance
+                                .platformDispatcher
+                                .defaultRouteName,
+                          )
+                          ? (_) => [
+                              MaterialPageRoute<void>(
+                                settings: const RouteSettings(name: '/'),
+                                builder: _buildHome,
+                              ),
+                            ]
+                          : null,
+                      routes: {'/': _buildHome},
                     );
                   },
                 );
@@ -795,6 +813,20 @@ class _FqAppState extends State<FqApp> {
       },
     );
   }
+
+  Widget _buildHome(BuildContext context) => AndroidBackGuard(
+    controller: _androidBack,
+    child: AppBootstrap(
+      backendStarter: widget.backendStarter ?? BackendService.instance.start,
+      initializer: _initializeData,
+      child: RootShell(
+        backendStarter: widget.backendStarter,
+        takeReturnedInstall: Platform.isAndroid
+            ? AndroidUpdatePlatform.takeReturnedInstall
+            : null,
+      ),
+    ),
+  );
 
   ThemeData _theme(
     Brightness brightness, {
@@ -1614,7 +1646,9 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
             tabs.contains(ShellTab.home.id)
         ? ShellTab.home.id
         : ShellTab.shelf.id;
-    if (isWindowsDesktop && !tabs.contains(desktopTab.value)) {
+    if (isWindowsDesktop &&
+        desktopTab.value != StartupPage.immersive.tabIndex &&
+        !tabs.contains(desktopTab.value)) {
       desktopTab.value = fallback(desktopTab.value);
     }
     setState(() {
@@ -1766,6 +1800,7 @@ class _RootShellState extends State<RootShell> with TickerProviderStateMixin {
                     : null,
               ),
               const MinePage(),
+              const WindowsImmersivePage(),
             ],
           );
         },

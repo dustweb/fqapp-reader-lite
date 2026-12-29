@@ -194,6 +194,7 @@ class ReaderSelectionEntry {
   /// two fragments resolves to the page actually showing it.
   final double windowTop;
   final double windowBottom;
+  final ReaderPageFragment? fragment;
   final ReaderLayoutSpec spec;
 
   const ReaderSelectionEntry({
@@ -203,12 +204,25 @@ class ReaderSelectionEntry {
     required this._getPainter,
     required this.windowTop,
     required this.windowBottom,
+    this.fragment,
     required this.spec,
   });
 
+  double get displayBottom => fragment?.displayY(windowBottom) ?? windowBottom;
+
+  Offset sourcePoint(Offset global) {
+    final local = box.globalToLocal(global);
+    return Offset(local.dx, fragment?.sourceY(local.dy) ?? local.dy);
+  }
+
+  Offset globalAnchor(Offset point, ReaderTextLine line) {
+    final top = fragment?.displayY(line.top) ?? line.top;
+    return box.localToGlobal(point.translate(0, top - line.top));
+  }
+
   double distanceTo(double y) {
     if (y < windowTop) return windowTop - y;
-    if (y > windowBottom) return y - windowBottom;
+    if (y > displayBottom) return y - displayBottom;
     return 0;
   }
 
@@ -289,7 +303,7 @@ class ReaderSelectionGeometry {
   int? chapterOffsetAt(Offset global) {
     final entry = _entryAt(global);
     if (entry == null) return null;
-    return _offsetInEntry(entry, entry.box.globalToLocal(global));
+    return _offsetInEntry(entry, entry.sourcePoint(global));
   }
 
   int? _offsetInEntry(ReaderSelectionEntry entry, Offset local) {
@@ -364,7 +378,7 @@ class ReaderSelectionGeometry {
       return origin & entry.box.size;
     }
     final top = origin.dy + entry.windowTop;
-    final bottom = origin.dy + entry.windowBottom;
+    final bottom = origin.dy + entry.displayBottom;
     if (bottom <= top) return null;
     return Rect.fromLTRB(
       origin.dx,
@@ -438,6 +452,7 @@ class ReaderBlockMarkLayer extends StatefulWidget {
   /// Block-space y window; defaults to the whole block.
   final double windowTop;
   final double windowBottom;
+  final ReaderPageFragment? fragment;
 
   const ReaderBlockMarkLayer({
     super.key,
@@ -450,6 +465,7 @@ class ReaderBlockMarkLayer extends StatefulWidget {
     this.narrationRange,
     this.windowTop = 0,
     this.windowBottom = double.infinity,
+    this.fragment,
   });
 
   @override
@@ -528,6 +544,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
     }
     if (textChanged ||
         !identical(oldWidget.scope.geometry, widget.scope.geometry) ||
+        oldWidget.fragment != widget.fragment ||
         oldWidget.windowTop != widget.windowTop ||
         oldWidget.windowBottom != widget.windowBottom) {
       _scheduleRegistration();
@@ -564,6 +581,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
         box: box,
         getPainter: () => _lazyPainter,
         spec: widget.spec,
+        fragment: widget.fragment,
         windowTop: widget.windowTop,
         windowBottom: widget.windowBottom.isInfinite
             ? widget.block.height
@@ -581,7 +599,7 @@ class _ReaderBlockMarkLayerState extends State<ReaderBlockMarkLayer> {
   int? _glyphAt(Offset global) {
     final entry = _registration?.$2;
     if (entry == null || !entry.box.attached) return null;
-    return _localGlyphAt(entry.box.globalToLocal(global));
+    return _localGlyphAt(entry.sourcePoint(global));
   }
 
   bool _overText(Offset local) {

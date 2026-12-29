@@ -28,9 +28,9 @@ bash scripts/build_ios.sh
 
 ## 没有 Mac 或 iPhone 时
 
-在 GitHub Actions 的 **iOS unsigned IPA**（`ios.yml`）中选择 **Run workflow**。默认的 `ipa_builder=idroid` 使用 Linux ARM64 构建未签名真机 Release IPA。需要改用 macOS 时，手动选择 `ipa_builder=macos`。两条路线都上传 `novel-sound-ios-unsigned`，内含 IPA 和 SHA256，保留 14 天。
+在 GitHub Actions 的 **iOS unsigned IPA**（`ios.yml`）中选择 **Run workflow**。Linux ARM64 上的 iDroid 会构建未签名真机 Release IPA，并上传 `novel-sound-ios-unsigned`，内含 IPA 和 SHA256，保留 14 天。
 
-相关 PR 和 master 推送、发布流程调用均默认使用 iDroid。PR 还会并行在 macOS 上构建模拟器 Debug App。手动运行时可勾选 `build_simulator` 生成 `novel-sound-ios-simulator-app`。预览和正式发布不等待模拟器，仍按指定提交和版本校验 IPA。
+PR 按[检查范围](.github/PR-CI.md)选择模拟器 Debug App 或同时构建真机 IPA。两项都在 Linux ARM64 上通过 iDroid 编译。手动运行时可勾选 `build_simulator` 额外生成 `novel-sound-ios-simulator-app`。模拟器构建校验 ARM64、目标平台和插件符号。WASM 插件专项仍在 macOS 启动模拟器运行。预览和正式发布不等待模拟器，仍按指定提交和版本校验 IPA。
 
 单独运行 `ios-idroid.yml` 可只验证 Linux 构建，独立产物名为 `novel-sound-ios-unsigned-idroid`，保留 7 天。
 

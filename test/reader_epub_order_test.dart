@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/imported_book_store.dart';
 import 'package:fqapp/services/reader_chapter_order.dart';
+import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_epub_surface.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,14 +49,20 @@ void main() {
   tearDownAll(disposeReaderPortTestConfiguration);
   for (final mode in ['scroll', 'paged']) {
     testWidgets(
-      'Android EPUB $mode keeps filtered neighbors coherent on reversal',
+      'Android EPUB $mode keeps menu viewport and reversed neighbors stable',
       (tester) async {
         SharedPreferences.setMockInitialValues({
           'reader_page_mode': mode,
           'reader_scroll_chapter_mode': 'joined',
         });
+        await (await ReaderPreferences.load())
+            .copyWith(showSystemNavigationBar: false)
+            .save();
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewPadding);
         await prepareReaderPortTestConfiguration(tester);
         final commands = <Map>[];
+        var resizes = 0;
         late String channelName;
         final messenger = tester.binding.defaultBinaryMessenger;
         messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
@@ -75,6 +82,7 @@ void main() {
             return 1;
           }
           if (call.method == 'resize') {
+            resizes++;
             return {'width': arguments['width'], 'height': arguments['height']};
           }
           return null;
@@ -170,6 +178,39 @@ void main() {
           'pageCount': 1,
         });
         await pumpReaderAndSettle(tester);
+        // Temporary navigation insets must not trigger a WebView resize
+        // or a second preparation of the chapter behind the menu.
+        commands.clear();
+        final viewport = tester.getRect(find.byType(ReaderEpubSurface));
+        final beforeResizes = resizes;
+        for (final visible in [true, false]) {
+          await event({
+            'type': 'tap',
+            'docKey': key(2),
+            'contentRevision': surface.contentRevision,
+            'x': viewport.width / 2,
+            'y': viewport.height / 2,
+          });
+          await pumpReaderAndSettle(tester);
+          final inset = FakeViewPadding(
+            bottom: visible ? 48 * tester.view.devicePixelRatio : 0,
+          );
+          tester.view.padding = inset;
+          tester.view.viewPadding = inset;
+          await pumpReaderAndSettle(tester);
+          expect(
+            find.byKey(const ValueKey('reader-settings')).hitTestable(),
+            visible ? findsOneWidget : findsNothing,
+          );
+          expect(tester.getRect(find.byType(ReaderEpubSurface)), viewport);
+          expect(resizes, beforeResizes);
+          expect(
+            commands.where(
+              (e) => e['name'] == 'prepare' || e['name'] == 'prepareWindow',
+            ),
+            isEmpty,
+          );
+        }
         commands.clear();
         await completeReaderIo(tester, () => order.setReversed(book.id, true));
         await pumpReaderAndSettle(tester);

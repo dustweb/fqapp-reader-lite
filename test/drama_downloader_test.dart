@@ -347,6 +347,31 @@ void main() {
     );
   });
 
+  test('取消暂停中的单集保留同剧已完成的缓存', () async {
+    final gate = Completer<void>();
+    final downloader = buildDownloader(
+      concurrency: 1,
+      resolve: (episode) async {
+        await gate.future;
+        return EpisodeSource(cdn.url, 'abcd', const []);
+      },
+    );
+    await downloader.enqueue(drama: drama(2), episodes: drama(2).episodes);
+    await _waitFor(
+      () => downloader.value.any(
+        (task) => task.status == DramaDownloadStatus.downloading,
+      ),
+    );
+    downloader.pause('ep1');
+    gate.complete();
+    await settle(downloader);
+    expect(await store.isDownloaded('ep0'), isTrue);
+    await downloader.discard('ep1');
+    expect(downloader.value.map((task) => task.itemId), ['ep0']);
+    expect(await store.isDownloaded('ep0'), isTrue);
+    expect(await store.isDownloaded('ep1'), isFalse);
+  });
+
   test('下载中暂停后「继续」会真的下完，而不是立刻又回到暂停', () async {
     // 中止标志过去是只置位、从不清除的，于是「下载中暂停」过的任务永远无法
     // 恢复：下一轮 _runOnce 一进 339 行的判空就直接返回，状态又被写回 paused。

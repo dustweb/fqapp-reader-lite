@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'desktop_platform.dart' show isWindowsDesktop;
 import 'drama_feature_preferences.dart';
 import 'shell_layout.dart';
 
@@ -8,7 +9,8 @@ import 'shell_layout.dart';
 enum StartupPage {
   home('home', '首页', 0),
   shelf('shelf', '书架', 2),
-  drama('drama', '短剧', 1);
+  drama('drama', '短剧', 1),
+  immersive('immersive', '沉浸首页', 4);
 
   const StartupPage(this.storageName, this.label, this.tabIndex);
 
@@ -21,6 +23,7 @@ enum StartupPage {
   static StartupPage fromStorage(Object? raw) {
     if (raw is int) {
       return switch (raw) {
+        4 => StartupPage.immersive,
         1 => StartupPage.drama,
         2 => StartupPage.shelf,
         _ => StartupPage.home,
@@ -28,6 +31,7 @@ enum StartupPage {
     }
     if (raw is String) {
       return switch (raw.trim().toLowerCase()) {
+        'immersive' || '4' => StartupPage.immersive,
         'shelf' || 'bookshelf' || 'library' || '2' => StartupPage.shelf,
         'drama' || 'video' || '1' => StartupPage.drama,
         _ => StartupPage.home,
@@ -70,6 +74,14 @@ class StartupPreferences {
     bool Function(StartupPage page)? isEntryVisible,
   }) {
     final target = preferred ?? defaultPage.value;
+    if (target == StartupPage.immersive) {
+      if (isWindowsDesktop) return target;
+      return resolveDefaultPage(
+        preferred: StartupPage.home,
+        dramaEnabled: dramaEnabled,
+        isEntryVisible: isEntryVisible,
+      );
+    }
     final visible = isEntryVisible != null
         ? isEntryVisible(target)
         : ShellLayoutStore.instance.value

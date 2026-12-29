@@ -291,6 +291,29 @@ void main() {
         unawaited(batch.start(startIndex: 0, count: 4, pin: true));
         gates[0].complete(_okText('第一章\n\n这是正文。'));
         await _waitFor(tester, () => batch.value.completed == 1);
+        if (expressive) {
+          library.snapshot = CachedLibrarySnapshot([
+            CachedContent(
+              item: MediaItem(
+                id: 'b-run',
+                title: '本地副本',
+                cover: '',
+                author: '',
+                badge: '',
+                ep: '',
+                kind: 'book',
+              ),
+              chapters: chapters,
+              cachedIds: {'c0'},
+              bytes: 100,
+            ),
+          ]);
+        }
+        final coverage = find.byWidgetPredicate(
+          (w) =>
+              w is LinearProgressIndicator &&
+              w.semanticsLabel == '本地副本 本地缓存覆盖率',
+        );
 
         await tester.pumpWidget(
           MaterialApp(
@@ -327,18 +350,24 @@ void main() {
         expect(action('pause'), findsOneWidget);
         expect(action('cancel'), findsOneWidget);
 
+        if (expressive) {
+          expect(tester.widget<LinearProgressIndicator>(coverage).value, .25);
+        }
         // Tap pause.
         await tester.tap(action('pause'));
         await tester.pump();
         expect(find.text('已暂停'), findsOneWidget);
+        expect(coverage, findsNothing);
         expect(badge, findsNothing);
         expect(action('resume'), findsOneWidget);
 
-        // Complete remaining chapters and tap resume.
+        // Resume before another chapter lands. No inventory update is needed.
+        await tester.tap(action('resume'));
+        await tester.pump();
+        if (expressive) expect(coverage, findsOneWidget);
         gates[1].complete(_okText('第二章\n\n这是正文。'));
         gates[2].complete(_okText('第三章\n\n这是正文。'));
         gates[3].complete(_okText('第四章\n\n这是正文。'));
-        await tester.tap(action('resume'));
         await _waitFor(tester, () => batch.value.isCompleted);
         await tester.pumpAndSettle();
 

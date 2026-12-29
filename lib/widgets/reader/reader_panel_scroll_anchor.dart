@@ -15,8 +15,7 @@ class ReaderPanelScrollMemory {
 
 /// Keeps a list's *content* in place when its renderer changes.
 ///
-/// Classic and archive reader panels mount different scrollables (a bounded
-/// [ListView] versus a [CustomScrollView] with a header sliver), so restoring
+/// Reader panels can change scrollables, headers and row heights, so restoring
 /// the raw pixel offset puts a different record under the same pixel. This
 /// anchor remembers the topmost visible row's stable id, its list index and its
 /// offset inside the viewport, then re-applies that row position after the new
@@ -62,6 +61,13 @@ class ReaderPanelScrollAnchor {
     if (viewport == null) return;
     final viewportTop = viewport.localToGlobal(Offset.zero).dy;
     final viewportHeight = viewport.size.height;
+    // Drop rows evicted by the sliver. Keep keys for mounted rows, including
+    // cached rows and reply threads that may return without being rebuilt.
+    _keys.removeWhere((id, key) {
+      if (key.currentContext != null) return false;
+      _order.remove(id);
+      return true;
+    });
     String? bestId;
     var bestTop = double.infinity;
     for (final entry in _keys.entries) {
@@ -81,9 +87,19 @@ class ReaderPanelScrollAnchor {
     _memory._id = bestId;
     _memory._index = _order[bestId];
     _memory._delta = bestTop;
+    final min = position.minScrollExtent;
     final max = position.maxScrollExtent;
-    _memory._offset = controller.offset.clamp(0.0, max);
-    _memory._fraction = max > 0 ? controller.offset / max : null;
+    final offset = controller.offset.clamp(min, max);
+    _memory._offset = offset;
+    _memory._fraction = max > min ? (offset - min) / (max - min) : null;
+  }
+
+  /// A centered sliver can start directly at this row without estimating
+  /// the combined height of all preceding rows.
+  ({int index, double inset})? get visibleRow {
+    final index = _memory._index;
+    if (index == null) return null;
+    return (index: index, inset: math.max(0.0, -_memory._delta));
   }
 
   /// Re-applies the captured row position once the new renderer has built.
@@ -135,7 +151,9 @@ class ReaderPanelScrollAnchor {
         if (firstGuess) {
           firstGuess = false;
           if (offset != null) {
-            controller.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+            controller.jumpTo(
+              offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+            );
           }
           if (id == null) {
             finish();
@@ -156,7 +174,10 @@ class ReaderPanelScrollAnchor {
           final delta = rowTop - (inset <= -row!.size.height ? 0 : inset);
           if (delta.abs() > .5) {
             controller.jumpTo(
-              (controller.offset + delta).clamp(0.0, position.maxScrollExtent),
+              (controller.offset + delta).clamp(
+                position.minScrollExtent,
+                position.maxScrollExtent,
+              ),
             );
             // Verify on the next frame that the row really sits where the
             // captured frame had it; a clamped scroll may not get there.
@@ -177,18 +198,16 @@ class ReaderPanelScrollAnchor {
         // position once, then search towards the target's list index.
         if (!triedFraction && fraction != null) {
           triedFraction = true;
-          controller.jumpTo(
-            (fraction.clamp(0.0, 1.0) * position.maxScrollExtent).clamp(
-              0.0,
-              position.maxScrollExtent,
-            ),
-          );
+          final min = position.minScrollExtent;
+          controller.jumpTo(min + fraction * (position.maxScrollExtent - min));
           step();
           return;
         }
         if (attempts++ >= 60 || !_searchTowardTarget(position, index)) {
           if (offset != null) {
-            controller.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
+            controller.jumpTo(
+              offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+            );
           }
           finish();
           return;

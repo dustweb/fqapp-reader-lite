@@ -69,6 +69,7 @@ void main() {
       await _flush(tester);
       expect(store.entry?['episodeId'], '2');
       expect(store.entry?['position'], 47);
+      expect(store.entry?['author'], '测试出品方');
     },
   );
 
@@ -120,6 +121,7 @@ Future<void> _mount(
       home: PlayerPage(
         bookId: 'series',
         title: '短剧',
+        author: '测试出品方',
         eps: [
           Chapter(itemId: '1', title: '第一集', volumeName: ''),
           Chapter(itemId: '2', title: '第二集', volumeName: ''),

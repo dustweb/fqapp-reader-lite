@@ -427,6 +427,7 @@ class AiDisplayComposition {
       content: custom.content,
       snapshotRevision: customSnapshot.revision,
       paragraphMaps: Map.unmodifiable(combinedMaps),
+      ruleHits: custom.ruleHits,
       displayTitle: custom.displayTitle,
       titleMap: custom.titleMap,
       error: custom.error,

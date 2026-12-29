@@ -10,7 +10,7 @@ Future<void> main() async {
           List<int> bytes, [
           Map<String, Object?>? arguments,
         ]) async {
-          final file = File('.github/pr-assets/$name.png');
+          final file = File('build/pr-assets/$name.png');
           await file.parent.create(recursive: true);
           await file.writeAsBytes(bytes, flush: true);
           stdout.writeln('Saved ${file.path}');

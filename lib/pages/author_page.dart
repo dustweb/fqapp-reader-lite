@@ -16,6 +16,8 @@ import '../services/user_facing_error.dart';
 import '../widgets/app_ui/app_ui_scope.dart';
 import '../widgets/app_ui/content_anchor.dart';
 import '../widgets/detail/detail_archive.dart';
+import '../widgets/discovery/expressive_discovery.dart';
+import '../widgets/search/expressive_search.dart';
 import '../widgets/home/home_back_button.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_feed_states.dart';
@@ -471,9 +473,9 @@ class _AuthorPageState extends State<AuthorPage> {
     intro: work.abstract,
   );
 
-  void _openWork(AuthorWork work) {
+  void _openWork(AuthorWork work, {Object? coverTag}) {
     if (work.id.isEmpty) return;
-    openBookDetail(context, _asItem(work));
+    openBookDetail(context, _asItem(work), coverTag: coverTag);
   }
 }
 
@@ -485,13 +487,22 @@ class _LevelChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final color = palette.eink ? palette.ink : palette.accentText;
+    final scheme = Theme.of(context).colorScheme;
+    final color = palette.builtInExpressive
+        ? scheme.onPrimaryContainer
+        : palette.eink
+        ? palette.ink
+        : palette.accentText;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         // 墨水屏退化为白底 + 黑描边，浅/深色仍是品牌强调色的淡底。
-        color: palette.eink ? Colors.white : color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(4),
+        color: palette.builtInExpressive
+            ? scheme.primaryContainer
+            : palette.eink
+            ? Colors.white
+            : color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(palette.builtInExpressive ? 10 : 4),
         border: palette.eink ? Border.all(color: palette.line) : null,
       ),
       child: Text(

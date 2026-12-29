@@ -162,6 +162,7 @@ class DownloadTaskCard extends StatelessWidget {
                 MissingTextChapters(
                   key: PageStorageKey('missing-text-${task.id}'),
                   chapters: task.missingTextChapters,
+                  fetchErrors: task.textFetchErrors,
                   onRetry: busy ? null : onRetryChapter,
                 ),
               const SizedBox(height: 12),

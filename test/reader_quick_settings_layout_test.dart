@@ -83,4 +83,61 @@ void main() {
       expect(find.text('快捷工具'), findsOneWidget);
     });
   }
+  for (final scale in [1.0, 1.6]) {
+    testWidgets('横屏编辑翻页键码时输入框在键盘上方可见，字号倍率 $scale', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(568, 320);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showReaderPageTurningSettingsSheet(
+                  context: context,
+                  preset: ReaderThemePreset.light,
+                  settings: const ReaderMenuSettings(),
+                  onChanged: (_) {},
+                  pageSettings: const SizedBox(height: 160),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      final toggle = find.text('按键与触摸');
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      final field = find.byType(TextFormField).first;
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 212);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      final input = find.descendant(
+        of: field,
+        matching: find.byType(EditableText),
+      );
+      expect(input.hitTestable(), findsOneWidget);
+      expect(tester.getRect(input).bottom, lessThanOrEqualTo(320 - 212));
+      expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+      tester.testTextInput.enterText('24');
+      await tester.pumpAndSettle();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('24'), findsOneWidget);
+    });
+  }
 }

@@ -535,7 +535,7 @@ extension _ReaderPageConfiguration on _ReaderPageState {
   );
 
   bool _showSeekPreview(ReaderThemePreset preset) =>
-      !preset.isEink && expressiveControls(context);
+      !preset.isEink && expressiveInteractions(context);
 
   // Use already laid-out text so replacements, illustration boundaries and
   // page offsets agree with the visible reader. Never fetch on a drag.
@@ -779,26 +779,19 @@ extension _ReaderPageConfiguration on _ReaderPageState {
     unawaited(_device.syncOrientation(_menuSettings.screenOrientation));
   }
 
+  void _saveMenuSettings() {
+    unawaited(
+      _menuSettings.save().catchError((Object e) {
+        if (mounted) _showMessage('菜单设置保存失败：$e');
+      }),
+    );
+  }
+
   void _changeMenuSettings(ReaderMenuSettings settings) {
     final previous = _menuSettings;
     _captureScrollProgress(updateTextOffset: true);
     _setState(() => _menuSettings = settings);
-    unawaited(
-      settings.save().catchError((Object e) {
-        if (mounted) _showMessage('菜单设置保存失败：$e');
-      }),
-    );
-    if (previous.integer('doubleHorizontalPage') !=
-        settings.integer('doubleHorizontalPage')) {
-      _previewPreferences(
-        _preferences.copyWith(
-          style: _preferences.style.update({
-            'doubleHorizontalPage': settings.integer('doubleHorizontalPage'),
-          }),
-        ),
-      );
-      unawaited(_savePreferences());
-    }
+    _saveMenuSettings();
     if (previous.text('readThemeMode.v1') !=
         settings.text('readThemeMode.v1')) {
       _applyReaderTheme(settings.text('readThemeMode.v1'));
@@ -981,20 +974,42 @@ extension _ReaderPageConfiguration on _ReaderPageState {
 
   void _selectReaderTheme(String mode) {
     _changeMenuSettings(_menuSettings.update({'readThemeMode.v1': mode}));
-    _applyReaderTheme(mode);
   }
 
-  void _applyReaderTheme(String mode) {
+  ReaderThemePreset _themeForMode(String mode) {
     final dark =
         mode == 'night' ||
         (mode == 'follow' &&
-            MediaQuery.platformBrightnessOf(context) == Brightness.dark);
-    _previewPreferences(
-      _preferences.copyWith(
-        themePreset: dark ? ReaderThemePreset.dark : _dayTheme,
-      ),
-    );
+            WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+                Brightness.dark);
+    return dark ? ReaderThemePreset.dark : _preferences.dayPreset;
+  }
+
+  void _applyReaderTheme(String mode) {
+    final preset = _themeForMode(mode);
+    if (preset != _preferences.themePreset) {
+      _previewPreferences(
+        _preferences.switchReaderMode(preset),
+        applyingThemeMode: true,
+      );
+    } else if (mode != 'follow') {
+      // Pinning the current system color must also persist that preset.
+      _preferencesDirty = true;
+    }
     unawaited(_savePreferences());
+  }
+
+  void _syncSystemTheme() {
+    if (!_preferencesReady ||
+        _menuSettings.text('readThemeMode.v1') != 'follow') {
+      return;
+    }
+    final target = _themeForMode('follow');
+    if (_preferences.themePreset == target) return;
+    // A platform event must not save a background reader's style over the
+    // active book. Resolve it again on entry and only persist user edits.
+    _setState(() => _preferences = _preferences.switchReaderMode(target));
+    _syncSystemBars();
   }
 
   void _selectReaderAnimation(int index) {

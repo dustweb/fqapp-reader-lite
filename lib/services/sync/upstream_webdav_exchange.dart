@@ -254,8 +254,11 @@ class UpstreamWebDavExchange {
       throw const SyncFailure('云端 fqapp-sync.json 已消失，已停止自动重建');
     }
     final upstream = base?.copy() ?? SyncDocument();
+    // Keep the original committed state for change detection. A read-only
+    // preview must not write a migration back to the journal.
+    SyncSnapshot.discardPreviewNavigation(upstream);
     if (remote != null) {
-      final before = base?.visible ?? const <String, Map<String, dynamic>>{};
+      final before = upstream.visible;
       final incoming = SyncSnapshot.fromBackup(remote.backup).values;
       final removed = <String, int>{};
       for (final row in remote.removedShelf.entries) {
@@ -303,6 +306,8 @@ class UpstreamWebDavExchange {
             !remoteHasThemes) {
           return true;
         }
+        // Older clients can rewrite other preferences without this key.
+        if (key == SyncDocument.creationFilterKey) return true;
         if (key.startsWith('st|') && !remoteHasSettings) return true;
         return false;
       }
@@ -427,7 +432,11 @@ class UpstreamWebDavExchange {
       readingStats: projectedStats.isEmpty ? null : projectedStats,
       textReplacements: desired.textReplacements ?? old?.textReplacements,
       themes: desired.themes ?? old?.themes,
-      settings: desired.settings ?? old?.settings,
+      settings:
+          desired.settings ??
+          (merged.records.containsKey(SyncDocument.creationFilterKey)
+              ? null
+              : old?.settings),
     );
     return WebDavSyncDocument(backup, removed).encode();
   }
@@ -535,6 +544,7 @@ class _Proposal {
     final document = SyncDocument.fromJson(
       json['document'] as Map<String, dynamic>,
     );
+    final migrated = SyncSnapshot.discardPreviewNavigation(document);
     final actual = SyncSnapshot.fromBackup(projection.backup).values;
     bool matches({required bool legacyWall}) {
       final expected = SyncSnapshot.fromDocument(
@@ -568,7 +578,7 @@ class _Proposal {
       bytes,
       document,
       writer: json['writer'] as String,
-      upgradedBytes: upgrade
+      upgradedBytes: upgrade || migrated
           ? UpstreamWebDavExchange._project(document, projection)
           : null,
     );

@@ -57,7 +57,10 @@ class ClassicDetailDirectorySection extends StatelessWidget {
   final VoidCallback onRetry;
   final ValueChanged<Chapter> onOpenChapter;
 
+  final bool expressiveBook;
+
   const ClassicDetailDirectorySection({
+    this.expressiveBook = false,
     super.key,
     required this.statusLabel,
     required this.catalogueComplete,
@@ -87,16 +90,20 @@ class ClassicDetailDirectorySection extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 48),
       child: Align(
         widthFactor: 1,
-        alignment: Alignment.topLeft,
+        alignment: expressiveBook ? Alignment.centerLeft : Alignment.topLeft,
         child: Padding(
-          padding: const EdgeInsets.only(left: 8, right: 8, top: 2),
+          padding: expressiveBook
+              ? EdgeInsets.zero
+              : const EdgeInsets.only(left: 8, right: 8, top: 2),
           child: Text(
             '$labelText ›',
             style: TextStyle(
               color: enabled
-                  ? palette.muted
+                  ? expressiveBook
+                        ? palette.accentText
+                        : palette.muted
                   : palette.muted.withValues(alpha: 0.5),
-              fontSize: 12,
+              fontSize: expressiveBook ? 13 : 12,
               height: 1.5,
             ),
           ),
@@ -159,27 +166,51 @@ class ClassicDetailDirectorySection extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [downloadAction!, _action(palette)],
           );
-    final heading = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '目录',
-          style: TextStyle(
-            fontSize: 15,
-            height: 1.5,
-            fontWeight: FontWeight.w700,
-            color: palette.ink,
-          ),
-        ),
-        if (statusLabel.isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            statusLabel,
-            style: TextStyle(color: palette.muted, fontSize: 12, height: 1.5),
-          ),
-        ],
-      ],
-    );
+    final heading = expressiveBook
+        ? Wrap(
+            spacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '目录',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: palette.ink,
+                ),
+              ),
+              if (chapterCount > 0)
+                Text(
+                  '共$chapterCount章',
+                  style: TextStyle(fontSize: 13, color: palette.muted),
+                ),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '目录',
+                style: TextStyle(
+                  fontSize: 15,
+                  height: 1.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.ink,
+                ),
+              ),
+              if (statusLabel.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  statusLabel,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontSize: 12,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ],
+          );
     final stackedHeader = MediaQuery.textScalerOf(context).scale(15) > 30;
     final rows = error != null
         ? DetailInlineError(message: error!, onRetry: onRetry)
@@ -207,7 +238,8 @@ class ClassicDetailDirectorySection extends StatelessWidget {
                     current: i == currentIndex,
                     read: currentIndex != null && i < currentIndex!,
                     kind: kind,
-                    divider: i < preview.length - 1,
+                    expressiveBook: expressiveBook,
+                    divider: !expressiveBook && i < preview.length - 1,
                     onTap: () => onOpenChapter(preview[i]),
                   ),
                 ),
@@ -235,7 +267,9 @@ class ClassicDetailDirectorySection extends StatelessWidget {
                   ],
                 )
               : Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: expressiveBook
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.start,
                   children: [
                     Expanded(child: heading),
                     const SizedBox(width: 12),
@@ -248,6 +282,18 @@ class ClassicDetailDirectorySection extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (expressiveBook && statusLabel.isNotEmpty) ...[
+                Text(
+                  statusLabel,
+                  key: const Key('detail_update_line'),
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.5,
+                    color: palette.muted,
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               if (progress != null) ...[
                 _ProgressLine(palette: palette, progress: progress),
                 const SizedBox(height: 6),

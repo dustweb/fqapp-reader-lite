@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../models/rank.dart';
+import '../discovery/expressive_discovery.dart';
+import '../expressive/expressive_button_group.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart' show homeGutter;
 
@@ -25,6 +27,21 @@ class RankBoardTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (palette.builtInExpressive) {
+      return DiscoveryTabs(
+        key: const Key('rank_tabs'),
+        inset: homeGutter,
+        segments: [
+          for (final (index, tab) in tabs.indexed)
+            ExpressiveSegment(
+              key: ValueKey('rank_tab_${tab.algo}'),
+              label: tab.name,
+              selected: index == selectedIndex,
+              onTap: () => onSelect(index),
+            ),
+        ],
+      );
+    }
     return SizedBox(
       height: 44,
       child: ListView.separated(

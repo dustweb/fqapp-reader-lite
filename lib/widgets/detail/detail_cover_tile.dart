@@ -17,7 +17,10 @@ class DetailCoverTile extends StatelessWidget {
   final bool compact;
   final bool horizontalDesktop;
 
+  final bool expressiveBook;
+
   const DetailCoverTile({
+    this.expressiveBook = false,
     super.key,
     required this.item,
     this.desktop = false,
@@ -34,8 +37,15 @@ class DetailCoverTile extends StatelessWidget {
               : horizontalDesktop
               ? 142.0
               : 168.0)
+        : expressiveBook
+        ? 100.0
         : 92.0;
-    final height = desktop ? width * 4 / 3 : 128.0;
+    final height = desktop
+        ? width * 4 / 3
+        : expressiveBook
+        ? 140.0
+        : 128.0;
+    final radius = BorderRadius.circular(expressiveBook ? 10 : 6);
     return SizedBox(
       width: width,
       height: height,
@@ -43,10 +53,10 @@ class DetailCoverTile extends StatelessWidget {
         key: const Key('detail_cover_button'),
         semanticLabel: '查看《${item.title}》封面',
         onTap: () => showDetailCover(context, item),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: radius,
         child: ExcludeSemantics(
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: radius,
             child: palette.eink
                 ? ColorFiltered(
                     colorFilter: const ColorFilter.matrix(<double>[

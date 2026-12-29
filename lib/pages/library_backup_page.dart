@@ -18,6 +18,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/library_backup.dart';
 import '../services/app_theme_style.dart';
 import '../services/library_backup_service.dart';
+import '../services/legado_source_store.dart';
 import '../services/linux_platform.dart';
 import '../services/pending_local_marks_store.dart';
 import '../services/shelf_group_store.dart';
@@ -176,11 +177,46 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             )) ==
             true;
     if (!confirmed || !mounted) return;
+    var includeSources = false;
+    var sourcesUnavailable = false;
+    try {
+      await LegadoSourceStore.instance.init();
+    } catch (_) {
+      sourcesUnavailable = true;
+    }
+    if (!mounted) return;
+    final count = LegadoSourceStore.instance.sources.length;
+    if (count > 0) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('一并备份社区书源？'),
+          content: SingleChildScrollView(
+            child: Text(
+              '可保存 $count 条书源及关联书籍的网址。书源规则可能自带私人网址或请求头，请妥善保管文件。不会导出应用保存的登录会话。',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('不含书源'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('包含书源'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      includeSources = choice;
+    }
     await _run('正在导出，请在系统窗口选择保存位置…', () async {
       final backup = await _service.capture(
         includeReadingMarks: true,
         includeStats: true,
         includeReplacements: true,
+        includeLegado: includeSources,
         includeThemes: true,
         includeSettings: true,
       );
@@ -197,6 +233,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                   '${_service.lastReadingMarksExportNote == null ? '' : '\n${_service.lastReadingMarksExportNote}'}'
                   '${_service.lastExtrasExportNote == null ? '' : '\n${_service.lastExtrasExportNote}'}'
                   '${backup.excludedLocalRecords > 0 ? '\n已排除 ${backup.excludedLocalRecords} 条本地书籍相关记录。' : ''}'
+                  '${sourcesUnavailable ? '\n社区书源读取失败，本次备份不含书源。' : ''}'
                   '${groupsReady ? '' : '\n本次备份不含书架分组。'}'
             : '已取消导出';
       });
@@ -282,11 +319,14 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
         final pendingLocal = _service.lastPendingLocalMarksRestore;
         final statsAdded = _service.lastStatsRestore;
         final rulesAdded = _service.lastReplacementsRestore;
+        final sources = _service.lastLegadoRestore;
         final themesAdded = _service.lastThemesRestore;
         final settingsAdded = _service.lastSettingsRestore;
         final extras = <String>[
           if (statsAdded != null && statsAdded > 0) '阅读统计 $statsAdded 天次',
           if (rulesAdded != null && rulesAdded > 0) '替换规则 $rulesAdded 条',
+          if (sources != null)
+            '书源新增 ${sources.added} 条、更新 ${sources.updated} 条',
           if (themesAdded != null && themesAdded > 0) '主题配置 $themesAdded 项',
           if (settingsAdded != null && settingsAdded > 0)
             '便携设置 $settingsAdded 项',
@@ -312,6 +352,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
       '${_markCounts(backup)}'
       '${backup.readingStats != null ? '、${backup.readingStats!.bookCount} 本统计' : ''}'
       '${backup.textReplacements != null ? '、${backup.textReplacements!.rules.length} 条替换规则' : ''}'
+      '${backup.legado != null ? '、${backup.legado!.sources.length} 条社区书源' : ''}'
       '${backup.themes != null ? '、主题配置' : ''}'
       '${backup.settings != null ? '、${backup.settings!.count} 项设置' : ''}';
 
@@ -365,7 +406,7 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
             icon: CupertinoIcons.tray_arrow_down,
             classicIcon: LucideIcons.download,
             title: '导出备份',
-            subtitle: '保存收藏、进度、统计、分组、书签划线、替换规则、主题与便携设置',
+            subtitle: '保存收藏、进度、统计、分组、书签划线、替换规则、主题与便携设置，可选社区书源',
             enabled: enabled,
             onPressed: _export,
           ),
@@ -511,6 +552,8 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                         '统计书数': stats.bookCount,
                       if (preview.textReplacements case final rules?)
                         '替换规则': rules.rules.length,
+                      if (preview.legado case final sources?)
+                        '社区书源': sources.sources.length,
                       if (preview.themes case final th?)
                         '自定义主题': th.packages.length,
                       if (preview.settings case final st?) '便携设置': st.count,
@@ -525,6 +568,11 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                               '已看剧集会合并，可重复导入。',
                     style: muted.copyWith(fontSize: 12),
                   ),
+                  if (preview.legado != null)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text('恢复时会更新相同标识的社区书源。书源可能包含脚本，请仅从可信文件恢复。'),
+                    ),
                   if (_preview?.marks case final marks?) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -623,7 +671,8 @@ class _LibraryBackupPageState extends State<LibraryBackupPage> {
                   '已看剧集、阅读统计、书架分组、书签和划线、文本替换规则、'
                   '外观主题与便携阅读设置。\n\n'
                   '本地 TXT / EPUB 原文件、下载缓存、设备本地图片/字体路径、'
-                  '账号凭据、WebDAV 密码与 API Key 不会写入备份文件。\n\n'
+                  '应用单独保存的账号凭据、登录会话、WebDAV 密码与 API Key 不会写入备份文件。'
+                  '若包含社区书源，书源内嵌的私人网址或带凭据的请求头也会保存，请妥善保管。\n\n'
                   '恢复前会自动生成本地压缩快照，随时可在「恢复前快照与回滚」中一键撤销。',
                   style: muted.copyWith(fontSize: 13),
                 ),

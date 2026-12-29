@@ -29,6 +29,7 @@ class _ShelfCover extends StatelessWidget {
   final double height;
   final double radius;
   final Widget? badge;
+  final bool editing;
   final bool selected;
   final bool pinned;
 
@@ -38,6 +39,7 @@ class _ShelfCover extends StatelessWidget {
     required this.height,
     required this.radius,
     this.badge,
+    required this.editing,
     this.selected = false,
     this.pinned = false,
   });
@@ -92,10 +94,13 @@ class _ShelfCover extends StatelessWidget {
             includeOverlay: false,
             override: design?.spec,
           ),
-          if (!selected && (badge != null || pinned))
+          if (!editing &&
+              !selected &&
+              (badge != null || pinned || item.creationStatus == 0))
             ShelfGridBadges(
               pin: pinned ? const _PinBadge() : null,
               badge: badge,
+              completed: item.creationStatus == 0,
             ),
         ],
       ),
@@ -668,14 +673,11 @@ class BookshelfGridCard extends StatelessWidget {
               final cellWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : shelfGridCellWidth(360);
-              final width = math.min(
+              final width = shelfGridCoverWidth(
+                context,
                 cellWidth,
-                math.max(
-                  1.0,
-                  (constraints.maxHeight -
-                          shelfGridTextHeight(context, infoText != null)) /
-                      ShelfTokens.gridCoverRatio,
-                ),
+                constraints.maxHeight,
+                infoText != null,
               );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -686,6 +688,7 @@ class BookshelfGridCard extends StatelessWidget {
                       children: [
                         _ShelfCover(
                           item: item,
+                          editing: editing,
                           width: width,
                           height: width * ShelfTokens.gridCoverRatio,
                           radius: palette.isExpressive
@@ -832,6 +835,7 @@ class BookshelfDoubleCard extends StatelessWidget {
                 children: [
                   _ShelfCover(
                     item: item,
+                    editing: editing,
                     width: coverWidth,
                     height: coverHeight,
                     radius: palette.isExpressive
@@ -1029,6 +1033,7 @@ class BookshelfListCard extends StatelessWidget {
                   ],
                   _ShelfCover(
                     item: item,
+                    editing: editing,
                     width: ShelfTokens.listCoverWidth,
                     height: ShelfTokens.listCoverHeight,
                     radius: palette.isExpressive

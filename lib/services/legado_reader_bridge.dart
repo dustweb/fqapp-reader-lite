@@ -7,9 +7,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/chapter_ideas.dart';
 import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
+import '../pages/cached_book_reader.dart';
 import '../pages/legado_book_pages.dart';
 import '../pages/reader_page.dart';
+import '../widgets/legado_cache_sheet.dart';
+import '../widgets/legado_switch_sheet.dart';
+import 'chapter_cache_store.dart';
+import 'connectivity_status.dart';
 import 'legado_book_service.dart';
+import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
@@ -33,11 +39,7 @@ class LegadoReaderBridge {
   /// content-addressed from chapter URLs, so they stay stable across cold
   /// restarts and let [ReaderHistory] resolve the saved reading position.
   static List<Chapter> readerChaptersOf(List<LegadoChapterItem> chapters) =>
-      chapters
-          .map(
-            (c) => Chapter(itemId: c.chapterId, title: c.title, volumeName: ''),
-          )
-          .toList(growable: false);
+      LegadoReaderCatalogue(chapters).chapters;
 
   /// Saved chapter index for [scopedBookId], or null when unread/unavailable.
   static Future<int?> savedChapterIndex(
@@ -46,10 +48,13 @@ class LegadoReaderBridge {
   ) async {
     if (chapters.isEmpty) return null;
     try {
+      final catalogue = LegadoReaderCatalogue(chapters);
       final saved = await ReaderHistory(
         LibraryStore.instance,
-      ).bookResume(scopedBookId, readerChaptersOf(chapters));
-      return saved?.index;
+      ).bookResume(scopedBookId, catalogue.chapters);
+      return saved == null
+          ? null
+          : catalogue.tocIndex(catalogue.chapters[saved.index]);
     } catch (_) {
       return null;
     }
@@ -89,7 +94,7 @@ class LegadoReaderBridge {
       final prefs = await _getPrefs();
       final map = _decodeSavedMap(prefs.getString(_savedBooksKey));
       map[book.scopedBookId] = {
-        'sourceUrl': source.bookSourceUrl,
+        'sourceUrl': source.sourceId,
         'sourceName': source.bookSourceName,
         'bookUrl': book.bookUrl,
         'name': book.name,
@@ -110,7 +115,10 @@ class LegadoReaderBridge {
   static Future<LegadoBookItem?> loadRememberedBook(String scopedBookId) async {
     final prefs = await _getPrefs();
     final map = _decodeSavedMap(prefs.getString(_savedBooksKey));
-    final raw = map[scopedBookId];
+    return parseSavedBook(map[scopedBookId]);
+  }
+
+  static LegadoBookItem? parseSavedBook(Object? raw) {
     if (raw is! Map) return null;
     final j = raw.cast<String, dynamic>();
     final sourceUrl = (j['sourceUrl'] ?? '').toString();
@@ -132,6 +140,29 @@ class LegadoReaderBridge {
     );
   }
 
+  static Future<Map<String, dynamic>> savedBooksForBackup() async {
+    final raw = (await _getPrefs()).getString(_savedBooksKey);
+    if (raw == null || raw.isEmpty) return {};
+    final map = jsonDecode(raw);
+    if (map is! Map<String, dynamic>) {
+      throw const FormatException('本地书源与书籍的关联记录无法读取');
+    }
+    return map;
+  }
+
+  static Future<void> restoreSavedBooks(
+    Map<String, dynamic> books, {
+    required bool replace,
+  }) async {
+    final next = replace ? books : {...books, ...await savedBooksForBackup()};
+    if (!await (await _getPrefs()).setString(
+      _savedBooksKey,
+      jsonEncode(next),
+    )) {
+      throw StateError('书源与书籍的关联记录保存失败');
+    }
+  }
+
   static Map<String, dynamic> _decodeSavedMap(String? raw) {
     if (raw == null || raw.isEmpty) return <String, dynamic>{};
     try {
@@ -139,6 +170,43 @@ class LegadoReaderBridge {
       if (decoded is Map) return decoded.cast<String, dynamic>();
     } catch (_) {}
     return <String, dynamic>{};
+  }
+
+  /// The offline library keeps the reader ID, which only includes a prefix
+  /// of the source hash. Restore the original key for shelf and history writes.
+  static Future<MediaItem?> cachedShelfItem(String bookId) async {
+    try {
+      final book = await loadRememberedBook(bookId);
+      if (book == null || book.scopedBookId != bookId) return null;
+      return toShelfMediaItem(
+        LegadoBookSource(
+          bookSourceUrl: book.sourceUrl,
+          bookSourceName: book.sourceName,
+        ),
+        book,
+      );
+    } catch (_) {
+      // The cached text is still readable if optional metadata is unavailable.
+      return null;
+    }
+  }
+
+  /// The persisted reader catalogue is independent of the short-lived web
+  /// directory. It also works after the original source has been removed.
+  static Future<bool> openOffline(BuildContext context, MediaItem item) async {
+    final cache = ChapterCacheStore.instance;
+    CachedBook? cached;
+    try {
+      cached = await cache.cachedBook(item.id);
+    } catch (_) {
+      return false;
+    }
+    if (cached == null ||
+        !context.mounted ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return false;
+    }
+    return openCachedBook(context, book: cached, cache: cache, shelfItem: item);
   }
 
   /// Open a Legado book directly in the app's main [ReaderPage], wired with
@@ -151,37 +219,34 @@ class LegadoReaderBridge {
     required List<LegadoChapterItem> chapters,
     int startIndex = 0,
     bool resume = false,
+    bool replace = false,
     LegadoBookService? service,
   }) async {
     await rememberBook(source, book);
-
-    // Hash each chapter URL once on this hot path: large catalogues (7000+
-    // chapters) otherwise compute the same SHA-256 twice per chapter before
-    // the reader can open.
-    final byId = <String, LegadoChapterItem>{};
-    final readerChapters = <Chapter>[];
-    for (final c in chapters) {
-      final id = c.chapterId;
-      byId[id] = c;
-      readerChapters.add(Chapter(itemId: id, title: c.title, volumeName: ''));
+    final catalogue = LegadoReaderCatalogue(chapters);
+    final readerChapters = catalogue.chapters;
+    if (readerChapters.isEmpty) {
+      if (context.mounted && ModalRoute.isCurrentOf(context) == true) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('目录中没有可读章节')));
+      }
+      return;
     }
-
+    var readerIndex = catalogue.readerIndex(startIndex);
     if (resume) {
       try {
         final saved = await ReaderHistory(
           LibraryStore.instance,
         ).bookResume(book.scopedBookId, readerChapters);
         if (saved == null) return;
-        startIndex = saved.index;
+        readerIndex = saved.index;
       } catch (_) {
         // History can be unavailable. Leave the loaded directory usable.
         return;
       }
     }
     final shelfItem = toShelfMediaItem(source, book);
-    final safeIndex = readerChapters.isEmpty
-        ? 0
-        : startIndex.clamp(0, readerChapters.length - 1);
     final bookService = service ?? LegadoBookService.instance;
     final hasCommentRules =
         source.ruleComment != null &&
@@ -189,56 +254,74 @@ class LegadoReaderBridge {
             source.ruleComment!.hasComments ||
             source.ruleComment!.hasReplies);
     if (!context.mounted || ModalRoute.isCurrentOf(context) != true) return;
-    final route = MaterialPageRoute<void>(
-      builder: (_) => ReaderPage(
-        bookId: book.scopedBookId,
-        title: book.name,
-        cover: book.coverUrl,
-        chapters: readerChapters,
-        startIndex: safeIndex,
-        localOnly: true,
-        canRefreshChapter: true,
-        shelfItem: shelfItem,
-        ordinalParagraphIdeas: hasCommentRules,
-        chapterLoader: (Chapter ch) async {
-          final target = byId[ch.itemId];
-          if (target == null) {
-            throw StateError('未找到章节链接：${ch.title}');
-          }
-          final loaded = await bookService.content(source, book, target);
-          if (loaded.rawText.trim().isEmpty) {
-            throw StateError('该章节正文为空（${ch.title}）');
-          }
-          return loaded.rawText;
-        },
-        textIdeasLoader: hasCommentRules
-            ? (itemId, content) async {
-                final target = byId[itemId];
-                if (target == null) return ChapterIdeas.empty;
-                // Match LegadoChapterContent.rawText using the paragraphs
-                // accepted by the reader, including after a manual refresh.
-                final raw = content.legacyText.replaceAll('\n', '\n\n');
-                final ideas = await bookService.chapterIdeas(
-                  source,
-                  book,
-                  target,
-                  raw,
-                );
-                if (ideas.isEmpty) return ideas;
-                return ReaderTextIdeas(
-                  ideas: ideas,
-                  textVersion: md5.convert(utf8.encode(raw)).toString(),
-                  comments: (_, paragraph, cursor) =>
-                      bookService.paragraphComments(
-                        source,
-                        book,
-                        target,
-                        raw,
-                        paragraph.paraIndex,
-                        cursor,
-                      ),
-                  replies: source.ruleComment!.hasReplies
-                      ? (_, index, id, cursor) => bookService.paragraphReplies(
+    final reader = ReaderPage(
+      bookId: book.scopedBookId,
+      title: book.name,
+      cover: book.coverUrl,
+      chapters: readerChapters,
+      startIndex: readerIndex,
+      localOnly: true,
+      chapterCache: ChapterCacheStore.instance,
+      canRefreshChapter: LegadoReaderCatalogue.isEnabled(source),
+      shelfItem: shelfItem,
+      ordinalParagraphIdeas: hasCommentRules,
+      onSwitchBookSource: (ctx, chapter, anchor) => showLegadoSwitchSheet(
+        ctx,
+        source: source,
+        book: book,
+        currentChapter: chapter,
+        currentToc: chapters,
+        anchor: anchor,
+        fromReader: true,
+        service: bookService,
+      ),
+      onCacheBook: (ctx, chapter) => showLegadoCacheSheet(
+        ctx,
+        fromReader: true,
+        source: source,
+        book: book,
+        chapters: chapters,
+        currentIndex: catalogue.tocIndex(chapter),
+        service: bookService,
+      ),
+      chapterLoader: (ch) => LegadoBookService.withSession(
+        source,
+        () => catalogue.load(source, book, ch, bookService),
+      ),
+      textIdeasLoader: hasCommentRules
+          ? (itemId, content) async {
+              final target = catalogue.chapterFor(itemId);
+              if (target == null || !LegadoReaderCatalogue.isEnabled(source)) {
+                return ChapterIdeas.empty;
+              }
+              // Match LegadoChapterContent.rawText using the paragraphs
+              // accepted by the reader, including after a manual refresh.
+              final raw = content.legacyText.replaceAll('\n', '\n\n');
+              final ideas = await bookService.chapterIdeas(
+                source,
+                book,
+                target,
+                raw,
+              );
+              if (ideas.isEmpty) return ideas;
+              return ReaderTextIdeas(
+                ideas: ideas,
+                textVersion: md5.convert(utf8.encode(raw)).toString(),
+                comments: (_, paragraph, cursor) async {
+                  LegadoReaderCatalogue.requireEnabled(source);
+                  return bookService.paragraphComments(
+                    source,
+                    book,
+                    target,
+                    raw,
+                    paragraph.paraIndex,
+                    cursor,
+                  );
+                },
+                replies: source.ruleComment!.hasReplies
+                    ? (_, index, id, cursor) async {
+                        LegadoReaderCatalogue.requireEnabled(source);
+                        return bookService.paragraphReplies(
                           source,
                           book,
                           target,
@@ -246,14 +329,31 @@ class LegadoReaderBridge {
                           index,
                           id,
                           cursor,
-                        )
-                      : null,
-                );
-              }
-            : null,
-      ),
+                        );
+                      }
+                    : null,
+              );
+            }
+          : null,
     );
-    if (resume) {
+    // A replaced route stays mounted until the incoming animation finishes.
+    // Let its reader release the shared character profile, volume keys and
+    // screen settings before the new reader registers its own listeners.
+    final leaving = replace ? ModalRoute.of(context)?.completed : null;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => leaving == null
+          ? reader
+          : FutureBuilder<Object?>(
+              future: leaving,
+              builder: (_, status) =>
+                  status.connectionState == ConnectionState.done
+                  ? reader
+                  : const Scaffold(
+                      body: Center(child: CircularProgressIndicator()),
+                    ),
+            ),
+    );
+    if (resume || replace) {
       await Navigator.of(context).pushReplacement(route);
       return;
     }
@@ -266,67 +366,85 @@ class LegadoReaderBridge {
     MediaItem item, {
     bool resume = false,
     LegadoBookService? service,
+    Future<ConnectivityView> Function()? connectivity,
   }) async {
     if (!isLegadoItem(item)) return false;
-    await LegadoSourceStore.instance.init();
-    final remembered = await loadRememberedBook(item.id);
-    if (!context.mounted) return true;
-    if (remembered == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('未找到「${item.title}」的 Legado 书源元数据')),
+    Future<void> offline(String reason) async {
+      if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
+      if (await openOffline(context, item)) return;
+      if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$reason，暂无可离线阅读的章节')));
+    }
+
+    final LegadoBookItem? remembered;
+    try {
+      await LegadoSourceStore.instance.init();
+      remembered = await loadRememberedBook(item.id);
+    } catch (_) {
+      await offline('暂时无法读取书源资料');
+      return true;
+    }
+    if (!context.mounted || ModalRoute.isCurrentOf(context) == false) {
+      return true;
+    }
+    final source = remembered == null
+        ? null
+        : LegadoSourceStore.instance.findByUrl(remembered.sourceUrl) ??
+              LegadoSourceStore.instance.findByKey(item.source);
+
+    if (remembered == null || source == null || !source.enabled) {
+      await offline(
+        remembered == null
+            ? '未找到「${item.title}」的 Legado 书源元数据'
+            : source == null
+            ? '书源「${remembered.sourceName}」已删除，请重新导入'
+            : '书源「${source.bookSourceName}」已禁用，请重新启用',
       );
       return true;
     }
-    final source =
-        LegadoSourceStore.instance.findByUrl(remembered.sourceUrl) ??
-        LegadoSourceStore.instance.findByKey(item.source);
-    if (source == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '书源「${remembered.sourceName}」已删除，请重新导入该 Legado 书源后再打开。',
-          ),
-        ),
-      );
-      return true;
-    }
-    if (resume && ModalRoute.isCurrentOf(context) != true) return true;
+    final connection = (connectivity ?? currentConnectivity)();
+    List<LegadoChapterItem>? cached;
+    int? resumeIndex;
     if (resume && !source.needsBookInitialization) {
       // A warm directory (memory or disk) lets Shelf/History skip the detail
       // page and its network round-trips entirely. Fall back to the detail
       // page on a miss or when there is no saved reading position.
       final bookService = service ?? LegadoBookService.instance;
-      final cached = await bookService.cachedToc(source, remembered);
+      cached = await bookService.cachedToc(source, remembered);
       if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
         return true;
       }
       if (cached != null && cached.isNotEmpty) {
-        final resumeIndex = await savedChapterIndex(
-          remembered.scopedBookId,
-          cached,
-        );
-        if (!context.mounted || ModalRoute.isCurrentOf(context) != true) {
-          return true;
-        }
-        if (resumeIndex != null) {
-          await openInMainReader(
-            context,
-            source: source,
-            book: remembered,
-            chapters: cached,
-            startIndex: resumeIndex,
-            service: bookService,
-          );
-          return true;
-        }
+        resumeIndex = await savedChapterIndex(remembered.scopedBookId, cached);
       }
     }
-    if (!context.mounted) return true;
+    final online = (await connection).online;
+    if (!context.mounted || ModalRoute.isCurrentOf(context) == false) {
+      return true;
+    }
+    if (!online || !LegadoReaderCatalogue.isEnabled(source)) {
+      await offline(online ? '原书源已禁用或删除' : '当前无网络');
+      return true;
+    }
+    if (cached != null && resumeIndex != null) {
+      await openInMainReader(
+        context,
+        source: source,
+        book: remembered,
+        chapters: cached,
+        startIndex: resumeIndex,
+        service: service,
+      );
+      return true;
+    }
+    final book = remembered;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => LegadoBookDetailPage(
           source: source,
-          book: remembered,
+          book: book,
           autoOpenReader: resume,
           service: service,
         ),

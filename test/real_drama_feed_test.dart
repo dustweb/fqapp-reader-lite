@@ -824,7 +824,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('Windows 双翼：左翼真人剧剔除 content_type==1004 并自动补页，右翼识别 1004', (
+    testWidgets('Windows 双翼：左翼小说，右翼真人剧剔除 content_type==1004 并自动补页', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
@@ -913,9 +913,9 @@ void main() {
                     },
               ),
             ),
-            windowsComicWing.overrideWith(
+            windowsNovelWing.overrideWith(
               () => HomeNotifier(
-                initialTabIndex: HomeNotifier.tabs.indexOf('漫剧'),
+                initialTabIndex: HomeNotifier.tabs.indexOf('小说'),
                 usesLocalTabs: true,
                 homepageLoader:
                     ({
@@ -928,13 +928,13 @@ void main() {
                       items: [
                         MediaItem(
                           id: 'c-1004-1',
-                          title: '漫剧翼1004',
+                          title: '推荐小说',
                           cover: '',
                           author: '',
                           badge: '',
                           ep: '30集',
-                          kind: 'manju',
-                          contentType: 1004,
+                          kind: 'book',
+                          contentType: 1,
                         ),
                       ],
                     ),
@@ -962,7 +962,7 @@ void main() {
       expect(find.text('真人剧3'), findsOneWidget);
       expect(find.text('真人剧4'), findsOneWidget);
       expect(find.text('漏判1004漫剧'), findsNothing);
-      expect(find.text('漫剧翼1004'), findsOneWidget);
+      expect(find.text('推荐小说'), findsOneWidget);
     });
   });
 }

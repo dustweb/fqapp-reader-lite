@@ -476,12 +476,13 @@ extension _ReaderToc on _ReaderPageState {
   }
 
   Future<void> _showDirectory() async {
+    final request = ++_panelRequestGeneration;
     _pauseAutoTurn();
-    _setControlsVisible(false);
     Set<String> cachedIds = {};
     try {
       cachedIds = await _diskCache.cachedChapterIds(widget.bookId);
     } catch (_) {}
+    if (!mounted || !_canOpenPendingPanel(request)) return;
     cachedIds = ImportedBookStore.isLocalBookId(widget.bookId)
         ? {for (final chapter in _chapters) chapter.itemId}
         : {...cachedIds, ..._chapterCache.keys};
@@ -493,10 +494,13 @@ extension _ReaderToc on _ReaderPageState {
         );
       }
     } catch (_) {}
-    if (!mounted) return;
+    if (!mounted || !_canOpenPendingPanel(request)) return;
+    // Hand navigation directly from the toolbar to the directory. Hiding
+    // controls before the cache lookup would hide then re-show the bar.
     _readerPanelOpen = true;
     final Object? selected;
     try {
+      _setControlsVisible(false);
       selected = await Navigator.of(context).push<Object>(
         MaterialPageRoute(
           builder: (routeContext) => RawSystemInsets(

@@ -16,6 +16,8 @@ class BookSourceSwitcherChip extends StatelessWidget {
     this.embedded = false,
     this.inline = false,
     this.onChanged,
+    this.searchQuery,
+    this.builtInSearch = false,
   });
 
   final bool embedded;
@@ -27,6 +29,11 @@ class BookSourceSwitcherChip extends StatelessWidget {
   /// Called after a different book source is selected.
   final VoidCallback? onChanged;
 
+  /// The built-in search route can be opened from aggregate results without
+  /// changing the source selected on the home page.
+  final bool builtInSearch;
+  final String Function()? searchQuery;
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -35,8 +42,12 @@ class BookSourceSwitcherChip extends StatelessWidget {
         LegadoSourceStore.instance,
       ]),
       builder: (context, _) {
-        final activeLegado = LegadoSourceStore.instance.activeSource;
-        final activePlugin = PluginManager.instance.activePlugin;
+        final activeLegado = builtInSearch
+            ? null
+            : LegadoSourceStore.instance.activeSource;
+        final activePlugin = builtInSearch
+            ? null
+            : PluginManager.instance.activePlugin;
         final palette = HomePalette.of(context);
         final minimal = palette.isMinimal;
         final usesDefaultSource = activeLegado == null && activePlugin == null;
@@ -70,7 +81,12 @@ class BookSourceSwitcherChip extends StatelessWidget {
                   : LucideIcons.book_open);
 
         void openSwitcher() {
-          showBookSourceSwitcherSheet(context, onSourceChanged: onChanged);
+          showBookSourceSwitcherSheet(
+            context,
+            onSourceChanged: onChanged,
+            searchQuery: searchQuery?.call() ?? '',
+            builtInSearch: builtInSearch,
+          );
         }
 
         return Semantics(
@@ -161,6 +177,8 @@ class BookSourceSwitcherChip extends StatelessWidget {
 Future<void> showBookSourceSwitcherSheet(
   BuildContext context, {
   VoidCallback? onSourceChanged,
+  String searchQuery = '',
+  bool builtInSearch = false,
 }) async {
   var pluginInitFailed = false;
   var legadoInitFailed = false;
@@ -193,8 +211,12 @@ Future<void> showBookSourceSwitcherSheet(
             LegadoSourceStore.instance,
           ]),
           builder: (ctx, _) {
-            final activeLegado = LegadoSourceStore.instance.activeSource;
-            final activePlugin = PluginManager.instance.activePlugin;
+            final activeLegado = builtInSearch
+                ? null
+                : LegadoSourceStore.instance.activeSource;
+            final activePlugin = builtInSearch
+                ? null
+                : PluginManager.instance.activePlugin;
             final enabledPlugins = PluginManager.instance.plugins
                 .where(
                   (p) =>
@@ -299,6 +321,21 @@ Future<void> showBookSourceSwitcherSheet(
                                 Navigator.push(
                                   context,
                                   MaterialPageRoute<void>(
+                                    builder: (_) => LegadoSearchPage(
+                                      initialQuery: searchQuery,
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.manage_search, size: 17),
+                              label: const Text('聚合搜索'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () {
+                                Navigator.pop(sheetCtx);
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute<void>(
                                     builder: (_) =>
                                         const LegadoSourceManagerPage(),
                                   ),
@@ -338,6 +375,10 @@ Future<void> showBookSourceSwitcherSheet(
                               ? current
                               : null,
                           onTap: () async {
+                            if (builtInSearch) {
+                              Navigator.pop(sheetCtx);
+                              return;
+                            }
                             final changed =
                                 activePlugin != null || activeLegado != null;
                             await PluginManager.instance.setActiveSource(null);
@@ -428,9 +469,7 @@ Future<void> showBookSourceSwitcherSheet(
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                              tileColor:
-                                  activeLegado?.bookSourceUrl ==
-                                      src.bookSourceUrl
+                              tileColor: activeLegado?.sourceId == src.sourceId
                                   ? cs.secondaryContainer.withValues(alpha: 0.5)
                                   : null,
                               leading: const Icon(Icons.code),
@@ -446,18 +485,15 @@ Future<void> showBookSourceSwitcherSheet(
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              trailing:
-                                  activeLegado?.bookSourceUrl ==
-                                      src.bookSourceUrl
+                              trailing: activeLegado?.sourceId == src.sourceId
                                   ? current
                                   : null,
                               onTap: () async {
                                 final changed =
                                     activePlugin != null ||
-                                    activeLegado?.bookSourceUrl !=
-                                        src.bookSourceUrl;
+                                    activeLegado?.sourceId != src.sourceId;
                                 await LegadoSourceStore.instance
-                                    .setActiveSource(src.bookSourceUrl);
+                                    .setActiveSource(src.sourceId);
                                 await PluginManager.instance.setActiveSource(
                                   null,
                                 );
@@ -465,22 +501,6 @@ Future<void> showBookSourceSwitcherSheet(
                                 notifySourceChanged(changed);
                               },
                             ),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              onPressed: () {
-                                Navigator.pop(sheetCtx);
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => const LegadoSearchPage(),
-                                  ),
-                                );
-                              },
-                              icon: const Icon(Icons.manage_search, size: 18),
-                              label: const Text('Legado 全源聚合搜索'),
-                            ),
-                          ),
                         ],
                       ],
                     ),

@@ -124,6 +124,7 @@ class TextReplacementResult {
     required this.content,
     required this.snapshotRevision,
     this.paragraphMaps = const {},
+    this.ruleHits = const {},
     this.displayTitle,
     this.titleMap,
     this.error,
@@ -132,6 +133,10 @@ class TextReplacementResult {
   final ChapterContent content;
   final int snapshotRevision;
   final Map<int, TextOffsetMap> paragraphMaps;
+
+  /// Counts actual matches from this transformation, including title and
+  /// cross-paragraph rules. No chapter text is included in the report.
+  final Map<String, int> ruleHits;
   final String? displayTitle;
   final TextOffsetMap? titleMap;
   final String? error;
@@ -267,6 +272,7 @@ class TextReplacementEngine {
         source: source,
         content: cached.content,
         snapshotRevision: cached.snapshotRevision,
+        ruleHits: cached.ruleHits,
         paragraphMaps: cached.paragraphMaps,
         displayTitle: cached.displayTitle,
         titleMap: cached.titleMap,
@@ -294,6 +300,7 @@ class TextReplacementEngine {
         paragraphMaps: Map.unmodifiable(
           changes.map((i, v) => MapEntry(i, v.$2)),
         ),
+        ruleHits: Map.unmodifiable(workerResult.ruleHits),
         displayTitle: workerResult.displayTitle,
         titleMap: workerResult.titleMap,
         content: ChapterContent(
@@ -384,11 +391,13 @@ class TextReplacementEngine {
 class _WorkerOutput {
   const _WorkerOutput({
     required this.changes,
+    required this.ruleHits,
     this.displayTitle,
     this.titleMap,
   });
 
   final Map<int, (String, TextOffsetMap)> changes;
+  final Map<String, int> ruleHits;
   final String? displayTitle;
   final TextOffsetMap? titleMap;
 }
@@ -480,6 +489,7 @@ final _lineBreakPattern = RegExp(r'[\r\n\u0085\u2028\u2029]');
   required RegExp? regex,
   required bool allowLineBreaks,
   required int remainingBudget,
+  required Map<String, int> ruleHits,
   required int editCount,
 }) {
   final matches = regex?.allMatches(text) ?? rule.pattern.allMatches(text);
@@ -521,6 +531,7 @@ final _lineBreakPattern = RegExp(r'[\r\n\u0085\u2028\u2029]');
   if (edits.isEmpty) {
     return (text: text, stage: null, editsCount: currentEdits);
   }
+  ruleHits[rule.id] = (ruleHits[rule.id] ?? 0) + edits.length;
   buffer.write(text.substring(cursor));
   return (
     text: buffer.toString(),
@@ -535,6 +546,7 @@ final _lineBreakPattern = RegExp(r'[\r\n\u0085\u2028\u2029]');
   required List<(TextReplacementRule, RegExp?)> compiled,
   required int limit,
   required int chapterLength,
+  required Map<String, int> ruleHits,
   required int editCount,
 }) {
   var text = initial;
@@ -549,6 +561,7 @@ final _lineBreakPattern = RegExp(r'[\r\n\u0085\u2028\u2029]');
       regex: regex,
       allowLineBreaks: false,
       remainingBudget: limit - totalLength,
+      ruleHits: ruleHits,
       editCount: edits,
     );
     edits = res.editsCount;
@@ -572,6 +585,7 @@ _applyProseRunCrossParagraph({
   required List<(TextReplacementRule, RegExp?)> compiled,
   required int limit,
   required int chapterLength,
+  required Map<String, int> ruleHits,
   required int editCount,
 }) {
   final slotEnds = <int>[];
@@ -595,6 +609,7 @@ _applyProseRunCrossParagraph({
         regex: regex,
         allowLineBreaks: true,
         remainingBudget: limit - totalLength,
+        ruleHits: ruleHits,
         editCount: edits,
       );
       edits = res.editsCount;
@@ -622,6 +637,7 @@ _applyProseRunCrossParagraph({
           regex: regex,
           allowLineBreaks: false,
           remainingBudget: limit - totalLength,
+          ruleHits: ruleHits,
           editCount: edits,
         );
         edits = res.editsCount;
@@ -731,6 +747,7 @@ void _replacementWorker(
     final changes = <int, (String, TextOffsetMap)>{};
     var chapterLength = originalLength;
     var editCount = 0;
+    final ruleHits = <String, int>{};
 
     // Optional chapter title replacement (`scopeTitle == true`).
     String? displayTitle;
@@ -741,6 +758,7 @@ void _replacementWorker(
         compiled: compiledTitle,
         limit: math.max(4096, title.length * 4),
         chapterLength: title.length,
+        ruleHits: ruleHits,
         editCount: editCount,
       );
       editCount = titleResult.editCount;
@@ -770,6 +788,7 @@ void _replacementWorker(
           compiled: compiledBody,
           limit: limit,
           chapterLength: chapterLength,
+          ruleHits: ruleHits,
           editCount: editCount,
         );
         editCount = res.editCount;
@@ -792,6 +811,7 @@ void _replacementWorker(
           compiled: compiledBody,
           limit: limit,
           chapterLength: chapterLength,
+          ruleHits: ruleHits,
           editCount: editCount,
         );
         chapterLength = res.chapterLength;
@@ -818,6 +838,7 @@ void _replacementWorker(
     port.send({
       'result': _WorkerOutput(
         changes: changes,
+        ruleHits: ruleHits,
         displayTitle: displayTitle,
         titleMap: titleMap,
       ),

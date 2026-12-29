@@ -105,7 +105,7 @@ EPUB 静态评估阶段只产出本评估文档。随后该阶段续接移除了
 
 ### 指定 NG 快照证据
 
-本地快照根目录：`C:\Users\ch6vip\AppData\Local\Temp\reader-gap-audit-20261207\app\src\main\java\io\legado\app`。下列路径均相对于该根目录，行号来自本次读取，未用外部网页替代证据：
+本地快照根目录：`%TEMP%\reader-gap-audit-20261207\app\src\main\java\io\legado\app`。下列路径均相对于该根目录，行号来自本次读取，未用外部网页替代证据：
 
 | 快照文件与行号 | 支持的判断 |
 | --- | --- |

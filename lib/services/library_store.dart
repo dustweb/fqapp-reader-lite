@@ -233,20 +233,38 @@ class LibraryStore implements ReaderStore {
     ReaderBookmarkStore.hiveReady = true;
     PendingLocalMarksStore.hiveReady = true;
     await _migrateFromSp();
+    await _serialize(_preserveStartupMedia);
+    // Upgrade path: bound records written before retention existed, and enforce
+    // the identity cap on an already oversized box.
+    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
+  }
+
+  Future<void> _preserveStartupMedia() async {
+    // Index physical keys once, only when there is legacy media. Read their
+    // values in Hive order at assignment time: an earlier save can overwrite,
+    // prune or evict an allocation. The write queue keeps other saves out.
+    late final allocationKeys = _allocationKeysBySource();
+    final processed = <String>{};
     // Copy typed legacy media before a novel can reuse its original key.
     // The originals remain available if a write fails or migration is retried.
     for (final key in _histBox.keys.toList()) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
-      if (record == null) continue;
+      final id = key.toString();
+      final record = _historyRecord(_histBox.get(key), id: id);
+      if (record == null || _legacyMediaKey(record) == null) continue;
       try {
-        await _preserveLegacyMedia(record);
+        // Integer and string Hive keys can name the same source. Only a
+        // repeated source can have gained an allocation since the index was
+        // built, so use the full live lookup for that case.
+        await _preserveLegacyMediaInWrite(
+          record,
+          allocationKeys: processed.add(id)
+              ? allocationKeys[id] ?? const []
+              : null,
+        );
       } catch (_) {
         // Saving that media or replacing its key retries the preservation.
       }
     }
-    // Upgrade path: bound records written before retention existed, and enforce
-    // the identity cap on an already oversized box.
-    await StartupFailure.run(StartupStage.readingStatistics, _sweepReadTime);
   }
 
   /// Prunes every over-limit read-time record at startup and enforces the
@@ -319,18 +337,38 @@ class LibraryStore implements ReaderStore {
       SharedPreferences.getInstance,
     );
 
+    Future<void> writeBatch(Box<dynamic> box, Map<String, dynamic> rows) async {
+      if (rows.isEmpty) return;
+      // Hive stores the UTF-8 key length in one byte. Preserve the valid
+      // prefix on a bad key, just as the old one-at-a-time migration did.
+      for (final key in rows.keys) {
+        if (utf8.encode(key).length <= 255) continue;
+        final prefix = rows.entries.takeWhile((entry) => entry.key != key);
+        if (prefix.isNotEmpty) await box.putAll(Map.fromEntries(prefix));
+        throw const FormatException('Legacy key exceeds the Hive key limit');
+      }
+      await box.putAll(rows);
+      rows.clear();
+    }
+
     // Retry incomplete migrations without overwriting newer Hive records.
     final history = sp.get('hist');
     if (history is String) {
       try {
         final decoded = jsonDecode(history);
         if (decoded is List) {
+          final writes = <String, dynamic>{};
           for (final item in decoded.reversed) {
             final map = _historyRecord(item);
             if (map == null) continue;
             final id = map['id'] as String;
-            if (!_histBox.containsKey(id)) await _histBox.put(id, map);
+            if (writes.containsKey(id) || _histBox.containsKey(id)) continue;
+            writes[id] = map;
+            if (writes.length >= _restoreBatchSize) {
+              await writeBatch(_histBox, writes);
+            }
           }
+          await writeBatch(_histBox, writes);
           await sp.remove('hist');
         }
       } catch (_) {
@@ -343,6 +381,7 @@ class LibraryStore implements ReaderStore {
       try {
         final decoded = jsonDecode(readTime);
         if (decoded is Map) {
+          final writes = <String, dynamic>{};
           for (final entry in decoded.entries) {
             final id = entry.key.toString();
             if (id.isEmpty) continue;
@@ -362,8 +401,12 @@ class LibraryStore implements ReaderStore {
             }
             current[_touchedKey] = DateTime.now().millisecondsSinceEpoch;
             _pruneRecordDays(current);
-            await _readTimeBox.put(id, current);
+            writes[id] = current;
+            if (writes.length >= _restoreBatchSize) {
+              await writeBatch(_readTimeBox, writes);
+            }
           }
+          await writeBatch(_readTimeBox, writes);
           await _trimReadTimeIdentities();
           await sp.remove('read_time_map');
         }
@@ -617,6 +660,15 @@ class LibraryStore implements ReaderStore {
     required Map<String, Map<String, double>> readTimeDays,
     required Map<String, String> readTimeKinds,
   }) => _serializeResult(() async {
+    final writes = <String, dynamic>{};
+    Future<void> writeBatch(Box<dynamic> box) async {
+      if (writes.isEmpty) return;
+      await box.putAll(writes);
+      writes.clear();
+    }
+
+    // A failed batch may leave only part of the history restored.
+    _localHistoryCount = null;
     await _histBox.clear();
     for (final entry in history) {
       final kind = entry['kind']?.toString() ?? 'book';
@@ -629,27 +681,36 @@ class LibraryStore implements ReaderStore {
         source: source,
         pluginNamespace: entry['pluginNamespace'],
       );
-      await _histBox.put(key, {
+      // Different snapshot rows can resolve to the same physical key. Write
+      // the first one before replacing it so any write failure still surfaces.
+      if (writes.length >= _restoreBatchSize || writes.containsKey(key)) {
+        await writeBatch(_histBox);
+      }
+      writes[key] = {
         ...entry,
         'id': key,
         'source': source,
         if (key != contentId) 'contentId': contentId,
-      });
+      };
     }
-    _localHistoryCount = null;
+    await writeBatch(_histBox);
     await _watchedBox.clear();
     for (final entry in watched.entries) {
-      await _watchedBox.put(entry.key, Map<String, int>.from(entry.value));
+      if (writes.length >= _restoreBatchSize) await writeBatch(_watchedBox);
+      writes[entry.key] = Map<String, int>.from(entry.value);
     }
+    await writeBatch(_watchedBox);
     await _readTimeBox.clear();
     for (final entry in readTimeDays.entries) {
       if (entry.value.isNotEmpty) {
+        if (writes.length >= _restoreBatchSize) await writeBatch(_readTimeBox);
         final record = <String, dynamic>{...entry.value};
         final kind = readTimeKinds[entry.key];
         if (kind != null && kind.isNotEmpty) record[_kindKey] = kind;
-        await _readTimeBox.put(entry.key, record);
+        writes[entry.key] = record;
       }
     }
+    await writeBatch(_readTimeBox);
     await _histBox.flush();
     await _watchedBox.flush();
     await _readTimeBox.flush();
@@ -776,6 +837,16 @@ class LibraryStore implements ReaderStore {
     }
 
     final existing = _histBox.get(id);
+    // Progress-only writes can lack metadata, especially during offline playback.
+    if ((record['author']?.toString().trim() ?? '').isEmpty &&
+        existing is Map &&
+        existing['author'] is String) {
+      final saved = _historyRecord(existing, id: id);
+      if (saved != null &&
+          _historyIdentity(saved) == _historyIdentity(record)) {
+        record['author'] = saved['author'];
+      }
+    }
     if (record['kind'] == 'audio') mergeListeningHistory(record, existing);
     if (existing is Map && existing['fanqieImported'] == true) {
       record['fanqieImported'] = true;
@@ -1108,12 +1179,21 @@ class LibraryStore implements ReaderStore {
     return '$kind:${id ?? record['id']}';
   }
 
-  Future<void> _preserveLegacyMedia(Map<String, dynamic> record) {
-    if (_legacyMediaKey(record) == null) return Future<void>.value();
-    return _serialize(() => _preserveLegacyMediaInWrite(record));
+  Map<String, List<dynamic>> _allocationKeysBySource() {
+    final keys = <String, List<dynamic>>{};
+    for (final key in _readTimeBox.keys) {
+      final allocation = _legacyTimeAllocation(_readTimeBox.get(key));
+      if (allocation != null) {
+        keys.putIfAbsent(allocation.$1, () => []).add(key);
+      }
+    }
+    return keys;
   }
 
-  Future<void> _preserveLegacyMediaInWrite(Map<String, dynamic> record) async {
+  Future<void> _preserveLegacyMediaInWrite(
+    Map<String, dynamic> record, {
+    List<dynamic>? allocationKeys,
+  }) async {
     final target = _legacyMediaKey(record);
     if (target == null) return;
     final id = record['id'] as String;
@@ -1128,7 +1208,8 @@ class LibraryStore implements ReaderStore {
     _subtractDays(days, _newReadTime(source));
     // A retry can find both an existing allocation and newly migrated days.
     // Add only old seconds that have not already been assigned to any media.
-    final live = _liveAllocationBaselines()[id] ?? <String, double>{};
+    final live =
+        _liveAllocationBaselines(allocationKeys)[id] ?? <String, double>{};
     final assigned = Map<String, double>.from(live);
     _mergeMaxDays(assigned, _allocatedReadTime(source));
     _subtractDays(days, assigned);
@@ -1209,9 +1290,14 @@ class LibraryStore implements ReaderStore {
   static Map<String, double> _allocatedReadTime(dynamic raw) =>
       raw is Map ? _readTimeRecord(raw[_allocatedTimeKey]) : {};
 
-  Map<String, Map<String, double>> _liveAllocationBaselines() {
+  Map<String, Map<String, double>> _liveAllocationBaselines([
+    List<dynamic>? keys,
+  ]) {
     final baselines = <String, Map<String, double>>{};
-    for (final raw in _readTimeBox.values) {
+    final rows = keys == null
+        ? _readTimeBox.values
+        : keys.map(_readTimeBox.get);
+    for (final raw in rows) {
       final allocation = _legacyTimeAllocation(raw);
       if (allocation != null) _addDays(baselines, allocation.$1, allocation.$2);
     }

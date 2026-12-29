@@ -18,7 +18,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     return view;
   }
 
-  TextReplacementContext get _replacementContext => TextReplacementContext(
+  TextReplacementContext get _replacementContext => bookReplacementContext(
     bookId: widget.bookId,
     bookTitle: widget.title,
     bookSource: _shelfEntry.source,
@@ -762,7 +762,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       _stopAutoTurn();
       _setState(() {
         _emptyChapter = e is EmptyChapterException;
-        _error = chapterLoadError(e);
+        _error = widget.onSwitchBookSource != null && e is StateError
+            ? novelSourceError(e)
+            : chapterLoadError(e);
         _loading = false;
         _chapterTurnRequest = null;
       });
@@ -1141,6 +1143,8 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
               ? '正文已获取，但当前页面未能完成更新'
               : error is ApiException
               ? error.message
+              : widget.onSwitchBookSource != null
+              ? '${novelSourceError(error)}，已保留原文和阅读进度'
               : '刷新本章失败，已保留原文和阅读进度',
         );
       }
@@ -1602,6 +1606,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     required Set<int> underlines,
     required Map<int, int> underlineColors,
     required bool bubblesVisible,
+    ReaderResumeLines? resumeLines,
     required Widget Function(
       int paraIndex,
       int count,
@@ -1613,6 +1618,7 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     content: content,
     replacement: replacement,
     spec: spec,
+    resumeLines: resumeLines,
     inlineImages: _readerSceneImages(chapter.itemId),
     inlineImageHeight: _readerSceneHeight,
     illustrationScope: _illustrationScopeFor(chapter),
@@ -1695,10 +1701,12 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
       job = null;
     }
     if (job == null) {
+      final resume = _resumeCache?.take(widget.bookId, chapter);
       final builder = _createChapterLayoutBuilder(
         chapter: chapter,
         content: _chapterContent,
         replacement: _replacement,
+        resumeLines: _needsRestore && _savedPosition != null ? resume : null,
         spec: spec,
         ideas: ideas,
         underlines: _underlines,
@@ -1972,7 +1980,9 @@ extension _ReaderPageChapterLoading on _ReaderPageState {
     ReaderLayoutSpec spec,
     bool bubblesVisible,
   ) =>
-      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}@${ReaderCharacterStore.instance.revision}';
+      '${chapter.itemId}@${chapter.version}@${spec.hashCode}@$bubblesVisible'
+      '@$_readerSceneRevision@${ReaderHighlightRuleStore.instance.revision}'
+      '@${ReaderCharacterStore.instance.revision}@${_resumeCache?.textMetricsRevision ?? 0}';
 
   bool _preparedJobStillValid(_PreparedLayoutJob job) {
     if (!mounted || _nativeEpub || _joined || _chapters.isEmpty) return false;

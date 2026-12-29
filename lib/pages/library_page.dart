@@ -28,8 +28,10 @@ import 'package:material_3_expressive/material_3_expressive.dart'
         M3EChip,
         M3EChipType;
 import 'package:material_ui/material_ui.dart';
+
 import '../widgets/expressive/expressive_slide.dart';
 import '../widgets/expressive/expressive_status.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
@@ -46,6 +48,7 @@ import '../widgets/shell_dock_spacing.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_export_service.dart';
 import '../services/book_updates.dart';
+import '../widgets/legado_switch_sheet.dart';
 import '../services/cover_url_expiry.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/cached_library.dart';
@@ -60,6 +63,7 @@ import '../services/imported_book_store.dart';
 import '../services/last_read_launcher.dart';
 import '../services/legado_reader_bridge.dart';
 import '../services/legado_source_store.dart';
+import '../services/legado_updates.dart';
 import '../services/platform_capabilities.dart';
 import '../services/haptic_preferences.dart';
 import '../services/library_store.dart';
@@ -85,6 +89,7 @@ import '../widgets/shelf/book_collection_tiles.dart';
 import '../widgets/shelf/shelf_book_edit_sheet.dart';
 import '../widgets/shelf/shelf_collection_view.dart';
 import '../widgets/shelf/shelf_design.dart';
+import '../widgets/shelf/shelf_folder_preview.dart';
 import '../widgets/shelf/shelf_grid_controller.dart';
 import '../widgets/shelf/shelf_empty.dart';
 import '../widgets/shelf/shelf_group_strip.dart';
@@ -185,6 +190,7 @@ class LibraryPage extends StatefulWidget {
   final BookChapterCountLoader? chapterCountLoader;
   final BookUpdateBatchLoader? updateBatchLoader;
   final BookUpdateSnapshotLoader? updateSnapshotLoader;
+  final LegadoUpdates? legadoUpdates;
 
   /// 后台检查目录更新的最短间隔；下拉刷新总是强制检查。测试可传
   /// [Duration.zero]，让每次可见 / 回前台都真正重查。
@@ -225,6 +231,7 @@ class LibraryPage extends StatefulWidget {
     this.chapterCountLoader,
     this.updateBatchLoader,
     this.updateSnapshotLoader,
+    this.legadoUpdates,
     this.updateCheckInterval = const Duration(minutes: 10),
     this.shellIndex = 2,
     this.prepareLocalRecords = false,
@@ -414,6 +421,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     if (_editing == editing) return;
     _backCoordinator?.resetExit();
     _editing = editing;
+    if (editing) _classicFilterExpanded = false;
     widget.onEditingChanged?.call(editing);
   }
 
@@ -445,6 +453,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   final Map<String, int> _latestChapterCounts = {};
   final _cachedPositions = <String, _ShelfChapterPosition>{};
   final _updateChecks = UpdateCheckGate();
+  final _legadoUpdateChecks = UpdateCheckGate();
 
   /// 离线缓存扫描结果（源限定键，如 `book:123`）。扫描完成前「已缓存」
   /// 来源筛选不匹配任何行，页面显示「正在检查离线缓存…」；扫描失败时
@@ -537,13 +546,53 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     if (_folderMode) _pruneSelection();
   }
 
+  // Flat shelves preserve selections across manual filter changes. A refresh
+  // that moves a selected book out of the active filter is different: the
+  // user can no longer see that book when confirming a bulk action.
+  void _pruneRefreshedSelection(List<_ShelfEntry> previous) {
+    if (_tab != 0 || _folderMode || _selected.isEmpty) return;
+    final filter = ShelfViewStore.instance.state.creation;
+    if (filter == ShelfCreationFilter.all) return;
+    final matched = {
+      for (final entry in previous)
+        if (_selected.contains(entry.selectionKey) &&
+            filter.matches(entry.item.creationStatus))
+          entry.selectionKey,
+    };
+    for (final entry in _shelf) {
+      if (matched.contains(entry.selectionKey) &&
+          !filter.matches(entry.item.creationStatus)) {
+        _selected.remove(entry.selectionKey);
+      }
+    }
+  }
+
   bool get _insideFolder => _insideFolderForTab(_tab);
 
-  bool _shelfBackBlocker() => _visible && (_editing || _insideFolder);
+  bool _classicFilterPanelOpen(int tab) =>
+      !_editing &&
+      _classicFilterExpanded &&
+      tab == _tab &&
+      tab != _cachedTabIndex &&
+      (tab == 0 ||
+          (tab == 2 &&
+              ClassicShelfHeaderPreferences.instance.value !=
+                  ClassicShelfHeaderStyle.minimal));
+
+  bool _shelfBackBlocker() =>
+      _visible && (_editing || _classicFilterPanelOpen(_tab) || _insideFolder);
+
+  void _onSearchFocusChanged() {
+    if (_shelfSearchFocusNode.hasFocus && _classicFilterExpanded) {
+      _backCoordinator?.resetExit();
+      setState(() => _classicFilterExpanded = false);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _shelfSearchFocusNode.addListener(_onSearchFocusChanged);
     DramaFeaturePreferences.visibility.addListener(_onDramaChanged);
     WidgetsBinding.instance.addObserver(this);
     shellVisibleTab.addListener(_onShellVisibility);
@@ -573,6 +622,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (!AppStyleTokens.of(context).isClassic) _classicFilterExpanded = false;
     final coordinator = RootBackCoordinator.maybeOf(context);
     if (!identical(_backCoordinator, coordinator)) {
       _backCoordinator?.removeBlocker(_shelfBackBlocker);
@@ -808,20 +858,81 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   }
 
   /// 可见 / 回前台的重查走最短间隔；下拉刷新用 `force: true` 绕过。
-  Future<void> _refreshUpdates({bool force = false}) => _updateChecks.run(
-    _checkUpdates,
-    interval: widget.updateCheckInterval,
-    force: force,
-  );
+  Future<void> _refreshUpdates({bool force = false}) async {
+    await _updateChecks.run(
+      _checkUpdates,
+      interval: widget.updateCheckInterval,
+      force: force,
+    );
+    // A pull during an existing background sweep still checks community
+    // sources. Never fetch all their catalogues on startup or tab switches.
+    if (!force || !mounted || !_visible || _tab != 0) return;
+    await _legadoUpdateChecks.run(
+      _checkLegadoUpdates,
+      interval: Duration.zero,
+      force: true,
+    );
+  }
+
+  Future<void> _checkLegadoUpdates() async {
+    if (widget.cacheStore != null && widget.legadoUpdates == null) return;
+    final books = [
+      for (final entry in _shelf)
+        if (entry.item.kind == 'book' &&
+            LegadoReaderBridge.isLegadoItem(entry.item))
+          entry.item,
+    ];
+    if (books.isEmpty) return;
+    var changed = false;
+    try {
+      final network = await (widget.connectivity ?? probeConnectivity)();
+      if (!mounted || network?.online != true) return;
+      await (widget.legadoUpdates ?? const LegadoUpdates()).check(
+        books,
+        cache: widget.cacheStore ?? ChapterCacheStore.instance,
+        isCurrent: (item) =>
+            mounted &&
+            _visible &&
+            _tab == 0 &&
+            ShelfStore.instance.containsItem(item),
+        onUpdated: (item, chapters) {
+          changed |= _applyChapterCount(item, chapters.length);
+          final key = ShelfIdentity.contentKeyOf(item);
+          final id = _historyByIdentity[key]?['chapterId']?.toString();
+          final index = chapters.indexWhere((c) => c.itemId == id);
+          final position = id != null && index >= 0
+              ? (id: id, sourceIndex: index, total: chapters.length)
+              : null;
+          if (_cachedPositions[key] != position) {
+            if (position == null) {
+              _cachedPositions.remove(key);
+            } else {
+              _cachedPositions[key] = position;
+            }
+            changed = true;
+          }
+        },
+      );
+    } catch (error, stack) {
+      AppLog.w('shelf', 'Legado 书架查更失败', error: error, stack: stack);
+    }
+    if (mounted && changed) {
+      _shelfDirty = true;
+      if (_visible) _load();
+    }
+  }
 
   Future<void> _checkUpdates() async {
     final cache = widget.cacheStore ?? ChapterCacheStore.instance;
-    // 更新检测只处理番茄小说：书旗走只读会话、本地导入没有上游目录。
+    // 番茄与 Legado 共用本地目录扫描，只有番茄书籍进入官方网络探测。
     // 把缺书名/封面的条目排在前面，让导入后尚未补全元数据的书优先补齐。
     final books = <MediaItem>[];
+    final communityBooks = <MediaItem>[];
     for (var index = 0; index < _shelf.length; index++) {
       final item = _shelf[index].item;
-      if (item.kind == 'book' &&
+      if (item.kind == 'book' && LegadoReaderBridge.isLegadoItem(item)) {
+        communityBooks.add(item);
+      } else if (item.kind == 'book' &&
           PluginManager.instance.usesCore(item.source) &&
           !ImportedBookStore.isLocalBookId(item.id)) {
         books.add(item);
@@ -845,10 +956,13 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
       return aMissing ? -1 : 1;
     });
     var changed = false;
-    if (books.isNotEmpty) await ReaderChapterOrder.instance.load();
+    final localBooks = communityBooks.isEmpty
+        ? books
+        : [...books, ...communityBooks];
+    if (localBooks.isNotEmpty) await ReaderChapterOrder.instance.load();
     if (!mounted) return;
-    for (var index = 0; index < books.length; index++) {
-      final item = books[index];
+    for (var index = 0; index < localBooks.length; index++) {
+      final item = localBooks[index];
       final key = ShelfIdentity.contentKeyOf(item);
       try {
         final bookId = historyStorageKeyFor(
@@ -906,7 +1020,8 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         widget.chapterCountLoader != null ||
         widget.updateBatchLoader != null ||
         widget.updateSnapshotLoader != null;
-    if (widget.cacheStore == null || hasCustomNetworkLoader) {
+    if (books.isNotEmpty &&
+        (widget.cacheStore == null || hasCustomNetworkLoader)) {
       final network = await (widget.connectivity ?? probeConnectivity)();
       if (network?.online == true) {
         if (widget.chapterCountLoader != null) {
@@ -926,11 +1041,20 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     }
   }
 
+  // 仅在发起新请求前检查可见性。筛选弹层也会遮住书架，应收下已返回
+  // 的这一批，剩余请求等书架重新可见时再查。
+  bool get _canStartUpdateProbe {
+    if (!mounted) return false;
+    if (_visible) return true;
+    _updateChecks.markInterrupted();
+    return false;
+  }
+
   /// 逐本探测：[chapterCountLoader] 是测试与插件的注入点，没有批量入口。
   Future<bool> _probeUpdatesOneByOne(List<MediaItem> books) async {
     var changed = false;
     for (var i = 0; i < books.length; i += 3) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       await Future.wait(
         books.skip(i).take(3).map((item) async {
           try {
@@ -956,7 +1080,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     var batchUnavailable = false;
 
     for (var start = 0; start < books.length; start += _updateProbeBatchSize) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       final batch = books
           .skip(start)
           .take(_updateProbeBatchSize)
@@ -978,7 +1102,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         );
         batchUnavailable = true;
       }
-      if (!mounted || !_visible) break;
+      if (!mounted) break;
 
       if (snapshots != null) {
         final hasMatch = batch.any((item) => snapshots!.containsKey(item.id));
@@ -993,11 +1117,10 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
         continue;
       }
 
-      for (final item in batch) {
-        final snap = snapshots![item.id];
-        if (snap == null) continue;
-        changed |= await _applyUpdateSnapshot(item, snap);
-      }
+      changed |= await _applyUpdateSnapshots([
+        for (final item in batch)
+          if (snapshots![item.id] case final snap?) (item, snap),
+      ]);
       // 把解码与落库的 CPU 让回 UI 线程。
       await Future<void>.delayed(Duration.zero);
     }
@@ -1010,13 +1133,13 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   ) async {
     var changed = false;
     for (var i = 0; i < books.length; i += 3) {
-      if (!mounted || !_visible) break;
+      if (!_canStartUpdateProbe) break;
       await Future.wait(
         books.skip(i).take(3).map((item) async {
           try {
             final snap = await loader(item.id);
             if (!mounted) return;
-            changed |= await _applyUpdateSnapshot(item, snap);
+            changed |= await _applyUpdateSnapshots([(item, snap)]);
           } catch (error, stack) {
             AppLog.w(
               'shelf',
@@ -1031,28 +1154,48 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     return changed;
   }
 
-  Future<bool> _applyUpdateSnapshot(
-    MediaItem item,
-    BookUpdateSnapshot snap,
+  Future<bool> _applyUpdateSnapshots(
+    List<(MediaItem, BookUpdateSnapshot)> updates,
   ) async {
-    final countChanged = mounted && snap.chapterCount > 0
-        ? _applyChapterCount(item, snap.chapterCount)
-        : false;
-    final needsMetadata =
-        item.title.isEmpty ||
-        item.title == '未知作品' ||
-        item.author.isEmpty ||
-        shouldReplaceShelfCover(
-          item.cover,
-          snap.cover,
-          allowReplaceValid: true,
+    var countChanged = false;
+    final metadata = <MediaItem>[];
+    for (final (item, snap) in updates) {
+      if (snap.chapterCount > 0) {
+        countChanged |= _applyChapterCount(item, snap.chapterCount);
+      }
+      final needsMetadata =
+          (snap.creationStatus >= 0 &&
+              snap.creationStatus != item.creationStatus) ||
+          item.title.isEmpty ||
+          item.title == '未知作品' ||
+          item.author.isEmpty ||
+          shouldReplaceShelfCover(
+            item.cover,
+            snap.cover,
+            allowReplaceValid: true,
+          );
+      if (needsMetadata) {
+        // 请求期间详情页或同步可能已更新同一本书。只接受仍与请求前
+        // 一致的状态和封面，读取当前值到 Hive 批量写入之间没有 await。
+        final current = ShelfStore.instance.recordOf(item)?.item;
+        if (current == null) continue;
+        metadata.add(
+          item.copyWith(
+            title: snap.title,
+            cover: current.cover == item.cover ? snap.cover : '',
+            author: snap.author,
+            ep: '',
+            creationStatus: current.creationStatus == item.creationStatus
+                ? snap.creationStatus
+                : -1,
+          ),
         );
-    if (needsMetadata && ShelfStore.instance.isReady) {
-      await ShelfStore.instance.backfillMetadata(
-        item,
-        title: snap.title,
-        cover: snap.cover,
-        author: snap.author,
+      }
+    }
+    if (metadata.isNotEmpty) {
+      // 作品状态变化由书架存储通知刷新，即使总章数没变也会重新筛选。
+      await ShelfStore.instance.backfillMetadataBatch(
+        metadata,
         refreshCover: true,
       );
     }
@@ -1130,12 +1273,14 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
     void applySnapshot() {
       if (rebuildShelf) {
+        final previous = _shelf;
         // Keep the full snapshot for change detection and filter the view only.
         _shelf = _shelfEntries([
           for (final record in _shelfRecordSnapshot)
             if (record.item.kind == 'book' || record.item.kind == 'audio')
               record,
         ], _historyByIdentity);
+        _pruneRefreshedSelection(previous);
         _shelfProjectionBuildCount++;
         _shelfEntriesRevision++;
         _invalidateVisibleEntries(0);
@@ -1246,7 +1391,11 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   bool _isCached(MediaItem item) =>
       _cacheScanComplete &&
       item.kind == 'book' &&
-      _cachedContentKeys.contains(ShelfIdentity.contentKeyOf(item));
+      (_cachedContentKeys.contains(ShelfIdentity.contentKeyOf(item)) ||
+          (LegadoReaderBridge.isLegadoBookId(item.id) &&
+              _cachedContentKeys.contains(
+                ShelfIdentity.contentKeyFor('book', item.id, source: 'legado'),
+              )));
 
   int _todayReadMinutes() {
     final now = DateTime.now();
@@ -1275,7 +1424,9 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     _backCoordinator?.removeBlocker(_shelfBackBlocker);
     _backCoordinator = null;
     _shelfSearchController.dispose();
-    _shelfSearchFocusNode.dispose();
+    _shelfSearchFocusNode
+      ..removeListener(_onSearchFocusChanged)
+      ..dispose();
     super.dispose();
   }
 }
@@ -1342,7 +1493,7 @@ class _LibraryPageState extends State<LibraryPage>
       ),
     );
     return PopScope<Object?>(
-      // 系统返回 / 侧滑先退出编辑态，再从文件夹回到书架。
+      // 系统返回 / 侧滑先退出编辑或收起筛选面板，再从文件夹回到书架。
       // 书架页是 RootShell 保活容器（移动端 Stack+Offstage / 桌面
       // LazyIndexedStack）的一个 child、不是独立路由，
       // 不拦的话返回事件会一路冒泡到根路由 —— 表现就是「侧滑直接退出应用」。
@@ -1351,6 +1502,8 @@ class _LibraryPageState extends State<LibraryPage>
         if (didPop || !_visible) return;
         if (_editing) {
           _exitEdit();
+        } else if (classic && _classicFilterPanelOpen(_tab)) {
+          _toggleClassicFilterPanel();
         } else if (_insideFolder) {
           unawaited(_selectCategory(ShelfCategory.all));
         }

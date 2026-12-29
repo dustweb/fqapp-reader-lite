@@ -50,9 +50,7 @@ import '../widgets/desktop_shell_scope.dart';
 import '../widgets/theme_backdrop.dart';
 import '../widgets/tab_swipe_area.dart';
 import 'cached_book_reader.dart';
-import 'category_page.dart';
 import 'detail_page.dart';
-import 'rank_page.dart';
 import 'home_provider.dart';
 
 /// 书城首页：以书为主的书架。
@@ -162,7 +160,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// Cached slivers capture geometry/props as well as data. Include the
   /// interpolated radius so AnimatedTheme cannot leave a halfway value cached.
-  (AppThemeStyle, bool, double)? _presentationKey;
+  (AppThemeStyle, bool, double, bool)? _presentationKey;
 
   /// Item keys whose entrance animation already played. A sliver disposes the
   /// children that leave its cache extent, so without this each scroll back up
@@ -227,7 +225,12 @@ class _HomePageState extends ConsumerState<HomePage> {
     );
     unawaited(HomeContinuePreferences.instance.load());
     unawaited(PluginManager.instance.init());
-    unawaited(LegadoSourceStore.instance.init());
+    unawaited(
+      LegadoSourceStore.instance.init().catchError((Object error) {
+        // The manager can retry. Keep the built-in catalogue available.
+        AppLog.w('home', '社区书源加载失败，已保留本地记录（${error.runtimeType}）');
+      }),
+    );
     shellVisibleTab.addListener(_onShellVisibility);
     PluginManager.instance.addListener(_onSourceChanged);
     LegadoSourceStore.instance.addListener(_onSourceChanged);
@@ -238,11 +241,18 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   void _onSourceChanged() {
     if (!mounted || _showDefault == usingDefaultBookSource) return;
+    final firstMount = _showDefault == null;
     setState(() => _showDefault = usingDefaultBookSource);
     _loadMoreTimer?.cancel();
     _loadMoreTimer = null;
     if (usingDefaultBookSource) {
-      unawaited(ref.read(homeProvider.notifier).load());
+      // A desktop shortcut can start loading a category before this lazy tab mounts.
+      final notifier = ref.read(homeProvider.notifier);
+      if (firstMount &&
+          ref.read(homeProvider).tabIndex != notifier.initialTabIndex) {
+        return;
+      }
+      unawaited(notifier.load());
     }
   }
 
@@ -277,6 +287,7 @@ class _HomePageState extends ConsumerState<HomePage> {
       tokens.style,
       tokens.showDecorativeCodes,
       tokens.coverRadius,
+      HomePalette.of(context).useExpressiveLayout(context),
     );
     if (_presentationKey != presentationKey) {
       _presentationKey = presentationKey;
@@ -1085,10 +1096,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     final tokens = AppStyleTokens.of(context);
     final classic = tokens.isClassic;
     final radius = classic ? 12.0 : tokens.coverRadius;
+    final titleSize = HomePalette.of(context).useExpressiveLayout(context)
+        ? 14.0
+        : classic
+        ? 15.0
+        : homeCardTitleSize;
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: homeGutter),
       sliver: SliverGrid(
-        gridDelegate: homeShelfDelegate(context, gridWidth),
+        gridDelegate: homeShelfDelegate(
+          context,
+          gridWidth,
+          titleSize: titleSize,
+        ),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
           final coverTag = (
@@ -1108,7 +1128,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               coverTag: coverTag,
               coverWidth: cardWidth,
               radius: radius,
-              titleSize: classic ? 15 : homeCardTitleSize,
+              titleSize: titleSize,
               archiveCode: classic ? null : homeFileCode(item),
               onTap: () => _openItem(item, coverTag: coverTag),
             ),
@@ -1164,71 +1184,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     unawaited(openBookSourceSearch(context));
   }
 
-  /// 官方搜索行右上角的「分类」入口（`alx.xml` `i_y`）。官方点它走
-  /// `turnToCategoryTab` → `//category` 路由（`BookCategoryActivity` →
-  /// `KmpCategoryFragment`）；这里打开同结构的分类页。
-  void _openCategory() {
-    final activeLegado = LegadoSourceStore.instance.activeSource;
-    if (activeLegado != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => Scaffold(
-            appBar: AppBar(title: Text('${activeLegado.bookSourceName} · 分类')),
-            body: LegadoSourceHomeBody(source: activeLegado),
-          ),
-        ),
-      );
-      return;
-    }
-    final active = PluginManager.instance.activePlugin;
-    if (active != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => PluginSourceCategoryPage(plugin: active),
-        ),
-      );
-      return;
-    }
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const CategoryPage()),
-    );
-  }
-
-  /// The rank board. Its catalogue (and the rank id the entries endpoint needs)
-  /// only exist inside the novel homepage response the app already fetches.
-  ///
-  /// Note: 榜单目录与 rank_id 的来源 — 见
-  /// .agents/notes/implemented/feature/2026-09-11-discovery-pages.md
-  void _openRanks() {
-    final activeLegado = LegadoSourceStore.instance.activeSource;
-    if (activeLegado != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute<void>(
-          builder: (_) => Scaffold(
-            appBar: AppBar(title: Text('${activeLegado.bookSourceName} · 榜单')),
-            body: LegadoSourceHomeBody(source: activeLegado),
-          ),
-        ),
-      );
-      return;
-    }
-    final active = PluginManager.instance.activePlugin;
-    if (active != null) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => PluginSourceRankPage(plugin: active)),
-      );
-      return;
-    }
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const RankPage()),
-    );
-  }
+  void _openCategory() => openSourceDiscovery(context, rankings: false);
+  void _openRanks() => openSourceDiscovery(context, rankings: true);
 
   /// Reloads the homepage rank preview for one board.
   ///

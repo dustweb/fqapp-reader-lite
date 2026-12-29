@@ -5,16 +5,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/services/ai_reading/ai_controller.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_device.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/widgets/reader/reader_appearance_sheet.dart';
 import 'package:fqapp/widgets/reader/reader_controls.dart';
 import 'package:fqapp/widgets/reader/reader_directory_sheet.dart';
+import 'package:fqapp/widgets/reader/reader_find_panel.dart';
 import 'package:fqapp/widgets/reader/reader_paged_view.dart';
 import 'package:fqapp/widgets/reader/reader_value_slider.dart';
 import 'package:fqapp/widgets/wenku/wenku_ui.dart';
 
+import 'support/app_ui_host.dart';
 import 'support/fakes.dart';
 import 'support/reader_settings_nav.dart';
 
@@ -433,6 +436,89 @@ void main() {
       await pumpReaderWidget(tester, const SizedBox.shrink());
     },
   );
+
+  testWidgets('章内查找从正文重开后保留末条位置并循环到首条', (tester) async {
+    await _size(tester);
+    await pumpReaderWidget(tester, _app(_reader()));
+    await pumpReaderAndSettle(tester);
+    await _menu(tester);
+    await openReaderOverflowEntry(tester, 'reader-find-entry');
+    await pumpReaderAndSettle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-find-field')),
+      '山间',
+    );
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('reader-find-previous')));
+    await pumpReaderAndSettle(tester);
+    final status = find.byKey(const ValueKey('reader-search-session-status'));
+    expect(tester.widget<Text>(status).data, '山间  60/60');
+    await tester.tap(find.byKey(const ValueKey('reader-search-results')));
+    await pumpReaderAndSettle(tester);
+    expect(find.text('第 60 / 60 处匹配'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('reader-find-result-59')).hitTestable(),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('reader-find-next')));
+    await pumpReaderAndSettle(tester);
+    expect(tester.widget<Text>(status).data, '山间  1/60');
+    final pager = tester.widget<ReaderPagedView>(find.byType(ReaderPagedView));
+    expect(pager.pageIndex, 0);
+    final first = pager.layout.blocks.firstWhere((b) => b.text.contains('山间'));
+    final start = first.start + first.text.indexOf('山间');
+    expect(pager.selection?.start, start);
+    expect(pager.selection?.end, start + 2);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
+
+  testWidgets('阅读页的章内查找弹层切换主题时保留结果和浏览位置', (tester) async {
+    await _size(tester);
+    final theme = AppThemeStyleStore();
+    addTearDown(theme.dispose);
+    await theme.select(AppThemeStyle.archive);
+    await pumpReaderWidget(tester, AppUiHost(store: theme, home: _reader()));
+    await pumpReaderAndSettle(tester);
+    await _menu(tester);
+    await openReaderOverflowEntry(tester, 'reader-find-entry');
+    await pumpReaderAndSettle(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('reader-find-field')),
+      '山间',
+    );
+    await tester.pump(const Duration(milliseconds: 220));
+    await pumpReaderAndSettle(tester);
+    final panel = find.byType(ReaderFindPanel);
+    final paragraphs = tester.widget<ReaderFindPanel>(panel).paragraphs;
+    final results = find.byKey(const ValueKey('reader-find-results'));
+    final scroll = find.descendant(
+      of: results,
+      matching: find.byType(Scrollable),
+    );
+    tester.state<ScrollableState>(scroll.first).position.jumpTo(1600);
+    await pumpReaderAndSettle(tester);
+    int firstVisibleResult() {
+      final viewport = tester.getRect(results);
+      return Iterable<int>.generate(60).firstWhere((index) {
+        final row = find.byKey(ValueKey('reader-find-result-$index'));
+        return row.evaluate().isNotEmpty &&
+            tester.getRect(row).overlaps(viewport);
+      });
+    }
+
+    final before = firstVisibleResult();
+    expect(before, greaterThan(0));
+
+    await theme.select(AppThemeStyle.classic);
+    await tester.pump();
+    expect(tester.widget<ReaderFindPanel>(panel).paragraphs, same(paragraphs));
+    expect(results, findsOneWidget);
+    await pumpReaderAndSettle(tester);
+    expect(firstVisibleResult(), before);
+    expect(find.text('60 处匹配'), findsOneWidget);
+    await pumpReaderWidget(tester, const SizedBox.shrink());
+  });
 
   testWidgets(
     'search result lands on the matching page and local bookmark returns there',

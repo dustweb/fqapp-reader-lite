@@ -102,6 +102,15 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
         ) !=
         null;
     final topRadius = style.colors == null ? 22.0 : style.tokens.panelRadius;
+    final height = MediaQuery.sizeOf(context).height;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    // In a short landscape window the keyboard and pinned header can consume
+    // the entire sheet. Keep the editor mounted while the header scrolls.
+    final scrollHeader =
+        !groupChildren &&
+        body == null &&
+        keyboard > 0 &&
+        height - keyboard < 200;
     return ReaderSettingsTheme(
       preset: preset,
       child: _plainScope(
@@ -118,7 +127,7 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
             child: AnimatedContainer(
               key: const ValueKey('reader-panel-surface'),
               // 墨水屏：任何插值动画都会留残影，面板直接跳变。
-              duration: preset.isEink
+              duration: preset.isEink || keyboard > 0
                   ? Duration.zero
                   : const Duration(milliseconds: 160),
               decoration: panelCustomized
@@ -133,20 +142,18 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                     )
                   : style.decoration(),
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * maxHeightFactor,
+                maxHeight: keyboard > 0 ? height : height * maxHeightFactor,
               ),
               child: Material(
                 type: MaterialType.transparency,
                 child: Padding(
                   padding: EdgeInsets.only(
-                    bottom:
-                        MediaQuery.viewInsetsOf(context).bottom +
-                        MediaQuery.paddingOf(context).bottom,
+                    bottom: keyboard + MediaQuery.paddingOf(context).bottom,
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _header(context, preset),
+                      if (!scrollHeader) _header(context, preset),
                       Flexible(
                         child: body != null
                             ? Padding(
@@ -163,7 +170,11 @@ class ReaderSettingsSheetFrame extends StatelessWidget {
                                     : Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.stretch,
-                                        children: children,
+                                        children: [
+                                          if (scrollHeader)
+                                            _header(context, preset),
+                                          ...children,
+                                        ],
                                       ),
                               ),
                       ),

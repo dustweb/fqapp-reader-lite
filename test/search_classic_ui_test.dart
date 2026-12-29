@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_3_expressive/material_3_expressive.dart'
-    show M3ESearchBar, M3ESegmentedButton, M3EButtonGroup;
+    show M3ESearchBar, M3EButtonGroup;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +27,7 @@ import 'package:fqapp/widgets/search/classic_search_content_toolbar.dart';
 import 'package:fqapp/widgets/search/classic_search_result_row.dart';
 import 'package:fqapp/widgets/search/classic_search_scope_bar.dart';
 import 'package:fqapp/widgets/search/search_author_tile.dart';
+import 'package:fqapp/widgets/search/expressive_search.dart';
 import 'package:fqapp/widgets/search/search_media_tile.dart';
 import 'package:fqapp/widgets/search/search_score_filter.dart';
 import 'package:fqapp/widgets/wenku/book_collection_layout.dart';
@@ -51,11 +52,94 @@ void main() {
     LegadoSourceStore.instance.resetForTest();
   });
 
+  testWidgets(
+    'M3 narrow dark search keeps loading and empty states accessible',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 520);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final pending = Completer<List<SearchTab>>();
+      await t.pumpWidget(
+        AppUiHost(
+          store: _store(AppThemeStyle.expressive),
+          brightness: Brightness.dark,
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.5)),
+              child: SearchPage(
+                initialQuery: '试读',
+                searchLoader: (query, {required tabType, required offset}) =>
+                    pending.future,
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.byType(DetailedSearchSkeleton), findsWidgets);
+      pending.complete([
+        SearchTab(title: '综合', items: const [], hasMore: false),
+      ]);
+      await t.pumpAndSettle();
+      expect(find.byType(DetailedSearchSkeleton), findsNothing);
+      expect(find.text('试试其他书名、作者或书源'), findsOneWidget);
+      await t.tap(find.byKey(const Key('search-filter-toggle')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('search-filter-panel')), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'M3 inline retry replaces the failed query with a detailed cover',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 780);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      var requests = 0;
+      await t.pumpWidget(
+        _host(
+          AppThemeStyle.expressive,
+          SearchPage(
+            initialQuery: '山海',
+            searchLoader: _loader((query, {required tabType, required offset}) {
+              if (++requests == 1) throw Exception('网络错误');
+              return [
+                SearchTab(
+                  title: '综合',
+                  items: [_item('12', '山海集')],
+                  hasMore: false,
+                ),
+              ];
+            }),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('加载失败，点击重试'));
+      await t.pumpAndSettle();
+      expect(requests, 2);
+      expect(
+        find.descendant(
+          of: find.byType(DetailedSearchResult),
+          matching: find.byType(Hero),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   testWidgets('Expressive search uses the existing query and filter pipeline', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(390, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       _host(
         AppThemeStyle.expressive,
@@ -78,17 +162,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(M3ESearchBar), findsOneWidget);
-    expect(find.byType(M3ESegmentedButton<bool>), findsOneWidget);
-    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    expect(tester.getSize(find.byType(M3ESearchBar)).height, 48);
+    expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
+    expect(find.byType(DetailedSearchResult), findsNWidgets(2));
     await tester.tap(find.byKey(const Key('search-filter-toggle')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('8 分及以上').hitTestable());
     await tester.pumpAndSettle();
     expect(find.byType(M3EButtonGroup), findsNWidgets(3));
-    expect(find.byType(HomeMediaCard), findsOneWidget);
+    expect(find.byType(DetailedSearchResult), findsOneWidget);
     await tester.tap(find.byKey(const Key('search-filter-reset')));
     await tester.pumpAndSettle();
-    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    expect(find.byType(DetailedSearchResult), findsNWidgets(2));
     final input = find.descendant(
       of: find.byType(M3ESearchBar),
       matching: find.byType(EditableText),
@@ -99,9 +184,243 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     expect(tester.widget<EditableText>(input).controller.text, '山海');
-    expect(find.byType(HomeMediaCard), findsNWidgets(2));
+    expect(find.byType(DetailedSearchResult), findsNWidgets(2));
   });
 
+  testWidgets('M3 更多书源带回输入中的关键词并保留首页书源', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 800);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    const source = LegadoBookSource(
+      bookSourceUrl: 'https://home.example.test',
+      bookSourceName: '首页社区源',
+    );
+    final store = LegadoSourceStore.instance;
+    await store.upsertAll(const [source]);
+    await store.setActiveSource(source.sourceId);
+    final observer = _SearchRouteObserver();
+    await t.pumpWidget(
+      _host(
+        AppThemeStyle.expressive,
+        Navigator(
+          observers: [observer],
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => SearchPage(
+              fromAggregate: true,
+              initialQuery: '旧关键词',
+              searchLoader: _loader(
+                (query, {required tabType, required offset}) => const [],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(EditableText), '  雾港夜航  ');
+    await t.tap(find.byKey(const Key('search-source-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('更多书源'));
+    await t.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '内置默认（番茄）'),
+        matching: find.text('当前'),
+      ),
+      findsOneWidget,
+    );
+
+    // 只检查路由参数，避免挂载聚合页后发起真实的多书源搜索。
+    final context = t.element(find.byType(SearchPage));
+    await t.tap(find.text('聚合搜索'));
+    await t.idle();
+    final page = (observer.lastRoute! as MaterialPageRoute).builder(context);
+    expect(page, isA<LegadoSearchPage>());
+    expect((page as LegadoSearchPage).initialQuery, '雾港夜航');
+    expect(store.activeSourceUrl, source.sourceId);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('从更多书源进入聚合搜索清空历史后，返回内置搜索不再显示旧记录', (t) async {
+    t.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 800);
+    addTearDown(t.view.reset);
+    final history = SearchHistoryStore.instance;
+    await history.add('雾港');
+    await t.pumpWidget(
+      _host(
+        AppThemeStyle.expressive,
+        SearchPage(
+          searchLoader: _loader(
+            (query, {required tabType, required offset}) => const [],
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byTooltip('删除 雾港'), findsOneWidget);
+    await t.tap(find.byKey(const Key('search-source-menu')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('更多书源'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('聚合搜索'));
+    await t.pumpAndSettle();
+    expect(find.byType(LegadoSearchPage), findsOneWidget);
+    await t.tap(find.byTooltip('清空最近搜索'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('清空'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('search-source-menu')), findsOneWidget);
+    expect(find.byTooltip('删除 雾港'), findsNothing);
+    expect(find.text('雾港'), findsNothing);
+    expect(await history.load(), isEmpty);
+  });
+
+  testWidgets(
+    'M3 discovery moves source selection into the field and keeps history actions',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(393, 852);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final history = _MemoryHistory(['雾港', '长安']);
+      await t.pumpWidget(
+        _host(
+          AppThemeStyle.expressive,
+          SearchPage(
+            historyStore: history,
+            hotSearchLoader: () async => const HotSearch(
+              entries: [
+                HotSearchEntry(title: '热搜词', badge: '新', hotValue: '67万'),
+              ],
+            ),
+            searchLoader: _loader(
+              (query, {required tabType, required offset}) => [
+                SearchTab(
+                  title: '综合',
+                  items: [_item('1', '雾港夜航')],
+                  hasMore: false,
+                ),
+              ],
+            ),
+            shuqiSearchLoader: (_) async => _shuqiPayload('书旗作品'),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final source = find.byKey(const Key('search-source-menu'));
+      final filters = find.byKey(const Key('search-filter-toggle'));
+      final layout = find.byKey(const Key('search-layout-toggle'));
+      expect(filters, findsNothing);
+      expect(layout, findsNothing);
+      expect(
+        find.byKey(const ValueKey('search-tab-听书')).hitTestable(),
+        findsOneWidget,
+      );
+      await t.tap(find.byTooltip('删除 长安'));
+      await t.pumpAndSettle();
+      expect(history.items, ['雾港']);
+      await t.tap(source);
+      await t.pumpAndSettle();
+      expect(find.text('更多书源'), findsOneWidget);
+      await t.tap(find.text('书旗'));
+      await t.pumpAndSettle();
+      expect(find.text('热搜榜'), findsNothing);
+      await t.tap(find.text('雾港'));
+      await t.pumpAndSettle();
+      expect(
+        t
+            .widget<DetailedSearchResult>(find.byType(DetailedSearchResult))
+            .item
+            .title,
+        '书旗作品',
+      );
+      await t.tap(source);
+      await t.pumpAndSettle();
+      await t.tap(find.text('番茄'));
+      await t.pumpAndSettle();
+      expect(filters, findsOneWidget);
+      expect(
+        t
+            .widget<DetailedSearchResult>(find.byType(DetailedSearchResult))
+            .item
+            .title,
+        '雾港夜航',
+      );
+      await t.tap(find.byTooltip('清空'));
+      await t.pumpAndSettle();
+      expect(find.text('热搜词'), findsOneWidget);
+      expect(filters, findsNothing);
+      await t.tap(find.text('热搜词'));
+      await t.pumpAndSettle();
+      expect(layout, findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'M3 cycles detailed, grid and text layouts without replacing legacy preference',
+    (t) async {
+      SharedPreferences.setMockInitialValues({'search_list_view': false});
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 800);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      var requests = 0;
+      Widget page(int id) => _host(
+        AppThemeStyle.expressive,
+        SearchPage(
+          key: ValueKey(id),
+          initialQuery: '雾港',
+          searchLoader: _loader((q, {required tabType, required offset}) {
+            requests++;
+            return [
+              SearchTab(
+                title: '综合',
+                items: [
+                  _item(
+                    '1',
+                    '迷雾港湾',
+                    score: 9.2,
+                    wordNumber: 187000,
+                    creationStatus: 0,
+                  ).copyWith(intro: '一座港湾', categories: ['治愈']),
+                ],
+                hasMore: false,
+              ),
+            ];
+          }),
+        ),
+      );
+      await t.pumpWidget(page(0));
+      await t.pumpAndSettle();
+      final toggle = find.byKey(const Key('search-layout-toggle'));
+      expect(find.byType(HomeMediaCard), findsOneWidget);
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(find.byType(ClassicSearchResultRow), findsOneWidget);
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(find.byType(DetailedSearchResult), findsOneWidget);
+      expect(find.text('9.2'), findsOneWidget);
+      expect(find.text('一座港湾'), findsOneWidget);
+      expect(find.text('治愈'), findsOneWidget);
+      expect(find.textContaining('18.7万字'), findsOneWidget);
+      expect(requests, 1);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('search_list_view'), false);
+      await t.pumpWidget(page(1));
+      await t.pumpAndSettle();
+      expect(find.byType(DetailedSearchResult), findsOneWidget);
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(find.byType(HomeMediaCard), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
   testWidgets('classic search renders the old chrome and list/grid', (
     tester,
   ) async {
@@ -1100,6 +1419,15 @@ Map<String, dynamic> _shuqiPayload(String title) => {
     },
   ],
 };
+
+class _SearchRouteObserver extends NavigatorObserver {
+  Route<dynamic>? lastRoute;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    lastRoute = route;
+  }
+}
 
 class _MemoryHistory implements SearchHistoryRepository {
   _MemoryHistory(List<String> initial) : items = [...initial];

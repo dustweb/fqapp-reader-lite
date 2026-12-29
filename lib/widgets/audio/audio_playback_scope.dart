@@ -592,9 +592,7 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
     return _sessionBookMatches(bookId);
   }
 
-  /// 点封面：回到正在朗读的那本书的书页。
-  ///
-  /// 封面仍然回到正在朗读的正文。全屏朗读从阅读菜单的更多选项单独进入。
+  /// 长按悬浮封面或点阅读菜单封面，回到正在朗读的书页。
   ///
   /// 阅读页菜单里的那颗胶囊已经站在书页上了（[onOpenBook] 传进来），此时
   /// 收起菜单就是「回到书页」，不再往上叠一层。
@@ -620,6 +618,9 @@ class _AudioPlaybackScopeState extends State<AudioPlaybackScope> {
                 chapters: book.chapters,
                 startIndex: session.canonicalIndex,
                 localOnly: book.localOnly,
+                readerStore: book.historyStore,
+                // 离线入口的 loader 只负责报告缺章，正文来自注入的缓存。
+                chapterCache: book.cache,
                 chapterLoader: book.textLoader,
               ),
             ),

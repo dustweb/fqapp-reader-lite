@@ -463,6 +463,27 @@ void main() {
   );
 
   testWidgets(
+    'Expressive audio catalog highlights the playing chapter with dynamic colors',
+    (t) async {
+      final theme = AppTheme.createTheme(
+        Brightness.dark,
+        style: AppThemeStyle.expressive,
+      );
+      await _mount(t, _Session(), theme: theme);
+      await t.tap(find.byTooltip('目录'));
+      await t.pumpAndSettle();
+      final tile = t.widget<ListTile>(
+        find.byKey(const ValueKey('audio-chapter-0')),
+      );
+      expect(tile.selected, isTrue);
+      expect(tile.selectedColor, theme.colorScheme.onPrimaryContainer);
+      expect(tile.selectedTileColor, theme.colorScheme.primaryContainer);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
     'directory search selects the chapter and saves the departed one',
     (tester) async {
       final session = _Session();

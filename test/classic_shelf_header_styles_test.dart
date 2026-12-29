@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_3_expressive/material_3_expressive.dart'
@@ -11,6 +14,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 
 import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/models/shelf_view_state.dart';
+import 'package:fqapp/pages/fanqie_shelf_update_page.dart';
 import 'package:fqapp/pages/library_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
@@ -148,6 +152,109 @@ void main() {
       ClassicShelfHeaderPreferences.instance.resetForTest();
     });
 
+    for (final style in [
+      AppThemeStyle.classic,
+      AppThemeStyle.expressive,
+      AppThemeStyle.archive,
+    ]) {
+      testWidgets(
+        'Fanqie shortcut follows filter and collapses on resize ($style)',
+        (t) async {
+          debugDefaultTargetPlatformOverride = style == AppThemeStyle.archive
+              ? TargetPlatform.macOS
+              : TargetPlatform.windows;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          const account = MethodChannel('fqapp/fanqie_account');
+          final messenger = t.binding.defaultBinaryMessenger;
+          var logins = 0;
+          messenger.setMockMethodCallHandler(account, (call) async {
+            if (call.method == 'login') logins++;
+            return null;
+          });
+          addTearDown(() => messenger.setMockMethodCallHandler(account, null));
+          await _pumpLibrary(t, size: const Size(960, 800), style: style);
+          final sync = find.byKey(const Key('shelf-sync-fanqie'));
+          final filter = find.byKey(
+            Key(
+              style == AppThemeStyle.archive
+                  ? 'shelf-filter'
+                  : 'classic-shelf-filter-toggle',
+            ),
+          );
+          expect(find.text('同步番茄书架'), findsOneWidget);
+          expect(
+            t.getTopLeft(sync).dx,
+            greaterThanOrEqualTo(t.getTopRight(filter).dx),
+          );
+          await t.binding.setSurfaceSize(const Size(400, 800));
+          await t.pumpAndSettle();
+          expect(find.text('同步番茄书架'), findsNothing);
+          expect(sync.hitTestable(), findsOneWidget);
+          expect(t.getTopRight(sync).dx, lessThanOrEqualTo(400));
+          expect(logins, 0);
+          await t.tap(sync);
+          await t.pumpAndSettle();
+          expect(find.byType(FanqieShelfUpdatePage), findsOneWidget);
+          expect(logins, 1);
+        },
+      );
+    }
+
+    testWidgets('Fanqie shortcut leaves room for large archive text', (
+      t,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await _pumpLibrary(
+        t,
+        style: AppThemeStyle.archive,
+        size: const Size(490, 880),
+        textScaler: const TextScaler.linear(1.4),
+      );
+      expect(
+        find.byKey(const Key('shelf-sync-fanqie')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+    });
+
+    testWidgets(
+      'Fanqie shortcut stays reachable in all compact desktop headers',
+      (t) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await _pumpLibrary(t, size: const Size(340, 800));
+        final sync = find.byKey(const Key('shelf-sync-fanqie'));
+        for (final style in ClassicShelfHeaderStyle.values) {
+          await ClassicShelfHeaderPreferences.instance.setStyle(style);
+          await t.pumpAndSettle();
+          expect(sync.hitTestable(), findsOneWidget);
+          expect(find.text('同步番茄书架'), findsNothing);
+          expect(
+            t.getTopRight(sync).dx,
+            lessThanOrEqualTo(340),
+            reason: style.name,
+          );
+        }
+        await t.tap(find.text('浏览历史'));
+        await t.pumpAndSettle();
+        expect(sync.hitTestable(), findsNothing);
+      },
+    );
+
+    for (final platform in [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.linux,
+    ]) {
+      testWidgets('Fanqie shortcut stays hidden on wide $platform', (t) async {
+        debugDefaultTargetPlatformOverride = platform;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await _pumpLibrary(t, size: const Size(960, 800));
+        expect(find.byKey(const Key('shelf-sync-fanqie')), findsNothing);
+      });
+    }
+
     testWidgets(
       'Expressive shelf slides to reveal actions without removing the book',
       (t) async {
@@ -222,7 +329,8 @@ void main() {
         expect(t.getBottomRight(fab).dy, lessThanOrEqualTo(736));
         await t.tap(fab);
         await t.pumpAndSettle();
-        expect(find.text('离线缓存').hitTestable(), findsOneWidget);
+        expect(find.text('分类与分组').hitTestable(), findsOneWidget);
+        expect(find.text('书城搜索').hitTestable(), findsOneWidget);
         await t.tap(find.text('导入图书').hitTestable());
         await t.pumpAndSettle();
         expect(find.text('导入本地书籍'), findsOneWidget);
@@ -233,6 +341,23 @@ void main() {
         expect(fab, findsNothing);
       },
     );
+
+    testWidgets('reduced motion retains shelf quick actions', (t) async {
+      await _pumpLibrary(
+        t,
+        style: AppThemeStyle.expressive,
+        reduce: true,
+        size: const Size(320, 800),
+        textScaler: const TextScaler.linear(2),
+      );
+      await t.tap(find.byKey(const Key('shelf-quick-menu')));
+      await t.pumpAndSettle();
+      expect(find.text('分类与分组').hitTestable(), findsOneWidget);
+      expect(find.text('书城搜索').hitTestable(), findsOneWidget);
+      await t.tap(find.text('导入图书').hitTestable());
+      await t.pumpAndSettle();
+      expect(find.text('导入本地书籍'), findsOneWidget);
+    });
 
     testWidgets('Expressive shelf keeps batch selection on the card', (
       t,
@@ -285,8 +410,19 @@ void main() {
           ShelfReadingFilter.unread.storageValue,
         );
         expect(ShelfViewStore.instance.state.filter, ShelfReadingFilter.unread);
+        final completed = find.byKey(const Key('classic-creation-completed'));
+        await t.ensureVisible(completed);
+        await t.tap(completed);
+        await settleWrite();
+        expect(t.widget<M3EChip>(completed).selected, isTrue);
+        expect(
+          ShelfViewStore.instance.state.creation,
+          ShelfCreationFilter.completed,
+        );
         final reset = find.byKey(const Key('classic-shelf-filter-reset'));
         expect(t.widget(reset), isA<M3EButton>());
+        await t.ensureVisible(reset);
+        expect(reset.hitTestable(), findsOneWidget);
         await t.tap(reset);
         await settleWrite();
         expect(
@@ -294,6 +430,7 @@ void main() {
           ShelfReadingFilter.all.storageValue,
         );
         expect(ShelfViewStore.instance.state.filter, ShelfReadingFilter.all);
+        expect(ShelfViewStore.instance.state.creation, ShelfCreationFilter.all);
         expect(t.widget<M3EChip>(book).selected, isFalse);
         expect(reset, findsNothing);
       } finally {
@@ -314,13 +451,19 @@ void main() {
       );
       await t.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
       await t.pumpAndSettle();
-      final last = find.descendant(
+      final source = find.descendant(
         of: find.byKey(const Key('classic-shelf-filter-panel')),
-        matching: find.text('在线收藏'),
+        matching: find.byTooltip('书籍来源'),
       );
-      await t.ensureVisible(last);
+      await t.ensureVisible(source);
       await t.pumpAndSettle();
+      expect(source.hitTestable(), findsOneWidget);
+      await t.tap(source);
+      await t.pumpAndSettle();
+      final last = find.text('在线收藏');
       expect(last.hitTestable(), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
       expect(t.takeException(), isNull);
     });
 
@@ -460,6 +603,126 @@ void main() {
         );
       },
     );
+
+    testWidgets('精简筛选保留书架空间，两个菜单选择后与作品和阅读状态一起重置', (tester) async {
+      // The tap helper drains writes on the widget clock before it expires.
+      addTearDown(ShelfViewStore.instance.resetForTest);
+      await _pumpLibrary(tester, size: const Size(390, 760));
+      final panel = find.byKey(const Key('classic-shelf-filter-panel'));
+      final toggle = find.byKey(const Key('classic-shelf-filter-toggle'));
+      final view = ShelfViewStore.instance;
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+        // The preference queue starts in setUp outside the fake clock.
+        await completeReaderIo(tester, view.whenIdle);
+      }
+
+      await tap(toggle);
+      expect(tester.getSize(panel).height, lessThan(220));
+      final all = find.descendant(of: panel, matching: find.text('全部'));
+      expect(all, findsNWidgets(3));
+      expect(
+        tester.getCenter(all.at(1)).dx,
+        closeTo(tester.getCenter(all.first).dx, .5),
+      );
+      expect(
+        tester.getCenter(all.last).dx,
+        closeTo(tester.getCenter(all.first).dx, .5),
+      );
+      expect(find.text('最近加入'), findsNothing);
+      await tap(find.byTooltip('排序方式'));
+      await tap(find.text('最近加入'));
+      expect(view.state.sort, ShelfSort.recentAdded);
+      await tap(find.byTooltip('书籍来源'));
+      await tap(find.text('在线收藏'));
+      expect(view.state.source, ShelfSourceFilter.online);
+      await tap(find.byKey(const Key('classic-reading-unread')));
+      await tap(find.byKey(const Key('classic-creation-completed')));
+      expect(view.state.creation, ShelfCreationFilter.completed);
+      expect(view.state.filter, ShelfReadingFilter.unread);
+      expect(find.text('筛选 · 4'), findsOneWidget);
+      expect(
+        find.byKey(const Key('classic-shelf-clear-filters')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('shelf-clear-filters')), findsNothing);
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(find.text('未读 · 已完结 · 在线收藏 · 最近加入'), findsOneWidget);
+      expect(find.text('清除筛选'), findsOneWidget);
+      expect(view.state.creation, ShelfCreationFilter.completed);
+      await tap(find.byKey(const Key('classic-shelf-filter-summary')));
+      expect(panel, findsOneWidget);
+      await tap(find.byKey(const Key('classic-shelf-filter-reset')));
+      expect(view.state.creation, ShelfCreationFilter.all);
+      expect(view.state.filter, ShelfReadingFilter.all);
+      expect(view.state.source, ShelfSourceFilter.all);
+      expect(view.state.sort, ShelfSort.recentRead);
+      expect(find.text('测试书籍'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('长按进入编辑时收起筛选，返回后保留条件和摘要', (tester) async {
+      addTearDown(ShelfViewStore.instance.resetForTest);
+      await _pumpLibrary(tester);
+      final panel = find.byKey(const Key('classic-shelf-filter-panel'));
+      await tester.tap(find.byKey(const Key('classic-shelf-filter-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('classic-reading-unread')));
+      await tester.pumpAndSettle();
+      await completeReaderIo(tester, ShelfViewStore.instance.whenIdle);
+      expect(panel, findsOneWidget);
+      await tester.longPress(find.byKey(const Key('shelf-grid-book:1')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选择 1 本'), findsOneWidget);
+      expect(panel, findsNothing);
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('shelf-edit-done')), findsNothing);
+      expect(panel, findsNothing);
+      expect(find.text('未读'), findsOneWidget);
+      expect(ShelfViewStore.instance.state.filter, ShelfReadingFilter.unread);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('筛选与搜索切换保留查询，离开书架不会把面板带到其他频道', (tester) async {
+      addTearDown(ShelfViewStore.instance.resetForTest);
+      await _pumpLibrary(tester, size: const Size(360, 700));
+      final panel = find.byKey(const Key('classic-shelf-filter-panel'));
+      final toggle = find.byKey(const Key('classic-shelf-filter-toggle'));
+      final input = find.byKey(const Key('shelf-search-input'));
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('shelf-in-search-toggle')));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.enterText(input, '测试');
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, '测试');
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isFalse);
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(panel, findsOneWidget);
+      await tester.tap(find.byKey(const Key('classic-creation-completed')));
+      await tester.pumpAndSettle();
+      await completeReaderIo(tester, ShelfViewStore.instance.whenIdle);
+      expect(find.text('没有符合筛选的书籍'), findsOneWidget);
+      await tester.tap(find.text('浏览历史'));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.tap(find.text('书架'));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(find.text('已完结 · 「测试」'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets(
       'settings switches style immediately and persists across remount',
@@ -602,6 +865,8 @@ Future<void> _pumpLibrary(
   WidgetTester tester, {
   Size size = const Size(400, 900),
   AppThemeStyle style = AppThemeStyle.classic,
+  TextScaler? textScaler,
+  bool reduce = false,
 }) async {
   await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -625,7 +890,8 @@ Future<void> _pumpLibrary(
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(
           size: size,
-          disableAnimations: style != AppThemeStyle.expressive,
+          textScaler: textScaler,
+          disableAnimations: reduce || style != AppThemeStyle.expressive,
         ),
         child: child!,
       ),

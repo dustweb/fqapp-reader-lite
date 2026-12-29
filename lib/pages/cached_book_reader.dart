@@ -9,6 +9,7 @@ import '../services/book_updates.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/comic_downloads.dart';
 import '../services/connectivity_status.dart';
+import '../services/legado_reader_bridge.dart';
 import '../services/library_store.dart';
 import '../services/media_history_store.dart';
 import '../services/player_history.dart';
@@ -48,6 +49,15 @@ Future<bool> openRecentBook(
   // cache/history lookup uses the source-scoped reader ID.
   if (item.id.startsWith('shuqi:')) return false;
   if ((kind != 'book' && kind != 'manga') || item.id.isEmpty) return false;
+  // Only the Legado bridge can recover chapter URLs for a cache miss.
+  // Treating its reader ID as a ZIP plugin ID breaks the next chapter.
+  if (LegadoReaderBridge.isLegadoItem(item)) {
+    return LegadoReaderBridge.openFromShelfOrHistory(
+      context,
+      item,
+      resume: true,
+    );
+  }
   final isShuqi = isShuqiItem(item);
   if (isShuqi && kind != 'book') return false;
   final isManga = kind == 'manga';
@@ -296,6 +306,9 @@ Future<bool> openCachedBook(
   final identity = bookIdentityFromReaderId(book.id);
   final sourceItem =
       shelfItem ??
+      (LegadoReaderBridge.isLegadoBookId(book.id)
+          ? await LegadoReaderBridge.cachedShelfItem(book.id)
+          : null) ??
       MediaItem(
         id: identity.id,
         title: book.title,
@@ -314,7 +327,11 @@ Future<bool> openCachedBook(
         book,
         startAtFirstCachedChapter,
       );
-  if (!context.mounted || index < 0 || index >= book.chapters.length) {
+  if (!context.mounted ||
+      (LegadoReaderBridge.isLegadoBookId(book.id) &&
+          ModalRoute.isCurrentOf(context) == false) ||
+      index < 0 ||
+      index >= book.chapters.length) {
     return false;
   }
   await Navigator.push(

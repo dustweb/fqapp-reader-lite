@@ -3,23 +3,24 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
-/// Converts elapsed reading time into whole pixels while retaining the
-/// sub-pixel remainder between calls.
+/// Converts active reading time into logical pixels.
 class ReaderAutoReadMotion {
   double _fractionalPixels = 0;
 
   /// The fractional pixel carried into the next [advance] call.
   double get fractionalPixels => _fractionalPixels;
 
-  /// Returns every whole pixel earned during [elapsed].
+  /// Flutter scrolling aligns the accumulated position at the display's pixel
+  /// density. Keep whole logical steps for cover mode and the EPUB bridge.
   ///
   /// Callers should pass only elapsed time in which advancing was permitted.
   /// That makes loading pauses and a negative [canAdvance] check independent
   /// from the math.
-  int advance({
+  double advance({
     required double viewportHeight,
     required int secondsPerPage,
     required Duration elapsed,
+    bool precise = false,
   }) {
     if (!viewportHeight.isFinite ||
         viewportHeight <= 0 ||
@@ -34,9 +35,10 @@ class ReaderAutoReadMotion {
         secondsPerPage *
         viewportHeight;
     if (!earnedPixels.isFinite || earnedPixels <= 0) return 0;
+    if (precise) return earnedPixels;
 
     final accumulated = _fractionalPixels + earnedPixels;
-    final pixels = accumulated.floor();
+    final pixels = accumulated.floorToDouble();
     _fractionalPixels = accumulated - pixels;
     return pixels;
   }
@@ -49,7 +51,7 @@ class ReaderAutoReadMotion {
 
 /// Host-neutral auto-read clock.
 ///
-/// Continuous layouts receive integer pixel deltas from [onAdvance]. The host
+/// Continuous layouts receive logical pixel deltas from [onAdvance]. The host
 /// owns the page accumulator and commits the visual page; this engine only
 /// tracks the time-to-pixel conversion.
 ///
@@ -69,6 +71,7 @@ class ReaderAutoReadEngine extends ChangeNotifier {
     required Future<bool> Function() onDiscretePage,
     required double Function() viewportHeight,
     required bool Function() canAdvance,
+    this.preciseScroll,
     int secondsPerPage = 10,
   }) {
     _onAdvance = onAdvance;
@@ -83,6 +86,7 @@ class ReaderAutoReadEngine extends ChangeNotifier {
   late final Future<bool> Function() _onDiscretePage;
   late final double Function() _viewportHeight;
   late final bool Function() _canAdvance;
+  final bool Function()? preciseScroll;
   final ReaderAutoReadMotion _motion = ReaderAutoReadMotion();
 
   late final Ticker _ticker;
@@ -195,6 +199,7 @@ class ReaderAutoReadEngine extends ChangeNotifier {
       viewportHeight: _readViewportHeight(),
       secondsPerPage: _secondsPerPage,
       elapsed: delta,
+      precise: preciseScroll?.call() ?? false,
     );
     if (pixels <= 0) return;
 
@@ -203,12 +208,12 @@ class ReaderAutoReadEngine extends ChangeNotifier {
     unawaited(_advanceContinuous(pixels, generation));
   }
 
-  Future<void> _advanceContinuous(int pixels, int generation) async {
+  Future<void> _advanceContinuous(double pixels, int generation) async {
     var shouldContinue = false;
     Object? error;
     StackTrace? stackTrace;
     try {
-      shouldContinue = await _onAdvance(pixels.toDouble());
+      shouldContinue = await _onAdvance(pixels);
     } catch (caught, caughtStackTrace) {
       error = caught;
       stackTrace = caughtStackTrace;

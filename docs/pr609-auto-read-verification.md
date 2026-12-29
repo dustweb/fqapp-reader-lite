@@ -30,7 +30,7 @@
 
 用户于本轮收尾时要求停止补验。以下只记录已经实际观察的结果；未完成路径不以构建、静态分析或用例结果替代验收。
 
-验收设备为 MuMu Android 12（900×1600，x86_64 / ARM 转译），安装本轮最终 APK 后操作。ARM64 目标 release 构建完成，安装用 QA 签名副本 SHA-256 为 `52A5DEE12BB057E41C7CED0F6447E13028C92BD160FA58494414FA6F182353AB`。截图与录屏保留于本机 `C:\Users\ch6vip\AppData\Local\Temp\novel-auto-read-609-strict\`，未上传为仓库附件。
+验收设备为 MuMu Android 12（900×1600，x86_64 / ARM 转译），安装本轮最终 APK 后操作。ARM64 目标 release 构建完成，安装用 QA 签名副本 SHA-256 为 `52A5DEE12BB057E41C7CED0F6447E13028C92BD160FA58494414FA6F182353AB`。截图与录屏保留于本机 `%TEMP%\novel-auto-read-609-strict\`，未上传为仓库附件。
 
 | 对照项目 | 已有实际观察与结论 | 证据 |
 | --- | --- | --- |
@@ -70,7 +70,7 @@
 | `reader_experience`：Ticker 连续推进及停止 | 测试混用了旧时序 / 交互：设置路由 `completed` 后才启动，读取进度早于下一帧构建；其后直接点击已退场的常驻停止入口。 | 已按批准有限等待会话启动，有限帧推进并从新自动浮层停止；原连续推进、整页提交、停止后位置冻结断言逐字保留。保留原存量速度 3（吸附为 1），第二次中间帧间隔改为 250ms，避免跨过完整页周期。 |
 | `reader_classic_chrome`：经典自动翻页菜单高亮与关闭 | 旧断言要求启动后经典菜单继续留屏；新规格及 NG `showActionMenu()` 的自动分支均走自动浮层。 | 已按批准从新浮层检查激活与停止，停止后菜单入口恢复非激活态，阅读页码与启动前相同。 |
 
-本机日志位于 `C:\Users\ch6vip\AppData\Local\Temp\`：`pr609-ci-search-before.log`、`pr609-ci-search-after.log`、`pr609-branch-six-files.log`、`pr609-ticker-trace.log`、`pr609-regression-analyze.log`，以及本次批准后两个文件的 `pr609-approved-auto-tests.log`。用于调用时序的临时生产日志仅在隔离 worktree 中使用，结束后恢复，未纳入提交。
+本机日志位于 `%TEMP%\`：`pr609-ci-search-before.log`、`pr609-ci-search-after.log`、`pr609-branch-six-files.log`、`pr609-ticker-trace.log`、`pr609-regression-analyze.log`，以及本次批准后两个文件的 `pr609-approved-auto-tests.log`。用于调用时序的临时生产日志仅在隔离 worktree 中使用，结束后恢复，未纳入提交。
 
 ## 遗留风险与阻塞
 

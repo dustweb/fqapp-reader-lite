@@ -92,12 +92,13 @@ class ReaderTextureGallery extends StatelessWidget {
         'textColor$suffix':
             '#${targetPreset.textColor.toARGB32().toRadixString(16).padLeft(8, '0')}',
     };
+    final target = value.switchReaderMode(targetPreset);
     onChanged(
-      value.copyWith(
-        themePreset: targetPreset,
+      target.copyWith(
         useCustomImage: false,
+        clearCustomImagePath: true,
         clearCustomBackground: true,
-        style: value.style.update(updates),
+        style: target.style.update(updates),
       ),
     );
   }

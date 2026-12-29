@@ -208,6 +208,8 @@ class ShelfFilterOptions extends StatelessWidget {
     required this.source,
     required this.onSort,
     required this.onReading,
+    this.creation = ShelfCreationFilter.all,
+    this.onCreation,
     required this.onSource,
     this.sourceOptions = const {
       'all': '全部',
@@ -219,9 +221,11 @@ class ShelfFilterOptions extends StatelessWidget {
   });
   final ShelfSort sort;
   final ShelfReadingFilter reading;
+  final ShelfCreationFilter creation;
   final ShelfSourceFilter source;
   final ValueChanged<ShelfSort> onSort;
   final ValueChanged<ShelfReadingFilter> onReading;
+  final ValueChanged<ShelfCreationFilter>? onCreation;
   final ValueChanged<ShelfSourceFilter> onSource;
   final Map<String, String> sourceOptions;
 
@@ -254,6 +258,15 @@ class ShelfFilterOptions extends StatelessWidget {
           optionName: (value) => value.storageValue,
           onChanged: onReading,
         ),
+        if (onCreation != null)
+          GlassChoiceGroup<ShelfCreationFilter>(
+            name: 'shelf-filter-creation',
+            label: '作品状态',
+            value: creation,
+            options: {for (final v in ShelfCreationFilter.values) v: v.label},
+            optionName: (value) => value.name,
+            onChanged: onCreation!,
+          ),
         if (sources.isNotEmpty)
           GlassChoiceGroup<ShelfSourceFilter>(
             name: 'shelf-filter-source',

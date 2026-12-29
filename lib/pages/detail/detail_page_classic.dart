@@ -12,6 +12,11 @@ part of '../detail_page.dart';
 /// loads, persists or navigates on its own. The Windows desktop workspace
 /// (`_desktopBody`) is shared by both styles and stays untouched.
 extension _DetailPageClassic on _DetailPageState {
+  bool _expressiveBook(BuildContext context, HomePalette palette) =>
+      _isBook &&
+      palette.builtInExpressive &&
+      MediaQuery.sizeOf(context).width < 600;
+
   /// `Scaffold` of the classic phone layout.
   Widget _buildClassicPage(BuildContext context, HomePalette palette) =>
       Scaffold(
@@ -26,6 +31,7 @@ extension _DetailPageClassic on _DetailPageState {
           ),
         ),
         bottomNavigationBar: ClassicDetailReadBar(
+          expressiveBook: _expressiveBook(context, palette),
           label: _readBarLabel,
           opening: _opening,
           enabled: _supported && !_loading && _allChapters.isNotEmpty,
@@ -103,7 +109,7 @@ extension _DetailPageClassic on _DetailPageState {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 22 - 6 * t,
+                  fontSize: _expressiveBook(context, palette) ? 16 : 22 - 6 * t,
                   fontWeight: FontWeight.w700,
                   color: palette.ink,
                 ),
@@ -151,6 +157,7 @@ extension _DetailPageClassic on _DetailPageState {
           child: ValueListenableBuilder<int>(
             valueListenable: ShelfStore.instance.listenable,
             builder: (context, _, _) => DetailShelfPill(
+              expressiveBook: _expressiveBook(context, palette),
               inShelf: _inShelf,
               enabled: !_loading && _supported,
               onTap: _toggleShelf,
@@ -184,6 +191,7 @@ extension _DetailPageClassic on _DetailPageState {
                 child: KeyedSubtree(
                   key: contentAnchorKey('hero'),
                   child: DetailHero(
+                    expressiveBook: _expressiveBook(context, palette),
                     item: widget.item,
                     collapseController: useExpressiveControls(context, palette)
                         ? _scroll
@@ -213,7 +221,10 @@ extension _DetailPageClassic on _DetailPageState {
                       )
                     : _loading
                     ? _loadingView(palette)
-                    : _classicContent(palette),
+                    : _classicContent(
+                        palette,
+                        _expressiveBook(context, palette),
+                      ),
               ),
             ],
           ),
@@ -222,7 +233,7 @@ extension _DetailPageClassic on _DetailPageState {
     ),
   );
 
-  Widget _classicContent(HomePalette palette) {
+  Widget _classicContent(HomePalette palette, bool expressiveBook) {
     final hasReviews =
         _comments.comments.isNotEmpty || _comments.totalCount > 0;
     return Column(
@@ -230,11 +241,11 @@ extension _DetailPageClassic on _DetailPageState {
       children: [
         KeyedSubtree(
           key: contentAnchorKey('synopsis'),
-          child: _classicIntroSection(),
+          child: _classicIntroSection(expressiveBook),
         ),
         KeyedSubtree(
           key: contentAnchorKey('directory'),
-          child: _classicDirectorySection(),
+          child: _classicDirectorySection(expressiveBook),
         ),
         KeyedSubtree(
           key: contentAnchorKey('reviews'),
@@ -248,7 +259,7 @@ extension _DetailPageClassic on _DetailPageState {
           key: contentAnchorKey('id'),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: homeGutter),
-            child: DetailIdRow(id: _contentId),
+            child: DetailIdRow(id: _contentId, expressiveBook: expressiveBook),
           ),
         ),
       ],
@@ -258,7 +269,7 @@ extension _DetailPageClassic on _DetailPageState {
   /// 简介: the summary the 档案 body resolves plus the cast row when the series
   /// payload has one. The expansion flag lives in the page state, so folding or
   /// unfolding survives the classic ⇄ archive swap.
-  Widget _classicIntroSection() {
+  Widget _classicIntroSection(bool expressiveBook) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -273,6 +284,7 @@ extension _DetailPageClassic on _DetailPageState {
           ),
         ] else
           DetailDescription(
+            expressiveBook: expressiveBook,
             text: _synopsisText,
             expanded: _synopsisExpanded,
             onExpandedChanged: _setSynopsisExpanded,
@@ -306,11 +318,20 @@ extension _DetailPageClassic on _DetailPageState {
   /// reads/writes `CatalogueOrderPreferences`, while this preview always keeps
   /// the order the reader stores, and the sheet's own 正序/倒序 only applies to
   /// that visit (reopening it starts at 正序 in both styles).
-  Widget _classicDirectorySection() {
+  Widget _classicDirectorySection(bool expressiveBook) {
     // 全局集号未知时，「已看 N%」的 N 没有意义，不展示进度行。
     final complete = !_isVideo || hasCompleteEpisodeCatalogue(_allChapters);
+    final latest = _latestChapterTitle;
     return ClassicDetailDirectorySection(
-      statusLabel: _classicDirectoryStatus,
+      expressiveBook: expressiveBook,
+      statusLabel: expressiveBook
+          ? [
+              if (_bookDetail?.statusLabel.isNotEmpty == true)
+                _bookDetail!.statusLabel,
+              if (_bookDetail?.creationStatus == 1 && latest != null)
+                '更新至 $latest',
+            ].join(' · ')
+          : _classicDirectoryStatus,
       catalogueComplete: complete,
       preview: _previewChapters(),
       currentIndex: _previewCurrentIndex(),

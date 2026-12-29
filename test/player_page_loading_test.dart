@@ -824,6 +824,64 @@ void main() {
     expect(session.players, hasLength(1));
   });
 
+  for (final shortSeries in [true, false]) {
+    testWidgets(
+      'default quality only applies to online drama (shortSeries=$shortSeries)',
+      (tester) async {
+        await QualityMemory.setPreference(DramaPlaybackQuality.p720);
+        final session = _Session(
+          shortSeries: shortSeries,
+          danmakuFetcher: (_) async => const PlayletCommentPage(),
+          loader: (chapter) async => {
+            'video_url': 'https://example.invalid/${chapter.itemId}-1080.mp4',
+            'variants': [
+              for (final height in [1080, if (chapter.itemId != '2') 720, 480])
+                {
+                  'name': '${height}P',
+                  'url':
+                      'https://example.invalid/${chapter.itemId}-$height.mp4',
+                  'quality_height': height,
+                },
+            ],
+          },
+        );
+        await _mount(tester, session);
+        session.players.single.emitFirstFrame();
+        await _flush(tester);
+        expect(
+          session.players.single.calls.first,
+          'create:https://example.invalid/1-${shortSeries ? 720 : 1080}.mp4',
+        );
+        if (!shortSeries) return;
+        expect(QualityMemory.nameFor('loading-book'), isNull);
+        _chrome(tester).onQualitySelected!(
+          const EpisodeVariant(
+            name: '720P',
+            url: 'https://example.invalid/1-720.mp4',
+            keyHex: '',
+            height: 1280,
+            qualityHeight: 720,
+          ),
+        );
+        await _flush(tester);
+        expect(session.players, hasLength(1));
+        expect(QualityMemory.nameFor('loading-book'), '720P');
+        await _choose(tester, 1);
+        await _flush(tester);
+        expect(
+          session.players.last.calls.first,
+          'create:https://example.invalid/2-480.mp4',
+        );
+        await _choose(tester, 2);
+        await _flush(tester);
+        expect(
+          session.players.last.calls.first,
+          'create:https://example.invalid/3-720.mp4',
+        );
+      },
+    );
+  }
+
   testWidgets('quality choice carries to the next episode by name (#60)', (
     tester,
   ) async {

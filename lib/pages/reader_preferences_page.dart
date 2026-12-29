@@ -8,6 +8,7 @@ import '../services/app_theme.dart';
 import '../services/linux_platform.dart' show isLinuxDesktop;
 import '../services/reader_content_config.dart';
 import '../services/reader_device.dart';
+import '../services/reader_menu_settings.dart';
 import '../services/reader_preferences.dart';
 import '../services/reader_style_store.dart';
 import '../widgets/home/home_design.dart';
@@ -15,6 +16,7 @@ import '../widgets/reader/reader_tap_zone_sheet.dart';
 import '../widgets/reader/reader_theme.dart';
 import '../widgets/reader/reader_turn_motion.dart';
 import '../widgets/reader/reader_value_slider.dart';
+import '../widgets/reader/settings/reader_config_link.dart';
 import '../widgets/reader/settings/reader_font_picker_sheet.dart';
 import '../widgets/reader/settings/reader_settings_widgets.dart';
 import '../widgets/reader/settings/reader_text_color_picker.dart';
@@ -42,6 +44,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
   bool _loading = true;
   bool _loadFailed = false;
   bool _dirty = false;
+  bool _themeSelected = false;
   bool _saveFailed = false;
   String? _fontFamily;
   int _fontGeneration = 0;
@@ -141,12 +144,16 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     }
   }
 
-  void _apply(ReaderPreferences Function(ReaderPreferences) change) {
+  void _apply(
+    ReaderPreferences Function(ReaderPreferences) change, {
+    bool selectTheme = false,
+  }) {
     if (!mounted || _loading || _loadFailed) return;
     final previous = _value;
     final next = change(_value).normalized();
     setState(() => _value = next);
     _dirty = true;
+    _themeSelected |= selectTheme;
     _saveFailed = false;
     if (previous.brightness != next.brightness ||
         previous.followSystemBrightness != next.followSystemBrightness) {
@@ -175,9 +182,15 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
     _saveTimer = null;
     if (!_dirty) return;
     final snapshot = _value;
+    final selectTheme = _themeSelected;
+    _themeSelected = false;
     _dirty = false;
     try {
       await snapshot.save();
+      if (selectTheme) {
+        final menu = await ReaderMenuSettings.load();
+        await menu.forReaderPreset(snapshot.themePreset, manual: true).save();
+      }
       try {
         await ReaderStyleStore.instance.updateActivePreset(snapshot);
       } catch (_) {
@@ -185,6 +198,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       }
     } catch (_) {
       _dirty = true;
+      _themeSelected |= selectTheme;
       if (mounted && !_saveFailed) {
         _saveFailed = true;
         _showMessage('阅读设置保存失败，请稍后再修改一次');
@@ -300,14 +314,19 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
       ),
     );
     if (result != null && mounted) {
-      _apply(
-        (preferences) => preferences.copyWith(
+      _apply((preferences) {
+        final preset = Color(result).computeLuminance() <= 0.179
+            ? ReaderThemePreset.dark
+            : ReaderThemePreset.light;
+        final target = preferences.switchReaderMode(preset);
+        final suffix = target.styleModeSuffix;
+        return target.copyWith(
           customBackgroundColor: result,
-          themePreset: Color(result).computeLuminance() <= 0.179
-              ? ReaderThemePreset.dark
-              : ReaderThemePreset.light,
-        ),
-      );
+          useCustomImage: false,
+          clearCustomImagePath: true,
+          style: target.style.remove(['bgType$suffix', 'bgStr$suffix']),
+        );
+      }, selectTheme: true);
     }
   }
 
@@ -511,33 +530,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                   fontFamily: _fontFamily,
                 ),
               if (_value.pageMode == ReaderPageMode.paged)
-                _choiceRow(
-                  label: '双页模式',
-                  choices: [
-                    for (final mode in const {
-                      0: '单页',
-                      1: '双页',
-                      2: '横屏双页',
-                      3: '平板或横屏',
-                    }.entries)
-                      _Choice(
-                        mode.value,
-                        _value.style.integer(
-                              'doubleHorizontalPage',
-                              _value.columnMode == ReaderColumnMode.single
-                                  ? 0
-                                  : _value.columnMode == ReaderColumnMode.dual
-                                  ? 1
-                                  : 3,
-                            ) ==
-                            mode.key,
-                      ),
-                  ],
-                  onSelected: (index) => _apply(
-                    (p) => p.copyWith(
-                      style: p.style.update({'doubleHorizontalPage': index}),
-                    ),
-                  ),
+                ReaderPageSpreadRow(
+                  value: _value.pageSpread,
+                  onChanged: (spread) =>
+                      _apply((p) => p.withPageSpread(spread)),
                 ),
               _navRow(label: '字体', value: _fontLabel, onTap: _pickFont),
               _switchRow(
@@ -552,6 +548,12 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 (enabled) =>
                     _apply((value) => value.copyWith(justifyText: enabled)),
               ),
+              if (_value.supportsBottomJustify)
+                _switchRow(
+                  '底部对齐',
+                  _value.bottomJustify,
+                  (enabled) => _apply((p) => p.withBottomJustify(enabled)),
+                ),
               if (_value.pageMode == ReaderPageMode.scroll)
                 _choiceRow(
                   label: '滚动跨章',
@@ -599,7 +601,7 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
             ]),
             const SizedBox(height: 14),
             _card([
-              _heading('本机显示', '只保存在这台设备上', icon: LucideIcons.smartphone),
+              _heading('阅读显示', '亮度、屏幕常亮和系统栏', icon: LucideIcons.smartphone),
               ValueListenableBuilder<ReaderDeviceStatus?>(
                 valueListenable: _brightnessListenable,
                 builder: (context, status, _) => Column(
@@ -1006,28 +1008,10 @@ class _ReaderPreferencesPageState extends State<ReaderPreferencesPage>
                 child: InkWell(
                   onTap: _backgroundLocked
                       ? null
-                      : () => _apply((value) {
-                          final suffix = preset.isEink
-                              ? 'EInk'
-                              : preset.isDark
-                              ? 'Night'
-                              : '';
-                          return value.copyWith(
-                            themePreset: preset,
-                            clearCustomBackground: true,
-                            useCustomImage: false,
-                            style: value.style
-                                .remove(['textColor$suffix'])
-                                .update({
-                                  'bgType$suffix': 0,
-                                  'bgStr$suffix': formatReaderHexColor(
-                                    preset.backgroundColor,
-                                  ),
-                                  'textAccentColor$suffix':
-                                      formatReaderHexColor(preset.accentColor),
-                                }),
-                          );
-                        }),
+                      : () => _apply(
+                          (value) => value.selectPaperPreset(preset),
+                          selectTheme: true,
+                        ),
                   borderRadius: BorderRadius.circular(10),
                   child: SizedBox(
                     width: width,

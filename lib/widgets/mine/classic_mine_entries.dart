@@ -9,7 +9,6 @@ import '../../pages/about_page.dart';
 import '../../pages/cached_library_page.dart';
 import '../../pages/library_backup_page.dart';
 import '../../pages/rss_subscriptions_page.dart';
-import '../expressive/expressive_motion.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
 import '../settings/settings_widgets.dart';
@@ -33,9 +32,11 @@ class ClassicMinePrimaryTools extends StatelessWidget {
             child: Text(
               '常用工具',
               style: TextStyle(
-                color: palette.muted,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+                color: palette.builtInExpressive ? palette.ink : palette.muted,
+                fontSize: palette.builtInExpressive ? 16 : 13,
+                fontWeight: palette.builtInExpressive
+                    ? FontWeight.w600
+                    : FontWeight.w500,
               ),
             ),
           ),
@@ -99,7 +100,7 @@ class _MineTools extends StatelessWidget {
     Widget rows() => phone
         ? SettingsGroupCard(indent: 16, children: [cache, backup, rss])
         : Column(children: [rss, cache, backup]);
-    if (!useExpressiveControls(context, HomePalette.of(context))) return rows();
+    if (!HomePalette.of(context).builtInExpressive) return rows();
 
     final colors = Theme.of(context).colorScheme;
     return LayoutBuilder(
@@ -118,26 +119,26 @@ class _MineTools extends StatelessWidget {
         ) => Expanded(
           child: M3ECard(
             variant: M3ECardVariant.filled,
-            color: fill,
-            borderRadius: BorderRadius.circular(24),
-            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 6),
+            color: HomePalette.of(context).surface,
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
             onPressed: entry.onTap,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 M3EShapeContainer(
                   kind: shape,
-                  width: 44,
-                  height: 44,
-                  color: ink,
-                  child: Center(child: Icon(entry.icon, size: 21, color: fill)),
+                  width: 40,
+                  height: 40,
+                  color: fill,
+                  child: Center(child: Icon(entry.icon, size: 20, color: ink)),
                 ),
                 const SizedBox(height: 8),
                 Text(
                   entry.label,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: ink,
+                    color: colors.onSurface,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                   ),

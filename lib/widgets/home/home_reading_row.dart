@@ -114,9 +114,119 @@ class HomeContinueRow extends StatelessWidget {
     required this.onDismiss,
   });
 
+  Widget _expressiveContinueRow(BuildContext context, HomePalette palette) {
+    final compactAction =
+        MediaQuery.textScalerOf(context).scale(13) > 17 ||
+        MediaQuery.sizeOf(context).width < 320;
+    final audio = now.item.kind == 'audio';
+    final percent = (now.progress * 100).round();
+    final showPercent = percent > 0 && !now.detailIsProgress;
+    final detailStyle = TextStyle(fontSize: 12, color: palette.muted);
+    final radius = BorderRadius.circular(16);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          palette.accentFill.withValues(alpha: .05),
+          palette.surface,
+        ),
+        borderRadius: radius,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: HomePressable(
+              onTap: onOpen,
+              borderRadius: radius,
+              semanticLabel: '${now.verb} ${now.item.title}',
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 0, 8),
+                child: Row(
+                  children: [
+                    Icon(
+                      audio ? LucideIcons.headphones : LucideIcons.book_open,
+                      size: 18,
+                      color: palette.accentText,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            now.item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: palette.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  now.detail,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: detailStyle,
+                                ),
+                              ),
+                              if (showPercent)
+                                Text(
+                                  ' · $percent%',
+                                  style: detailStyle,
+                                  maxLines: 1,
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (compactAction)
+                      Icon(Icons.chevron_right, color: palette.accentText)
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 90),
+                        child: Text(
+                          now.verb,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.accentText,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '隐藏继续阅读',
+            onPressed: onDismiss,
+            color: palette.muted,
+            iconSize: 16,
+            constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+            icon: const Icon(LucideIcons.x),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    if (palette.useExpressiveLayout(context)) {
+      return _expressiveContinueRow(context, palette);
+    }
     final tokens = AppStyleTokens.of(context);
     final minimal = tokens.isMinimal;
     final panelRadius = BorderRadius.circular(

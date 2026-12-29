@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
+import 'package:path/path.dart' as path;
 
 import '../models/media_item.dart';
 import '../models/shelf_identity.dart';
@@ -391,13 +392,91 @@ class ShelfStore {
     _revision.value++;
   }
 
-  /// Persists edits to an existing shelf record while keeping its identity key.
-  Future<void> updateRecord(ShelfRecord record) async {
+  /// With an editor's [original] snapshot, apply only the user's changes to
+  /// the current record. Recheck after any asynchronous cover processing.
+  Future<void> updateRecord(ShelfRecord record, {ShelfRecord? original}) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
     final key = keyOf(record.item);
-    await box.put(key, _recordOfRecord(record));
+    final next = _recordOfRecord(record);
+    if (original == null) {
+      await box.put(key, next);
+    } else {
+      final current = box.get(key);
+      if (current is! Map ||
+          key != keyOf(original.item) ||
+          _addedAt(current).millisecondsSinceEpoch !=
+              original.addedAt.millisecondsSinceEpoch) {
+        throw const FormatException('书架记录已移除或替换，请重新打开后编辑');
+      }
+      final merged = Map<String, dynamic>.from(current);
+      final before = _recordOfRecord(original);
+      final edited = {..._editedFields(current)};
+      for (final field in [...ShelfRecord.editableFields, 'pinnedAt']) {
+        final unchanged = field == 'categories'
+            ? listEquals(original.item.categories, record.item.categories)
+            : before[field] == next[field];
+        final manual = record.editedFields.contains(field);
+        if (unchanged && manual == original.editedFields.contains(field)) {
+          continue;
+        }
+        if (next.containsKey(field)) {
+          merged[field] = next[field];
+        } else {
+          merged.remove(field);
+        }
+        if (manual) {
+          edited.add(field);
+        } else {
+          edited.remove(field);
+        }
+      }
+      if (edited.isEmpty) {
+        merged.remove('editedFields');
+      } else {
+        merged['editedFields'] = edited.toList()..sort();
+      }
+      await box.put(key, merged);
+    }
     _revision.value++;
+  }
+
+  /// Re-key one edition without toggling or overwriting another shelf book.
+  /// The original remains readable until its replacement has been persisted.
+  Future<void> replaceBookSource(ShelfRecord expected, MediaItem target) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final from = keyOf(expected.item);
+    final to = keyOf(target);
+    final old = recordOfKey(from);
+    if (old == null || old.addedAt != expected.addedAt || box.containsKey(to)) {
+      throw StateError('书架已变化，请重新打开后换源');
+    }
+    final keep = old.editedFields.contains;
+    final updated = old.copyWith(
+      item: target.copyWith(
+        title: keep('title') ? old.item.title : null,
+        author: keep('author') ? old.item.author : null,
+        cover: keep('cover') ? old.item.cover : null,
+        intro: keep('intro') ? old.item.intro : null,
+        categories: keep('categories') ? old.item.categories : null,
+      ),
+    );
+    final original = box.get(from);
+    final next = _recordOfRecord(updated);
+    await box.put(to, next);
+    try {
+      if (!identical(box.get(from), original) ||
+          !identical(box.get(to), next)) {
+        throw StateError('书架已变化，请重新打开后换源');
+      }
+      await box.delete(from);
+    } catch (_) {
+      if (identical(box.get(to), next)) await box.delete(to);
+      rethrow;
+    } finally {
+      _revision.value++;
+    }
   }
 
   /// Adds the item, or removes it when it is already on the shelf.
@@ -530,6 +609,11 @@ class ShelfStore {
       if (old is Map) {
         next['addedAt'] = old['addedAt'];
         if (old['pinnedAt'] != null) next['pinnedAt'] = old['pinnedAt'];
+        // A library import can omit the status previously obtained from detail.
+        if (!_knownCreationStatus(next['creationStatus']) &&
+            _knownCreationStatus(old['creationStatus'])) {
+          next['creationStatus'] = old['creationStatus'];
+        }
         if (old['note'] is String && (old['note'] as String).isNotEmpty) {
           next['note'] = old['note'];
         }
@@ -578,21 +662,62 @@ class ShelfStore {
   /// For `cover`, an expired/expiring signed CDN URL (`x-expires`) is refreshed
   /// automatically; when [refreshCover] is `true` (fresh metadata from detail
   /// or update probes), a non-user-edited remote cover is also updated when the
-  /// upstream asset URL changes.
+  /// upstream asset URL changes. An explicit [creationStatus] may change
+  /// independently of the chapter count.
   Future<bool> backfillMetadata(
     MediaItem item, {
     String? title,
     String? cover,
     String? author,
     String? ep,
+    int? creationStatus,
+    bool refreshCover = false,
+    DateTime? now,
+  }) => backfillMetadataBatch(
+    [
+      // Only the supplied metadata is fresh. The caller's item is an identity
+      // and may contain an earlier status or cover.
+      item.copyWith(
+        title: title ?? '',
+        cover: cover ?? '',
+        author: author ?? '',
+        ep: ep ?? '',
+        creationStatus: creationStatus ?? -1,
+      ),
+    ],
+    refreshCover: refreshCover,
+    now: now,
+  );
+
+  /// Merge one response page against the current records, then notify once.
+  /// A removed book must stay removed even when its request is still in flight.
+  Future<bool> backfillMetadataBatch(
+    Iterable<MediaItem> updates, {
     bool refreshCover = false,
     DateTime? now,
   }) async {
     final box = _openBox;
     if (box == null) return false;
-    final key = keyOf(item);
-    final old = box.get(key);
-    if (old is! Map) return false;
+    final writes = <String, dynamic>{};
+    for (final update in updates) {
+      final key = keyOf(update);
+      final old = box.get(key);
+      if (old is! Map) continue;
+      final next = _mergeMetadata(old, update, refreshCover, now);
+      if (next != null) writes[key] = next;
+    }
+    if (writes.isEmpty) return false;
+    await box.putAll(writes);
+    _revision.value++;
+    return true;
+  }
+
+  Map<String, dynamic>? _mergeMetadata(
+    Map<dynamic, dynamic> old,
+    MediaItem update,
+    bool refreshCover,
+    DateTime? now,
+  ) {
     final edited = _editedFields(old);
     final next = Map<String, dynamic>.from(old);
     var changed = false;
@@ -609,9 +734,9 @@ class ShelfStore {
       changed = true;
     }
 
-    maybeFill('title', title);
+    maybeFill('title', update.title);
     if (!edited.contains('cover')) {
-      final incomingCover = cover?.trim() ?? '';
+      final incomingCover = update.cover.trim();
       final currentCover = next['cover']?.toString().trim() ?? '';
       if (shouldReplaceShelfCover(
         currentCover,
@@ -623,24 +748,36 @@ class ShelfStore {
         changed = true;
       }
     }
-    maybeFill('author', author);
-    maybeFill('ep', ep);
-    if (!changed) return false;
-    await box.put(key, next);
-    _revision.value++;
-    return true;
+    maybeFill('author', update.author);
+    maybeFill('ep', update.ep);
+    final status = update.creationStatus;
+    if (_knownCreationStatus(status) && next['creationStatus'] != status) {
+      next['creationStatus'] = status;
+      changed = true;
+    }
+    return changed ? next : null;
   }
 
-  /// One in-memory Hive batch: a user toggle after this starts wins naturally.
-  /// Null placeholders hide removed entries without an await/delete race.
+  static bool _knownCreationStatus(Object? value) =>
+      value == 0 || value == 1 || value == 4;
+
   Future<bool> applySyncedRecords({
     required List<ShelfRecord> incoming,
     required bool Function(List<ShelfRecord>) acceptsCurrent,
-  }) async {
+  }) => reconcileSyncedRecords(
+    (current) => acceptsCurrent(current) ? incoming : null,
+  );
+
+  /// Resolve against the live rows and start the Hive batch without yielding.
+  /// Null skips the batch. A user toggle after putAll starts wins naturally.
+  Future<bool> reconcileSyncedRecords(
+    List<ShelfRecord>? Function(List<ShelfRecord> current) resolve,
+  ) async {
     final box = _openBox;
     if (box == null) throw StateError('书架尚未初始化');
     final current = records();
-    if (!acceptsCurrent(current)) return false;
+    final incoming = resolve(current);
+    if (incoming == null) return false;
     final writes = <String, dynamic>{
       for (final record in incoming)
         if (record.item.source == ShelfIdentity.fanqie)
@@ -651,7 +788,18 @@ class ShelfStore {
           (record.item.seriesId ?? record.item.id).startsWith('local_')) {
         continue;
       }
-      writes.putIfAbsent(keyOf(record.item), () => null);
+      final key = keyOf(record.item);
+      final next = writes.putIfAbsent(key, () => null);
+      // Backups omit device paths. Keep a picked cover only on this device
+      // when both records still describe the same manual cover slot.
+      if (next is Map &&
+          next['addedAt'] == record.addedAt.millisecondsSinceEpoch &&
+          next['cover'] == '' &&
+          record.editedFields.contains('cover') &&
+          _editedFields(next).contains('cover') &&
+          path.isAbsolute(record.item.cover)) {
+        next['cover'] = record.item.cover;
+      }
     }
     await box.putAll(writes);
     await box.flush();

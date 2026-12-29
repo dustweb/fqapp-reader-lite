@@ -2230,6 +2230,7 @@ class _TransportButton extends StatelessWidget {
         ? palette.line
         : (active ? palette.accentText : palette.ink);
     final caption = label;
+    final expressive = palette.builtInExpressive;
     if (caption == null) {
       return IconButton(
         tooltip: tooltip,
@@ -2256,9 +2257,41 @@ class _TransportButton extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 24, color: color),
+                if (expressive && active)
+                  DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      shape: const StadiumBorder(),
+                    ),
+                    child: SizedBox(
+                      width: 40,
+                      height: 24,
+                      child: Icon(
+                        icon,
+                        size: 20,
+                        color: Theme.of(context).colorScheme.onPrimaryContainer,
+                      ),
+                    ),
+                  )
+                else
+                  Icon(icon, size: 24, color: color),
                 const SizedBox(height: 4),
-                Text(caption, style: TextStyle(color: color, fontSize: 12)),
+                if (expressive)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 40),
+                    child: Text(
+                      caption,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: color,
+                        fontSize: 12,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      ),
+                    ),
+                  )
+                else
+                  Text(caption, style: TextStyle(color: color, fontSize: 12)),
               ],
             ),
           ),
@@ -2341,8 +2374,17 @@ class _AudioCatalogState extends State<_AudioCatalog> {
                   controller: _controller,
                   itemCount: indexes.length,
                   itemExtent: 72,
-                  itemBuilder: (context, offset) =>
-                      _row(context, indexes[offset], palette),
+                  itemBuilder: (context, offset) {
+                    final tile = _row(context, indexes[offset], palette);
+                    if (!palette.builtInExpressive) return tile;
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Center(child: tile),
+                      ),
+                    );
+                  },
                 ),
         ),
       ],
@@ -2352,7 +2394,21 @@ class _AudioCatalogState extends State<_AudioCatalog> {
   Widget _row(BuildContext context, int index, HomePalette palette) {
     final chapter = widget.chapters[index];
     final current = index == widget.currentIndex;
+    final colors = palette.builtInExpressive
+        ? Theme.of(context).colorScheme
+        : null;
     return ListTile(
+      selectedTileColor: colors?.primaryContainer,
+      selectedColor: colors?.onPrimaryContainer,
+      shape: colors == null
+          ? null
+          : RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      titleTextStyle: colors == null
+          ? null
+          : Theme.of(context).textTheme.bodyLarge?.copyWith(
+              color: current ? colors.onPrimaryContainer : palette.ink,
+              fontWeight: current ? FontWeight.w600 : FontWeight.w400,
+            ),
       key: ValueKey('audio-chapter-$index'),
       selected: current,
       leading: Text('${index + 1}'),
@@ -2365,7 +2421,10 @@ class _AudioCatalogState extends State<_AudioCatalog> {
               overflow: TextOverflow.ellipsis,
             ),
       trailing: current
-          ? Icon(LucideIcons.audio_lines, color: palette.accentText)
+          ? Icon(
+              LucideIcons.audio_lines,
+              color: colors?.onPrimaryContainer ?? palette.accentText,
+            )
           : null,
       onTap: () => Navigator.pop(context, chapter.itemId),
     );

@@ -107,6 +107,7 @@ class ReaderContentConfig {
       ),
       snapshotRevision: result.snapshotRevision,
       paragraphMaps: maps,
+      ruleHits: result.ruleHits,
       displayTitle: displayTitle,
       titleMap: titleMap,
       error: result.error,

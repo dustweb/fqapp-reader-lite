@@ -10,7 +10,7 @@
     <!-- 听视频（listen mode）：前台服务保活 + 13+ 通知（通知被拒只影响可见性，服务照常跑） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
-    <!-- AI 校对请求：熄屏/切后台时保持网络与进程 -->
+    <!-- AI 校对请求及书源离线缓存 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -53,6 +53,13 @@
             android:name=".AiRequestService"
             android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <receiver
+            android:name=".LegadoCacheActionReceiver"
+            android:exported="false"/>
+        <service
+            android:name=".LegadoCacheService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -72,6 +79,32 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="true"/>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="legado"/>
+                <data android:scheme="yuedu"/>
+                <data android:host="import"/>
+                <data android:path="/booksource"/>
+                <data android:path="/booksource/"/>
+                <data android:path="/bookSource"/>
+                <data android:path="/bookSource/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="legado"/>
+                <data android:scheme="yuedu"/>
+                <data android:host="booksource"/>
+                <data android:host="bookSource"/>
+                <data android:path="/importonline"/>
+                <data android:path="/importonline/"/>
+                <data android:path="/importOnline"/>
+                <data android:path="/importOnline/"/>
+            </intent-filter>
         </activity>
         <activity-alias
             android:name=".LauncherDefault"

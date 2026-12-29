@@ -173,6 +173,53 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
     },
   );
 
+  // The existing account login channel is unavailable on Linux. Use the
+  // toolbar's width, since the desktop sidebar can take up part of the window.
+  bool get _showShelfSync => isWindowsDesktop || isMacOSDesktop;
+
+  Widget _shelfSyncButton(double width, {HomePalette? palette}) {
+    const label = '同步番茄书架';
+    final compact =
+        width < 560 || MediaQuery.textScalerOf(context).scale(14) > 18;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          LucideIcons.refresh_cw,
+          size: compact ? 18 : ShelfTokens.iconInline,
+          color: HomePalette.accentOf(context),
+          semanticLabel: compact ? label : null,
+        ),
+        if (!compact) ...[
+          const SizedBox(width: 4),
+          const Text(
+            label,
+            style: TextStyle(
+              fontSize: ShelfTokens.subtitle,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ],
+    );
+    return Tooltip(
+      key: const Key('shelf-sync-fanqie'),
+      message: '同步番茄书架：只添加选中的新收藏，保留本地书架和阅读进度',
+      excludeFromSemantics: true,
+      child: palette == null
+          ? GlassTextButton(
+              compact: true,
+              onPressed: _updateFanqieShelf,
+              child: content,
+            )
+          : _ClassicToolbarPill(
+              palette: palette,
+              onTap: _updateFanqieShelf,
+              child: content,
+            ),
+    );
+  }
+
   /// L2 工具条：分类 / 计数 / 筛选 / 视图。书架 tab 额外带今日已读胶囊；
   /// 浏览历史不排序不筛来源（design #6），只保留分类；收藏 tab 在工具条
   /// 下方加 video/manju 类型筛选。
@@ -207,9 +254,9 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
           ],
         );
       }
-      // 360dp 下今日已读胶囊 + 分类 + 计数 + 筛选 + 视图放不进一行；把胶囊
-      // 移到工具条上方，工具条本身仍保持上游的窄屏计数换行规则。
-      final narrow = constraints.maxWidth < 420;
+      // 空间不足时将今日已读移到工具条上方，给同步按钮和放大后的分类名留位。
+      final showSync = _tab == 0 && !_editing && _showShelfSync;
+      final narrow = constraints.maxWidth < (showSync ? 600 : 420);
       final toolbar = ShelfToolbar(
         category: category,
         count: count,
@@ -219,6 +266,7 @@ mixin _LibraryShelfChrome on _LibraryPageActions {
             : null,
         onCategory: _openCategorySheet,
         onFilter: _tab == 0 ? _openFilterSheet : null,
+        afterFilter: showSync ? _shelfSyncButton(constraints.maxWidth) : null,
         onView: _tab == 0 ? () => _openViewSheet() : null,
         showFilter: _tab == 0,
         showView: _tab == 0,

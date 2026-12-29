@@ -296,6 +296,8 @@ void main() {
       await tap(tester, '网络 URL 导入');
       await tap(tester, '取消');
       await tap(tester, '剪贴板导入');
+      expect(LegadoSourceStore.instance.sources, isEmpty);
+      await tap(tester, '导入 (1)');
       expect(find.text('示例书源'), findsOneWidget);
       await tap(tester, '分组');
       await tester.enterText(find.byType(TextFormField), '收藏');

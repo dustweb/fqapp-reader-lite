@@ -213,10 +213,11 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
   Future<void> _toggleBoost(DesktopVolumeBoost boost) async {
     if (_hint) _hide();
     if (boost.busy) return;
+    final disabling = boost.enabled || boost.gainDb == null;
     final ok = await boost.toggle();
     if (ok || !mounted || widget.boost != boost) return;
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(boost.enabled ? '关闭音量增强失败，请重试' : '当前播放器无法开启音量增强')),
+      SnackBar(content: Text(disabling ? '关闭音量增强失败，请重试' : '当前播放器无法开启音量增强')),
     );
   }
 
@@ -225,10 +226,12 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
     builder: (context, _) => Padding(
       padding: const EdgeInsets.fromLTRB(5, 0, 5, 5),
       child: Semantics(
-        toggled: boost.enabled,
+        toggled: boost.gainDb == null ? null : boost.enabled,
         label: '音量增强',
         child: Tooltip(
-          message: '音量增强 +6 dB（聚焦喇叭后按 B）\n仅用于声音偏小的视频，出现破音时请关闭',
+          message: boost.gainDb == null
+              ? '音量增强状态未确认，点击重试关闭'
+              : '音量增强 +${boost.quickDb} dB（聚焦喇叭后按 B 临时切换）\n在设置 → 听书与短剧中调整默认增益',
           child: TextButton(
             key: const ValueKey('desktop-volume-boost'),
             style: TextButton.styleFrom(
@@ -249,7 +252,11 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                boost.enabled ? '+6 dB' : '增强',
+                boost.gainDb == null
+                    ? '未确认'
+                    : boost.enabled
+                    ? '+${boost.gainDb} dB'
+                    : '增强',
                 style: const TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -479,15 +486,17 @@ class _DesktopVolumeControlState extends State<DesktopVolumeControl> {
                     : ListenableBuilder(
                         listenable: boost,
                         builder: (_, _) => Badge(
-                          isLabelVisible: boost.enabled,
+                          isLabelVisible: boost.enabled || boost.gainDb == null,
                           largeSize: 10,
                           offset: const Offset(5, -7),
                           padding: EdgeInsets.zero,
-                          label: const Text(
-                            '+',
-                            semanticsLabel: '音量增强已开启',
+                          label: Text(
+                            boost.gainDb == null ? '?' : '+',
+                            semanticsLabel: boost.gainDb == null
+                                ? '音量增强状态未确认'
+                                : '音量增强已开启',
                             textScaler: TextScaler.noScaling,
-                            style: TextStyle(
+                            style: const TextStyle(
                               fontSize: 10,
                               height: 1,
                               fontWeight: FontWeight.bold,

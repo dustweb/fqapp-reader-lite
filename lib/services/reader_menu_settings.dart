@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'reader_config_values.dart';
+import 'reader_preferences.dart';
 
 enum ReaderBottomTool {
   catalog('catalog', '目录'),
@@ -122,7 +123,6 @@ class ReaderMenuSettings {
     'clickImgWay': '0',
     'readThemeMode.v1': 'day',
     'keep_light': '0',
-    'doubleHorizontalPage': '0',
   };
 
   final ReaderConfigValues config;
@@ -156,6 +156,18 @@ class ReaderMenuSettings {
 
   ReaderMenuSettings update(Map<String, dynamic> changes) =>
       copyWith(config: effective.update(changes));
+
+  // A fixed day/night label belongs to the current book's preset. Only
+  // following the system is independent of that preset.
+  ReaderMenuSettings forReaderPreset(
+    ReaderThemePreset preset, {
+    bool manual = false,
+  }) {
+    final mode = text('readThemeMode.v1');
+    if (!manual && mode == 'follow') return this;
+    final actual = preset == ReaderThemePreset.dark ? 'night' : 'day';
+    return mode == actual ? this : update({'readThemeMode.v1': actual});
+  }
 
   int get screenOrientation => integer('screenOrientation');
 
@@ -302,7 +314,9 @@ class ReaderMenuSettings {
 
   static Map<String, dynamic> _sanitizeLegacy(Map<String, dynamic> raw) {
     if (raw.isEmpty) return raw;
-    final cleaned = Map<String, dynamic>.from(raw)..remove('autoChangeSource');
+    final cleaned = Map<String, dynamic>.from(raw)
+      ..remove('autoChangeSource')
+      ..remove('doubleHorizontalPage');
     for (final listKey in const [
       'textSelectionActionOrder',
       'textSelectionDisabledActions',

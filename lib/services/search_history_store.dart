@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 abstract interface class SearchHistoryRepository {
@@ -12,7 +13,8 @@ abstract interface class SearchHistoryRepository {
   Future<void> clear();
 }
 
-class SearchHistoryStore implements SearchHistoryRepository {
+class SearchHistoryStore extends ChangeNotifier
+    implements SearchHistoryRepository {
   SearchHistoryStore._();
 
   static final SearchHistoryStore instance = SearchHistoryStore._();
@@ -77,7 +79,12 @@ class SearchHistoryStore implements SearchHistoryRepository {
   Future<T> _serialize<T>(Future<T> Function() action) {
     _dropStaleWriteChain();
     final operation = _writes.then((_) => action());
-    _writes = operation.then<void>((_) {}, onError: (Object _) {});
+    // An aggregate search can change history while another search page is
+    // still mounted underneath it. Only publish completed mutations.
+    _writes = operation.then<void>(
+      (_) => notifyListeners(),
+      onError: (Object _) {},
+    );
     return operation;
   }
 }

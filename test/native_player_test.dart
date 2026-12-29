@@ -90,6 +90,35 @@ void main() {
   );
 
   test(
+    'Android drops late transport commands from a previous session',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final old = NativePlayer.allocateRemoteOwner();
+      final current = NativePlayer.allocateRemoteOwner();
+      final actions = <String>[];
+      NativePlayer.setRemoteCommandHandler(owner: old, onAction: actions.add);
+      addTearDown(() => NativePlayer.clearRemoteCommandHandler(owner: old));
+      NativePlayer.setRemoteCommandHandler(
+        owner: current,
+        onAction: actions.add,
+      );
+      addTearDown(() => NativePlayer.clearRemoteCommandHandler(owner: current));
+      for (final owner in [old, current]) {
+        for (final action in ['pause', 'stop', 'next', 'prev', 'play']) {
+          await PlatformChannels.notify(
+            'fqapp/native_player',
+            'onNotificationAction',
+            {'owner': owner, 'action': action},
+          );
+        }
+        if (owner == old) expect(actions, isEmpty);
+      }
+      expect(actions, ['pause', 'stop', 'next', 'prev', 'play']);
+    },
+  );
+
+  test(
     'Linux transport retains seek payload and rejects stale owners',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;

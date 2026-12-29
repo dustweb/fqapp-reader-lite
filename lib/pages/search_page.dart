@@ -7,7 +7,6 @@ import 'package:material_3_expressive/material_3_expressive.dart'
     show M3ESearchBar;
 import 'package:material_ui/material_ui.dart';
 import '../widgets/expressive/expressive_feedback.dart';
-import '../widgets/expressive/expressive_motion.dart';
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -30,12 +29,14 @@ import '../widgets/book_source_switcher.dart';
 import '../widgets/desktop_shell_scope.dart';
 import '../widgets/home/home_design.dart';
 import '../widgets/home/home_hero.dart';
+import '../widgets/home/home_feed_states.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
 import '../widgets/search/classic_search_content_toolbar.dart';
 import '../widgets/search/classic_search_discovery.dart';
 import '../widgets/search/classic_search_result_row.dart';
 import '../widgets/search/classic_search_scope_bar.dart';
+import '../widgets/search/expressive_search.dart';
 import '../widgets/search/search_author_tile.dart';
 import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_media_tile.dart';
@@ -177,6 +178,11 @@ class SearchRoute<T> extends PageRouteBuilder<T> {
 
 class SearchPage extends StatefulWidget {
   final String? initialQuery;
+  final bool initialShuqi;
+
+  /// A built-in result opened from the aggregate scope picker should show
+  /// its own scope without changing the user's home source.
+  final bool fromAggregate;
 
   /// 分类入口带进来的分类词(如「都市」)。设置后结果按作品的分类标签过滤,
   /// 而不是把分类词当关键词只匹配书名。
@@ -202,6 +208,8 @@ class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     this.initialQuery,
+    this.initialShuqi = false,
+    this.fromAggregate = false,
     this.initialTag,
     this.searchLoader,
     this.idSearchLoader,
@@ -274,7 +282,7 @@ class _SearchPageState extends State<SearchPage> {
   ///
   /// 书旗没有番茄那套综合/小说/短剧分类，切到书旗时结果落在第一个 feed 里，
   /// 分类页签置灰并停止响应点击；退出书旗只能点「番茄」。
-  bool _shuqiSource = false;
+  late bool _shuqiSource = widget.initialShuqi;
 
   /// The 书旗 source is the segmented control's last value.
   static const _shuqiSegment = -1;
@@ -284,8 +292,11 @@ class _SearchPageState extends State<SearchPage> {
 
   bool _layoutChosen = false;
 
-  /// 本地存档里的版式；null 表示用户从没手动选过，保持默认封面宫格。
-  bool? _savedLayout;
+  /// M3 手机优先使用独立偏好，首次沿用旧版显式选择，否则默认详细列表。
+  static const _phoneLayoutKey = 'search_m3_phone_layout';
+  SearchResultLayout? _phoneChoice;
+  SearchResultLayout get _phoneLayout =>
+      _phoneChoice ?? SearchResultLayout.detailed;
   Future<void> _layoutWrite = Future<void>.value();
 
   /// Guards against a late preference read overwriting a choice the user
@@ -349,6 +360,7 @@ class _SearchPageState extends State<SearchPage> {
     final initialTab = _categories.indexOf(widget.initialCategory);
     _tabIndex = initialTab < 0 ? 0 : initialTab;
     _scrollController.addListener(_onScroll);
+    SearchHistoryStore.instance.addListener(_onSharedHistoryChanged);
     _loadHistory();
     unawaited(_loadLayout());
     unawaited(_loadMinimumScore());
@@ -376,9 +388,18 @@ class _SearchPageState extends State<SearchPage> {
       final preferences = await SharedPreferences.getInstance();
       if (!mounted) return;
       final saved = preferences.get(_listViewPreference);
-      _savedLayout = saved is bool ? saved : null;
-      if (_layoutChosen || _savedLayout == null) return;
-      setState(() => _listView = _savedLayout!);
+      final phone = preferences.get(_phoneLayoutKey);
+      if (_layoutChosen || (saved == null && phone == null)) return;
+      setState(() {
+        if (saved is bool) _listView = saved;
+        _phoneChoice ??=
+            SearchResultLayout.values
+                .where((layout) => layout.name == phone)
+                .firstOrNull ??
+            (saved is bool
+                ? (saved ? SearchResultLayout.text : SearchResultLayout.grid)
+                : null);
+      });
     } catch (_) {
       // Search remains usable if local preferences cannot be read.
     }
@@ -421,13 +442,24 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  void _toggleLayout() {
+  void _toggleLayout({bool phone = false}) {
+    final next = phone
+        ? switch (_phoneLayout) {
+            SearchResultLayout.detailed => SearchResultLayout.grid,
+            SearchResultLayout.grid => SearchResultLayout.text,
+            SearchResultLayout.text => SearchResultLayout.detailed,
+          }
+        : null;
     final value = !_listView;
     // 列表/网格的行高完全不同，切之前先记下当前可见作品与行内偏移。
     final anchor = _captureResultAnchor();
     setState(() {
-      _layoutChosen = true;
-      _listView = value;
+      if (next != null) {
+        _phoneChoice = next;
+      } else {
+        _layoutChosen = true;
+        _listView = value;
+      }
     });
     if (anchor != null) {
       _pendingResultAnchor = anchor;
@@ -438,7 +470,10 @@ class _SearchPageState extends State<SearchPage> {
     _layoutWrite = _layoutWrite.then((_) async {
       try {
         final preferences = await SharedPreferences.getInstance();
-        if (!await preferences.setBool(_listViewPreference, value)) {
+        final ok = next == null
+            ? await preferences.setBool(_listViewPreference, value)
+            : await preferences.setString(_phoneLayoutKey, next.name);
+        if (!ok) {
           throw StateError('Search layout was not saved');
         }
       } catch (_) {
@@ -811,8 +846,14 @@ class _SearchPageState extends State<SearchPage> {
     setState(() => _suggestions = suggestions);
   }
 
+  void _onSharedHistoryChanged() {
+    if (identical(_historyStore, SearchHistoryStore.instance)) {
+      unawaited(_loadHistory());
+    }
+  }
+
   Future<void> _loadHistory() async {
-    final generation = _historyGeneration;
+    final generation = ++_historyGeneration;
     try {
       final history = await _historyStore.load();
       if (!mounted || generation != _historyGeneration) return;
@@ -1206,6 +1247,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   void dispose() {
+    SearchHistoryStore.instance.removeListener(_onSharedHistoryChanged);
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     if (isWindowsDesktop) DesktopShellState.exitSearch();
     ++_requestGeneration;
@@ -1892,6 +1934,11 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  double _searchHeight(HomePalette palette) {
+    if (!palette.builtInExpressive) return HomeHero.searchBarHeight;
+    return MediaQuery.textScalerOf(context).scale(16) > 20 ? 56 : 48;
+  }
+
   /// 经典搜索页：AppBar 里的书源入口与实色搜索框 + 范围条 + 内容区。
   ///
   /// 数据仍然来自 [_SearchPageState]；这里只重排展示，不新建第二套请求、
@@ -1902,11 +1949,18 @@ class _SearchPageState extends State<SearchPage> {
       backgroundColor: palette.canvas,
       appBar: AppBar(
         titleSpacing: 0,
+        leadingWidth: useExpressivePhoneSearch(context) ? 48 : null,
+        leading:
+            useExpressivePhoneSearch(context) &&
+                ModalRoute.canPopOf(context) == true
+            ? IconButton(
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                icon: const Icon(LucideIcons.chevron_left, size: 22),
+                onPressed: () => Navigator.maybePop(context),
+              )
+            : null,
         toolbarHeight:
-            (useExpressiveControls(context, palette)
-                ? 56.0
-                : HomeHero.searchBarHeight) +
-            HomeHero.searchBarVerticalInsets.vertical,
+            _searchHeight(palette) + HomeHero.searchBarVerticalInsets.vertical,
         backgroundColor: palette.canvas,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -1964,6 +2018,7 @@ class _SearchPageState extends State<SearchPage> {
   /// 清空回发现区都与档案主题一致。
   Widget _classicSearchField(HomePalette palette) {
     final minimal = palette.isMinimal;
+    final phone = useExpressivePhoneSearch(context);
     List<Widget> actions(TextEditingValue value) => [
       if (value.text.isNotEmpty)
         IconButton(
@@ -1981,40 +2036,109 @@ class _SearchPageState extends State<SearchPage> {
         onPressed: () => _search(_ctrl.text),
       ),
     ];
-    if (useExpressiveControls(context, palette)) {
-      return Padding(
-        key: const ValueKey('expanded-search-bar'),
-        padding: const EdgeInsetsDirectional.only(end: homeGutter),
-        child: Row(
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 100),
-              child: BookSourceSwitcherChip(
-                embedded: true,
-                onChanged: _handleBookSourceChanged,
+    if (palette.builtInExpressive) {
+      final input = ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _ctrl,
+        builder: (context, value, _) => M3ESearchBar(
+          key: const Key('search-input'),
+          constraints: BoxConstraints.tightFor(height: _searchHeight(palette)),
+          backgroundColor: WidgetStatePropertyAll(
+            phone ? Colors.transparent : palette.searchBar,
+          ),
+          padding: phone ? const WidgetStatePropertyAll(EdgeInsets.zero) : null,
+          hintStyle: phone
+              ? WidgetStatePropertyAll(
+                  Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    fontSize: 14,
+                    color: palette.muted,
+                    height: 1.4,
+                  ),
+                )
+              : null,
+          textStyle: phone
+              ? WidgetStatePropertyAll(
+                  Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    fontSize: 15,
+                    color: palette.ink,
+                    height: 1.4,
+                  ),
+                )
+              : null,
+          shape: const WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(
+                Radius.circular(HomeHero.searchBarRadius),
               ),
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _ctrl,
-                builder: (context, value, _) => M3ESearchBar(
-                  key: const Key('search-input'),
-                  constraints: const BoxConstraints.tightFor(height: 56),
-                  controller: _ctrl,
-                  focusNode: _searchFocus,
-                  textInputAction: TextInputAction.search,
-                  hintText: _shuqiSource ? '搜索书旗书名或作者' : '搜索名称或作品 ID',
-                  trailing: actions(value),
-                  margin: 4,
-                  focusedMargin: 0,
-                  onChanged: _onQueryChanged,
-                  onSubmitted: _search,
-                ),
-              ),
-            ),
-          ],
+          ),
+          side: WidgetStatePropertyAll(
+            phone
+                ? BorderSide.none
+                : BorderSide(color: palette.line, width: .8),
+          ),
+          controller: _ctrl,
+          focusNode: _searchFocus,
+          textInputAction: TextInputAction.search,
+          hintText: _shuqiSource
+              ? '搜索书旗书名或作者'
+              : phone
+              ? '书名、作者或作品 ID'
+              : '搜索名称或作品 ID',
+          trailing: actions(value),
+          margin: 0,
+          focusedMargin: 0,
+          onChanged: _onQueryChanged,
+          onSubmitted: _search,
         ),
+      );
+      if (phone) {
+        return Material(
+          key: const ValueKey('expanded-search-bar'),
+          color: palette.searchBar,
+          borderRadius: BorderRadius.circular(HomeHero.searchBarRadius),
+          child: SizedBox(
+            height: _searchHeight(palette),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SearchSourceMenu(
+                  shuqi: _shuqiSource,
+                  onSource: _selectSource,
+                  onOther: () => showBookSourceSwitcherSheet(
+                    context,
+                    searchQuery: _ctrl.text.trim(),
+                    builtInSearch: widget.fromAggregate,
+                    onSourceChanged: _handleBookSourceChanged,
+                  ),
+                ),
+                Center(
+                  child: Container(
+                    height: 18,
+                    width: 1,
+                    color: palette.muted.withValues(alpha: .5),
+                  ),
+                ),
+                Expanded(child: input),
+              ],
+            ),
+          ),
+        );
+      }
+      return Row(
+        key: const ValueKey('expanded-search-bar'),
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 100),
+            child: BookSourceSwitcherChip(
+              embedded: true,
+              searchQuery: () => _ctrl.text.trim(),
+              builtInSearch: widget.fromAggregate,
+              onChanged: _handleBookSourceChanged,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(child: input),
+        ],
       );
     }
     final height = minimal ? 44.0 : HomeHero.searchBarHeight;
@@ -2040,6 +2164,8 @@ class _SearchPageState extends State<SearchPage> {
                 child: BookSourceSwitcherChip(
                   embedded: true,
                   inline: true,
+                  searchQuery: () => _ctrl.text.trim(),
+                  builtInSearch: widget.fromAggregate,
                   onChanged: _handleBookSourceChanged,
                 ),
               ),
@@ -2116,7 +2242,9 @@ class _SearchPageState extends State<SearchPage> {
     onToggleExpanded: () =>
         setState(() => _filtersExpanded = !_filtersExpanded),
     listView: _listView,
-    onToggleLayout: _toggleLayout,
+    phoneLayout: useExpressivePhoneSearch(context) ? _phoneLayout : null,
+    onToggleLayout: () =>
+        _toggleLayout(phone: useExpressivePhoneSearch(context)),
     showRatingHint:
         _query.isNotEmpty &&
         _idQuery == null &&
@@ -2134,7 +2262,9 @@ class _SearchPageState extends State<SearchPage> {
     BuildContext context, {
     required bool showToolbar,
   }) => ClassicSearchDiscoveryView(
-    leading: showToolbar ? _classicToolbar(context) : null,
+    leading: showToolbar && !useExpressivePhoneSearch(context)
+        ? _classicToolbar(context)
+        : null,
     hot: _shuqiSource ? HotSearch.empty : _hot,
     history: _history,
     historyLoading: _historyLoading,
@@ -2145,13 +2275,33 @@ class _SearchPageState extends State<SearchPage> {
   );
 
   Widget _classicResultsView(BuildContext context, _SearchFeed feed) {
+    final phone = useExpressivePhoneSearch(context);
     if (_waitingForResults(feed)) {
+      if (phone && _phoneLayout == SearchResultLayout.detailed) {
+        return _classicResultsShell(
+          context,
+          const DetailedSearchSkeleton(),
+          skeleton: true,
+        );
+      }
       return _classicResultsShell(
         context,
         const Center(child: CircularProgressIndicator()),
       );
     }
     if (!feed.initialized && feed.error != null) {
+      if (phone) {
+        return _classicResultsShell(
+          context,
+          HomeStateView(
+            icon: LucideIcons.cloud_off,
+            title: '搜索失败',
+            message: feed.error,
+            actionLabel: '加载失败，点击重试',
+            onAction: _loadMore,
+          ),
+        );
+      }
       return _classicResultsShell(
         context,
         Center(
@@ -2177,6 +2327,35 @@ class _SearchPageState extends State<SearchPage> {
     if (items.isEmpty && authors.isEmpty) {
       final secondaryActive = _filtersEnabled && _filters.isActive;
       final ratingActive = _filtersEnabled && _minimumScore > 0;
+      if (phone) {
+        final filtered = secondaryActive || ratingActive;
+        return _classicResultsShell(
+          context,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              HomeStateView(
+                icon: LucideIcons.search,
+                title: _classicEmptyMessage(feed),
+                message:
+                    filtered ||
+                        feed.hasMore ||
+                        feed.loading ||
+                        feed.error != null ||
+                        _idQuery != null
+                    ? null
+                    : '试试其他书名、作者或书源',
+                actionLabel: filtered
+                    ? (secondaryActive ? '清除筛选' : '清除评分筛选')
+                    : null,
+                onAction: filtered ? _clearLoadedFilters : null,
+              ),
+              if (feed.hasMore || feed.loading || feed.error != null)
+                _classicPaginationFooter(context, feed),
+            ],
+          ),
+        );
+      }
       return _classicResultsShell(
         context,
         Center(
@@ -2201,13 +2380,41 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 结果态的外壳：工具条是内容区第一行，ID 提示行只在结果态出现。
   /// 空结果 / 首屏加载 / 首屏失败没有可滚动内容，也沿用同一层工具条。
-  Widget _classicResultsShell(BuildContext context, Widget body) => Column(
-    children: [
-      _classicToolbar(context),
-      if (_idQuery != null) _classicIdHint(context),
-      Expanded(child: body),
-    ],
-  );
+  Widget _classicResultsShell(
+    BuildContext context,
+    Widget body, {
+    bool skeleton = false,
+  }) {
+    // Let expanded filters scroll together with feedback on small keyboards.
+    if (useExpressivePhoneSearch(context)) {
+      return CustomScrollView(
+        primary: false,
+        slivers: [
+          SliverToBoxAdapter(child: _classicToolbar(context)),
+          if (_idQuery != null)
+            SliverToBoxAdapter(child: _classicIdHint(context)),
+          if (skeleton)
+            SliverList.builder(
+              itemCount: 6,
+              itemBuilder: (_, index) =>
+                  ExcludeSemantics(excluding: index != 0, child: body),
+            )
+          else
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: body),
+            ),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        _classicToolbar(context),
+        if (_idQuery != null) _classicIdHint(context),
+        Expanded(child: body),
+      ],
+    );
+  }
 
   String _classicEmptyMessage(_SearchFeed feed) {
     if (_idQuery != null) {
@@ -2230,13 +2437,16 @@ class _SearchPageState extends State<SearchPage> {
   ) {
     // 与档案主题共用同一个 PageStorageKey：切换样式后回到同样的已加载
     // 内容位置，而不是回到顶部。
+    final layout = useExpressivePhoneSearch(context) ? _phoneLayout : null;
+    final detailed = layout == SearchResultLayout.detailed;
+    final list = layout == null ? _listView : layout != SearchResultLayout.grid;
     final storageKey = PageStorageKey((
       'search-results',
       _requestGeneration,
       _tabIndex,
       _shuqiSource,
       _minimumScore,
-      _listView,
+      layout ?? _listView,
     ));
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -2274,22 +2484,51 @@ class _SearchPageState extends State<SearchPage> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   homeGutter,
-                  authors.isEmpty ? 12 : 4,
+                  detailed
+                      ? 4
+                      : authors.isEmpty
+                      ? 12
+                      : 4,
                   homeGutter,
                   0,
                 ),
-                sliver: _listView
+                sliver: list
                     ? SliverList.builder(
                         itemCount: items.length,
                         itemBuilder: (context, index) {
                           final item = items[index];
+                          final tag = detailed
+                              ? (
+                                  'search-detail',
+                                  this,
+                                  item.kind,
+                                  item.id,
+                                  index,
+                                )
+                              : null;
                           return KeyedSubtree(
                             key: _resultKey(item),
-                            child: ClassicSearchResultRow(
-                              key: ValueKey(('search-row', item.kind, item.id)),
-                              item: item,
-                              onTap: () => _openItem(item),
-                            ),
+                            child: detailed
+                                ? DetailedSearchResult(
+                                    key: ValueKey((
+                                      'search-detail',
+                                      item.kind,
+                                      item.id,
+                                    )),
+                                    item: item,
+                                    query: _query,
+                                    coverTag: tag,
+                                    onTap: () => _openItem(item, coverTag: tag),
+                                  )
+                                : ClassicSearchResultRow(
+                                    key: ValueKey((
+                                      'search-row',
+                                      item.kind,
+                                      item.id,
+                                    )),
+                                    item: item,
+                                    onTap: () => _openItem(item),
+                                  ),
                           );
                         },
                       )
@@ -2422,8 +2661,19 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  void _openItem(MediaItem item, {Object? coverTag}) {
-    openBookDetail(context, item, coverTag: coverTag);
+  bool _opening = false;
+
+  Future<void> _openItem(MediaItem item, {Object? coverTag}) async {
+    if (!useExpressivePhoneSearch(context)) {
+      return openBookDetail(context, item, coverTag: coverTag);
+    }
+    if (_opening) return;
+    _opening = true;
+    try {
+      await openBookDetail(context, item, coverTag: coverTag);
+    } finally {
+      _opening = false;
+    }
   }
 
   void _openAuthor(SearchAuthor author) {

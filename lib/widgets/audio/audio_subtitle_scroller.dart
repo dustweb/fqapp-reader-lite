@@ -109,6 +109,44 @@ class _InlineRows {
   }
 }
 
+/// Variable-height manuscript cues are positioned relative to the playing
+/// cue. Only rows near that origin need a measured height.
+class _ManuscriptRows {
+  _ManuscriptRows(this.cues, this.width, this.style, this.painter);
+
+  final List<SubtitleCue> cues;
+  final double width;
+  final TextStyle style;
+  final TextPainter painter;
+  final _heights = <int, double>{};
+
+  double measure(String text) {
+    painter.text = TextSpan(text: text, style: style);
+    painter.layout(maxWidth: width);
+    return painter.height;
+  }
+
+  double height(int i) => _heights.putIfAbsent(i, () => measure(cues[i].text));
+
+  /// Measure adjacent steps exactly, even when a tall cue fills the screen.
+  /// For a seek outside the measured window, only direction matters.
+  double? distance(int from, int to) {
+    if ((from - to).abs() > 1 &&
+        (!_heights.containsKey(from) || !_heights.containsKey(to))) {
+      return null;
+    }
+    var pixels = 0.0;
+    for (var i = math.min(from, to); i < math.max(from, to); i++) {
+      pixels += height(i);
+    }
+    return from < to ? pixels : -pixels;
+  }
+
+  void retain(int first, int end) {
+    _heights.removeWhere((i, _) => i < first || i >= end);
+  }
+}
+
 class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     with SingleTickerProviderStateMixin {
   late final AnimationController _scroll;
@@ -118,8 +156,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
   Widget? _rows;
   _InlineRows? _inline;
   SubtitleTrack _lines = SubtitleTrack.empty;
-  List<double> _heights = const [];
-  List<double> _offsets = const [];
+  _ManuscriptRows? _manuscript;
   double _singleLineHeight = 0;
   double _offset = 0;
   int _shownIndex = -1;
@@ -142,6 +179,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
 
   @override
   void dispose() {
+    _manuscript?.painter.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -153,6 +191,8 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     TextDirection direction,
     Locale? locale,
   ) {
+    _manuscript?.painter.dispose();
+    _manuscript = null;
     if (widget.realBook) {
       _singleLineHeight =
           AudioSubtitleScroller.realRowHeight *
@@ -172,33 +212,21 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
           duration: widget.duration,
         ),
       );
-      _heights = _offsets = const [];
     } else {
       _inline = null;
       _lines = widget.track;
-      final painter = TextPainter(
-        textDirection: direction,
-        textScaler: scaler,
-        locale: locale,
+      final manuscript = _ManuscriptRows(
+        _lines.cues,
+        width,
+        style,
+        TextPainter(
+          textDirection: direction,
+          textScaler: scaler,
+          locale: locale,
+        ),
       );
-      try {
-        double measure(String text) {
-          painter.text = TextSpan(text: text, style: style);
-          painter.layout(maxWidth: width);
-          return painter.height;
-        }
-
-        _singleLineHeight = measure('\u5b57');
-        _heights = [for (final cue in _lines.cues) measure(cue.text)];
-      } finally {
-        painter.dispose();
-      }
-      var offset = 0.0;
-      _offsets = List<double>.filled(_heights.length, 0);
-      for (var i = 0; i < _heights.length; i++) {
-        _offsets[i] = offset;
-        offset += _heights[i];
-      }
+      _manuscript = manuscript;
+      _singleLineHeight = manuscript.measure('\u5b57');
     }
   }
 
@@ -259,18 +287,29 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       final inline = _inline;
       if (inline != null) _updateWindow(inline, reset: changed);
       final index = _lines.indexAt(widget.position);
-      final target = index < 0 ? 0.0 : _rowOffset(index);
+      final target = inline == null || index < 0
+          ? 0.0
+          : index * _singleLineHeight;
       if (changed || index < 0) {
         _scroll.value = target;
         _offset = target;
       } else if (index != _shownIndex) {
+        final manuscript = _manuscript;
+        if (manuscript != null) {
+          // Move the origin to the new cue without moving the visible rows.
+          // Preserve the unfinished part of any previous scroll.
+          final shift = manuscript.distance(math.max(0, _shownIndex), index);
+          _scroll.value = shift == null
+              ? (_shownIndex - index).sign * _singleLineHeight
+              : _offset - shift;
+        }
         // A paused seek may be the last update. Retarget in-flight animations
         // rather than depending on another player tick to catch up.
         var delta = target - _offset;
         // For distant jumps the intervening rows have not been spoken.
         // Show the destination immediately and animate the last row only.
         final top = _baseOffset + delta;
-        if (inline != null &&
+        if ((inline != null || (index - _shownIndex).abs() > 1) &&
             (top < 0 || top + _singleLineHeight > widget.viewportHeight)) {
           delta = (delta.sign * _singleLineHeight)
               .clamp(
@@ -297,24 +336,6 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
     } finally {
       _syncing = false;
     }
-  }
-
-  int _firstRow() {
-    final contentTop = _offset - _baseOffset;
-    if (_inline != null) {
-      return math.max(0, (contentTop / _singleLineHeight).ceil() - 1);
-    }
-    var low = 0;
-    var high = _offsets.length;
-    while (low < high) {
-      final mid = (low + high) >> 1;
-      if (_offsets[mid] < contentTop) {
-        low = mid + 1;
-      } else {
-        high = mid;
-      }
-    }
-    return math.max(0, low - 1);
   }
 
   TextStyle _textStyle(BuildContext context) {
@@ -359,11 +380,27 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
         if (_rowsKey == key && _rows != null) return _rows!;
         _rowsKey = key;
         final rows = <Widget>[];
-        for (var i = _firstRow(); i < _lines.cues.length; i++) {
-          if (_topOf(i) >= widget.viewportHeight) break;
+        final manuscript = _manuscript;
+        final contentTop = _offset - _baseOffset;
+        var i = math.max(0, _shownIndex);
+        var top = -contentTop;
+        if (manuscript == null) {
+          i = math.max(0, (contentTop / _singleLineHeight).ceil() - 1);
+          top += i * _singleLineHeight;
+        } else {
+          // Walk back through the visible part of the previous cues.
+          while (i > 0 && top >= 0) {
+            top -= manuscript.height(--i);
+          }
+        }
+        final first = i;
+        for (; i < _lines.cues.length && top < widget.viewportHeight; i++) {
+          final height = manuscript?.height(i) ?? _singleLineHeight;
           rows.add(
             _rowAt(
               i,
+              top: top,
+              height: height,
               style: style,
               theme: theme,
               scaler: scaler,
@@ -371,7 +408,9 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
               locale: locale,
             ),
           );
+          top += height;
         }
+        manuscript?.retain(first, i);
         return _rows = ClipRect(
           child: ExcludeSemantics(
             excluding: widget.onSeek == null,
@@ -381,11 +420,6 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       },
     );
   }
-
-  double _rowOffset(int index) =>
-      _inline != null ? index * _singleLineHeight : _offsets[index];
-
-  double _topOf(int index) => _baseOffset + _rowOffset(index) - _offset;
 
   Widget _statusLine(TextStyle style) {
     return Align(
@@ -404,13 +438,14 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
 
   Widget _rowAt(
     int index, {
+    required double top,
+    required double height,
     required TextStyle style,
     required AudioPageTheme theme,
     required TextScaler scaler,
     required TextDirection direction,
     required Locale? locale,
   }) {
-    final top = _topOf(index);
     final highlighted = index == _shownIndex;
     final text = Text(
       _lines.cues[index].text,
@@ -440,7 +475,7 @@ class _AudioSubtitleScrollerState extends State<AudioSubtitleScroller>
       left: 0,
       right: 0,
       top: top,
-      height: _inline != null ? _singleLineHeight : _heights[index],
+      height: height,
       child: widget.onSeek == null
           ? content
           : Semantics(

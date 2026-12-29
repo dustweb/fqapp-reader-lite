@@ -20,6 +20,13 @@ class EpisodeVariant {
   final int sizeBytes;
   final List<String> backupUrls;
 
+  /// 旧播放接口可能只返回档名或画面高度。下载仍以明确的短边为准。
+  int? get playbackQualityHeight {
+    if (qualityHeight > 0) return qualityHeight;
+    return legacyDramaQualityHeight(rawHeight: height, variantName: name) ??
+        (height == 540 || height == 360 ? height : null);
+  }
+
   String get qualityLabel => bitrateBps > 0
       ? '$name · ${(bitrateBps / 1000000).toStringAsFixed(2)} Mbps'
       : name;
@@ -247,6 +254,33 @@ int? legacyDramaQualityHeight({
     1080 || 720 || 480 => rawHeight,
     _ => null,
   };
+}
+
+/// 按短边选上限内最高档。全部超出时取最低档，未知时由调用方决定。
+EpisodeVariant? pickDramaVariant(
+  List<EpisodeVariant> variants, {
+  int? maxHeight,
+  bool inferLegacy = false,
+}) {
+  EpisodeVariant? best;
+  EpisodeVariant? lowest;
+  var bestHeight = 0;
+  var lowestHeight = 0;
+  for (final variant in variants) {
+    final height = inferLegacy
+        ? variant.playbackQualityHeight
+        : variant.qualityHeight;
+    if (height == null || height <= 0) continue;
+    if (lowest == null || height < lowestHeight) {
+      lowest = variant;
+      lowestHeight = height;
+    }
+    if ((maxHeight == null || height <= maxHeight) && height > bestHeight) {
+      best = variant;
+      bestHeight = height;
+    }
+  }
+  return best ?? lowest;
 }
 
 /// The rendition to try after [failed] could not start: the next lower one

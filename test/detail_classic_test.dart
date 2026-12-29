@@ -57,6 +57,45 @@ const _classicDetailCaptureKey = Key('classic-detail-capture');
 /// sheet, 评论, 入架, 下载, and the kind-specific primary label.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'Expressive reduced motion opens and closes read options immediately',
+    (tester) async {
+      var started = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.createTheme(
+            Brightness.light,
+            style: AppThemeStyle.expressive,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 800),
+              disableAnimations: true,
+            ),
+            child: Scaffold(
+              bottomNavigationBar: ClassicDetailReadBar(
+                label: '开始阅读',
+                opening: false,
+                onRead: () {},
+                onStart: () => started = true,
+                onDirectory: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final bounds = tester.getRect(find.byType(M3ESplitButton<bool>));
+      await tester.tapAt(bounds.centerRight - const Offset(18, 0));
+      await tester.pump();
+      final option = find.text('从头开始').hitTestable();
+      expect(option, findsOneWidget);
+      await tester.tap(option);
+      await tester.pump();
+      expect(started, isTrue);
+      expect(find.text('从头开始'), findsNothing);
+    },
+  );
+
   setUpAll(() async {
     if (!_captureClassicDetail) return;
     final fonts =
@@ -199,6 +238,107 @@ void main() {
         );
       },
     );
+    testWidgets(
+      'Expressive novel groups metadata and preserves synopsis and chapter actions',
+      (tester) async {
+        final observer = _RouteObserver();
+        final store = await _pumpClassic(
+          tester,
+          observer: observer,
+          withProgress: true,
+          detailData: {
+            'abstract': '港口封航的第七年，林屿收到了一封来自父亲的信。' * 8,
+            'creation_status': '1',
+            'category': '悬疑推理',
+            'tags': '悬疑推理,探案,都市',
+            'score': '9.6',
+            'read_count': '321000',
+            'word_number': '126000',
+            'rank_title': '悬疑榜第 3 名',
+            'last_chapter_title': '第30章 潮汐表',
+          },
+        );
+        addTearDown(store.dispose);
+        await store.select(AppThemeStyle.expressive);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byType(DetailCoverTile)),
+          const Size(100, 140),
+        );
+        for (final label in [
+          '悬疑推理',
+          '探案',
+          '都市',
+          '9.6',
+          '评分',
+          '32.1万',
+          '在读',
+          '12.6万',
+          '字数',
+          '共30章',
+          '连载中 · 更新至 第30章 潮汐表',
+        ]) {
+          expect(find.text(label), findsOneWidget, reason: label);
+        }
+        final toggle = find.byKey(const Key('detail_description_toggle'));
+        expect(
+          tester.getCenter(toggle).dy,
+          closeTo(tester.getCenter(find.text('简介')).dy, 2),
+        );
+        final directory = find.text('目录');
+        final before = tester.getTopLeft(directory).dy;
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(directory).dy, greaterThan(before));
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        final current = find.byKey(
+          const ValueKey('detail_preview_chapter_chapter-23'),
+        );
+        expect(tester.widget<DetailChapterRow>(current).current, isTrue);
+        expect(
+          find.descendant(of: current, matching: find.byIcon(Icons.graphic_eq)),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(current);
+        await tester.pumpAndSettle();
+        await tester.tap(current);
+        await tester.pump();
+        final page = (observer.lastRoute! as MaterialPageRoute).builder(
+          tester.element(find.byType(DetailPage)),
+        );
+        expect((page as ReaderPage).startIndex, 22);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Expressive novel hides absent stats and keeps tablet and classic geometry',
+      (tester) async {
+        final store = await _pumpClassic(
+          tester,
+          size: const Size(320, 800),
+          brightness: Brightness.dark,
+        );
+        addTearDown(store.dispose);
+        await store.select(AppThemeStyle.expressive);
+        await tester.pumpAndSettle();
+        final cover = find.byType(DetailCoverTile);
+        expect(tester.getSize(cover), const Size(100, 140));
+        expect(find.byKey(const Key('detail_rating_line')), findsNothing);
+        expect(find.byKey(const Key('detail_progress_bar')), findsNothing);
+        expect(tester.takeException(), isNull);
+        tester.view.physicalSize = const Size(610, 900);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(cover), const Size(92, 128));
+        tester.view.physicalSize = const Size(390, 850);
+        await store.select(AppThemeStyle.classic);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(cover), const Size(92, 128));
+        expect(find.text('连载中 共30章'), findsOneWidget);
+      },
+    );
+
     testWidgets('novel shows hero, 简介, 目录预览 and the fixed read bar', (
       tester,
     ) async {

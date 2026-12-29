@@ -14,8 +14,9 @@ import 'package:fqapp/services/quality_memory.dart';
 import 'support/controlled_player.dart';
 import 'support/fakes.dart';
 
-MediaItem _series(String id) => MediaItem(
+MediaItem _series(String id, {String? episodeId}) => MediaItem(
   id: id,
+  episodeId: episodeId,
   title: '$id 作品',
   cover: '',
   author: '演员',
@@ -33,6 +34,162 @@ void main() {
     QualityMemory.clearForTesting();
   });
   tearDown(QualityMemory.clearForTesting);
+
+  group('推荐流换档续播', () {
+    late List<ControlledNativePlayer> players;
+    late ControlledReaderStore history;
+    late InlineVideoPlayback session;
+    late bool catalogueReady;
+    ControlledNativePlayer Function()? createPlayer;
+
+    setUp(() async {
+      await QualityMemory.setPreference(DramaPlaybackQuality.p720);
+      players = [];
+      history = ControlledReaderStore();
+      catalogueReady = true;
+      createPlayer = null;
+      session = InlineVideoPlayback(
+        directoryLoader: (id, _) async => [
+          if (catalogueReady)
+            [
+              for (var i = 1; i <= 5; i++)
+                Chapter(itemId: '$id-$i', title: '第$i集', volumeName: ''),
+            ],
+        ],
+        contentLoader: (id, _) async => {
+          'video_url': 'https://example.invalid/$id-1080.mp4',
+          'variants': [
+            for (final p in [1080, 720])
+              {
+                'name': '${p}P',
+                'url': 'https://example.invalid/$id-$p.mp4',
+                'quality_height': p,
+                if (p == 720)
+                  'backup_urls': ['https://example.invalid/$id-720-backup.mp4'],
+              },
+          ],
+        },
+        historyStore: history,
+        playerFactory: () {
+          final player = createPlayer?.call() ?? ControlledNativePlayer();
+          players.add(player);
+          return player;
+        },
+      );
+    });
+    tearDown(() => session.dispose());
+
+    test('单集兜底恢复完整目录后按集 ID 续播', () async {
+      catalogueReady = false;
+      await session.activate(_series('a', episodeId: 'a-5'));
+      expect(session.activeEpisode?.hasKnownIndex, isFalse);
+      players.single.emitPosition(const Duration(milliseconds: 17321));
+      await session.pause();
+      catalogueReady = true;
+      await QualityMemory.setPreference(DramaPlaybackQuality.highest);
+      await session.resume();
+      expect(session.activeEpisode?.itemId, 'a-5');
+      expect(session.activeEpisodeIndex, 4);
+      expect(players.last.calls.first, endsWith('a-5-1080.mp4'));
+      expect(players.last.createdStartMs, [17321]);
+      await session.pause();
+      expect(history.entry?['episodeId'], 'a-5');
+    });
+
+    test('下一集首帧前滑走，池中剧集换档不能回退到上一集', () async {
+      createPlayer = () =>
+          ControlledNativePlayer(hasFirstFrame: players.isEmpty);
+      await session.activate(_series('a'));
+      players.single.emitDuration(const Duration(seconds: 30));
+      players.single.emitCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(session.activeEpisode?.itemId, 'a-2');
+      expect(players.last.firstFrameRendered, isFalse);
+      await session.pause(swiping: true);
+      await session.activate(_series('b'));
+      await session.pause();
+      expect(history.entry?['episodeId'], 'a-1');
+      await QualityMemory.setPreference(DramaPlaybackQuality.highest);
+      await session.activate(_series('a'));
+      expect(session.activeEpisode?.itemId, 'a-2');
+      expect(players.last.calls.first, endsWith('a-2-1080.mp4'));
+      expect(players.last.createdStartMs, isEmpty);
+    });
+
+    test('原生创建未完成时切出改档，返回后不能播放旧流', () async {
+      final gate = Completer<void>();
+      final entered = Completer<void>();
+      createPlayer = () {
+        if (players.isEmpty) entered.complete();
+        return ControlledNativePlayer(createGate: gate);
+      };
+      final opening = session.activate(
+        _series('a'),
+        startPosition: const Duration(seconds: 12),
+      );
+      await entered.future;
+      await session.pause();
+      await QualityMemory.setPreference(DramaPlaybackQuality.highest);
+      await session.resume();
+      gate.complete();
+      await opening;
+      expect(players.first.calls, isNot(contains('play')));
+      expect(players.first.disposed, isTrue);
+      expect(players.last.calls.first, endsWith('a-1-1080.mp4'));
+      expect(players.last.createdStartMs, [12000]);
+      expect(players.last.isPlaying, isTrue);
+    });
+
+    test('手动换档期间暂停，换档完成后等用户恢复再按最新偏好续播', () async {
+      await session.activate(_series('a'));
+      await session.seek(const Duration(seconds: 17));
+      final gate = Completer<void>();
+      final entered = Completer<void>();
+      createPlayer = () {
+        entered.complete();
+        return ControlledNativePlayer(createGate: gate);
+      };
+      final switching = session.switchVariant(
+        session.variants.firstWhere((v) => v.name == '1080P'),
+      );
+      await entered.future;
+      createPlayer = null;
+      await session.pause();
+      await QualityMemory.setPreference(DramaPlaybackQuality.p540);
+      gate.complete();
+      await switching;
+      expect(players, hasLength(2));
+      expect(players.last.calls, isNot(contains('play')));
+      expect(session.wantsPlay, isFalse);
+      await session.resume();
+      expect(players.last.calls.first, endsWith('a-1-720.mp4'));
+      expect(players.last.createdStartMs, [17000]);
+      expect(players.last.isPlaying, isTrue);
+    });
+
+    test('切到备用地址后改回自动，仍能找到上游默认流', () async {
+      createPlayer = () => ControlledNativePlayer(hasFirstFrame: false);
+      await session.activate(_series('a'));
+      players.single.errors.add(
+        const NativePlaybackException(
+          '503',
+          errorCode: 2004,
+          httpStatusCode: 503,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(players.last.calls.first, endsWith('a-1-720-backup.mp4'));
+      players.last.emitFirstFrame();
+      await Future<void>.delayed(Duration.zero);
+      await session.pause();
+      await session.resume();
+      expect(players, hasLength(2));
+      await session.pause();
+      await QualityMemory.setPreference(DramaPlaybackQuality.automatic);
+      await session.resume();
+      expect(players.last.calls.first, endsWith('a-1-1080.mp4'));
+    });
+  });
 
   test(
     'inline transport retry uses the selected tier backup once without a new lookup',

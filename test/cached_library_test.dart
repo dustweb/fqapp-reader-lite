@@ -140,6 +140,66 @@ void main() {
     );
   }
 
+  test('删除书旗缓存保留同 ID 的番茄目录与正文', () async {
+    for (final id in ['34078', 'shuqi:34078']) {
+      await novels.saveBook(
+        CachedBook(
+          id: id,
+          title: id,
+          chapters: [Chapter(itemId: '1', title: '第一章', volumeName: '')],
+        ),
+      );
+      await novels.write(
+        bookId: id,
+        chapterId: '1',
+        title: '第一章',
+        text: '正文 $id',
+      );
+    }
+    final entries = (await library.load()).entries;
+    expect(
+      entries.map((entry) => entry.item.id),
+      unorderedEquals(['34078', 'shuqi:34078']),
+    );
+    await library.remove(
+      entries.singleWhere((entry) => entry.item.id == 'shuqi:34078'),
+    );
+    expect((await library.load()).entries.single.item.id, '34078');
+    expect(await novels.read(bookId: '34078', chapterId: '1'), '正文 34078');
+    expect(await novels.read(bookId: 'shuqi:34078', chapterId: '1'), isNull);
+  });
+
+  test('删除单集后刷新剧集数和大小，再删除整剧', () async {
+    final first = await video('ep0', series: 'series1');
+    final second = await video('ep1', series: 'series1');
+    await videos.ensureCatalogue(
+      CachedDrama(
+        id: 'series1',
+        title: '测试剧',
+        cover: '',
+        kind: 'video',
+        episodes: [
+          for (final id in ['ep0', 'ep1'])
+            Chapter(itemId: id, title: id, volumeName: ''),
+        ],
+      ),
+    );
+    final before = (await library.load()).entries.single;
+    expect(before.cachedIds, {'ep0', 'ep1'});
+    expect(before.progress, '2 集');
+    expect(before.bytes, 32);
+    await videos.removeEpisode('ep0');
+    final remaining = (await library.load()).entries.single;
+    expect(remaining.cachedIds, {'ep1'});
+    expect(remaining.progress, '1 集');
+    expect(remaining.bytes, 16);
+    expect(await first.exists(), isFalse);
+    expect(await second.exists(), isTrue);
+    await library.remove(remaining);
+    expect(await second.exists(), isFalse);
+    expect((await library.load()).entries, isEmpty);
+  });
+
   test(
     'merges existing stores, keeps colliding media IDs and audio tones distinct',
     () async {

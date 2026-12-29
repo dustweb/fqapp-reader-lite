@@ -60,47 +60,32 @@ extension _ReaderPageProgress on _ReaderPageState {
     bool allowSliced = true,
   }) {
     final spec = _readerLayoutSpec(constraints);
-    if (_chapterLayout?.spec == spec &&
-        _chapterLayout!.spec.sameVisual(spec) &&
-        _layoutRulesMatchStores(_chapterLayout!) &&
-        _layoutMode == _effectivePageMode &&
-        _layoutIdeasRevision == _ideasRevision &&
-        _layoutUnderlineRevision == _underlineRevision &&
-        _layoutBubblesVisible == _preferences.showParagraphBubbles &&
-        _layoutSceneRevision == _readerSceneRevision &&
-        _layoutDisplayRevision == _aiRevision) {
-      return _chapterLayout!;
-    }
-    _resetAutoRead();
-    // Reuse the measured text layout only when nothing that feeds it changed.
-    // Switching page mode keeps the same spec and page-insensitive measurements,
-    // so it must not re-measure — but bubbles or 划线 must.
-    // The bubble switch gates the data itself (not just the builder):
-    // the layout reserves placeholder space from bubbleCount, so a null
-    // builder alone would leave an empty gap at the paragraph end.
+    final previous = _chapterLayout;
     final bubblesVisible = _preferences.showParagraphBubbles;
-    final reusable =
-        _layoutMode != null &&
-        _chapterLayout?.spec == spec &&
-        _layoutRulesMatchStores(_chapterLayout!) &&
+    // Bubble placeholders, rule matches and the display text all affect the
+    // measured lines, even when the viewport itself has not changed.
+    final sameInputs =
+        previous != null &&
+        _layoutRulesMatchStores(previous) &&
         _layoutIdeasRevision == _ideasRevision &&
         _layoutUnderlineRevision == _underlineRevision &&
         _layoutBubblesVisible == bubblesVisible &&
         _layoutSceneRevision == _readerSceneRevision &&
         _layoutDisplayRevision == _aiRevision;
-    final previous = _chapterLayout;
+    if (sameInputs &&
+        previous.spec == spec &&
+        previous.spec.sameVisual(spec) &&
+        _layoutMode == _effectivePageMode) {
+      _foregroundLayoutJob = null;
+      return previous;
+    }
+    _resetAutoRead();
     double? heightChangeRemainder;
     if (!_paged &&
         !_needsRestore &&
-        previous != null &&
-        _layoutRulesMatchStores(previous) &&
+        sameInputs &&
         previous.spec != spec &&
-        previous.spec.hasSameLayoutExceptHeight(spec) &&
-        _layoutIdeasRevision == _ideasRevision &&
-        _layoutUnderlineRevision == _underlineRevision &&
-        _layoutBubblesVisible == bubblesVisible &&
-        _layoutSceneRevision == _readerSceneRevision &&
-        _layoutDisplayRevision == _aiRevision) {
+        previous.spec.hasSameLayoutExceptHeight(spec)) {
       final joinedPosition = _joinedKey.currentState?.position;
       final scroll = _joined
           ? (joinedPosition?.index == _index ? joinedPosition?.scroll : null)
@@ -112,10 +97,16 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
     final layoutChapter = _chapter;
     final layoutIdeas = _ideas;
-    var layout = reusable
-        ? _chapterLayout!.withVisualSpec(spec)
+    var layout = sameInputs && _layoutMode != null && previous.spec == spec
+        ? previous.withVisualSpec(spec)
         : _takePreparedLayout(spec, bubblesVisible);
-    if (layout == null) {
+    if (layout == null && sameInputs && _layoutMode == _effectivePageMode) {
+      layout = previous.tryResizeHeight(spec);
+    }
+    if (layout != null) {
+      // Resizing back to a measured width can supersede a sliced reflow.
+      _foregroundLayoutJob = null;
+    } else {
       if (allowSliced) {
         layout = _stepForegroundLayout(
           spec,
@@ -629,20 +620,28 @@ extension _ReaderPageProgress on _ReaderPageState {
     }
   }
 
-  Future<void> _maybeAiPrefetch() async {
-    if (!_progressReady || _loading || _error != null) return;
-    final controller = AiReadingController.instance;
-    final effective = controller.settings.resolve(widget.bookId);
+  Future<void>? _maybeAiPrefetch() {
+    // Scrolling calls this on every pixel update. Reject ineligible devices
+    // before allocating a Future or resolving the per-book settings map.
+    if (!_progressReady ||
+        _loading ||
+        _error != null ||
+        _index + 1 >= _chapters.length) {
+      return null;
+    }
+    final device = AiReadingController.instance.settings.device;
+    if (!device.hasCloudConsent || device.deviceDisabled) return null;
+    return _prefetchUpcomingChapters();
+  }
+
+  Future<void> _prefetchUpcomingChapters() async {
+    final effective = AiReadingController.instance.settings.resolve(
+      widget.bookId,
+    );
     if (!effective.enabled || !effective.prefetchEnabled) return;
     // Turning AI display off is also a signal to stop spending on chapters
     // the reader may never display in optimized mode.
     if (effective.displayMode != AiDisplayMode.aiOptimized) return;
-    // 与 maybePrefetch 保持同一门槛：未同意/本机停用时不拉评论也不预取。
-    if (!controller.settings.device.hasCloudConsent ||
-        controller.settings.device.deviceDisabled) {
-      return;
-    }
-    if (_index + 1 >= _chapters.length) return;
     final progress = _paged
         ? ((_readerPageCount ?? 1) > 1
               ? _pageIndex / ((_readerPageCount ?? 1) - 1)
@@ -787,8 +786,14 @@ extension _ReaderPageProgress on _ReaderPageState {
       }
     }
     final listeningTime = _listeningCheckpoint?.time;
+    final author = [widget.bookDetail?.author.name, item?.author, _bookAuthor]
+        .whereType<String>()
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .firstOrNull;
     final entry = {
       'id': widget.bookId,
+      'author': ?author,
       'kind': 'book',
       'title': widget.title,
       'bookId': widget.bookId,

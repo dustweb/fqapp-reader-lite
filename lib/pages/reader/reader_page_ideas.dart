@@ -578,12 +578,12 @@ extension _ReaderPageIdeas on _ReaderPageState {
     // the list. Only the long-press entry knows where it pressed; the bubble
     // entry keeps the screenshot-matched resting height.
     final initialFactor = _ideasPanelFactor(anchor);
-    _setControlsVisible(false);
     // Keep immersive on while the sheet is open (#57): the sheet pushes a
     // route, which would otherwise release the system bars. The flag is
     // read by [_syncSystemBars] when the route change lands.
     _ideasSheetOpen = true;
     try {
+      _setControlsVisible(false);
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,

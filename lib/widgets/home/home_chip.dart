@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'home_design.dart';
 
+/// In a filter panel, leave default choices neutral and emphasize restrictions.
+enum HomeChipStyle { standard, inlineNeutral, inlineAccent }
+
 /// 首页 / 搜索 / 分类共用的胶囊筛选 chip（替换 Material 默认 ChoiceChip）。
 ///
 /// 规格取自搜索页的分类条：soft 底、ink 实心选中、StadiumBorder、无勾、
@@ -18,6 +21,7 @@ class HomeChip extends StatelessWidget {
     required this.onTap,
     this.semanticLabel,
     this.horizontalPadding = 14,
+    this.style = HomeChipStyle.standard,
   });
 
   /// 视觉胶囊高度；触控高度见 [minTapTarget]。
@@ -32,20 +36,54 @@ class HomeChip extends StatelessWidget {
   final String? semanticLabel;
   final double horizontalPadding;
 
+  final HomeChipStyle style;
+
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
-    final labelStyle = Theme.of(context).textTheme.labelLarge;
+    final themeLabel = Theme.of(context).textTheme.labelLarge;
     final minimal = palette.isMinimal;
     // eink 下 palette.ink = 黑、palette.canvas = 白，下面两行自然得到
     // 黑底白字 / 白底黑字；非 eink 沿用搜索页的 soft → ink 选中。
-    final background = selected
-        ? palette.ink
-        : (minimal ? palette.surface : palette.soft);
-    final foreground = selected ? palette.canvas : palette.ink;
+    final inline = style != HomeChipStyle.standard;
+    final Color background;
+    final Color? foreground;
+    if (inline && !palette.eink) {
+      final accent = style == HomeChipStyle.inlineAccent;
+      background = !selected
+          ? Colors.transparent
+          : accent
+          ? palette.accentFill.withValues(alpha: .12)
+          : palette.ink.withValues(alpha: .07);
+      foreground = selected && accent
+          ? Color.lerp(
+              palette.accentText,
+              palette.ink,
+              palette.dark ? .24 : .08,
+            )
+          : palette.ink;
+    } else {
+      background = selected
+          ? palette.ink
+          : (minimal ? palette.surface : palette.soft);
+      foreground = selected ? palette.canvas : palette.ink;
+    }
+    final labelStyle = inline
+        ? themeLabel?.copyWith(
+            fontSize: 13,
+            height: 1.2,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+          )
+        : TextStyle(
+            fontFamily: themeLabel?.fontFamily,
+            fontFamilyFallback: themeLabel?.fontFamilyFallback,
+            fontSize: 13,
+            height: 1.2,
+            fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,
+          );
     final side = palette.eink && !selected
         ? const BorderSide(color: Colors.black)
-        : minimal && !selected
+        : minimal && !selected && !inline
         ? BorderSide(color: palette.line, width: 0.6)
         : BorderSide.none;
     final OutlinedBorder shape = minimal
@@ -73,13 +111,7 @@ class HomeChip extends StatelessWidget {
           tapTargetSize: MaterialTapTargetSize.padded,
           visualDensity: VisualDensity.standard,
           shape: shape,
-          textStyle: TextStyle(
-            fontFamily: labelStyle?.fontFamily,
-            fontFamilyFallback: labelStyle?.fontFamilyFallback,
-            fontSize: 13,
-            height: 1.2,
-            fontWeight: minimal ? FontWeight.w500 : FontWeight.w600,
-          ),
+          textStyle: labelStyle,
         ).copyWith(side: WidgetStatePropertyAll(side)),
         child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),

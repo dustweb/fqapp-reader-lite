@@ -36,6 +36,74 @@ void main() {
     expect(store.snapshot.enabled, isFalse);
     expect(store.snapshot.rules, isEmpty);
   });
+  test('unchanged reloads keep the published snapshot throughout', () async {
+    final store = TextReplacementStore();
+    await store.load();
+    var notifications = 0;
+    store.changes.addListener(() => notifications++);
+    final empty = store.snapshot;
+    await store.reload();
+    expect(store.snapshot, same(empty));
+    expect(notifications, 0);
+
+    const rules = [
+      TextReplacementRule(id: 'a', pattern: '甲', replacement: '乙'),
+      TextReplacementRule(id: 'b', pattern: '乙', replacement: '丙'),
+    ];
+    await store.save(enabled: true, rules: rules);
+    final saved = store.snapshot;
+    final pending = store.reload();
+    expect(store.snapshot, same(saved));
+    await pending;
+    expect(store.snapshot, same(saved));
+    await store.save(enabled: true, rules: rules);
+    expect(store.snapshot, same(saved));
+    expect(notifications, 1);
+  });
+  test('reload tracks content, order, enablement and removal', () async {
+    const a = TextReplacementRule(id: 'a', pattern: '甲', replacement: '乙');
+    const b = TextReplacementRule(id: 'b', pattern: '乙', replacement: '丙');
+    final writer = TextReplacementStore();
+    await writer.save(enabled: true, rules: [a, b]);
+    final store = TextReplacementStore();
+    await store.load();
+    final start = store.snapshot.revision;
+    final revisions = <int>[];
+    store.changes.addListener(() => revisions.add(store.snapshot.revision));
+
+    final edited = a.copyWith(replacement: '丁');
+    await writer.save(enabled: true, rules: [edited, b]);
+    await store.reload();
+    expect(store.snapshot.rules.first.replacement, '丁');
+    await writer.save(enabled: true, rules: [b, edited]);
+    await store.reload();
+    expect(store.snapshot.rules.map((r) => r.id), ['b', 'a']);
+    await writer.save(enabled: false, rules: [b, edited]);
+    await store.reload();
+    expect(store.snapshot.enabled, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(TextReplacementStore.preferenceKey);
+    await store.reload();
+    expect(store.snapshot.rules, isEmpty);
+    await store.reload();
+    expect(revisions, [start + 1, start + 2, start + 3, start + 4]);
+  });
+  test('read warnings update without revising unchanged rules', () async {
+    final store = TextReplacementStore();
+    await store.load();
+    final empty = store.snapshot;
+    final failures = <bool>[];
+    store.changes.addListener(() => failures.add(store.loadFailed));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(TextReplacementStore.preferenceKey, '{');
+    await store.reload();
+    expect(store.warning, isNotNull);
+    await prefs.remove(TextReplacementStore.preferenceKey);
+    await store.reload();
+    expect(store.warning, isNull);
+    expect(store.snapshot, same(empty));
+    expect(failures, [true, false]);
+  });
   test('saves rule order and publishes only after persistence', () async {
     final store = TextReplacementStore();
     await store.load();

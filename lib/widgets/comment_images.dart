@@ -32,7 +32,7 @@ class CommentImages extends StatelessWidget {
   Widget build(BuildContext context) {
     final gallery =
         (desktopGallery && isMediaDesktop) ||
-        (imageUrls.length > 1 && expressiveControls(context));
+        (imageUrls.length > 1 && expressiveInteractions(context));
     final images = [
       for (final url in imageUrls) ChapterImage(url: url, alt: '评论配图'),
     ];

@@ -1,3 +1,4 @@
+import 'expressive_search.dart';
 import 'package:material_ui/material_ui.dart';
 import '../expressive/expressive_motion.dart';
 import '../expressive/expressive_choices.dart';
@@ -60,7 +61,9 @@ class ClassicSearchContentToolbar extends StatelessWidget {
   /// 「筛选已加载结果…」提示只在结果态且评分阈值生效、面板收起时跟在工具条下面。
   final bool showRatingHint;
 
+  final SearchResultLayout? phoneLayout;
   const ClassicSearchContentToolbar({
+    this.phoneLayout,
     super.key,
     required this.shuqi,
     required this.filtersEnabled,
@@ -93,7 +96,10 @@ class ClassicSearchContentToolbar extends StatelessWidget {
     final palette = HomePalette.of(context);
     final activeCount = _activeCount;
     final showPanel = _canFilter && expanded;
-    final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
+    final duration =
+        palette.eink ||
+            MediaQuery.disableAnimationsOf(context) ||
+            (palette.builtInExpressive && !expressiveMotionEnabled(context))
         ? Duration.zero
         : const Duration(milliseconds: 180);
     return Column(
@@ -176,7 +182,12 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                   const Spacer(),
                 IconButton(
                   key: const Key('search-layout-toggle'),
-                  tooltip: listView ? '切换为封面视图' : '切换为无封面列表',
+                  tooltip: switch (phoneLayout) {
+                    SearchResultLayout.detailed => '切换为封面视图',
+                    SearchResultLayout.grid => '切换为无封面列表',
+                    SearchResultLayout.text => '切换为详细列表',
+                    null => listView ? '切换为封面视图' : '切换为无封面列表',
+                  },
                   onPressed: onToggleLayout,
                   padding: EdgeInsets.zero,
                   iconSize: 18,
@@ -186,9 +197,13 @@ class ClassicSearchContentToolbar extends StatelessWidget {
                     padding: EdgeInsets.zero,
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  icon: Icon(
-                    listView ? LucideIcons.layout_grid : LucideIcons.list,
-                  ),
+                  icon: Icon(switch (phoneLayout) {
+                    SearchResultLayout.detailed => LucideIcons.layout_grid,
+                    SearchResultLayout.grid => LucideIcons.list,
+                    SearchResultLayout.text => LucideIcons.rows_3,
+                    null =>
+                      listView ? LucideIcons.layout_grid : LucideIcons.list,
+                  }),
                 ),
               ],
             ),

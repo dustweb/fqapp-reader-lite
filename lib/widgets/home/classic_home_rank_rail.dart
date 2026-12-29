@@ -12,12 +12,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../../models/media_item.dart';
-import '../expressive/expressive_motion.dart';
 import 'home_design.dart';
 import 'home_loading_indicator.dart';
 import 'home_media_card.dart';
 import 'home_shelf.dart';
 
+const double _carouselExtent = 148;
 const double _rankCardWidth = 100;
 const double _rankCoverHeight = 140;
 const double _rankCardGap = 12;
@@ -108,7 +108,7 @@ class ClassicHomeRankRail extends StatelessWidget {
               ),
             )
           else if (books.length > 1 &&
-              useExpressiveControls(context, HomePalette.of(context)) &&
+              HomePalette.of(context).builtInExpressive &&
               scaler.scale(13) <= 18)
             Padding(
               padding: EdgeInsets.symmetric(
@@ -125,7 +125,7 @@ class ClassicHomeRankRail extends StatelessWidget {
                   type: M3ECarouselType.uncontained,
                   height: railHeight,
                   freeScroll: true,
-                  uncontainedItemExtent: 148,
+                  uncontainedItemExtent: _carouselExtent,
                   uncontainedShrinkExtent: 54,
                   itemPadding: const EdgeInsets.symmetric(horizontal: 4),
                   childElementBorderRadius: 22,
@@ -170,8 +170,8 @@ class ClassicHomeRankRail extends StatelessWidget {
   }
 }
 
-/// One dot per viewport rather than per book. The last card can be
-/// fully visible without reaching the leading edge of a free-scrolling rail.
+/// Dots track the leading card. A tail shorter than half a card shares
+/// the final dot with the preceding full step.
 class _RankPages extends StatefulWidget {
   const _RankPages({super.key, required this.child});
   final Widget child;
@@ -186,16 +186,16 @@ class _RankPagesState extends State<_RankPages> {
         m.viewportDimension > 0 &&
         m.maxScrollExtent.isFinite) {
       final span = m.maxScrollExtent - m.minScrollExtent;
-      final steps = (span / m.viewportDimension).ceil();
-      _pages.value = steps <= 0
-          ? (0, 1)
-          : (
-              ((m.pixels - m.minScrollExtent) / span * steps).round().clamp(
-                0,
-                steps,
-              ),
-              steps + 1,
-            );
+      final extent = math.min(_carouselExtent, m.viewportDimension);
+      final steps = (span / extent).round();
+      final offset = (m.pixels - m.minScrollExtent).clamp(0.0, span);
+      // Move the last boundary earlier only for a shortened final step.
+      final lastStop = math.min(span, steps * extent);
+      final lastMidpoint = ((steps - 1) * extent + lastStop) / 2;
+      _pages.value = (
+        offset >= lastMidpoint ? steps : (offset / extent).round(),
+        steps + 1,
+      );
     }
     return false;
   }
@@ -225,6 +225,9 @@ class _RankPagesState extends State<_RankPages> {
               : Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: AnimatedSmoothIndicator(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 300),
                     activeIndex: pages.$1,
                     count: pages.$2,
                     effect: ScrollingDotsEffect(
@@ -307,6 +310,8 @@ class _BoardChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = HomePalette.of(context);
+    final tonal = palette.useExpressiveLayout(context);
+    final selectedColor = tonal ? palette.accentText : palette.canvas;
     final duration = palette.eink || MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : const Duration(milliseconds: 180);
@@ -336,10 +341,12 @@ class _BoardChips extends StatelessWidget {
                         child: AnimatedContainer(
                           duration: duration,
                           curve: Curves.easeOutCubic,
-                          constraints: const BoxConstraints(minHeight: 36),
+                          constraints: BoxConstraints(
+                            minHeight: tonal ? 32 : 36,
+                          ),
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           decoration: BoxDecoration(
-                            color: index == selectedIndex
+                            color: !tonal && index == selectedIndex
                                 ? palette.ink
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(18),
@@ -362,7 +369,7 @@ class _BoardChips extends StatelessWidget {
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                                 color: index == selectedIndex
-                                    ? palette.canvas
+                                    ? selectedColor
                                     : palette.muted,
                               ),
                               child: Text(names[index], maxLines: 1),
@@ -417,6 +424,9 @@ class _ExpressiveRankCover extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final meta = _rankMeta(item);
+    final tonal = HomePalette.of(context).useExpressiveLayout(context);
+    final inset = tonal ? 12.0 : 19.0;
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 16;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -424,18 +434,32 @@ class _ExpressiveRankCover extends StatelessWidget {
           _rankPlaceholder(scheme)
         else
           StoryCover(item: item, cacheWidth: 360),
-        const DecoratedBox(
+        DecoratedBox(
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Color(0x26000000),
-                Color(0xED000000),
-              ],
-              stops: [0, .36, 1],
-            ),
+            gradient: tonal
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: const [
+                      Colors.transparent,
+                      Color(0x8C000000),
+                      Color(0xBF000000),
+                      Color(0xD9000000),
+                    ],
+                    stops: largeText
+                        ? const [.32, .56, .80, 1]
+                        : const [.40, .64, .84, 1],
+                  )
+                : const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      Color(0xB8000000),
+                      Color(0xF5000000),
+                    ],
+                    stops: [.25, .55, 1],
+                  ),
           ),
         ),
         PositionedDirectional(
@@ -462,8 +486,8 @@ class _ExpressiveRankCover extends StatelessWidget {
           ),
         ),
         PositionedDirectional(
-          start: 19,
-          end: 19,
+          start: inset,
+          end: inset,
           bottom: 14,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -472,11 +496,11 @@ class _ExpressiveRankCover extends StatelessWidget {
                 item.title,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
-                  fontSize: 15,
-                  height: 1.3,
-                  fontWeight: FontWeight.w700,
+                  fontSize: tonal ? 14 : 15,
+                  height: tonal ? 1.22 : 1.3,
+                  fontWeight: tonal ? FontWeight.w600 : FontWeight.w700,
                 ),
               ),
               if (meta.isNotEmpty) ...[
@@ -485,9 +509,9 @@ class _ExpressiveRankCover extends StatelessWidget {
                   meta,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFFECECEC),
-                    fontSize: 12,
+                  style: TextStyle(
+                    color: tonal ? const Color(0xFFDADADA) : Colors.white,
+                    fontSize: tonal ? 11 : 12,
                     height: 1.2,
                   ),
                 ),

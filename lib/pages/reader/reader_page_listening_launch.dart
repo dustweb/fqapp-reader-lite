@@ -343,7 +343,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         // 打开听书页只是给现有会话挂一个视图。
         reuseLive = true;
       }
-      if (!keepControls) _setControlsVisible(false);
+      if (!openPage && !keepControls) _setControlsVisible(false);
       final request = AudioPage(
         // 复用别名会话时用音频书 id：页面只是会话的视图，按会话自己的 id
         // 记账，评论/封面等读取才落对书。
@@ -377,7 +377,7 @@ extension _ReaderPageListeningLaunch on _ReaderPageState {
         historyStore: widget.readerStore,
       );
       if (openPage) {
-        _releaseSystemBarsForChildRoute();
+        _releaseSystemBarsForChildRoute(closeControls: !keepControls);
         try {
           // 「听书」：跳转听书详情页。会话由 scope 持有，页面只是视图。
           await Navigator.of(

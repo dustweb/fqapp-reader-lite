@@ -106,10 +106,11 @@ class NativePlayerPlugin internal constructor(
 
         @Volatile private var instance: NativePlayerPlugin? = null
 
-        fun dispatchNotificationAction(action: String, extras: Map<String, Any> = emptyMap()) {
+        fun dispatchNotificationAction(action: String, extras: Map<String, Any>, isCurrent: () -> Boolean) {
             instance?.let { plugin ->
                 plugin.handler.post {
-                    if (plugin.attachedToEngine) {
+                    // The service can change owners while this callback waits on the main queue.
+                    if (plugin.attachedToEngine && isCurrent()) {
                         plugin.methodChannel.invokeMethod(
                             "onNotificationAction",
                             extras + ("action" to action)

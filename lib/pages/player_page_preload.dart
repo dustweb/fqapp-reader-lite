@@ -343,25 +343,16 @@ extension _PlayerPagePreload on _PlayerPageState {
     trace?.source = request.origin.name;
     var online = await request.future;
     int? qualityHeight;
-    // 会话内记住的画质选择（官方=引擎当前档）：按画质名在本集自己
-    // 的 variants 里找，找到就用，找不到回默认（#60：换下一集不
-    // 应变回默认画质）。记忆由 [QualityMemory] 在 Feed 与播放页
-    // 之间共享；只记名、不搬 variant 对象——variant 的 URL 属于
-    // 它自己的集，搬过来会播错集的流。
-    // Decoder recovery uses the selected default, even on the final refresh.
-    // The next normal episode still uses the user's unchanged preference.
-    final chosenName = decoderRetry == null
-        ? QualityMemory.nameFor(_page.bookId)
-        : null;
-    if (chosenName != null) {
-      for (final variant in online.variants) {
-        if (variant.name == chosenName) {
-          online = online.withVariant(variant);
-          qualityHeight = variant.qualityHeight > 0
-              ? variant.qualityHeight
-              : null;
-          break;
-        }
+    // 解码重试使用兼容档，下一集再按原选择播放。
+    if (decoderRetry == null) {
+      final chosen = QualityMemory.select(
+        _page.bookId,
+        online,
+        applyDefault: _page.shortSeries && _page.pluginMedia == null,
+      );
+      if (chosen != null) {
+        online = online.withVariant(chosen);
+        qualityHeight = chosen.qualityHeight > 0 ? chosen.qualityHeight : null;
       }
     }
     // 换档只为这一次起播，不写进 [QualityMemory]。

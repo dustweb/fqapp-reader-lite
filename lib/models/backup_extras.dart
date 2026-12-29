@@ -65,6 +65,7 @@ const Set<String> portableSettingsAllowlist = {
   'shelfLayout',
   'shelfSort',
   'shelfFilter',
+  'shelfCreationFilter',
   'shelfSource',
   'shelfCategory',
   'shelfHistoryCategory',

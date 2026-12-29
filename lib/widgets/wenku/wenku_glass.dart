@@ -1040,12 +1040,14 @@ class JellyTapSurface extends StatefulWidget {
     this.tapKey,
     required this.child,
     required this.onTap,
+    this.focusNode,
     this.haptic = HapticCue.action,
   });
 
   final Widget child;
   final Key? tapKey;
   final VoidCallback? onTap;
+  final FocusNode? focusNode;
   final HapticCue? haptic;
 
   @override
@@ -1072,6 +1074,7 @@ class _JellyTapSurfaceState extends State<JellyTapSurface> {
         color: Colors.transparent,
         child: InkWell(
           key: widget.tapKey,
+          focusNode: widget.focusNode,
           enableFeedback: false,
           splashFactory: NoSplash.splashFactory,
           highlightColor: Colors.transparent,

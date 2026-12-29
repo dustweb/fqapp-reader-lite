@@ -31,12 +31,22 @@ int? bookProgressTime(String key, Map<String, dynamic>? value) {
   return time;
 }
 
+// Keep the original writer of an unchanged shelf field across subsequent
+// captures. Missing stamps (including v1 peers) default to the row itself.
+typedef _Stamp = ({String actor, int counter, int wall});
+
 class SyncVersion {
   SyncVersion(this.actor, this.counter, this.wall, this.seen, this.value);
   final String actor;
   final int counter, wall;
   final Map<String, int> seen;
   final Map<String, dynamic>? value;
+  _Stamp? _edit, _status;
+  int? _refreshWall;
+  _Stamp get _stamp =>
+      (actor: actor, counter: counter, wall: _refreshWall ?? wall);
+  _Stamp get _editStamp => _edit ?? _stamp;
+  _Stamp get _statusStamp => _status ?? _stamp;
   String get dot => '$actor:$counter';
   bool observes(SyncVersion other) => (seen[other.actor] ?? 0) >= other.counter;
   Map<String, dynamic> toJson() => {
@@ -99,6 +109,10 @@ Map<String, int> _vector(Object? raw) {
 /// an explicit re-add after observing the deletion causally supersedes it.
 /// Keep concurrent versions: discarding the apparent loser breaks associativity.
 class SyncDocument {
+  // v1 clients reject an unknown st| key, even for a tombstone. Keep this
+  // optional preference outside their records map on the wire.
+  static const creationFilterKey = 'st|shelfCreationFilter';
+
   SyncDocument({
     Map<String, int>? vector,
     Map<String, List<SyncVersion>>? records,
@@ -124,6 +138,14 @@ class SyncDocument {
     bool legacyWall = false,
   }) {
     if (versions.any((v) => v.value == null)) return null;
+    if (key.startsWith('s|book|') && versions.length > 1 && !legacyWall) {
+      final (row, status) = _shelfWinners(versions);
+      final result = {...row.value!}..remove('creationStatus');
+      if (status.value!['creationStatus'] case final value?) {
+        result['creationStatus'] = value;
+      }
+      return result;
+    }
     int order(SyncVersion v) =>
         legacyWall ? v.wall : bookProgressTime(key, v.value) ?? v.wall;
     final sorted = [...versions]
@@ -132,6 +154,50 @@ class SyncDocument {
         return time != 0 ? time : a.dot.compareTo(b.dot);
       });
     return sorted.isEmpty ? null : sorted.last.value;
+  }
+
+  // Resolve both fields from the complete causal frontier. An inherited
+  // stamp already seen by another writer loses even with a skewed clock.
+  static (SyncVersion, SyncVersion) _shelfWinners(List<SyncVersion> versions) {
+    SyncVersion winner(
+      List<SyncVersion> rows,
+      _Stamp Function(SyncVersion) stamp,
+    ) {
+      final candidates = rows.where((v) {
+        final origin = stamp(v);
+        return !rows.any(
+          (other) =>
+              stamp(other) != origin &&
+              (other.seen[origin.actor] ?? 0) >= origin.counter,
+        );
+      }).toList();
+      if (candidates.isEmpty) candidates.addAll(rows);
+      candidates.sort((a, b) {
+        final x = stamp(a), y = stamp(b);
+        final time = x.wall.compareTo(y.wall);
+        if (time != 0) return time;
+        final source = '${x.actor}:${x.counter}'.compareTo(
+          '${y.actor}:${y.counter}',
+        );
+        if (source != 0) return source;
+        final wall = a._stamp.wall.compareTo(b._stamp.wall);
+        return wall != 0 ? wall : a.dot.compareTo(b.dot);
+      });
+      return candidates.last;
+    }
+
+    if (versions.length == 1) return (versions.single, versions.single);
+    final row = winner(versions, (v) => v._editStamp);
+    final sameBook = versions
+        .where((v) => v.value!['addedAt'] == row.value!['addedAt'])
+        .toList();
+    final known = sameBook
+        .where((v) => const {0, 1, 4}.contains(v.value!['creationStatus']))
+        .toList();
+    return (
+      row,
+      winner(known.isEmpty ? sameBook : known, (v) => v._statusStamp),
+    );
   }
 
   void change(
@@ -147,7 +213,41 @@ class SyncDocument {
     }
     final context = Map<String, int>.from(vector);
     final next = (vector[actor] ?? 0) + 1;
-    records[key] = [SyncVersion(actor, next, wall, context, value)];
+    _Stamp? editStamp, statusStamp;
+    final previous = records[key];
+    if (key.startsWith('s|book|') &&
+        value != null &&
+        previous != null &&
+        previous.isNotEmpty &&
+        previous.every((v) => v.value != null)) {
+      final (row, status) = _shelfWinners(previous);
+      final before = row.value!;
+      if (before['addedAt'] == value['addedAt']) {
+        // A probe may refresh the cover and fill missing metadata together
+        // with the status. Only explicit edits advance the user fields.
+        final edited = value['editedFields'];
+        if (before['pinnedAt'] == value['pinnedAt'] &&
+            before['note'] == value['note'] &&
+            syncJson(before['editedFields']) == syncJson(edited) &&
+            (edited is! List ||
+                edited.every(
+                  (field) => syncJson(before[field]) == syncJson(value[field]),
+                ))) {
+          editStamp = row._editStamp;
+        }
+        if (status.value!['creationStatus'] == value['creationStatus']) {
+          statusStamp = status._statusStamp;
+        }
+      }
+    }
+    // v1 readers only compare wall. A refresh must not outrank a manual
+    // edit when a peer relays the row without the optional field stamps.
+    final version =
+        SyncVersion(actor, next, editStamp?.wall ?? wall, context, value)
+          .._edit = editStamp
+          .._status = statusStamp
+          .._refreshWall = editStamp == null ? null : wall;
+    records[key] = [version];
     vector[actor] = next;
   }
 
@@ -157,6 +257,17 @@ class SyncDocument {
   static Map<String, dynamic> _encodeRecord(String key, SyncVersion version) {
     final raw = version.toJson();
     final value = version.value;
+    if (key.startsWith('s|book|')) {
+      if (version._refreshWall case final time?) raw['refreshWall'] = time;
+      for (final entry in {
+        'edit': version._edit,
+        'status': version._status,
+      }.entries) {
+        if (entry.value case final stamp?) {
+          raw[entry.key] = [stamp.actor, stamp.counter, stamp.wall];
+        }
+      }
+    }
     if (key == 'th|meta' && value?['appThemeStyle'] == 'expressive') {
       raw['value'] = {...value!, 'appThemeStyle': 'classic'};
       raw['appThemeStyleV2'] = 'expressive';
@@ -170,6 +281,32 @@ class SyncDocument {
     final version = SyncVersion.fromJson(raw);
     final value = version.value;
     if (value != null) {
+      if (key.startsWith('s|book|')) {
+        _Stamp? stamp(Object? data) {
+          if (data == null) return null;
+          if (data case [String actor, int counter, int wall]
+              when counter > 0 &&
+                  counter <= (version.seen[actor] ?? 0) &&
+                  wall >= 0 &&
+                  wall <= 8640000000000000) {
+            return (actor: actor, counter: counter, wall: wall);
+          }
+          throw const FormatException('书架字段版本无效');
+        }
+
+        version._edit = stamp(raw['edit']);
+        version._status = stamp(raw['status']);
+        final refresh = raw['refreshWall'];
+        if (version._edit != null) {
+          if (version._edit!.wall != version.wall ||
+              refresh is! int ||
+              refresh < 0 ||
+              refresh > 8640000000000000) {
+            throw const FormatException('书架刷新时间无效');
+          }
+          version._refreshWall = refresh;
+        }
+      }
       if (key == 'th|meta' &&
           value['appThemeStyle'] == 'classic' &&
           raw['appThemeStyleV2'] == 'expressive') {
@@ -210,6 +347,18 @@ class SyncDocument {
           }
           throw const FormatException('同一设备版本出现不同内容，请更换设备身份');
         }
+        // Older peers relay the identical v1 row without field stamps.
+        if (prior != null && e.key.startsWith('s|book|')) {
+          if (prior._edit == v._edit &&
+              prior._status == v._status &&
+              prior._refreshWall == v._refreshWall) {
+            continue;
+          }
+          if (v._edit == null && v._status == null) continue;
+          if (prior._edit != null || prior._status != null) {
+            throw const FormatException('同一设备版本出现不同书架字段版本');
+          }
+        }
         all[v.dot] = v;
       }
       final frontier =
@@ -236,16 +385,27 @@ class SyncDocument {
     'vector': vector,
     'records': {
       for (final e in records.entries)
-        e.key: e.value.map((v) => _encodeRecord(e.key, v)).toList(),
+        if (e.key != creationFilterKey)
+          e.key: e.value.map((v) => _encodeRecord(e.key, v)).toList(),
     },
+    if (records[creationFilterKey] case final versions?)
+      'shelfCreationFilter': [for (final v in versions) v.toJson()],
   };
   SyncDocument copy() => SyncDocument.fromJson(toJson());
   factory SyncDocument.fromJson(Map<String, dynamic> raw) {
     final vector = _vector(raw['vector']);
-    final records = raw['records'];
-    if (records is! Map || records.length > 150000) {
+    final rows = raw['records'];
+    if (rows is! Map || rows.length > 150000) {
       throw const FormatException('同步记录数量无效');
     }
+    final filter = raw['shelfCreationFilter'];
+    if (filter != null &&
+        (rows.containsKey(creationFilterKey) || rows.length == 150000)) {
+      throw const FormatException('作品筛选同步记录无效');
+    }
+    final records = filter == null
+        ? rows
+        : {...rows, creationFilterKey: filter};
     final result = <String, List<SyncVersion>>{};
     for (final e in records.entries) {
       if (e.key is! String ||

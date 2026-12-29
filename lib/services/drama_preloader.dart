@@ -20,6 +20,7 @@ class DramaPreloader {
   DramaPreloader(this._sources) {
     _prefs.preload.addListener(_reconcile);
     _prefs.preloadWifiOnly.addListener(_reconcile);
+    QualityMemory.preference.addListener(_qualityChanged);
     network.addListener(_reconcile);
     unawaited(_initialize());
   }
@@ -67,6 +68,12 @@ class DramaPreloader {
   void start(PreloadResolver resolve) {
     if (_disposed || _resolve != null) return;
     _resolve = resolve;
+    _reconcile();
+  }
+
+  void _qualityChanged() {
+    _cancel();
+    _refreshed = false;
     _reconcile();
   }
 
@@ -126,10 +133,7 @@ class DramaPreloader {
             source.codec == 'bytevc2') {
           continue;
         }
-        final quality = QualityMemory.nameFor(target.series);
-        final variant = source.variants
-            .where((v) => v.name == quality)
-            .firstOrNull;
+        final variant = QualityMemory.select(target.series, source);
         final media = variant == null ? source : source.withVariant(variant);
         if (!media.url.startsWith('https://') &&
             !media.url.startsWith('http://')) {
@@ -202,5 +206,6 @@ class DramaPreloader {
     network.removeListener(_reconcile);
     _prefs.preload.removeListener(_reconcile);
     _prefs.preloadWifiOnly.removeListener(_reconcile);
+    QualityMemory.preference.removeListener(_qualityChanged);
   }
 }

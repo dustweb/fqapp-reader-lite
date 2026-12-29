@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../models/audio_extra.dart';
 import 'reader_chapter_layout.dart';
 
@@ -140,42 +142,24 @@ class CueIndex {
   }) {
     if (track.isEmpty) return empty;
 
-    // 把正文块拼成一整条字符串，并记下每个字符对应的布局下标。
-    // 拼接之后 `indexOf` 可以跨段落命中 —— 一句朗读跨两段是常态。
-    final text = StringBuffer();
-    final origin = <int>[];
-    for (var i = 1; i < layout.blocks.length; i++) {
-      final block = layout.blocks[i];
-      if (block.isImage || block.text.isEmpty) continue;
-      final base = block.start;
+    // 拼接段落以支持跨段命中。所有下标均按 UTF-16 计算，与布局坐标一致。
+    final body = layout.blocks.skip(1).where((block) => !block.isImage);
+    final combined = body.map((block) => block.text).join();
+    if (combined.isEmpty) return empty;
+    final origin = Uint32List(combined.length);
+    var written = 0;
+    for (final block in body) {
       for (var c = 0; c < block.text.length; c++) {
-        text.write(block.text[c]);
-        origin.add(base + c);
+        origin[written++] = block.start + c;
       }
     }
-    if (origin.isEmpty) return empty;
-    final combined = text.toString();
 
-    // 剥噪版：只留实字，同样记一份原串下标。
-    final strippedText = StringBuffer();
-    final strippedOrigin = <int>[];
-    for (var k = 0; k < combined.length; k++) {
-      final ch = combined[k];
-      if (cueNoise.hasMatch(ch)) continue;
-      strippedText.write(ch);
-      strippedOrigin.add(origin[k]);
-    }
-    final stripped = strippedText.toString();
-
+    final exact = _CueSearch(combined);
+    late final stripped = _stripNoise(combined);
     final spans = <CueSpan>[];
-    // 游标：上一句命中的正文终点。下一句只能从这里往后找。
-    var lastEnd = 0;
-    // 布局下标 → combined 下标 反查（origin 单调递增，二分即可）。
-    int combinedAt(int layoutOffset) {
-      final at = _atOrAfter(origin, layoutOffset);
-      return at < origin.length ? at : origin.length - 1;
-    }
-
+    // 两条路径都从上一句结束处开始。游标只往前走，段尾扩展也只需向前查找。
+    var cursor = 0;
+    var blockIndex = 1;
     for (var i = 0; i < track.cues.length; i++) {
       final needle = track.cues[i].text.trim();
       if (needle.isEmpty) continue;
@@ -183,42 +167,34 @@ class CueIndex {
       // 两条匹配路径都先换算成 combined 区间，再统一按标点拆片。剥噪兜底
       // 以前直接按匹配串末尾截断，字幕与正文只要标点写法不同（「……」写成
       // 「...」、引号有无），高亮就会停在句子中间。
-      int? segStart;
-      int? segEnd;
-      var start = -1;
-      var end = -1;
-
-      final at = combined.indexOf(needle, _atOrAfter(origin, lastEnd));
+      final at = exact.indexOf(needle, cursor);
+      final int segStart;
+      int segEnd;
       if (at >= 0) {
         segStart = at;
         segEnd = at + needle.length;
-        start = origin[at];
-        end = origin[at + needle.length - 1] + 1;
       } else {
         final bare = needle.replaceAll(cueNoise, '');
-        if (bare.isNotEmpty) {
-          final at2 = stripped.indexOf(
-            bare,
-            _atOrAfter(strippedOrigin, lastEnd),
-          );
-          if (at2 >= 0) {
-            start = strippedOrigin[at2];
-            end = strippedOrigin[at2 + bare.length - 1] + 1;
-            segStart = combinedAt(start);
-            segEnd = combinedAt(end - 1) + 1;
-          }
-        }
+        if (bare.isEmpty) continue;
+        final offsets = stripped.offsets;
+        final match = stripped.search.indexOf(
+          bare,
+          _atOrAfter(offsets, cursor),
+        );
+        if (match < 0) continue;
+        segStart = offsets[match];
+        segEnd = offsets[match + bare.length - 1] + 1;
       }
-      if (start < 0 || end <= start) continue;
       // 剥噪命中的尾巴常停在字中间：字幕最后一句往往不带尾标点，而正文里
       // 那半句后面还有「？”」。把区间右扩到下一个句读标点之后（最多探 8 个
       // 字符、不越过本块），高亮才不会截在「被它镇」这种位置。
-      if (at < 0 && segStart != null && segEnd != null) {
+      if (at < 0) {
         final segTail = segEnd;
-        final block = layout.blocks.firstWhere(
-          (b) => end - 1 >= b.start && end - 1 < b.end,
-          orElse: () => layout.blocks[1],
-        );
+        final lastChar = origin[segEnd - 1];
+        while (layout.blocks[blockIndex].end <= lastChar) {
+          blockIndex++;
+        }
+        final block = layout.blocks[blockIndex];
         var probe = segTail;
         while (probe < combined.length &&
             origin[probe] < block.end &&
@@ -232,20 +208,15 @@ class CueIndex {
               e++;
             }
             segEnd = e;
-            end = origin[e - 1] + 1;
             break;
           }
           probe++;
         }
       }
-      // 单调性保险：命中必须在上一次之后，否则宁可丢掉这句。
-      if (start < lastEnd) continue;
-      lastEnd = end;
+      cursor = segEnd;
       // 整句够长就按标点拆成子片逐片高亮。时间在片间按「停顿加权」插值：
       // 省略号/破折号/句号处的停顿远长于一个音节，纯按字数分会让高亮抢跑。
-      if (segStart != null &&
-          segEnd != null &&
-          segEnd - segStart >= commaSplitThreshold) {
+      if (segEnd - segStart >= commaSplitThreshold) {
         final pieces = <(int, int, bool)>[]; // combined [from, to)，是否由强边界切开
         final segmentEnd = segEnd;
         var pieceStart = segStart;
@@ -339,8 +310,8 @@ class CueIndex {
       }
       spans.add(
         CueSpan(
-          start: start,
-          end: end,
+          start: origin[segStart],
+          end: origin[segEnd - 1] + 1,
           cueIndex: i,
           startMs: track.cues[i].startMs,
           endMs: track.endMsAt(i),
@@ -350,10 +321,32 @@ class CueIndex {
     return CueIndex._(spans);
   }
 
-  /// [sorted] 里第一个 >= [value] 的下标（找不到返回长度）。
-  ///
-  /// [origin] 是按布局位置递增的映射表，用它把「布局下标游标」换算成「拼接串
-  /// 下标游标」，不必两头各维护一套游标。
+  /// 只有精确匹配失败才生成去标点的文本，保留每个字符在拼接串中的位置。
+  static ({_CueSearch search, Uint32List offsets}) _stripNoise(String text) {
+    final clean = StringBuffer();
+    final offsets = Uint32List(text.length);
+    var start = 0;
+    var written = 0;
+    void appendUntil(int end) {
+      if (end <= start) return;
+      clean.write(text.substring(start, end));
+      for (var i = start; i < end; i++) {
+        offsets[written++] = i;
+      }
+    }
+
+    for (final match in cueNoise.allMatches(text)) {
+      appendUntil(match.start);
+      start = match.end;
+    }
+    appendUntil(text.length);
+    return (
+      search: _CueSearch(clean.toString()),
+      offsets: Uint32List.sublistView(offsets, 0, written),
+    );
+  }
+
+  /// 去标点串中第一个不早于原串游标的位置。
   static int _atOrAfter(List<int> sorted, int value) {
     if (sorted.isEmpty) return 0;
     var low = 0;
@@ -450,5 +443,53 @@ class CueIndex {
     final span = spanAtChar(offset);
     if (span == null) return null;
     return span.start < blockEnd && span.end > blockStart ? span : null;
+  }
+}
+
+/// 标点写法不一致时，逐句精确匹配可能每次都扫到章末。
+/// 对长文本，首次落空后才用位图记录所有连续四个 UTF-16 单元的组合。
+/// 任一组合不存在就能确定整句不匹配。哈希冲突只会多查一次原文，
+/// 命中与顺序始终由原串判断，不能用近处去标点命中抢在远处精确命中之前。
+class _CueSearch {
+  _CueSearch(this.text);
+
+  final String text;
+  Uint8List? _seen;
+
+  static const _width = 4;
+
+  static int _key(String s, int i, int mask) {
+    var hash = s.codeUnitAt(i);
+    for (var j = 1; j < _width; j++) {
+      hash = hash * 31 + s.codeUnitAt(i + j);
+    }
+    return hash & mask;
+  }
+
+  // 调用方的 start 单调不减，首次落空时只需为剩余正文建表。
+  int indexOf(String needle, int start) {
+    if (start + needle.length > text.length) return -1;
+    final seen = _seen;
+    if (seen != null) {
+      if (text.startsWith(needle, start)) return start;
+      final mask = seen.length * 8 - 1;
+      for (var i = 0; i + _width <= needle.length; i++) {
+        final key = _key(needle, i, mask);
+        if (seen[key >> 3] & (1 << (key & 7)) == 0) return -1;
+      }
+    }
+    final at = text.indexOf(needle, start);
+    if (at < 0 && seen == null && text.length - start >= 4096) {
+      // 字节数取 2 的幂，最多 128 KiB。短文本直接走 indexOf。
+      final bits = _seen = Uint8List(
+        1 << (text.length - start).bitLength.clamp(0, 17),
+      );
+      final mask = bits.length * 8 - 1;
+      for (var i = start; i + _width <= text.length; i++) {
+        final key = _key(text, i, mask);
+        bits[key >> 3] |= 1 << (key & 7);
+      }
+    }
+    return at;
   }
 }

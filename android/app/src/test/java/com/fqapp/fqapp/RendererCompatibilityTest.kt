@@ -1,10 +1,15 @@
 package com.fqapp.fqapp
 
+import android.content.Context
+import android.content.SharedPreferences
 import io.flutter.embedding.engine.FlutterShellArgs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.inOrder
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 
 class RendererCompatibilityTest {
     @Test fun mt6895HardwareMatches() {
@@ -91,6 +96,52 @@ class RendererCompatibilityTest {
             RendererCompatibility.ImpellerOptOutReason.NONE,
             RendererCompatibility.resolveImpellerOptOut("SM8650", "pineapple", "", null),
         )
+    }
+
+    @Test fun manualChoiceIsReversibleAndDoesNotBlockAnEntireSnapdragonFamily() {
+        fun policy(requested: Boolean) = RendererCompatibility.resolveImpellerOptOut(
+            "qcom", "kalama", "SM8550", 0x00030002, userRequested = requested,
+        )
+        assertEquals(RendererCompatibility.ImpellerOptOutReason.NONE, policy(false))
+        assertEquals(RendererCompatibility.ImpellerOptOutReason.USER_REQUEST, policy(true))
+        val args = FlutterShellArgs(arrayOf("--enable-impeller=true", "--impeller-backend=vulkan"))
+        RendererCompatibility.applyImpellerOptOut(args, policy(true))
+        assertEquals(setOf("--enable-impeller=false"), args.toArray().toSet())
+        val freshArgs = FlutterShellArgs(emptyArray<String>())
+        RendererCompatibility.applyImpellerOptOut(freshArgs, policy(false))
+        assertTrue(freshArgs.toArray().isEmpty())
+    }
+
+    @Test fun automaticProtectionTakesPrecedenceOverManualChoice() {
+        for (requested in listOf(false, true)) {
+            assertEquals(
+                RendererCompatibility.ImpellerOptOutReason.NO_HARDWARE_GLES2,
+                RendererCompatibility.resolveImpellerOptOut("qcom", "", "", 0, requested),
+            )
+            assertEquals(
+                RendererCompatibility.ImpellerOptOutReason.MT6895_OR_DIMENSITY_8100,
+                RendererCompatibility.resolveImpellerOptOut("", "", "Dimensity 8100", 0x00030002, requested),
+            )
+        }
+    }
+
+    @Test fun failedSaveRestoresThePreviousInMemoryChoice() {
+        val context = mock(Context::class.java)
+        val prefs = mock(SharedPreferences::class.java)
+        val editor = mock(SharedPreferences.Editor::class.java)
+        `when`(context.getSharedPreferences("fqapp_renderer", Context.MODE_PRIVATE)).thenReturn(prefs)
+        `when`(prefs.getBoolean("compatibility", false)).thenReturn(true)
+        `when`(prefs.edit()).thenReturn(editor)
+        `when`(editor.putBoolean("compatibility", false)).thenReturn(editor)
+        `when`(editor.putBoolean("compatibility", true)).thenReturn(editor)
+        `when`(editor.commit()).thenReturn(false)
+
+        assertFalse(RendererCompatibility.setCompatibility(context, false))
+        val writes = inOrder(editor)
+        writes.verify(editor).putBoolean("compatibility", false)
+        writes.verify(editor).commit()
+        writes.verify(editor).putBoolean("compatibility", true)
+        writes.verify(editor).apply()
     }
 
     @Test fun applyImpellerOptOutReplacesOnlyImpellerFlags() {

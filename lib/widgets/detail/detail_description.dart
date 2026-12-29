@@ -28,7 +28,10 @@ class DetailDescription extends StatefulWidget {
   final bool? expanded;
   final ValueChanged<bool>? onExpandedChanged;
 
+  final bool expressiveBook;
+
   const DetailDescription({
+    this.expressiveBook = false,
     super.key,
     required this.text,
     this.desktop = false,
@@ -71,12 +74,16 @@ class _DetailDescriptionState extends State<DetailDescription> {
     final bodyColor = classic ? palette.ink : scheme.onSurface;
     final style = TextStyle(
       color: bodyColor,
-      fontSize: widget.desktop
+      fontSize: widget.expressiveBook
+          ? 14
+          : widget.desktop
           ? 15
           : widget.card
           ? 13.5
           : 13,
-      height: widget.desktop
+      height: widget.expressiveBook
+          ? 1.65
+          : widget.desktop
           ? 1.65
           : widget.card
           ? 1.65
@@ -102,7 +109,11 @@ class _DetailDescriptionState extends State<DetailDescription> {
             AppText(
               _isExpanded ? '收起' : '展开全部',
               style: TextStyle(
-                color: classic ? palette.muted : scheme.onSurfaceVariant,
+                color: widget.expressiveBook
+                    ? scheme.primary
+                    : classic
+                    ? palette.muted
+                    : scheme.onSurfaceVariant,
                 fontSize: widget.card ? 12.5 : 13,
                 height: 1.4,
               ),
@@ -114,14 +125,41 @@ class _DetailDescriptionState extends State<DetailDescription> {
                   ? Duration.zero
                   : WenkuMotion.enter,
               curve: WenkuMotion.ease,
-              child: widget.card
+              child: widget.card || widget.expressiveBook
                   ? Icon(
                       LucideIcons.chevron_down,
                       size: 14,
-                      color: palette.muted,
+                      color: widget.expressiveBook
+                          ? scheme.primary
+                          : palette.muted,
                     )
                   : const ArchiveIcon(CupertinoIcons.chevron_down, size: 12),
             ),
+          ],
+        ),
+      ),
+    );
+    Widget bookHeader(bool expandable) => Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              widget.title,
+              style: TextStyle(
+                color: palette.ink,
+                fontWeight: FontWeight.w700,
+                fontSize: 18,
+              ),
+            ),
+            if (expandable)
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: toggle,
+              ),
           ],
         ),
       ),
@@ -130,7 +168,12 @@ class _DetailDescriptionState extends State<DetailDescription> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.showHeader)
+        if (widget.expressiveBook && widget.text.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+            child: bookHeader(false),
+          ),
+        if (widget.showHeader && !widget.expressiveBook)
           if (widget.card)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -173,6 +216,11 @@ class _DetailDescriptionState extends State<DetailDescription> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (widget.expressiveBook)
+                          SizedBox(
+                            width: double.infinity,
+                            child: bookHeader(canExpand),
+                          ),
                         // #477：长按简介复制全文（折叠态复制的是完整简介，不是截断的三行；
                         // 取舍见 CopyableText）。AnimatedSize 与省略号都不受影响。
                         AnimatedSize(
@@ -191,7 +239,7 @@ class _DetailDescriptionState extends State<DetailDescription> {
                             style: style,
                           ),
                         ),
-                        if (canExpand)
+                        if (canExpand && !widget.expressiveBook)
                           classicPhone
                               ? ConstrainedBox(
                                   constraints: const BoxConstraints(

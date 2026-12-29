@@ -102,6 +102,37 @@ void main() {
     },
   );
 
+  test('沉浸正文忽略侧边和底部导航变化，保留挖孔、状态栏和键盘', () {
+    final raw = MediaQueryData(
+      size: const Size(800, 390),
+      padding: const EdgeInsets.only(top: 24),
+      viewPadding: const EdgeInsets.only(top: 24),
+      displayFeatures: [_cutout(const Rect.fromLTWH(8, 150, 24, 90))],
+    );
+    final before = readerImmersivePageInsets(raw);
+    expect(before.padding, const EdgeInsets.only(top: 24, left: 32));
+    for (final bar in [
+      const EdgeInsets.only(left: 48),
+      const EdgeInsets.only(right: 48),
+      const EdgeInsets.only(bottom: 24),
+      const EdgeInsets.only(bottom: 48),
+    ]) {
+      final visible = raw.copyWith(
+        padding: raw.padding + bar,
+        viewPadding: raw.viewPadding + bar,
+      );
+      expect(readerImmersivePageInsets(visible), before);
+    }
+    final keyboard = readerImmersivePageInsets(
+      raw.copyWith(
+        viewInsets: const EdgeInsets.only(bottom: 260),
+        viewPadding: const EdgeInsets.only(top: 24, bottom: 48),
+      ),
+    );
+    expect(keyboard.viewInsets.bottom, 260);
+    expect(keyboard.padding, before.padding);
+  });
+
   test('hinges and cutouts outside the window do not become edge padding', () {
     final data = MediaQueryData(
       size: const Size(800, 390),

@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/services/desktop_volume_boost.dart';
 import 'package:fqapp/services/player_panel_preferences.dart';
@@ -32,7 +33,7 @@ void main() {
   tearDown(() => boost.dispose());
 
   test(
-    'boost is opt-in, fixed at +6 dB, and does not touch volume or mute',
+    'boost is opt-in, defaults to +6 dB, and does not touch volume or mute',
     () async {
       expect(boost.enabled, isFalse);
       expect(calls, isEmpty);
@@ -45,6 +46,92 @@ void main() {
       expect(changes, 2);
     },
   );
+
+  test('保存的增益同步所有视频和下一集，临时快捷开关不改默认值', () async {
+    SharedPreferences.setMockInitialValues({});
+    final preference = DesktopVideoGain();
+    await boost.bind(preference);
+    expect(calls, isEmpty);
+    expect(await preference.save(8), isTrue);
+    expect(await preference.playersApplied, isTrue);
+    expect(boost.gainDb, 8);
+    expect(await boost.toggle(), isTrue);
+    expect(boost.enabled, isFalse);
+    expect(preference.value, 8);
+    expect(await boost.toggle(), isTrue);
+    expect(boost.gainDb, 8);
+    var otherGain = '0';
+    final other = DesktopVolumeBoost(
+      setProperty: (_, value) async => otherGain = value,
+      getProperty: (_) async => otherGain,
+    );
+    addTearDown(other.dispose);
+    await other.bind(preference);
+    expect(other.gainDb, 8);
+    expect(await preference.save(12), isTrue);
+    expect(await preference.playersApplied, isTrue);
+    expect([boost.gainDb, other.gainDb], [12, 12]);
+    expect(await preference.save(0), isTrue);
+    expect(await preference.playersApplied, isTrue);
+    expect([boost.gainDb, other.gainDb], [0, 0]);
+    expect(calls.every((c) => c.first == 'replaygain-fallback'), isTrue);
+  });
+
+  test('异常存档和超限输入不会放大，正常设置可跨启动恢复', () async {
+    final prefs = DesktopVideoGain();
+    for (final invalid in [-2, 13, '12', true]) {
+      SharedPreferences.setMockInitialValues({DesktopVideoGain.key: invalid});
+      prefs.loadFrom(await SharedPreferences.getInstance());
+      expect(prefs.value, 0);
+    }
+    expect(await prefs.save(5), isTrue);
+    expect(await prefs.save(13), isFalse);
+    expect(await prefs.save(-1), isFalse);
+    final restored = DesktopVideoGain()
+      ..loadFrom(await SharedPreferences.getInstance());
+    expect(restored.value, 5);
+  });
+
+  test('在播放器写入期间更改设置时保留最新值，销毁后停止同步', () async {
+    SharedPreferences.setMockInitialValues({DesktopVideoGain.key: 3});
+    final prefs = DesktopVideoGain()
+      ..loadFrom(await SharedPreferences.getInstance());
+    final gate = Completer<void>();
+    final busy = DesktopVolumeBoost(
+      setProperty: (key, value) async {
+        calls.add([key, value]);
+        await gate.future;
+        gain = value;
+      },
+      getProperty: (_) async => gain,
+    );
+    final opening = busy.bind(prefs);
+    await prefs.save(8);
+    await prefs.save(10);
+    gate.complete();
+    await opening;
+    expect(busy.gainDb, 10);
+    expect(calls.map((e) => e.last), ['3', '10']);
+    busy.dispose();
+    await prefs.save(0);
+    expect(calls, hasLength(2));
+  });
+
+  test('自定义增益回读失败时恢复此前已验证的值', () async {
+    SharedPreferences.setMockInitialValues({DesktopVideoGain.key: 4});
+    final prefs = DesktopVideoGain()
+      ..loadFrom(await SharedPreferences.getInstance());
+    final unsupported = DesktopVolumeBoost(
+      setProperty: (key, value) async => gain = value,
+      getProperty: (_) async => gain == '7' ? '' : gain,
+    );
+    addTearDown(unsupported.dispose);
+    await unsupported.bind(prefs);
+    await prefs.save(7);
+    expect(await prefs.playersApplied, isFalse);
+    expect(gain, '4');
+    expect(unsupported.gainDb, 4);
+  });
 
   for (final result in ['', '0', 'NaN', 'throw']) {
     test('readback failure rolls back the gain, result="$result"', () async {
@@ -255,6 +342,58 @@ void main() {
       expect(unavailable.enabled, isFalse);
     },
   );
+
+  testWidgets('音量浮层显示实际增强值，临时关闭后可按原值开启', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final setting = DesktopVideoGain(initialDb: 8);
+    addTearDown(setting.dispose);
+    await boost.bind(setting);
+    await tester.pumpWidget(controls(boost));
+    await tester.longPress(speaker);
+    await tester.pumpAndSettle();
+    expect(find.text('+8 dB'), findsOneWidget);
+    await setting.save(12);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(setting.value, 12);
+    expect(find.text('增强'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsOneWidget);
+    await setting.save(0);
+    await tester.pumpAndSettle();
+    expect(find.text('增强'), findsOneWidget);
+    expect(tester.widget<Slider>(slider).value, .37);
+  });
+
+  testWidgets('回读失败时浮层不再显示上一次增益，点击可重试关闭', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final pref = DesktopVideoGain(initialDb: 12);
+    var unreadable = false;
+    final player = DesktopVolumeBoost(
+      setProperty: (_, value) async => gain = value,
+      getProperty: (_) async => unreadable ? '' : gain,
+    );
+    addTearDown(player.dispose);
+    await player.bind(pref);
+    await tester.pumpWidget(controls(player));
+    await tester.longPress(speaker);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsOneWidget);
+    unreadable = true;
+    await pref.save(0);
+    expect(await pref.playersApplied, isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('+12 dB'), findsNothing);
+    expect(find.text('未确认'), findsOneWidget);
+    unreadable = false;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(gain, '0');
+    expect(find.text('增强'), findsOneWidget);
+  });
 
   testWidgets('changing player while open shows only the current boost', (
     tester,

@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:fqapp/models/media_item.dart';
+import 'package:fqapp/widgets/windows_hongguo_home.dart' show immersivePicks;
 import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/chapter_cache_store.dart';
@@ -578,6 +579,30 @@ void main() {
       expect(store.entry?['time'], greaterThan(1234));
     },
   );
+
+  testWidgets('阅读器写入的作者可参与沉浸首页推荐', (tester) async {
+    final store = _FakeReaderStore();
+    MediaItem book(String id, String author) => MediaItem(
+      id: id,
+      title: id,
+      kind: 'book',
+      author: author,
+      cover: '',
+      badge: '',
+      ep: '',
+    );
+    await pumpReaderWidget(
+      tester,
+      _readerApp(readerStore: store, shelfItem: book('reader-test', '甲')),
+    );
+    await pumpReaderAndSettle(tester);
+    final picks = immersivePicks(
+      [book('other', '乙'), book('related', '甲')],
+      [store.entry!],
+    );
+    expect(picks.first.id, 'related');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('restoration finishes before history is saved', (tester) async {
     final store = _FakeReaderStore()
@@ -1886,6 +1911,7 @@ Future<void> _pumpReaderWithBackground(
 }
 
 Widget _readerApp({
+  MediaItem? shelfItem,
   ThemeData? theme,
   ChapterTextLoader? chapterLoader,
   int startIndex = 0,
@@ -1902,6 +1928,7 @@ Widget _readerApp({
       child: child!,
     ),
     home: ReaderPage(
+      shelfItem: shelfItem,
       bookId: 'reader-test',
       title: '测试书籍',
       chapters: _chapters,

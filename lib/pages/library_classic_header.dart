@@ -25,12 +25,20 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     return store.isReady && store.groups.isNotEmpty;
   }
 
-  bool get _classicFilterPanelOpen =>
-      _classicFilterExpanded && _tab != 1 && _tab != _cachedTabIndex;
-
   void _toggleClassicFilterPanel() {
     if (_tab == 1 || _tab == _cachedTabIndex) return;
-    setState(() => _classicFilterExpanded = !_classicFilterExpanded);
+    _backCoordinator?.resetExit();
+    setState(() {
+      _classicFilterExpanded = !_classicFilterExpanded;
+      if (_classicFilterExpanded && _shelfSearchOpen) {
+        _shelfSearchFocusNode.unfocus();
+        if (!_hasShelfSearch) {
+          _shelfSearchController.clear();
+          _shelfSearchQuery = '';
+          _shelfSearchOpen = false;
+        }
+      }
+    });
   }
 
   void _resetClassicFilters() {
@@ -141,11 +149,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     ],
   );
 
-  Widget _classicHeaderGroupTrigger(
-    HomePalette palette, {
-    required int tab,
-    bool showCount = true,
-  }) {
+  Widget _classicHeaderGroupTrigger(HomePalette palette, {required int tab}) {
     final category = _categoryForTab(tab);
     final label = ShelfGroupStore.instance.nameOf(category);
     return ConstrainedBox(
@@ -153,7 +157,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
       child: _ClassicGroupChip(
         key: const Key('shelf-group-chip'),
         label: label,
-        count: showCount && tab == 0 ? _classicShelfTotal : null,
+        count: tab == 0 ? _contentForTab(tab).bookCount : null,
         active: category != ShelfCategory.all,
         palette: palette,
         showChevron: true,
@@ -171,58 +175,66 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     ),
   );
 
-  Widget _classicFilterToggle(
-    HomePalette palette, {
-    bool showCount = true,
-    bool filled = false,
-  }) {
-    final activeCount = _activeFilters;
+  int get _classicFilterCount =>
+      _activeFilters + (_tab == 0 && _shelfKindFilter != null ? 1 : 0);
+
+  Widget _classicFilterToggle(HomePalette palette, {bool showCount = true}) {
+    final activeCount = _classicFilterCount;
     final selected = activeCount > 0 || _classicFilterExpanded;
     final label = showCount && activeCount > 0 ? '筛选 · $activeCount' : '筛选';
-    return _ClassicToolbarPill(
-      key: const Key('classic-shelf-filter-toggle'),
-      palette: palette,
-      active: filled && selected,
-      onTap: _toggleClassicFilterPanel,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.tune,
-            size: ShelfTokens.iconInline,
-            color: selected ? HomePalette.accentOf(context) : palette.muted,
-          ),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: ShelfTokens.subtitle,
-              fontWeight: FontWeight.w500,
-              color: selected ? HomePalette.accentOf(context) : palette.ink,
+    return Semantics(
+      expanded: _classicFilterExpanded,
+      child: _ClassicToolbarPill(
+        key: const Key('classic-shelf-filter-toggle'),
+        active: selected && palette.useExpressiveLayout(context),
+        palette: palette,
+        onTap: _toggleClassicFilterPanel,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _classicFilterExpanded ? Icons.keyboard_arrow_up : Icons.tune,
+              size: ShelfTokens.iconInline,
+              color: selected ? palette.accentText : palette.muted,
             ),
-          ),
-        ],
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: ShelfTokens.subtitle,
+                fontWeight: FontWeight.w500,
+                color: selected ? palette.accentText : palette.ink,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
   Widget _classicFilterIconToggle(HomePalette palette) {
-    final selected = _activeFilters > 0 || _classicFilterExpanded;
-    return IconButton(
-      key: const Key('classic-shelf-filter-toggle'),
-      tooltip: '排序与筛选',
-      onPressed: _toggleClassicFilterPanel,
-      style: IconButton.styleFrom(
-        minimumSize: const Size(34, 40),
-        padding: const EdgeInsets.all(6),
-        backgroundColor: selected
-            ? HomePalette.accentOf(context).withValues(alpha: .12)
-            : Colors.transparent,
-        foregroundColor: selected
-            ? HomePalette.accentOf(context)
-            : palette.muted,
+    final selected = _classicFilterCount > 0 || _classicFilterExpanded;
+    return Semantics(
+      expanded: _classicFilterExpanded,
+      child: IconButton(
+        key: const Key('classic-shelf-filter-toggle'),
+        tooltip: _classicFilterExpanded ? '收起筛选' : '排序与筛选',
+        onPressed: _toggleClassicFilterPanel,
+        style: IconButton.styleFrom(
+          minimumSize: const Size(34, 40),
+          padding: const EdgeInsets.all(6),
+          backgroundColor: selected
+              ? HomePalette.accentOf(context).withValues(alpha: .12)
+              : Colors.transparent,
+          foregroundColor: selected
+              ? HomePalette.accentOf(context)
+              : palette.muted,
+        ),
+        icon: Icon(
+          _classicFilterExpanded ? Icons.keyboard_arrow_up : Icons.tune,
+          size: 18,
+        ),
       ),
-      icon: const Icon(Icons.tune, size: 18),
     );
   }
 
@@ -275,6 +287,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         HomeChip(
           key: Key('library-collection-filter-${value ?? 'all'}'),
           label: label,
+          style: palette.useExpressiveLayout(context)
+              ? HomeChipStyle.inlineAccent
+              : HomeChipStyle.standard,
           selected: _collectionFilter == value,
           onTap: () => setState(() => _collectionFilter = value),
         ),
@@ -293,22 +308,21 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         if (DramaFeaturePreferences.allowsKind(entry.key))
           (entry.key, entry.value),
     ];
-    if (useExpressiveControls(context, palette) && !plain) {
-      final total = pills ? _classicShelfTotal : null;
+    if (useExpressiveControls(context, palette) && pills) {
+      final total = _classicShelfTotal;
       final chips = [
         for (final (kind, label) in entries)
           M3EChip(
             key: Key('library-shelf-kind-${kind ?? 'all'}'),
             type: M3EChipType.filter,
-            label: kind == null && total != null ? '全部 · $total' : label,
+            label: kind == null ? '全部 · $total' : label,
             leading: _shelfKindFilter == kind
                 ? const Icon(Icons.check_rounded)
                 : null,
             selected: _shelfKindFilter == kind,
-            onPressed: () => setState(() => _shelfKindFilter = kind),
+            onPressed: () => _setShelfKindFilter(kind),
           ),
       ];
-      if (!pills) return Wrap(spacing: 6, runSpacing: 4, children: chips);
       return SingleChildScrollView(
         key: const Key('classic-shelf-kind-strip'),
         scrollDirection: Axis.horizontal,
@@ -359,8 +373,12 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
         ),
       );
     }
-    return ShelfKindFilter(
-      selected: _shelfKindFilter,
+    return _classicChoices<String?>(
+      palette,
+      label: '类型',
+      options: Map.fromEntries(entries.map((e) => MapEntry(e.$1, e.$2))),
+      current: _shelfKindFilter,
+      keyOf: (kind) => Key('library-shelf-kind-${kind ?? 'all'}'),
       onChanged: _setShelfKindFilter,
     );
   }
@@ -425,191 +443,268 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     );
   }
 
-  /// Inline filter card shared by A/B/C. Each style passes only the sections
-  /// that its arrangement exposes; the controls themselves are identical.
+  /// Keep frequent filters one tap away. Sort and source share the footer,
+  /// leaving room for the first row of covers even with the panel open.
   Widget _classicFilterPanel(
-    HomePalette palette, {
-    required bool showKinds,
+    HomePalette palette,
+    int tab, {
     required bool showToday,
   }) {
     final view = ShelfViewStore.instance;
     final state = view.state;
-    final hasChanges =
-        state.sort != ShelfSort.recentRead ||
-        state.filter != ShelfReadingFilter.all ||
-        state.source != ShelfSourceFilter.all ||
-        _shelfKindFilter != null;
-    Widget section(String title, Widget child, {Widget? trailing}) => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: palette.ink,
+    final minimal = _classicHeaderStyle == ClassicShelfHeaderStyle.minimal;
+    final expressive = useExpressiveControls(context, palette);
+    final active = _classicHasFiltersForTab(tab);
+    final media = MediaQuery.of(context);
+    final height =
+        media.size.height - media.viewInsets.bottom - media.padding.vertical;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        key: const Key('classic-shelf-filter-panel'),
+        margin: EdgeInsets.symmetric(
+          horizontal: minimal ? 0 : ShelfTokens.screenPadding,
+          vertical: 4,
+        ),
+        constraints: BoxConstraints(
+          maxHeight: height * (expressive ? .54 : .44),
+          maxWidth: 640,
+        ),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: palette.eink ? Border.all(color: palette.line) : null,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: NotificationListener<UserScrollNotification>(
+          onNotification: (_) => true,
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (minimal && tab == 0) _classicKindSelector(palette),
+                _classicChoices<ShelfReadingFilter>(
+                  palette,
+                  label: '阅读',
+                  current: state.filter,
+                  options: _readingLabels,
+                  keyOf: (v) => Key('classic-reading-${v.name}'),
+                  onChanged: (v) => _persist(() => view.setFilter(v)),
                 ),
-              ),
-            ),
-            ?trailing,
-          ],
-        ),
-        const SizedBox(height: 6),
-        child,
-      ],
-    );
-    Widget choice<T>(
-      T value,
-      T current,
-      String label,
-      ValueChanged<T> onChanged,
-    ) => _ClassicFilterChoice(
-      label: label,
-      selected: current == value,
-      palette: palette,
-      onTap: () => onChanged(value),
-    );
-    final panel = Container(
-      key: const Key('classic-shelf-filter-panel'),
-      margin: const EdgeInsets.fromLTRB(
-        ShelfTokens.screenPadding,
-        4,
-        ShelfTokens.screenPadding,
-        2,
-      ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-      decoration: BoxDecoration(
-        color: palette.soft,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: palette.eink
-              ? palette.line
-              : palette.line.withValues(alpha: .7),
-          width: palette.eink ? 1 : .6,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showKinds) ...[
-            section('内容类型', _classicKindSelector(palette)),
-            const SizedBox(height: 10),
-          ],
-          section(
-            '阅读状态',
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final (value, label) in const [
-                  (ShelfReadingFilter.all, '全部'),
-                  (ShelfReadingFilter.unread, '未读'),
-                  (ShelfReadingFilter.reading, '阅读中'),
-                  (ShelfReadingFilter.finished, '已读完'),
-                ])
-                  choice(value, state.filter, label, (v) {
-                    unawaited(
-                      _persist(() => view.setFilter(v), message: '筛选已更新，但未能保存'),
-                    );
-                  }),
-              ],
-            ),
-            trailing: !hasChanges
-                ? null
-                : useExpressiveControls(context, palette)
-                ? M3EButton(
-                    key: const Key('classic-shelf-filter-reset'),
-                    style: M3EButtonStyle.tonal,
-                    size: M3EButtonSize.xs,
-                    icon: const Icon(Icons.restart_alt_rounded),
-                    label: const Text('重置'),
-                    onPressed: _resetClassicFilters,
-                  )
-                : TextButton(
-                    key: const Key('classic-shelf-filter-reset'),
-                    onPressed: _resetClassicFilters,
-                    style: TextButton.styleFrom(
-                      minimumSize: const Size(44, 28),
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      foregroundColor: HomePalette.accentOf(context),
+                if (tab == 0)
+                  _classicChoices<ShelfCreationFilter>(
+                    palette,
+                    label: '作品',
+                    current: state.creation,
+                    options: {
+                      for (final v in ShelfCreationFilter.values) v: v.label,
+                    },
+                    keyOf: (v) => Key('classic-creation-${v.name}'),
+                    onChanged: (v) => _persist(() => view.setCreation(v)),
+                  ),
+                Divider(height: 1, thickness: .6, color: palette.line),
+                Wrap(
+                  key: active
+                      ? const Key('classic-shelf-active-filters')
+                      : null,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _classicFilterMenu<ShelfSort>(
+                      palette,
+                      title: '排序方式',
+                      icon: Icons.sort,
+                      current: state.sort,
+                      options: _sortLabels,
+                      onChanged: (v) => _persist(() => view.setSort(v)),
                     ),
-                    child: const Text(
-                      '重置',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
+                    _classicFilterMenu<ShelfSourceFilter>(
+                      palette,
+                      title: '书籍来源',
+                      icon: LucideIcons.folder,
+                      current: state.source,
+                      options: _sourceLabels,
+                      disabled: _cacheScanComplete
+                          ? null
+                          : ShelfSourceFilter.cached,
+                      onChanged: (v) => _persist(() => view.setSource(v)),
+                    ),
+                    if (expressive) ...[
+                      if (active)
+                        M3EButton(
+                          key: const Key('classic-shelf-filter-reset'),
+                          style: M3EButtonStyle.tonal,
+                          size: M3EButtonSize.xs,
+                          icon: const Icon(Icons.restart_alt_rounded),
+                          label: const Text('重置'),
+                          onPressed: _resetClassicFilters,
+                        ),
+                    ] else
+                      TextButton(
+                        key: const Key('classic-shelf-filter-reset'),
+                        onPressed: active ? _resetClassicFilters : null,
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          foregroundColor: palette.accentText,
+                        ),
+                        child: const Text('重置', style: TextStyle(fontSize: 13)),
                       ),
-                    ),
-                  ),
-          ),
-          const SizedBox(height: 10),
-          section(
-            '排序方式',
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final (value, label) in const [
-                  (ShelfSort.recentRead, '最近阅读'),
-                  (ShelfSort.recentAdded, '最近加入'),
-                  (ShelfSort.title, '书名'),
-                ])
-                  choice(value, state.sort, label, (v) {
-                    unawaited(
-                      _persist(() => view.setSort(v), message: '排序已更新，但未能保存'),
-                    );
-                  }),
-              ],
-            ),
-            trailing: showToday ? _classicTodayText(palette) : null,
-          ),
-          const SizedBox(height: 10),
-          section(
-            '书籍来源',
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final (value, label, enabled) in [
-                  (ShelfSourceFilter.all, '全部', true),
-                  (ShelfSourceFilter.local, '本地导入', true),
-                  (ShelfSourceFilter.cached, '已缓存', _cacheScanComplete),
-                  (ShelfSourceFilter.online, '在线收藏', true),
-                ])
-                  Opacity(
-                    opacity: enabled ? 1 : .45,
-                    child: IgnorePointer(
-                      ignoring: !enabled,
-                      child: choice(value, state.source, label, (v) {
-                        unawaited(
-                          _persist(
-                            () => view.setSource(v),
-                            message: '来源已更新，但未能保存',
-                          ),
-                        );
-                      }),
-                    ),
-                  ),
+                  ],
+                ),
+                if (showToday) _classicTodayText(palette),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _classicChoices<T>(
+    HomePalette palette, {
+    required String label,
+    required T current,
+    required Map<T, String> options,
+    required Key Function(T) keyOf,
+    required ValueChanged<T> onChanged,
+  }) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Container(
+        alignment: Alignment.centerLeft,
+        constraints: const BoxConstraints(minHeight: HomeChip.minTapTarget),
+        padding: const EdgeInsets.only(left: 2, right: 10),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 12, color: palette.muted),
+        ),
+      ),
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            if (useExpressiveControls(context, palette)) {
+              return Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final option in options.entries)
+                    M3EChip(
+                      key: keyOf(option.key),
+                      label: option.value,
+                      type: M3EChipType.filter,
+                      selected: current == option.key,
+                      leading: current == option.key
+                          ? const Icon(Icons.check_rounded)
+                          : null,
+                      onPressed: () => onChanged(option.key),
+                    ),
+                ],
+              );
+            }
+            // Balance wrapped rows (3 + 3 rather than 5 + 1) without
+            // shrinking the tap target or clipping enlarged labels.
+            const gap = 2.0;
+            final charWidth = MediaQuery.textScalerOf(context).scale(13);
+            final longest = options.values.fold<int>(
+              0,
+              (n, s) => s.length > n ? s.length : n,
+            );
+            final minimum = (charWidth * longest + 8).clamp(
+              HomeChip.minTapTarget,
+              double.infinity,
+            );
+            final capacity = ((box.maxWidth + gap) / (minimum + gap))
+                .floor()
+                .clamp(1, options.length);
+            final rows = (options.length / capacity).ceil();
+            final columns = (options.length / rows).ceil();
+            // All three rows start with 全部. Align that column when the
+            // choices fit on one line, and balance the grid when they wrap.
+            final uniform =
+                ((box.maxWidth + gap) / columns).floorToDouble() - gap;
+            final firstWidth = rows == 1 && columns > 1
+                ? (charWidth * 2 + 8)
+                      .clamp(HomeChip.minTapTarget, uniform)
+                      .toDouble()
+                : uniform;
+            final width = rows == 1 && columns > 1
+                ? ((box.maxWidth - firstWidth) / (columns - 1))
+                          .floorToDouble() -
+                      gap
+                : uniform;
+            return Wrap(
+              spacing: gap,
+              children: [
+                for (final (index, option) in options.entries.indexed)
+                  SizedBox(
+                    width: index == 0 ? firstWidth : width,
+                    child: HomeChip(
+                      key: keyOf(option.key),
+                      style: index == 0
+                          ? HomeChipStyle.inlineNeutral
+                          : HomeChipStyle.inlineAccent,
+                      semanticLabel: label,
+                      label: option.value,
+                      selected: current == option.key,
+                      horizontalPadding: 3,
+                      onTap: () => onChanged(option.key),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    ],
+  );
+
+  Widget _classicFilterMenu<T>(
+    HomePalette palette, {
+    required String title,
+    required IconData icon,
+    required T current,
+    required Map<T, String> options,
+    required ValueChanged<T> onChanged,
+    T? disabled,
+  }) => AppPopupMenuButton<T>(
+    tooltip: title,
+    eink: palette.eink,
+    color: palette.surface,
+    onSelected: onChanged,
+    itemBuilder: (_) => [
+      for (final option in options.entries)
+        PopupMenuItem<T>(
+          value: option.key,
+          enabled: option.key != disabled,
+          child: AppMenuLabel(
+            icon,
+            option.value,
+            selected: option.key == current,
+          ),
+        ),
+    ],
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: HomeChip.minTapTarget),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: palette.muted),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              options[current]!,
+              style: TextStyle(fontSize: 13, color: palette.ink),
+            ),
+          ),
+          Icon(Icons.keyboard_arrow_down, size: 17, color: palette.muted),
         ],
       ),
-    );
-    if (palette.isExpressive) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * .54,
-        ),
-        child: SingleChildScrollView(primary: false, child: panel),
-      );
-    }
-    return panel;
-  }
+    ),
+  );
 
   void _setClassicLayout(BookshelfLayout layout) {
     unawaited(
@@ -640,6 +735,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               children: [
                 if (palette.isExpressive)
                   ExpressiveButtonGroup(
+                    lightPills: true,
                     key: const Key('library-tabs'),
                     height: math.max(
                       48,
@@ -754,20 +850,34 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
     }
   }
 
-  Widget _classicToolbar(HomePalette palette, int tab) =>
-      switch (_classicHeaderStyle) {
-        ClassicShelfHeaderStyle.minimal => _classicMinimalToolbar(palette, tab),
-        ClassicShelfHeaderStyle.channel => _classicChannelToolbar(palette, tab),
-        ClassicShelfHeaderStyle.pills => _classicPillsToolbar(palette, tab),
-      };
+  Widget _classicToolbar(HomePalette palette, int tab) {
+    Widget toolbar(Widget? sync) => switch (_classicHeaderStyle) {
+      ClassicShelfHeaderStyle.minimal => _classicMinimalToolbar(
+        palette,
+        tab,
+        sync,
+      ),
+      ClassicShelfHeaderStyle.channel => _classicChannelToolbar(
+        palette,
+        tab,
+        sync,
+      ),
+      ClassicShelfHeaderStyle.pills => _classicPillsToolbar(palette, tab, sync),
+    };
+    if (tab != 0 || !_showShelfSync) return toolbar(null);
+    return LayoutBuilder(
+      builder: (_, constraints) =>
+          toolbar(_shelfSyncButton(constraints.maxWidth, palette: palette)),
+    );
+  }
 
   /// A · Two rows: top tabs + two icon actions; one compact toolbar row with
   /// group, filters, in-shelf search and layout. Type chips live in the
   /// collapsible inline filter card. A deliberately omits the today-reading
   /// text both in the row and in the filter card.
-  Widget _classicMinimalToolbar(HomePalette palette, int tab) {
+  Widget _classicMinimalToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
-    final panel = _classicFilterPanelOpen;
+    final panel = _classicFilterPanelOpen(tab);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         ShelfTokens.screenPadding,
@@ -783,22 +893,47 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               builder: (context, constraints) => Row(
                 children: [
                   Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _classicHeaderGroupTrigger(palette, tab: tab),
-                          const SizedBox(width: 6),
-                          _classicFilterToggle(palette),
-                        ],
-                      ),
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              // Keep the filter reachable even when adding the active
+                              // count would push it out of the toolbar.
+                              final labelSize = MediaQuery.textScalerOf(
+                                context,
+                              ).scale(ShelfTokens.subtitle);
+                              final compact =
+                                  constraints.maxWidth < 148 + 4 * labelSize;
+                              return Row(
+                                children: [
+                                  Flexible(
+                                    child: _classicHeaderGroupTrigger(
+                                      palette,
+                                      tab: tab,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  if (compact)
+                                    _classicFilterIconToggle(palette)
+                                  else
+                                    _classicFilterToggle(palette),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                        if (sync != null) ...[const SizedBox(width: 6), sync],
+                      ],
                     ),
                   ),
                   const SizedBox(width: 4),
                   _classicInSearchToggle(palette),
                   _classicLayoutControl(
                     palette,
-                    compact: palette.isExpressive && constraints.maxWidth < 560,
+                    compact:
+                        (palette.isExpressive || sync != null) &&
+                        constraints.maxWidth < 560,
                   ),
                 ],
               ),
@@ -811,8 +946,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                 _classicLayoutControl(palette),
               ],
             ),
-          if (panel)
-            _classicFilterPanel(palette, showKinds: tab == 0, showToday: false),
+          if (panel) _classicFilterPanel(palette, tab, showToday: false),
           search,
         ],
       ),
@@ -821,9 +955,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
 
   /// B · Three rows: top tabs + three icon actions; a plain-text channel row
   /// with layout; then groups + today + filters.
-  Widget _classicChannelToolbar(HomePalette palette, int tab) {
+  Widget _classicChannelToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
-    final panel = _classicFilterPanelOpen;
+    final panel = _classicFilterPanelOpen(tab);
     return Padding(
       padding: const EdgeInsets.fromLTRB(0, 2, 0, 6),
       child: Column(
@@ -883,15 +1017,12 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                   const SizedBox(width: 6),
                 ],
                 _classicFilterToggle(palette, showCount: false),
+                if (sync != null) ...[const SizedBox(width: 6), sync],
               ],
             ),
           ),
           if (panel)
-            _classicFilterPanel(
-              palette,
-              showKinds: false,
-              showToday: _todayMinutes > 0,
-            ),
+            _classicFilterPanel(palette, tab, showToday: _todayMinutes > 0),
           search,
         ],
       ),
@@ -901,9 +1032,9 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
   /// C · Two rows by default: top tabs + three icon actions; capsule type
   /// strip with group / filter / layout icons. The group chip row is shown
   /// only when custom groups exist or a group is selected.
-  Widget _classicPillsToolbar(HomePalette palette, int tab) {
+  Widget _classicPillsToolbar(HomePalette palette, int tab, Widget? sync) {
     final search = _buildShelfSearchBar(tab);
-    final panel = _classicFilterPanelOpen;
+    final panel = _classicFilterPanelOpen(tab);
     final showGroups =
         tab == 0 &&
         !ShelfViewStore.instance.state.showFolders &&
@@ -931,6 +1062,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
                 const SizedBox(width: 2),
                 if (tab == 0) _classicGroupIconAction(palette),
                 _classicFilterIconToggle(palette),
+                ?sync,
                 _classicLayoutControl(palette),
               ],
             ),
@@ -950,11 +1082,7 @@ mixin _LibraryClassicHeader on _LibraryClassicChrome {
               ),
             ),
           if (panel)
-            _classicFilterPanel(
-              palette,
-              showKinds: false,
-              showToday: _todayMinutes > 0,
-            ),
+            _classicFilterPanel(palette, tab, showToday: _todayMinutes > 0),
           search,
         ],
       ),
@@ -1059,70 +1187,6 @@ class _ClassicKindPill extends StatelessWidget {
           maxLines: 1,
           style: TextStyle(
             fontSize: 11.5,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ClassicFilterChoice extends StatelessWidget {
-  const _ClassicFilterChoice({
-    required this.label,
-    required this.selected,
-    required this.palette,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final HomePalette palette;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    if (useExpressiveControls(context, palette)) {
-      return M3EChip(
-        label: label,
-        type: M3EChipType.filter,
-        leading: selected ? const Icon(Icons.check_rounded) : null,
-        selected: selected,
-        onPressed: onTap,
-      );
-    }
-    final accent = HomePalette.accentOf(context);
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: TextButton(
-        onPressed: onTap,
-        clipBehavior: Clip.antiAlias,
-        style: TextButton.styleFrom(
-          backgroundColor: selected
-              ? (palette.eink ? palette.ink : palette.surface)
-              : palette.surface.withValues(alpha: palette.dark ? .35 : .65),
-          foregroundColor: selected
-              ? (palette.eink ? palette.canvas : accent)
-              : palette.ink,
-          minimumSize: const Size(44, 32),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          tapTargetSize: MaterialTapTargetSize.padded,
-          visualDensity: VisualDensity.standard,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(9),
-            side: palette.eink
-                ? BorderSide(color: palette.line)
-                : selected
-                ? BorderSide(color: accent.withValues(alpha: .45))
-                : BorderSide.none,
-          ),
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          style: TextStyle(
-            fontSize: 12,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
         ),

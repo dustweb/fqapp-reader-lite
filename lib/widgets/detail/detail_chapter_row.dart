@@ -20,7 +20,10 @@ class DetailChapterRow extends StatelessWidget {
   final bool cardStyle;
   final VoidCallback onTap;
 
+  final bool expressiveBook;
+
   const DetailChapterRow({
+    this.expressiveBook = false,
     super.key,
     required this.chapter,
     required this.onTap,
@@ -147,16 +150,31 @@ class DetailChapterRow extends StatelessWidget {
         ),
       );
     }
+    final highlight = expressiveBook && current;
+    final scheme = Theme.of(context).colorScheme;
+    final ink = highlight
+        ? scheme.onPrimaryContainer
+        : current
+        ? palette.accentText
+        : palette.ink;
     return Semantics(
       selected: current,
       child: HomePressable(
         semanticLabel: '${chapter.title}${current ? '，$lastAction' : ''}',
         onTap: onTap,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(expressiveBook ? 12 : 4),
         child: ExcludeSemantics(
           child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 9),
+            constraints: expressiveBook
+                ? const BoxConstraints(minHeight: 48)
+                : null,
+            padding: EdgeInsets.symmetric(
+              horizontal: expressiveBook ? 8 : 0,
+              vertical: 9,
+            ),
             decoration: BoxDecoration(
+              color: highlight ? scheme.primaryContainer : null,
+              borderRadius: highlight ? BorderRadius.circular(12) : null,
               border: divider
                   ? Border(bottom: BorderSide(color: palette.line))
                   : null,
@@ -169,8 +187,8 @@ class DetailChapterRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: current ? palette.accentText : palette.ink,
-                      fontSize: 13,
+                      color: ink,
+                      fontSize: expressiveBook ? 14 : 13,
                       fontWeight: current ? FontWeight.w500 : FontWeight.w400,
                       height: 1.5,
                     ),
@@ -178,10 +196,15 @@ class DetailChapterRow extends StatelessWidget {
                 ),
                 if (label != null) ...[
                   const SizedBox(width: 12),
+                  if (highlight &&
+                      MediaQuery.textScalerOf(context).scale(14) < 20) ...[
+                    Icon(Icons.graphic_eq, size: 16, color: ink),
+                    const SizedBox(width: 5),
+                  ],
                   Text(
                     label,
                     style: TextStyle(
-                      color: current ? palette.accentText : palette.muted,
+                      color: current ? ink : palette.muted,
                       fontSize: 13,
                       fontWeight: current ? FontWeight.w500 : FontWeight.w400,
                       height: 1.5,

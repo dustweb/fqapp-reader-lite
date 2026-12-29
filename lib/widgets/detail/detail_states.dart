@@ -82,7 +82,10 @@ class DetailShelfPill extends StatelessWidget {
   final VoidCallback onTap;
   final String keyName;
 
+  final bool expressiveBook;
+
   const DetailShelfPill({
+    this.expressiveBook = false,
     super.key,
     required this.inShelf,
     required this.enabled,
@@ -101,10 +104,14 @@ class DetailShelfPill extends StatelessWidget {
           key: Key(keyName),
           onPressed: enabled ? onTap : null,
           style: TextButton.styleFrom(
-            backgroundColor: inShelf
+            backgroundColor: expressiveBook && !inShelf
+                ? scheme.primaryContainer.withValues(alpha: .55)
+                : inShelf
                 ? scheme.primaryContainer
                 : scheme.surfaceContainerHigh,
-            foregroundColor: inShelf
+            foregroundColor: expressiveBook && !inShelf
+                ? scheme.primary
+                : inShelf
                 ? scheme.onPrimaryContainer
                 : scheme.onSurface,
             shape: RoundedRectangleBorder(

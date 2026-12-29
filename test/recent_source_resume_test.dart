@@ -9,9 +9,12 @@ import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/pages/plugin_novel_pages.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
+
+import 'support/fakes.dart' show completeReaderIo;
 
 const _source = LegadoBookSource(
   bookSourceUrl: 'https://books.example.test',
@@ -71,14 +74,19 @@ class _Routes extends NavigatorObserver {
 }
 
 void main() {
+  // A reader route may be inspected without ever being mounted. Start the
+  // shared cache queue outside that route's short-lived widget test zone.
+  final cache = ChapterCacheStore.instance;
   late Directory directory;
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     directory = await Directory.systemTemp.createTemp('recent-source-');
     Hive.init(directory.path);
     await LibraryStore.instance.init();
+    await cache.cachedChapterIds(_book.scopedBookId);
   });
   tearDown(() async {
+    await cache.closeForTesting();
     await Hive.close();
     await directory.delete(recursive: true);
   });
@@ -139,6 +147,18 @@ void main() {
         if (!resume || scenario == 'removed') {
           expect(observer.replacement, isNull);
           await tester.pumpAndSettle();
+          if (legado) {
+            addTearDown(() async {
+              await tester.pumpWidget(const SizedBox.shrink());
+              await completeReaderIo(tester, () async {
+                await cache.closeForTesting();
+                await Hive.close();
+              });
+            });
+            await tester.tap(find.text('目录'));
+            await tester.pumpAndSettle();
+            expect(find.byKey(const Key('legado-toc-list')), findsOneWidget);
+          }
           expect(find.textContaining('新增章节'), findsWidgets);
           return;
         }

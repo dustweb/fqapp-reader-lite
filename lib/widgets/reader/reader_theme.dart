@@ -437,6 +437,32 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
       ? 'Night'
       : '';
 
+  ReaderThemePreset get dayPreset {
+    if (!themePreset.isDark) return themePreset;
+    final name = style.text('dayPreset');
+    return ReaderThemePreset.values.firstWhere(
+      (preset) => !preset.isDark && preset.name == name,
+      orElse: () => ReaderThemePreset.light,
+    );
+  }
+
+  /// Swatches explicitly replace the target paper. Preserve the previous
+  /// mode's image or color in the same way as the night toggle.
+  ReaderPreferences selectPaperPreset(ReaderThemePreset preset) {
+    final target = switchReaderMode(preset);
+    final suffix = target.styleModeSuffix;
+    return target.copyWith(
+      clearCustomBackground: true,
+      useCustomImage: false,
+      clearCustomImagePath: true,
+      style: target.style.remove(['textColor$suffix']).update({
+        'bgType$suffix': 0,
+        'bgStr$suffix': formatReaderHexColor(preset.backgroundColor),
+        'textAccentColor$suffix': formatReaderHexColor(preset.accentColor),
+      }),
+    );
+  }
+
   /// Keep the legacy active-image fields in sync with the two mode slots.
   ReaderPreferences switchReaderMode(ReaderThemePreset target) {
     final next = target.isEink
@@ -447,7 +473,7 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
     final path = !target.isEink && style.integer('bgType$next') == 2
         ? style.text('bgStr$next')
         : '';
-    final savedStyle = useCustomImage && !themePreset.isEink
+    var savedStyle = useCustomImage && !themePreset.isEink
         ? style.update({
             'customImageLightText$styleModeSuffix': customImageLightText,
             'customImageOwned$styleModeSuffix': true,
@@ -457,19 +483,36 @@ extension ReaderPreferencesThemeColors on ReaderPreferences {
             },
           })
         : style;
+    if (target.isDark && !themePreset.isDark) {
+      savedStyle = savedStyle.update({'dayPreset': themePreset.name});
+    }
+    // Preserve old, unslotted paper colors without overriding newer images
+    // or explicit mode colors. Restore the legacy field on returning.
+    final oldPaper = 'customBackgroundColor$styleModeSuffix';
+    final newPaper = 'customBackgroundColor$next';
+    if (next != styleModeSuffix &&
+        !useCustomImage &&
+        customBackgroundColor != null &&
+        style.integer('bgType$styleModeSuffix', -1) < 0) {
+      savedStyle = savedStyle.update({oldPaper: customBackgroundColor});
+    }
+    final restored = savedStyle.values[newPaper];
+    final restoreColor =
+        restored is int && style.integer('bgType$next', -1) < 0;
     final custom =
         path.isNotEmpty &&
         savedStyle.flag('customImageOwned$next', path == customImagePath);
     return copyWith(
       themePreset: target,
-      clearCustomBackground: true,
+      customBackgroundColor: restoreColor ? restored : null,
+      clearCustomBackground: !restoreColor,
       useCustomImage: custom,
       customImagePath: custom ? path : null,
       clearCustomImagePath: !custom,
       customImageLightText: !custom
           ? null
           : savedStyle.flag('customImageLightText$next', target.isDark),
-      style: savedStyle,
+      style: savedStyle.remove([newPaper]),
     );
   }
 

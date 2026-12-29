@@ -310,6 +310,7 @@ class _ClassicHomeTabBarState extends State<ClassicHomeTabBar> {
                           ),
                         if (palette.isExpressive)
                           ExpressiveButtonGroup(
+                            lightPills: true,
                             height: rowHeight,
                             segments: [
                               for (

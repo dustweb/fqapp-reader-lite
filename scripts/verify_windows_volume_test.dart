@@ -14,6 +14,7 @@ Future<void> _render(
   required double speed,
   required double volume,
   required int toggles,
+  int gainDb = 0,
 }) async {
   final player = Player(configuration: const PlayerConfiguration(vo: 'null'));
   final native = player.platform as NativePlayer;
@@ -37,6 +38,9 @@ Future<void> _render(
           .timeout(const Duration(seconds: 10));
     }
     await player.setVolume(volume);
+    if (gainDb != 0) {
+      await boost.bind(DesktopVideoGain(initialDb: gainDb));
+    }
     for (var i = 0; i < toggles; i++) {
       expect(await boost.toggle(), isTrue);
     }
@@ -111,6 +115,7 @@ void main() {
       expect(fixture.exitCode, 0, reason: fixture.stderr.toString());
       const cases = [
         (name: 'baseline', volume: 100.0, toggles: 0),
+        (name: 'custom', volume: 100.0, toggles: 0),
         (name: 'boost', volume: 100.0, toggles: 1),
         (name: 'off', volume: 100.0, toggles: 2),
         (name: 'mute', volume: 0.0, toggles: 1),
@@ -127,6 +132,7 @@ void main() {
             speed: speed,
             volume: c.volume,
             toggles: c.toggles,
+            gainDb: c.name == 'custom' ? 8 : 0,
           );
         }
       }
@@ -140,6 +146,7 @@ void main() {
         expect(baseline, inInclusiveRange(.05, .08));
         double delta(String key) =>
             20 * math.log(levels[key]! / baseline) / math.ln10;
+        expect(delta('custom'), closeTo(8, .15));
         expect(delta('boost'), closeTo(6, .15));
         expect(delta('off'), closeTo(0, .1));
         expect(delta('half'), closeTo(-18.06, .15));

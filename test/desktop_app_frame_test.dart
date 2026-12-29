@@ -151,6 +151,25 @@ void main() {
     expect(desktopTab.value, 3);
     await t.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Windows 侧栏可往返沉浸首页，隐藏重复的标题栏搜索', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await tester.pumpWidget(
+        const MaterialApp(home: DesktopAppFrame(child: SizedBox.expand())),
+      );
+      await tester.tap(find.byKey(const ValueKey('desktop-nav-tab-4')));
+      await tester.pumpAndSettle();
+      expect(desktopTab.value, 4);
+      expect(find.byKey(const Key('desktop-search')), findsNothing);
+      desktopTab.back();
+      await tester.pumpAndSettle();
+      expect(desktopTab.value, 0);
+      expect(find.byKey(const Key('desktop-search')), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('frame title is 什锦铺; global search hides on the drama tab', (
     tester,
   ) async {

@@ -14,6 +14,10 @@ class UpdateCheckGate {
   DateTime? _lastStarted;
   Future<void>? _inFlight;
 
+  /// A hidden page stopped before issuing all requests. Let the next visit
+  /// retry immediately, while still sharing any work currently in flight.
+  void markInterrupted() => _lastStarted = null;
+
   Future<void> run(
     Future<void> Function() check, {
     required Duration interval,

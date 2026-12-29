@@ -8,8 +8,11 @@ import 'api_client.dart';
 /// Downloads deliberately turn the plain-text fallback off — the legacy route
 /// can answer HTTP 200 with an empty body, which saved nothing and hid the
 /// real failure. A failed fetch now keeps its actual cause instead.
-Future<String> loadChapterForDownload(Chapter chapter) async {
-  final content = await ApiClient.instance.chapterContent(
+Future<String> loadChapterForDownload(
+  Chapter chapter, {
+  ApiClient? client,
+}) async {
+  final content = await (client ?? ApiClient.instance).chapterContent(
     chapter.itemId,
     chapterTitle: chapter.title,
     allowPlainTextFallback: false,

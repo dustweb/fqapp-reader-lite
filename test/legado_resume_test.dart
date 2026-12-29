@@ -13,6 +13,7 @@ import 'package:fqapp/models/chapter_ideas.dart';
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
 import 'package:fqapp/pages/reader_page.dart';
+import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_source_store.dart';
@@ -274,23 +275,32 @@ void main() {
     );
   }
 
-  testWidgets('Adjacent Legado comments share pending chapter loads', (
-    tester,
+  Future<void> waitForReaderState(
+    WidgetTester tester,
+    bool Function() loaded,
   ) async {
-    final service = _Refreshing();
-    await openReader(tester, service, prefetch: true);
-    // The next neighbour starts only after the previous one's real Hive I/O.
-    // An idle frame (or three callbacks for fewer chapters) is insufficient.
-    const expected = {18, 19, 20};
+    // Hive or platform I/O may finish after the last scheduled frame.
+    // Let the real event loop progress until the requested reader state exists.
     final waiting = Stopwatch()..start();
-    while (!service.ideaChapters.containsAll(expected) &&
-        waiting.elapsed < const Duration(seconds: 10)) {
+    while (!loaded() && waiting.elapsed < const Duration(seconds: 10)) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump(const Duration(milliseconds: 10));
     }
     await pumpReaderAndSettle(tester);
+  }
+
+  testWidgets('Adjacent Legado comments share pending chapter loads', (
+    tester,
+  ) async {
+    final service = _Refreshing();
+    await openReader(tester, service, prefetch: true);
+    const expected = {18, 19, 20};
+    await waitForReaderState(
+      tester,
+      () => service.ideaChapters.containsAll(expected),
+    );
     expect(service.ideaChapters, containsAll(expected));
     for (final index in expected) {
       expect(service.calls[index], 1, reason: 'chapter $index');
@@ -323,7 +333,12 @@ void main() {
     expect(find.text('评论归属甲'), findsNothing);
     await overflow(tester);
     await tester.tap(find.byKey(const ValueKey('reader-refresh-chapter')));
-    await pumpReaderAndSettle(tester);
+    const refreshedText = '正文乙。\n\n正文甲。';
+    await waitForReaderState(
+      tester,
+      () => service.ideaLoads.contains(refreshedText),
+    );
+    expect(service.ideaLoads, contains(refreshedText));
     expect(b, findsOneWidget);
     expect(
       tester.getCenter(find.text('17')).dy,
@@ -350,6 +365,23 @@ void main() {
     expect(service.commentLoads, service.ideaLoads);
     expect(service.commentLoads, hasLength(2));
   });
+
+  Future<void> openDirectory(WidgetTester tester) async {
+    // Open Hive outside the simulated frame clock before the first cache read.
+    await completeReaderIo(tester, () async {
+      await ChapterCacheStore.instance.cachedChapterIds(_book.scopedBookId);
+    });
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await completeReaderIo(tester, () async {
+        await ChapterCacheStore.instance.closeForTesting();
+        await Hive.close();
+      });
+    });
+    await tester.tap(find.text('目录'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('legado-toc-list')), findsOneWidget);
+  }
 
   for (final offline in [false, true]) {
     testWidgets(offline ? '详情先失败时仍可读已知目录' : '目录规则等详情初始化完成后再执行', (tester) async {
@@ -379,6 +411,7 @@ void main() {
       expect(service.requests, 1);
       service.directory.complete([_chapters.first]);
       await tester.pumpAndSettle();
+      await openDirectory(tester);
       expect(find.text(_chapters.first.title), findsOneWidget);
     });
   }
@@ -398,7 +431,14 @@ void main() {
     service.info.completeError(StateError('offline'));
     await tester.pumpAndSettle();
     expect(service.requests, 0);
+    await openDirectory(tester);
+    expect(find.text(_chapters[19].title).hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索章节'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('legado-toc-query')), '1');
+    await tester.pumpAndSettle();
     expect(find.text(_chapters.first.title), findsOneWidget);
+    expect(service.requests, 0);
   });
 
   testWidgets('同源切书后续读，命中目录也应先恢复详情脚本状态', (tester) async {
@@ -592,7 +632,11 @@ void main() {
     await pumpReaderAndSettle(tester);
 
     await tester.tap(find.byKey(const ValueKey('open-legado-resume')));
-    await pumpReaderAndSettle(tester);
+    // A quiet frame alone does not mean the saved chapter has been loaded.
+    await waitForReaderState(
+      tester,
+      () => find.byType(ReaderPage).evaluate().isNotEmpty,
+    );
 
     expect(find.byType(ReaderPage), findsOneWidget);
     expect(find.byType(LegadoBookDetailPage), findsNothing);

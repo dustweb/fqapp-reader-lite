@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/pages/settings_category_page.dart';
@@ -10,9 +11,11 @@ import 'package:fqapp/pages/system_tts_settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/app_theme_style.dart';
 import 'package:fqapp/services/audio_preferences.dart';
+import 'package:fqapp/services/desktop_volume_boost.dart';
 import 'package:fqapp/services/drama_feature_preferences.dart';
 import 'package:fqapp/services/drama_mute_preferences.dart';
 import 'package:fqapp/services/player_layout_preferences.dart';
+import 'package:fqapp/services/quality_memory.dart';
 import 'package:fqapp/services/shelf_view_store.dart';
 import 'package:fqapp/widgets/desktop_settings_body.dart';
 import 'package:fqapp/widgets/settings/settings_archive_rows.dart';
@@ -70,6 +73,24 @@ void main() {
     await tester.tapAt(tester.getCenter(entry));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('外观与显示可预览和选择书架文件夹样式', (tester) async {
+    final view = ShelfViewStore.instance..resetForTest();
+    addTearDown(view.resetForTest);
+    await mountSettings(tester);
+    await openCategory(tester, '外观与显示');
+    final item = find.text('书架文件夹样式');
+    await tester.ensureVisible(item);
+    await tester.pumpAndSettle();
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(find.text('四宫格'), findsOneWidget);
+    expect(find.text('极简四宫格'), findsOneWidget);
+    await tester.tap(find.text('书籍堆叠'));
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(ShelfViewStore.folderStyleKey), 'stacked');
+  });
 
   testWidgets('unread count toggle writes the shelf preference', (
     tester,
@@ -149,10 +170,12 @@ void main() {
       );
 
       expect(find.text('开启应用时默认静音'), findsOneWidget);
+      expect(find.text('音量增强'), findsNothing);
       final muteRow = tester
           .widgetList<SettingsToggleRow>(find.byType(SettingsToggleRow))
           .singleWhere((row) => row.title == '开启应用时默认静音');
       expect(muteRow.value, isTrue);
+      expect(find.text('默认清晰度'), findsOneWidget);
       expect(find.text('短剧预加载'), findsOneWidget);
       expect(find.text('仅在 Wi-Fi 下预加载短剧'), findsOneWidget);
       expect(find.text('视频解码器'), findsOneWidget);
@@ -162,18 +185,20 @@ void main() {
     });
   }
 
-  testWidgets('短剧关闭时搜索预加载不会命中空分类', (tester) async {
+  testWidgets('短剧关闭时搜索预加载和清晰度不会命中空分类', (tester) async {
     final enabled = DramaFeaturePreferences.instance.enabled;
     final previous = enabled.value;
     addTearDown(() => enabled.value = previous);
     enabled.value = false;
     await mountSettings(tester);
-    await tester.enterText(
-      find.byKey(const ValueKey('settings-search')),
-      '预加载',
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('未找到匹配的设置项'), findsOneWidget);
+    for (final query in ['预加载', '清晰度', '1080p']) {
+      await tester.enterText(
+        find.byKey(const ValueKey('settings-search')),
+        query,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('未找到匹配的设置项'), findsOneWidget, reason: query);
+    }
   });
 
   testWidgets('墨水屏下短剧开关说明隐藏原因且无法改写偏好', (tester) async {
@@ -195,6 +220,7 @@ void main() {
     expect(toggle().onChanged, isNull);
     expect(toggle().value, isFalse);
     expect(find.text('播放页布局'), findsNothing);
+    expect(find.text('默认清晰度'), findsNothing);
     expect(DramaFeaturePreferences.instance.enabled.value, isTrue);
     einkModeNotifier.value = false;
     await tester.pumpAndSettle();
@@ -228,6 +254,7 @@ void main() {
       expect(enabled.value, isFalse);
       expect(toggle, findsOneWidget);
       expect(find.text('播放页布局'), findsNothing);
+      expect(find.text('默认清晰度'), findsNothing);
       expect(find.text('开启应用时默认静音'), findsNothing);
       expect(find.text('视频解码器'), findsNothing);
 
@@ -254,9 +281,130 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('播放页布局'), findsOneWidget);
+      expect(find.text('默认清晰度'), findsOneWidget);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+  });
+
+  group('默认清晰度', () {
+    final row = find.byKey(const ValueKey('settings-drama-playback-quality'));
+    Finder current(String label) =>
+        find.descendant(of: row, matching: find.text(label));
+
+    setUp(QualityMemory.clearForTesting);
+    tearDown(QualityMemory.clearForTesting);
+
+    testWidgets('从设置搜索进入弹层，选档后更新当前值并在重载后保留', (tester) async {
+      await QualityMemory.load();
+      await mountSettings(tester);
+      final search = find.byKey(const ValueKey('settings-search'));
+      for (final query in ['短剧全局清晰度', '清晰度', '画质', '1080p', '540p']) {
+        await tester.enterText(search, query);
+        await tester.pumpAndSettle();
+        expect(find.text('默认清晰度'), findsOneWidget, reason: query);
+      }
+      await tester.tap(find.text('默认清晰度'));
+      await tester.pumpAndSettle();
+      expect(row.hitTestable(), findsOneWidget);
+      expect(current('自动'), findsOneWidget);
+      expect(find.textContaining('下载设置不变'), findsOneWidget);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      for (final label in [
+        '自动',
+        '始终最高',
+        '1080P',
+        '720P',
+        '540P',
+        '480P',
+        '360P',
+      ]) {
+        expect(menuOption(label), findsOneWidget);
+      }
+      await tester.tap(menuOption('540P'));
+      await tester.pumpAndSettle();
+      expect(current('540P'), findsOneWidget);
+      expect(QualityMemory.preference.value, DramaPlaybackQuality.p540);
+      await tester.pumpWidget(const SizedBox.shrink());
+      QualityMemory.clearForTesting();
+      SharedPreferences.resetStatic();
+      await QualityMemory.load();
+      expect(QualityMemory.preference.value, DramaPlaybackQuality.p540);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('深色经典主题窄屏大字号可滚动选择最后一档', (tester) async {
+      await QualityMemory.load();
+      final store = AppThemeStyleStore()..value = AppThemeStyle.classic;
+      addTearDown(store.dispose);
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+      await tester.pumpWidget(
+        AppUiHost(
+          store: store,
+          brightness: Brightness.dark,
+          home: const SettingsPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await openCategory(tester, '听书与短剧');
+      await tester.scrollUntilVisible(
+        row,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final last = find.widgetWithText(ListTile, '360P');
+      await tester.ensureVisible(last);
+      await tester.pumpAndSettle();
+      await tester.tap(last);
+      await tester.pumpAndSettle();
+      expect(current('360P'), findsOneWidget);
+      expect(QualityMemory.preference.value, DramaPlaybackQuality.p360);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('保存失败保留原选项和提示，仍可重新选择', (tester) async {
+      final original = SharedPreferencesStorePlatform.instance;
+      final store = _RejectNextPreferenceWrite();
+      SharedPreferences.resetStatic();
+      SharedPreferencesStorePlatform.instance = store;
+      addTearDown(() {
+        SharedPreferences.resetStatic();
+        SharedPreferencesStorePlatform.instance = original;
+      });
+      await QualityMemory.load();
+      await QualityMemory.setPreference(DramaPlaybackQuality.p480);
+      await mountSettings(tester);
+      await openCategory(tester, '听书与短剧');
+      await tester.scrollUntilVisible(
+        row,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(current('480P'), findsOneWidget);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      store.rejectNext = true;
+      await tester.tap(menuOption('始终最高'));
+      await tester.pumpAndSettle();
+      expect(find.text('默认清晰度保存失败，已保留原设置'), findsOneWidget);
+      expect(current('480P'), findsOneWidget);
+      expect(QualityMemory.preference.value, DramaPlaybackQuality.p480);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      await tester.tap(menuOption('始终最高'));
+      await tester.pumpAndSettle();
+      expect(current('始终最高'), findsOneWidget);
+      expect(QualityMemory.preference.value, DramaPlaybackQuality.highest);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets('听书与短剧分类里的播放页布局三选一并落盘', (tester) async {
@@ -380,6 +528,7 @@ void main() {
 
         await openCategory(tester, '听书与短剧');
         expect(find.text('短剧播放'), findsNothing);
+        expect(find.text('默认清晰度'), findsNothing);
         expect(find.text('听书变速引擎'), findsNothing);
         expect(find.text('后台听书与保活'), findsOneWidget);
         await tester.tap(find.text('后台听书与保活'));
@@ -404,6 +553,59 @@ void main() {
     });
   }
 
+  testWidgets('桌面短剧设置支持手输增益、取消、预设、范围校验和关闭', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    final prefs = await SharedPreferences.getInstance();
+    DesktopVideoGain.instance.loadFrom(prefs);
+    final enabled = DramaFeaturePreferences.instance.enabled;
+    final previous = enabled.value;
+    enabled.value = true;
+    addTearDown(() => enabled.value = previous);
+    try {
+      await mountSettings(tester, window: const Size(1280, 800));
+      await tester.tap(find.byKey(const ValueKey('settings-entry-听书与短剧')));
+      await tester.pumpAndSettle();
+      final row = find.text('音量增强');
+      final input = find.byKey(const ValueKey('video-gain-input'));
+      Future<void> edit() async {
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(input, findsOneWidget);
+      }
+
+      await edit();
+      for (final value in ['', '-1', '5.5', '13', '0xA']) {
+        await tester.enterText(input, value);
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('请输入 0～12 的整数'), findsOneWidget);
+        expect(prefs.containsKey(DesktopVideoGain.key), isFalse);
+      }
+      await tester.enterText(input, '8');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(find.text('+8 dB'), findsOneWidget);
+      expect(prefs.getInt(DesktopVideoGain.key), 8);
+      await edit();
+      await tester.tap(find.text('+6'));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(prefs.getInt(DesktopVideoGain.key), 8);
+      await edit();
+      await tester.tap(find.text('关闭').last);
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(prefs.getInt(DesktopVideoGain.key), 0);
+      expect(find.text('+8 dB'), findsNothing);
+      enabled.value = false;
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets('桌面端不提供播放页布局入口', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     try {
@@ -414,8 +616,22 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('settings-entry-听书与短剧')));
       await tester.pumpAndSettle();
       expect(find.text('播放页布局'), findsNothing);
+      expect(find.text('默认清晰度'), findsOneWidget);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
   });
+}
+
+class _RejectNextPreferenceWrite extends InMemorySharedPreferencesStore {
+  _RejectNextPreferenceWrite() : super.empty();
+
+  bool rejectNext = false;
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (!rejectNext) return super.setValue(valueType, key, value);
+    rejectNext = false;
+    return false;
+  }
 }

@@ -120,6 +120,7 @@ extension _ReaderPageContent on _ReaderPageState {
           }
           return Center(
             child: CircularProgressIndicator(
+              key: const ValueKey('reader-layout-progress'),
               color: preset.paletteOf(context).accentColor,
             ),
           );
@@ -137,6 +138,9 @@ extension _ReaderPageContent on _ReaderPageState {
         return Listener(
           onPointerDown: (event) {
             _autoReadPointers.add(event.pointer);
+            if (!_paged && _autoRead.isRunning && !_autoRead.eink) {
+              _pauseAutoReadForGesture();
+            }
             if (event.buttons != kMiddleMouseButton) return;
             if (_doubleTapArmed) {
               _seekToTappedSentence(event.position);

@@ -25,7 +25,7 @@ class ExpressiveSlide extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled || !expressiveControls(context)) return child;
+    if (!enabled || !expressiveInteractions(context)) return child;
     final c = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, box) {

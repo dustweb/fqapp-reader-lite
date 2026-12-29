@@ -123,8 +123,7 @@ extension _ReaderBookPanel on _ReaderPageState {
 
   Future<void> _openReaderAuthor(BookAuthor author) async {
     if (!mounted || !_canOpenReaderAuthor || author.id.trim().isEmpty) return;
-    _setControlsVisible(false);
-    _releaseSystemBarsForChildRoute();
+    _releaseSystemBarsForChildRoute(closeControls: true);
     try {
       await Navigator.push<void>(
         context,
@@ -140,8 +139,7 @@ extension _ReaderBookPanel on _ReaderPageState {
 
   Future<void> _openReaderDetails() async {
     if (!mounted || !_canOpenReaderDetails) return;
-    _setControlsVisible(false);
-    _releaseSystemBarsForChildRoute();
+    _releaseSystemBarsForChildRoute(closeControls: true);
     try {
       await Navigator.push<void>(
         context,

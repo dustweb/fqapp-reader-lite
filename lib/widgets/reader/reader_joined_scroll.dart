@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -175,7 +176,9 @@ class ReaderJoinedScroll extends StatefulWidget {
 
 class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   static const _dividerHeight = 56.0;
-  final _chapters = <int, JoinedReaderChapter>{};
+  // Both the progress listener and the post-frame loader walk this window
+  // on scroll. Keep it ordered when chapters change instead of sorting per tick.
+  final _chapters = SplayTreeMap<int, JoinedReaderChapter>();
   final _pending = <int, Completer<void>>{};
   final _errors = <int>{};
   final _measuredRows = Expando<_ChapterRows>();
@@ -189,11 +192,18 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
   bool _refreshQueued = false;
   bool _refreshQueuedMarksOnly = false;
 
-  List<int> get _indices => _chapters.keys.toList()..sort();
   JoinedReaderChapter? chapterAt(int index) => _chapters[index];
 
   bool get nextChapterLoadFailed =>
-      _chapters.isNotEmpty && _errors.contains(_indices.last + 1);
+      _chapters.isNotEmpty && _errors.contains(_chapters.lastKey()! + 1);
+
+  // A short final chapter can fit below the top visible chapter. Wait for
+  // layout to extend the old scroll extent before deciding we are at the end.
+  bool get lastChapterLaidOut =>
+      !_adjusting &&
+      !_scheduled &&
+      _pendingCorrection == 0 &&
+      _chapters.containsKey(widget.chapterCount - 1);
 
   _ChapterRows _rows(JoinedReaderChapter chapter) {
     final layout = chapter.layout;
@@ -210,9 +220,9 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
 
   double chapterStart(int index) {
     var start = 0.0;
-    for (final i in _indices) {
-      if (i >= index) break;
-      start += _height(_chapters[i]!);
+    for (final entry in _chapters.entries) {
+      if (entry.key >= index) break;
+      start += _height(entry.value);
     }
     return start;
   }
@@ -222,18 +232,18 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
     final pixels =
         _pendingOffset ?? widget.controller.offset + _pendingCorrection;
     var start = 0.0;
-    final indices = _indices;
-    for (final index in indices) {
-      final chapter = _chapters[index]!;
-      if (pixels < start + _height(chapter) || index == indices.last) {
+    final last = _chapters.lastKey()!;
+    for (final entry in _chapters.entries) {
+      final end = start + _height(entry.value);
+      if (pixels < end || entry.key == last) {
         return JoinedReaderPosition(
-          index,
-          chapter,
+          entry.key,
+          entry.value,
           math.max(0, pixels - start),
           start,
         );
       }
-      start += _height(chapter);
+      start = end;
     }
     return null;
   }
@@ -543,7 +553,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
         _chapters.containsKey(index) &&
         chapterStart(index) + offset >
             widget.controller.position.maxScrollExtent) {
-      final next = _indices.last + 1;
+      final next = _chapters.lastKey()! + 1;
       if (next >= widget.chapterCount) return;
       await (_pending[next]?.future ?? _load(next));
       if (!mounted ||
@@ -609,41 +619,45 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
       final current = position;
       if (current == null) return;
       widget.onPosition(current);
-      final indices = _indices;
+      final first = _chapters.firstKey()!;
+      final last = _chapters.lastKey()!;
       final metrics = widget.controller.position;
       final viewport = metrics.viewportDimension;
       final offset = widget.controller.offset;
       // When a short target is the entire list, prepending first would clamp
       // its scroll correction and make the previous chapter the new anchor.
-      final next = indices.last + 1;
+      final next = last + 1;
       final fillingViewport =
           metrics.maxScrollExtent <= 0 &&
           next < widget.chapterCount &&
           !_errors.contains(next);
-      if (!fillingViewport &&
-          (indices.first == current.index ||
-              offset - chapterStart(indices.first) < viewport * 2)) {
-        unawaited(_load(indices.first - 1));
+      if (first > 0 &&
+          !fillingViewport &&
+          (first == current.index || offset < viewport * 2)) {
+        unawaited(_load(first - 1, active: current.index));
       }
-      if (indices.last == current.index || metrics.extentAfter < viewport * 2) {
-        unawaited(_load(next));
+      if (next < widget.chapterCount &&
+          (last == current.index || metrics.extentAfter < viewport * 2)) {
+        unawaited(_load(next, active: current.index));
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Future<void> _load(int index) async {
-    final active = position?.index ?? widget.index;
+  Future<void> _load(int index, {int? active}) async {
+    if (index < 0 ||
+        index >= widget.chapterCount ||
+        _chapters.containsKey(index) ||
+        _pending.containsKey(index) ||
+        _errors.contains(index)) {
+      return;
+    }
+    active ??= position?.index ?? widget.index;
     final needsMoreText =
         widget.controller.hasClients &&
         widget.controller.position.extentAfter <
             widget.controller.position.viewportDimension * 2;
-    if (index < 0 ||
-        index >= widget.chapterCount ||
-        (index < active - 2 || index > active + 2 && !needsMoreText) ||
-        _chapters.containsKey(index) ||
-        _pending.containsKey(index) ||
-        _errors.contains(index)) {
+    if (index < active - 2 || index > active + 2 && !needsMoreText) {
       return;
     }
     final generation = _generation;
@@ -675,7 +689,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
               chapterStart(before.index) +
               before.scroll +
               widget.controller.position.viewportDimension * 3;
-          final remove = _indices
+          final remove = _chapters.keys
               .where(
                 (i) =>
                     i < before.index - 2 ||
@@ -751,7 +765,7 @@ class ReaderJoinedScrollState extends State<ReaderJoinedScroll> {
 
   @override
   Widget build(BuildContext context) {
-    final indices = _indices;
+    final indices = _chapters.keys.toList(growable: false);
     final spec = widget.chapter.layout.spec;
     final chapters = {
       for (final index in indices) index: _rows(_chapters[index]!),

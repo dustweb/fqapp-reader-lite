@@ -4,30 +4,70 @@ import 'wenku/src/app_text.dart';
 
 /// 角标位于封面裁剪区域之外。空间不足时保留右上角的数字，置顶移到下一行。
 class ShelfGridBadges extends StatelessWidget {
-  const ShelfGridBadges({super.key, this.pin, this.badge});
+  const ShelfGridBadges({
+    super.key,
+    this.pin,
+    this.badge,
+    this.completed = false,
+  });
 
   final Widget? pin;
   final Widget? badge;
+  final bool completed;
 
   @override
-  Widget build(BuildContext context) => Positioned(
-    top: 4,
-    left: 4,
-    right: 4,
-    child: OverflowBar(
-      alignment: pin == null
-          ? MainAxisAlignment.end
-          : MainAxisAlignment.spaceBetween,
-      overflowDirection: VerticalDirection.up,
-      overflowAlignment: OverflowBarAlignment.end,
-      overflowSpacing: 2,
-      spacing: 2,
-      children: [
-        if (pin != null) FittedBox(fit: BoxFit.scaleDown, child: pin),
-        if (badge != null) FittedBox(fit: BoxFit.scaleDown, child: badge),
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final rows =
+        (pin == null ? 0 : 1) + (badge == null ? 0 : 1) + (completed ? 1 : 0);
+    if (rows == 0) return const SizedBox.shrink();
+    return Positioned.fill(
+      top: 4,
+      left: 4,
+      right: 4,
+      bottom: 4,
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          // 大字号下顶部可能折成两行。按最多行数留出底部完结角标的空间。
+          const gap = 2.0;
+          final maxHeight = ((bounds.maxHeight - gap * (rows - 1)) / rows)
+              .clamp(0.0, bounds.maxHeight);
+          Widget fit(Widget child, {Alignment alignment = Alignment.center}) =>
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: alignment,
+                  child: child,
+                ),
+              );
+          return Column(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OverflowBar(
+                alignment: pin == null
+                    ? MainAxisAlignment.end
+                    : MainAxisAlignment.spaceBetween,
+                overflowDirection: VerticalDirection.up,
+                overflowAlignment: OverflowBarAlignment.end,
+                overflowSpacing: gap,
+                spacing: gap,
+                children: [
+                  if (pin != null) fit(pin!),
+                  if (badge != null) fit(badge!),
+                ],
+              ),
+              if (completed)
+                fit(
+                  const CoverTagChip(label: '完结'),
+                  alignment: Alignment.bottomLeft,
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// Small chip overlaid on a cover.

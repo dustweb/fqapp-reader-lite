@@ -163,6 +163,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('作品状态和读者进度独立组合，未知状态只在全部中展示', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 850));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      for (final (id, status) in [
+        ('new', 0),
+        ('done', 0),
+        ('serial', 1),
+        ('paused', 4),
+        ('local_1_ab', -1),
+      ]) {
+        await ShelfStore.instance.add(
+          _item(id).copyWith(creationStatus: status),
+        );
+      }
+      for (final id in ['done', 'serial']) {
+        await LibraryStore.instance.addHistory({
+          'id': id,
+          'kind': 'book',
+          'title': id,
+          'episode': 9,
+          'chapterCount': 10,
+          'progress': 1.0,
+          'time': DateTime.now().millisecondsSinceEpoch,
+        });
+      }
+    });
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await _chooseFilter(tester, 'shelf-filter-creation-completed');
+    expect(
+      _rowKeys(tester),
+      unorderedEquals(['shelf-book-book:new', 'shelf-book-book:done']),
+    );
+    await _chooseFilter(tester, 'shelf-filter-reading-unread');
+    expect(_rowKeys(tester), ['shelf-book-book:new']);
+    await _chooseFilter(tester, 'shelf-filter-reading-finished');
+    expect(_rowKeys(tester), ['shelf-book-book:done']);
+    await _chooseFilter(tester, 'shelf-filter-creation-ongoing');
+    expect(_rowKeys(tester), ['shelf-book-book:serial']);
+    await _chooseFilter(tester, 'shelf-filter-creation-paused');
+    expect(find.text('没有符合筛选的书籍'), findsOneWidget);
+    await _chooseFilter(tester, 'shelf-filter-reading-all');
+    expect(_rowKeys(tester), ['shelf-book-book:paused']);
+    await _chooseFilter(tester, 'shelf-filter-creation-all');
+    expect(_rowKeys(tester), contains('shelf-book-book:local_1_ab'));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('来源筛选：本地导入 / 在线收藏', (tester) async {
     await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));

@@ -95,14 +95,23 @@ double homeShelfCardWidth(BuildContext context, double width) {
   return (width - (columns - 1) * homeGridGap) / columns;
 }
 
-SliverGridDelegate homeShelfDelegate(BuildContext context, double width) {
+SliverGridDelegate homeShelfDelegate(
+  BuildContext context,
+  double width, {
+  double? titleSize,
+}) {
   final scaler = MediaQuery.textScalerOf(context);
   final cardWidth = homeShelfCardWidth(context, width);
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: homeShelfColumns(context, width),
     crossAxisSpacing: homeGridGap,
     mainAxisSpacing: 20,
-    mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
+    mainAxisExtent: homeCardExtent(
+      context,
+      cardWidth,
+      scaler,
+      titleSize: titleSize,
+    ),
   );
 }
 
@@ -111,11 +120,12 @@ SliverGridDelegate homeShelfDelegate(BuildContext context, double width) {
 double homeCardExtent(
   BuildContext context,
   double cardWidth,
-  TextScaler scaler,
-) {
+  TextScaler scaler, {
+  double? titleSize,
+}) {
   final classic = AppStyleTokens.of(context).isClassic;
   final info =
-      scaler.scale(classic ? 15 : homeCardTitleSize) * 1.35 * 2 +
+      scaler.scale(titleSize ?? (classic ? 15 : homeCardTitleSize)) * 1.35 * 2 +
       (!classic &&
               AppStyleTokens.of(context).showDecorativeCodes &&
               !PosterGrid.shortWithLargeText(context)

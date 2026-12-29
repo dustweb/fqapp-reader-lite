@@ -23,6 +23,8 @@ import 'dart:ui' show ColorFilter, ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show Provider, UncontrolledProviderScope;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -50,8 +52,10 @@ import '../widgets/reader/reader_listen_button.dart';
 import '../widgets/reader/txt_toc_resplit_sheet.dart';
 import 'player_page.dart';
 import '../services/api_client.dart';
+import '../services/aggregated_novel_search.dart' show novelSourceError;
 import '../services/user_facing_error.dart';
 import '../services/app_theme.dart';
+import '../services/app_locale_service.dart';
 import '../services/theme_package.dart';
 import '../widgets/theme_backdrop.dart';
 import '../services/app_links.dart';
@@ -65,6 +69,7 @@ import '../services/ai_reading/ai_coordinator.dart';
 import '../services/ai_reading/ai_feedback.dart';
 import '../services/ai_reading/ai_models.dart';
 import '../services/chapter_text_formatter.dart';
+import '../services/book_replacement_context.dart';
 import '../services/text_replacement_engine.dart';
 import '../services/text_replacement_store.dart';
 import '../services/imported_book_store.dart';
@@ -92,6 +97,7 @@ import '../services/reader_full_search.dart';
 import '../services/reader_search_options.dart';
 import '../services/book_resume.dart';
 import '../services/reader_history.dart';
+import '../services/reader_source_anchor.dart';
 import '../services/reader_chapter_order.dart';
 import '../services/audio_preferences.dart';
 import '../services/drama_feature_preferences.dart';
@@ -131,6 +137,7 @@ import '../widgets/reader/reader_appearance_sheet.dart';
 import '../widgets/reader/reader_bubble.dart';
 import '../widgets/reader/reader_chapter_layout.dart';
 import '../widgets/reader/reader_joined_scroll.dart';
+import '../widgets/reader/reader_scroll_controller.dart';
 import '../widgets/reader/cue_index.dart';
 import '../widgets/reader/reader_bookmarks_panel.dart';
 import '../widgets/reader/reader_book_notes.dart';
@@ -258,6 +265,11 @@ class ReaderPage extends StatefulWidget {
   final bool localOnly;
   final ChapterTextLoader? chapterLoader;
 
+  /// Source-specific actions, independent of the built-in catalogue.
+  final Future<void> Function(BuildContext, Chapter, ReaderSourceAnchor?)?
+  onSwitchBookSource;
+  final Future<void> Function(BuildContext, Chapter)? onCacheBook;
+
   /// Whether the current source loader can explicitly refetch online content.
   /// Defaults to the built-in online reader policy. Other online sources opt
   /// in independently from [localOnly], which controls Fanqie-only actions.
@@ -311,6 +323,8 @@ class ReaderPage extends StatefulWidget {
     this.localOnly = false,
     this.listenOnOpen = false,
     this.chapterLoader,
+    this.onSwitchBookSource,
+    this.onCacheBook,
     this.canRefreshChapter,
     this.readerStore,
     this.bookmarkStore,
@@ -358,6 +372,13 @@ class _ReaderPageState extends State<ReaderPage>
   Color get debugEffectiveBackgroundColor => _effectiveBackgroundColor;
 
   bool _autoReadDisposed = false;
+
+  // The more sheet lives on a separate route. Publish readiness only while
+  // that route is open, after the reader has finished its layout.
+  ValueNotifier<bool>? _moreChapterReady;
+  bool get _chapterActionsReady =>
+      !_loading && _progressReady && _chapterLayout != null;
+
   late final VoidCallback _desktopFullscreenListener = _syncDesktopImmersion;
   late final VoidCallback _autoReadChangedListener = _onAutoReadChanged;
   late final VoidCallback _ruleConfigurationChangedListener =
@@ -371,6 +392,7 @@ class _ReaderPageState extends State<ReaderPage>
     vsync: this,
     viewportHeight: _autoReadViewportHeight,
     canAdvance: _canAutoReadAdvance,
+    preciseScroll: () => !_nativeEpub && !_paged,
     onAdvance: _advanceAutoRead,
     onDiscretePage: _autoReadDiscretePage,
   )..addListener(_autoReadChangedListener);
@@ -515,6 +537,12 @@ class _ReaderPageState extends State<ReaderPage>
   @override
   void initState() {
     super.initState();
+    // Standalone reader hosts can omit the app's provider scope.
+    _resumeCache = context
+        .findAncestorWidgetOfExactType<UncontrolledProviderScope>()
+        ?.container
+        .read(_readerResumeCacheProvider);
+    _resumeGeneration = _resumeCache?.generation;
     _sourceChapters = widget.chapters;
     _chapters = _sourceChapters;
     _index = _chapters.isEmpty
@@ -637,13 +665,20 @@ class _ReaderPageState extends State<ReaderPage>
     final current = ModalRoute.isCurrentOf(context) ?? true;
     _device.updateOrientationRoute(context, (settings) {
       if (!mounted) return;
-      if (settings != null) setState(() => _menuSettings = settings);
+      if (settings != null) {
+        setState(
+          () => _menuSettings = settings.forReaderPreset(
+            _preferences.themePreset,
+          ),
+        );
+      }
       _syncOrientation();
     });
     if (_routeCurrent != current) {
       _routeCurrent = current;
       _epubDocument?.pauseVerification(!current || !_appActive);
       if (!current) {
+        ++_panelRequestGeneration;
         ++_chapterPrefetchGeneration;
         _pauseAutoTurn();
         _cancelVideoOpen();
@@ -658,6 +693,7 @@ class _ReaderPageState extends State<ReaderPage>
         _ideasSheetOpen = false;
         _readerPanelOpen = false;
         _leavingForChildRoute = false;
+        _syncSystemTheme();
         _resumeAutoReadAfterMenu();
       }
       _syncSystemBars();
@@ -689,6 +725,19 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   void dispose() {
+    final layout = _chapterLayout;
+    final cache = _resumeCache;
+    if (cache != null &&
+        cache.generation == _resumeGeneration &&
+        _appActive &&
+        _progressReady &&
+        !_layoutInTransition &&
+        !_nativeEpub &&
+        layout != null &&
+        _index >= 0 &&
+        _index < _chapters.length) {
+      cache.remember(widget.bookId, _chapter, layout);
+    }
     _keepLightTimer?.cancel();
     ReaderHighlightRuleStore.instance.removeListener(
       _ruleConfigurationChangedListener,
@@ -797,6 +846,13 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   @override
+  void didChangePlatformBrightness() {
+    // Editors hold a snapshot until they close. Apply a pending change when
+    // this route becomes current, so editing a slider cannot undo it.
+    if (_routeCurrent) _syncSystemTheme();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 桌面端窗口失焦报的是 inactive，但窗口还在、内容还在跑。拿它当「退到
     // 后台」会让鼠标一点别的窗口听书跟随就停摆（见 desktopInactiveStillVisible）。
@@ -876,6 +932,14 @@ class _ReaderPageState extends State<ReaderPage>
 
   @override
   Widget build(BuildContext context) {
+    final ready = _moreChapterReady;
+    if (ready != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(ready, _moreChapterReady)) {
+          ready.value = _chapterActionsReady;
+        }
+      });
+    }
     if (_sourceChapters.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
@@ -884,7 +948,13 @@ class _ReaderPageState extends State<ReaderPage>
     }
     final reader = MediaQuery(
       data: readerMediaQueryWithCutoutInsets(
-        StableSystemInsetsScope.rawMediaQueryOf(context),
+        // Reserve the Android navigation area during focus changes and
+        // while the platform is still dispatching the new window insets.
+        !kIsWeb &&
+                defaultTargetPlatform == TargetPlatform.android &&
+                _showReaderNavigation
+            ? MediaQuery.of(context)
+            : StableSystemInsetsScope.rawMediaQueryOf(context),
       ),
       child: Builder(builder: _buildReader),
     );

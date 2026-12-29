@@ -15,9 +15,12 @@ import java.util.Locale
  */
 internal object RendererCompatibility {
     internal const val GLES_2_0_VERSION = 0x00020000
+    private const val PREFERENCES = "fqapp_renderer"
+    private const val COMPATIBILITY = "compatibility"
 
     internal enum class ImpellerOptOutReason {
         NONE,
+        USER_REQUEST,
         MT6895_OR_DIMENSITY_8100,
         NO_HARDWARE_GLES2,
     }
@@ -67,9 +70,11 @@ internal object RendererCompatibility {
         board: String,
         socModel: String,
         reqGlEsVersion: Int?,
+        userRequested: Boolean = false,
     ): ImpellerOptOutReason = when {
         !hasHardwareGles2(reqGlEsVersion) -> ImpellerOptOutReason.NO_HARDWARE_GLES2
         isAffectedDevice(hardware, board, socModel) -> ImpellerOptOutReason.MT6895_OR_DIMENSITY_8100
+        userRequested -> ImpellerOptOutReason.USER_REQUEST
         else -> ImpellerOptOutReason.NONE
     }
 
@@ -92,14 +97,42 @@ internal object RendererCompatibility {
         args.add(FlutterShellArgs.ARG_DISABLE_IMPELLER)
     }
 
+    private fun socModel() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
+
+    // Readable before FlutterLoader starts. Keep this local to the Android device.
+    private fun preferences(context: Context) =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+
+    fun compatibility(context: Context): Map<String, Boolean> {
+        val automatic = resolveImpellerOptOut(
+            Build.HARDWARE, Build.BOARD, socModel(), queryReqGlEsVersion(context),
+        )
+        return mapOf(
+            "enabled" to preferences(context).getBoolean(COMPATIBILITY, false),
+            "automatic" to (automatic != ImpellerOptOutReason.NONE),
+        )
+    }
+
+    // The renderer channel serializes writes on a background task queue.
+    fun setCompatibility(context: Context, enabled: Boolean): Boolean {
+        val prefs = preferences(context)
+        val previous = prefs.getBoolean(COMPATIBILITY, false)
+        if (previous == enabled) return true
+        if (prefs.edit().putBoolean(COMPATIBILITY, enabled).commit()) return true
+        // A failed commit still changes SharedPreferences' in-memory snapshot.
+        prefs.edit().putBoolean(COMPATIBILITY, previous).apply()
+        return false
+    }
+
     fun configure(context: Context, args: FlutterShellArgs) {
-        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Build.SOC_MODEL
-        } else {
-            ""
+        val requested = try {
+            preferences(context).getBoolean(COMPATIBILITY, false)
+        } catch (error: RuntimeException) {
+            Log.w("FqRenderer", "Failed to read renderer preference, using device rules", error)
+            false
         }
         val reqGlEsVersion = queryReqGlEsVersion(context)
-        val reason = resolveImpellerOptOut(Build.HARDWARE, Build.BOARD, socModel, reqGlEsVersion)
+        val reason = resolveImpellerOptOut(Build.HARDWARE, Build.BOARD, socModel(), reqGlEsVersion, requested)
         applyImpellerOptOut(args, reason)
         when (reason) {
             ImpellerOptOutReason.NO_HARDWARE_GLES2 ->
@@ -110,6 +143,9 @@ internal object RendererCompatibility {
 
             ImpellerOptOutReason.MT6895_OR_DIMENSITY_8100 ->
                 Log.i("FqRenderer", "policy=skia-opengles reason=mt6895-or-dimensity8100")
+
+            ImpellerOptOutReason.USER_REQUEST ->
+                Log.i("FqRenderer", "policy=skia-opengles reason=user-request")
 
             ImpellerOptOutReason.NONE -> Unit
         }

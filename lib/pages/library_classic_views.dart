@@ -111,12 +111,74 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
       !_editing &&
       !_shelfSearchOpen &&
       !_importingBook &&
-      expressiveControls(context) &&
+      HomePalette.of(context).builtInExpressive &&
       MediaQuery.viewInsetsOf(context).bottom == 0;
 
   double _listClearance(int tab) {
     final base = _classicContentBottomInset(context);
     return base + (_showShelfMenu(tab) ? 72 : 0);
+  }
+
+  Widget _shelfQuickMenu() {
+    const key = Key('shelf-quick-menu');
+    const label = '书架快捷操作';
+    final items = [
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.folder),
+        label: '分类与分组',
+        onPressed: _openCategorySheet,
+      ),
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.search),
+        label: '书城搜索',
+        onPressed: _openSearch,
+      ),
+      M3EFabMenuItem(
+        icon: const Icon(LucideIcons.book_plus),
+        label: '导入图书',
+        onPressed: _importLocalBook,
+      ),
+    ];
+    // The spring-based FAB has no instantaneous mode. Keep the same actions.
+    if (!expressiveMotionEnabled(context)) {
+      final scheme = Theme.of(context).colorScheme;
+      return AppPopupMenuButton<M3EFabMenuItem>(
+        key: key,
+        tooltip: label,
+        onSelected: (item) => item.onPressed?.call(),
+        itemBuilder: (_) => [
+          for (final item in items)
+            PopupMenuItem(
+              value: item,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  item.icon,
+                  const SizedBox(width: 12),
+                  Flexible(child: Text(item.label)),
+                ],
+              ),
+            ),
+        ],
+        child: Material(
+          color: scheme.primaryContainer,
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox.square(
+            dimension: 56,
+            child: Icon(LucideIcons.plus, color: scheme.onPrimaryContainer),
+          ),
+        ),
+      );
+    }
+    return Tooltip(
+      message: label,
+      child: M3EFabMenu(
+        key: key,
+        size: M3EFabSize.regular,
+        icon: const Icon(LucideIcons.plus),
+        items: items,
+      ),
+    );
   }
 
   Widget _classicPage(BuildContext context) {
@@ -132,31 +194,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
                           _classicRootDockBottomGap +
                           ShellDockSpacing.of(context),
               ),
-              child: Tooltip(
-                message: '书架快捷操作',
-                child: M3EFabMenu(
-                  key: const Key('shelf-quick-menu'),
-                  size: M3EFabSize.regular,
-                  icon: const Icon(LucideIcons.plus),
-                  items: [
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.download),
-                      label: '离线缓存',
-                      onPressed: _openCachedBooks,
-                    ),
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.search),
-                      label: '书城搜索',
-                      onPressed: _openSearch,
-                    ),
-                    M3EFabMenuItem(
-                      icon: const Icon(LucideIcons.book_plus),
-                      label: '导入图书',
-                      onPressed: _importLocalBook,
-                    ),
-                  ],
-                ),
-              ),
+              child: _shelfQuickMenu(),
             )
           : null,
       body: ThemeBackdrop(
@@ -208,7 +246,12 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
               showName: _classicHeaderStyle == ClassicShelfHeaderStyle.pills,
             ),
           ),
-        if (_classicHasFiltersForTab(tab)) _classicFilterStatus(palette, tab),
+        if (_showClassicFilterStatus(tab))
+          _classicFilterStatus(
+            palette,
+            tab,
+            onExpand: !_editing && tab == 0 ? _toggleClassicFilterPanel : null,
+          ),
         if (tab != 1 &&
             ShelfViewStore.instance.state.source == ShelfSourceFilter.cached)
           Padding(
@@ -256,12 +299,15 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     };
   }
 
+  bool _showClassicFilterStatus(int tab) =>
+      !_classicFilterPanelOpen(tab) && _classicHasFiltersForTab(tab);
+
   /// 空态锚点补偿用的动态头部总高：筛选状态栏定高（行内文字已钳制
   /// 1.3 倍内，定高恒成立）；缓存扫描行只在扫描未完成时占高（完成后
   /// 是 SizedBox.shrink），高度随 textScaler 与实际渲染同源计算。
   double _classicDynamicHeaderHeight(int tab) {
     var height = 0.0;
-    if (_classicHasFiltersForTab(tab)) height += ShelfTokens.filterStatusHeight;
+    if (_showClassicFilterStatus(tab)) height += ShelfTokens.filterStatusHeight;
     if (tab != 1 &&
         ShelfViewStore.instance.state.source == ShelfSourceFilter.cached &&
         !_cacheScanComplete) {
@@ -334,9 +380,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
                   2 => '没有符合筛选的收藏',
                   _ => '没有符合筛选的记录',
                 }),
-      actionLabel: filtered ? '清除筛选' : null,
-      actionKey: const Key('shelf-clear-filters'),
-      onAction: _clearFilters,
+      // Both the expanded panel and the summary have a reset control.
       headerHeight: headerHeight,
     );
   }
@@ -480,7 +524,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           itemCount: entries.length,
           itemBuilder: (context, index) {
             final entry = entries[index];
-            if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+            if (entry is _ShelfFolder) {
+              return _folderTile(entry, _FolderLayout.grid);
+            }
             entry as _ShelfEntry;
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
@@ -535,7 +581,14 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
         itemCount: entries.length,
         itemBuilder: (context, index) {
           final entry = entries[index];
-          if (entry is _ShelfFolder) return _folderTile(entry, grid: true);
+          if (entry is _ShelfFolder) {
+            return _folderTile(
+              entry,
+              layout.horizontal
+                  ? _FolderLayout.horizontal
+                  : _FolderLayout.doubleColumn,
+            );
+          }
           entry as _ShelfEntry;
           return BookshelfDoubleCard(
             horizontal: layout.horizontal,
@@ -558,6 +611,20 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
   Widget _classicList(List<_ShelfCell> entries, int tab) {
     final palette = HomePalette.of(context);
     final separatedCards = palette.isMinimal || palette.isExpressive;
+    // historySnapshot is ordered by descending milliseconds; preserve its order
+    // and insert a heading only where the local calendar day changes.
+    final history = palette.builtInExpressive && tab == 1;
+    late final today = DateUtils.dateOnly(DateTime.now());
+    late final yesterday = DateUtils.addDaysToDate(today, -1);
+    String dayLabel(_ShelfEntry row) {
+      final time = row.readTime;
+      if (time == null || time <= 0 || time > 8640000000000000) return '更早';
+      final day = DateTime.fromMillisecondsSinceEpoch(time);
+      if (DateUtils.isSameDay(day, today)) return '今天';
+      if (DateUtils.isSameDay(day, yesterday)) return '昨天';
+      return '${day.year == today.year ? '' : '${day.year}年'}${day.month}月${day.day}日';
+    }
+
     final list = ListView.separated(
       physics: const AlwaysScrollableScrollPhysics(),
       key: PageStorageKey(_folderScrollKey('classic-shelf-list-$tab', tab)),
@@ -573,13 +640,20 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           : Divider(height: .5, thickness: .5, color: palette.line),
       itemBuilder: (context, index) {
         final entry = entries[index];
-        if (entry is _ShelfFolder) return _folderTile(entry, grid: false);
+        if (entry is _ShelfFolder) {
+          return _folderTile(entry, _FolderLayout.list);
+        }
         entry as _ShelfEntry;
         final card = BookshelfListCard(
           key: ValueKey('shelf-list-${entry.selectionKey}'),
           item: entry.item,
           progressText: entry.readingText,
-          metaText: entry.metaText,
+          metaText:
+              palette.builtInExpressive &&
+                  tab == 2 &&
+                  entry.item.author.trim().isNotEmpty
+              ? '${bookshelfKindLabel(entry.item.kind)} · ${entry.metaText}'
+              : entry.metaText,
           progress: entry.progress,
           editing: _editing,
           selected: _selected.contains(entry.selectionKey),
@@ -589,7 +663,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
           onLongPress: () => _longPress(entry),
         );
         if (!separatedCards) return card;
-        return ExpressiveSlide(
+        final slide = ExpressiveSlide(
           key: ValueKey('slide-$tab-${entry.selectionKey}'),
           inPager: true,
           enabled: !_editing && _tab == tab,
@@ -637,6 +711,32 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             ),
             child: card,
           ),
+        );
+        if (!history) return slide;
+        final label = dayLabel(entry);
+        final previous = index > 0 ? entries[index - 1] : null;
+        if (previous is _ShelfEntry && dayLabel(previous) == label) {
+          return slide;
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(4, index == 0 ? 0 : 8, 4, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: palette.muted,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+            ),
+            slide,
+          ],
         );
       },
     );

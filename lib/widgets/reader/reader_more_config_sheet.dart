@@ -219,12 +219,6 @@ class _ReaderMoreConfigEditorState extends State<_ReaderMoreConfigEditor> {
     children: [
       if (widget.pageSettings != null) widget.pageSettings!,
       const ReaderSettingsDivider(),
-      ReaderOptionRow(
-        title: '横屏与平板分栏',
-        value: _settings.text('doubleHorizontalPage'),
-        options: const {'0': '始终单页', '1': '始终双页', '2': '横屏双页', '3': '平板或横屏双页'},
-        onChanged: (value) => _update('doubleHorizontalPage', value),
-      ),
       ExpansionTile(
         title: const Text('按键与触摸', style: TextStyle(fontSize: 15)),
         shape: const Border(),
@@ -457,6 +451,14 @@ class ReaderSystemBarSettings extends StatelessWidget {
             );
           },
         ),
+        if (!showNavigation)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              '收起菜单后隐藏系统导航栏，打开菜单可恢复',
+              style: TextStyle(fontSize: 13, color: palette.mutedTextColor),
+            ),
+          ),
         if (headerReplacesStatus)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),

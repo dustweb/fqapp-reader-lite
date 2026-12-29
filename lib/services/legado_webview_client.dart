@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,50 @@ import 'package:flutter/services.dart';
 
 import '../models/legado_book_source.dart';
 import 'legado_source_store.dart';
+
+/// Restrict one background operation, including requests from nested JS.
+/// A foreground reader may use the same service and WebView concurrently.
+class LegadoBackgroundProbe {
+  LegadoBackgroundProbe(this.isCurrent);
+
+  final bool Function() isCurrent;
+  final _stop = Completer<void>();
+  bool _requiresInteraction = false;
+  static final _key = Object();
+  static LegadoBackgroundProbe? get current =>
+      Zone.current[_key] as LegadoBackgroundProbe?;
+
+  Future<void> get abortTrigger => _stop.future;
+
+  void cancel() {
+    if (!_stop.isCompleted) _stop.complete();
+  }
+
+  void check() {
+    if (_requiresInteraction) {
+      throw const LegadoWebViewUnavailableException('书架查更需要手动验证，请打开图书');
+    }
+    if (_stop.isCompleted || !isCurrent()) throw StateError('已停止书架查更');
+  }
+
+  /// Stop waiting promptly even if an injected client ignores abortTrigger.
+  /// Put the deadline outside the race so cancellation clears its timer.
+  Future<T> untilCancelled<T>(Future<T> task) => Future.any<T>([
+    task,
+    abortTrigger.then<T>((_) => throw StateError('已取消后台检测')),
+  ]);
+
+  Future<T> run<T>(Duration timeout, Future<T> Function() task) async {
+    try {
+      check();
+      return await untilCancelled(
+        runZoned(task, zoneValues: {_key: this}),
+      ).timeout(timeout);
+    } finally {
+      cancel();
+    }
+  }
+}
 
 /// Explicit exception thrown when native WebView fetching is unavailable on the
 /// current platform (e.g. desktop without a WebView bridge or headless tests)
@@ -109,11 +154,19 @@ class LegadoWebViewClient {
     String? body,
     String? js,
     String? sourceRegex,
+    int webViewDelayTime = 0,
     String? title,
     Map<String, String> headers = const {},
     bool interactive = false,
     LegadoSourceStore? store,
   }) async {
+    final probe = LegadoBackgroundProbe.current;
+    if (probe != null) {
+      // Some optional JS rules catch platform errors. Keep this probe
+      // invalidated so its partial directory cannot be committed later.
+      probe._requiresInteraction = true;
+      probe.check();
+    }
     final activeStore = store ?? LegadoSourceStore.instance;
     final targetUrl = (url ?? '').trim();
     final initialCookie =
@@ -147,6 +200,11 @@ class LegadoWebViewClient {
         );
       }
       try {
+        // Legado webJs accepts both a final JS expression and a function body.
+        final script = js?.trim() ?? '';
+        final evaluate = RegExp(r'\breturn\b').hasMatch(script)
+            ? '(function(){\n$script\n})()'
+            : script;
         final raw = await _channel.invokeMapMethod<String, dynamic>('fetch', {
           'sourceName': source.bookSourceName,
           'sourceUrl': source.bookSourceUrl,
@@ -155,8 +213,9 @@ class LegadoWebViewClient {
           'html': html ?? '',
           'method': method.toUpperCase(),
           'body': body ?? '',
-          'js': js ?? '',
+          'js': evaluate,
           'sourceRegex': sourceRegex ?? '',
+          'webViewDelayTime': webViewDelayTime.clamp(0, 30000),
           'title': (title != null && title.trim().isNotEmpty)
               ? title.trim()
               : '${source.bookSourceName} · WebView',

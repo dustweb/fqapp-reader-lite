@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/backup_extras.dart';
+import 'package:fqapp/models/library_backup.dart';
 import 'package:fqapp/services/portable_settings_store.dart';
 import 'package:fqapp/services/reader_preferences.dart';
 import 'package:fqapp/services/sync/sync_snapshot.dart';
@@ -13,6 +14,56 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  test('保存字号和沉浸选择只同步旧端可识别的导航布尔值', () async {
+    const legacy = 'reader_show_system_navigation_bar';
+    const preview = 'reader_show_system_navigation_bar_v2';
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(legacy, false);
+    final upgraded = await ReaderPreferences.load();
+    expect(upgraded.showSystemNavigationBar, isTrue);
+    expect(portableSettingsAllowlist, isNot(contains(preview)));
+
+    for (final visible in [true, false]) {
+      await upgraded
+          .copyWith(fontSize: 25, showSystemNavigationBar: visible)
+          .save();
+      final backup = PortableSettingsStore.captureSettings(sp);
+      expect(backup.values[legacy], visible);
+      expect(backup.values.containsKey(preview), isFalse);
+      final sync = SyncSnapshot.fromBackup(
+        LibraryBackup.capture(
+          shelf: const [],
+          history: const [],
+          watched: const {},
+          settings: backup,
+        ),
+      );
+      expect(sync.values['st|$legacy'], {'v': visible});
+      expect(sync.values.containsKey('st|$preview'), isFalse);
+      await sp.clear();
+      await PortableSettingsStore.applySettings(
+        sp,
+        sync.toBackup().settings!,
+        replace: true,
+      );
+      final restored = await ReaderPreferences.load();
+      expect(restored.showSystemNavigationBar, visible);
+      expect(restored.fontSize, 25);
+      expect(restored.style.values.containsKey('_navigationBarV2'), isFalse);
+    }
+  });
+
+  test('保留测试版主动隐藏的选择，保存后清理临时键', () async {
+    const preview = 'reader_show_system_navigation_bar_v2';
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool(preview, false);
+    final value = await ReaderPreferences.load();
+    expect(value.showSystemNavigationBar, isFalse);
+    await value.save();
+    expect(sp.containsKey(preview), isFalse);
+    expect((await ReaderPreferences.load()).showSystemNavigationBar, isFalse);
   });
 
   test('comment batch sizes default, persist, export and clamp', () async {
@@ -275,6 +326,27 @@ void main() {
     final restored = await ReaderPreferences.load();
     expect(restored.fontSize, 50);
     expect(restored.titleSize, 70);
+  });
+
+  test('分栏设置保留旧版宽度阈值，显式布局在保存后优先', () async {
+    const prefs = ReaderPreferences();
+    const phone = Size(760, 390);
+    expect(prefs.pageSpread, ReaderPageSpread.auto);
+    expect(prefs.columnsFor(phone), 1);
+    final tablet = prefs.withPageSpread(ReaderPageSpread.tablet);
+    expect(tablet.columnsFor(phone), 2);
+    expect(tablet.withPageSpread(ReaderPageSpread.auto).columnsFor(phone), 1);
+    const old = ReaderPreferences(columnMode: ReaderColumnMode.dual);
+    expect(old.pageSpread, ReaderPageSpread.wide);
+    expect(old.columnsFor(const Size(390, 800)), 1);
+    await old.withPageSpread(ReaderPageSpread.single).save();
+    final single = await ReaderPreferences.load();
+    expect(single.effectiveColumnMode, ReaderColumnMode.single);
+    expect(single.columnsFor(const Size(960, 640)), 1);
+    for (final spread in ReaderPageSpread.values) {
+      final next = single.withPageSpread(spread);
+      expect(ReaderPreferences.fromJson(next.toJson()).pageSpread, spread);
+    }
   });
 
   test('column mode resolves single vs two-column spread by viewport', () {

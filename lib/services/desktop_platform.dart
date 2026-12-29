@@ -1051,6 +1051,7 @@ class DesktopPlatform with WindowListener {
           final host = _DesktopPlayer(
             id,
             (event) => _emit('fqapp/native_player/events', event),
+            videoBoost: isMediaDesktop && args['audioOnly'] != true,
           );
           _players[id] = host;
           unawaited(
@@ -2480,8 +2481,9 @@ Map<String, Object> desktopPlaybackFailure(
 }
 
 class _DesktopPlayer {
-  _DesktopPlayer(this.id, this.emit) {
+  _DesktopPlayer(this.id, this.emit, {required bool videoBoost}) {
     video = VideoController(player);
+    volumeBoost = videoBoost ? _createVolumeBoost() : null;
     requestVideoControllerFrame();
     void event(String type, dynamic value) {
       if (!disposed && !_reopening) {
@@ -2545,10 +2547,10 @@ class _DesktopPlayer {
     ),
   );
   late final VideoController video;
-  DesktopVolumeBoost? _volumeBoost;
-  DesktopVolumeBoost get volumeBoost {
+  late final DesktopVolumeBoost? volumeBoost;
+  DesktopVolumeBoost _createVolumeBoost() {
     final native = player.platform as NativePlayer;
-    return _volumeBoost ??= DesktopVolumeBoost(
+    return DesktopVolumeBoost(
       setProperty: native.setProperty,
       getProperty: native.getProperty,
       onChanged: () {
@@ -2560,7 +2562,7 @@ class _DesktopPlayer {
   late final WindowsAudioDiagnostics? audioDiagnostics = Platform.isWindows
       ? WindowsAudioDiagnostics(
           id: id,
-          boostEnabled: () => _volumeBoost?.enabled ?? false,
+          boostDb: volumeBoost == null ? null : () => volumeBoost!.gainDb,
           readProperty: (key) =>
               (player.platform as NativePlayer).getProperty(key),
           log: (message) => AppLog.i('windows-audio', message),
@@ -2592,6 +2594,8 @@ class _DesktopPlayer {
         desktopPlaybackMedia(playbackUrl, startPositionMs),
         play: false,
       );
+      if (disposed) return;
+      await volumeBoost?.bind(DesktopVideoGain.instance);
       AppLog.d('desktop-player', 'id=$id opened paused');
       if (disposed) return;
       ready.complete();
@@ -2720,7 +2724,7 @@ class _DesktopPlayer {
   Future<void> dispose() async {
     if (disposed) return;
     disposed = true;
-    _volumeBoost?.dispose();
+    volumeBoost?.dispose();
     audioDiagnostics?.cancel();
     if (!ready.isCompleted) ready.complete();
     for (final subscription in subscriptions) {

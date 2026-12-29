@@ -12,7 +12,7 @@
 | `reader_tools.dart::ReaderChapterProgress` / `ReaderValueSlider` | `reader_chapter_progress.dart` / `reader_value_slider.dart` | 浮动百分比提示、无指针无障碍步进、拖动预览与最终提交；只在当前已加载章节内定位 |
 | `reader_tools.dart::ReaderTools` / `_categoryGrid` / `_CategoryRevealClipper` | `reader_appearance_sheet.dart` / `settings/reader_settings_categories.dart` | 分类卡片和返回；外观、操作独立入口；字体/段落/屏幕/主题/翻页/听书等分类接原偏好；拖动时只保留当前滑条可见 |
 | `reader_catalogue.dart` | `reader_directory_sheet.dart` | 使用真实 `Chapter.volumeName` 分卷、当前卷展开、搜索包含收起卷；原章节索引和快速滚动保留 |
-| `reader_find.dart` | `reader_find_panel.dart` | 已加载章内文字查找，120 UTF-16 单位查询限制，500 处结果提示；字面匹配、IME 防抖、大章 isolate；结果映射回现有排版 |
+| `reader_find.dart` | `reader_find_panel.dart` | 已加载章内文字查找，支持字面和正则匹配、区分大小写、IME 防抖，大章字面查找及正则在 isolate 中运行；查询限 120 个 UTF-16 单位，最多展示 500 处；上下条可循环、重开定位当前项，桌面输入框支持 Enter / Shift+Enter；结果映射回现有排版 |
 | `reader_tools.dart::_bookmarks` | `reader_bookmarks_panel.dart` | 本书位置与摘录列表、添加/定位/确认删除；独立本机加密存储，不把书架或划线冒充书签 |
 | `reader_selection.dart` | `reader_paragraph_menu.dart` | 共用 `GlassOverlaySurface`，长按可保存书签；保留复制/听书/划线；窄屏工具条可横向滚动 |
 

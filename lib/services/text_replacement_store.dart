@@ -35,7 +35,10 @@ class TextReplacementStore extends ChangeNotifier {
     try {
       final preferences = await SharedPreferences.getInstance();
       final text = preferences.getString(preferenceKey);
-      if (text == null) return;
+      if (text == null) {
+        _setRules(false, const []);
+        return;
+      }
       final raw = jsonDecode(text);
       if (raw is! Map ||
           (raw['schemaVersion'] != 1 && raw['schemaVersion'] != 2) ||
@@ -56,24 +59,42 @@ class TextReplacementStore extends ChangeNotifier {
           warning = '部分替换规则损坏，已跳过';
         }
       }
-      _snapshot = TextReplacementSnapshot(
-        enabled: raw['enabled'] as bool,
-        rules: rules,
-      );
+      _setRules(raw['enabled'] as bool, rules);
     } catch (_) {
       _loadFailed = true;
       warning = '无法读取替换规则，已使用默认设置';
+      _setRules(false, const []);
     }
   }
 
+  // A settings sync also reloads this store. Readers and active narration
+  // depend on the revision staying stable until the ordered rules change.
+  void _setRules(bool enabled, List<TextReplacementRule> rules) {
+    if (enabled == _snapshot.enabled && _sameRules(rules)) return;
+    _snapshot = TextReplacementSnapshot(
+      enabled: enabled,
+      rules: rules,
+      revision: _snapshot.revision + 1,
+    );
+  }
+
+  bool _sameRules(List<TextReplacementRule> rules) {
+    final current = _snapshot.rules;
+    if (current.length != rules.length) return false;
+    for (var i = 0; i < rules.length; i++) {
+      if (!mapEquals(current[i].toJson(), rules[i].toJson())) return false;
+    }
+    return true;
+  }
+
   Future<void> reload() async {
+    final previous = _snapshot;
+    final previousWarning = warning;
     _loaded = false;
-    _loadFailed = false;
-    warning = null;
-    _loading = null;
-    _snapshot = TextReplacementSnapshot(revision: _snapshot.revision + 1);
     await load();
-    notifyListeners();
+    if (!identical(previous, _snapshot) || previousWarning != warning) {
+      notifyListeners();
+    }
   }
 
   /// Merges missing replacement rules from [backup] (preserving local rules by id).
@@ -116,15 +137,15 @@ class TextReplacementStore extends ChangeNotifier {
         }),
       );
       if (!saved) throw StateError('替换规则保存失败');
-      _snapshot = TextReplacementSnapshot(
-        enabled: enabled,
-        rules: immutable,
-        revision: _snapshot.revision + 1,
-      );
+      final previous = _snapshot;
+      final previousWarning = warning;
+      _setRules(enabled, immutable);
       _loadFailed = false;
       _loaded = true;
       warning = null;
-      notifyListeners();
+      if (!identical(previous, _snapshot) || previousWarning != warning) {
+        notifyListeners();
+      }
     });
     late final Future<void> tail;
     void clear() {

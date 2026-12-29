@@ -135,6 +135,12 @@ class ReaderTurnSettings extends StatelessWidget {
           backgroundColor: paperOverridden ? preset.backgroundColor : null,
           textColor: paperOverridden ? preset.textColor : null,
         ),
+        if (!inlineChoices)
+          ReaderPageSpreadRow(
+            title: '横屏与平板分栏',
+            value: value.pageSpread,
+            onChanged: (spread) => onChanged(value.withPageSpread(spread)),
+          ),
         if (value.pageMode == ReaderPageMode.scroll)
           ReaderScrollModeSetting(
             value: value.scrollChapterMode,
