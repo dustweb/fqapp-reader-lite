@@ -48,6 +48,7 @@ import '../widgets/shell_dock_spacing.dart';
 import '../services/book_open_preferences.dart';
 import '../services/book_export_service.dart';
 import '../services/book_updates.dart';
+import '../widgets/legado_cache_sheet.dart';
 import '../widgets/legado_switch_sheet.dart';
 import '../services/cover_url_expiry.dart';
 import '../services/chapter_cache_store.dart';
@@ -125,6 +126,7 @@ part 'library_classic_chrome.dart';
 part 'library_classic_header.dart';
 part 'library_classic_views.dart';
 part 'library_classic_widgets.dart';
+part 'library_legado_updates.dart';
 part 'library_page_actions.dart';
 part 'library_shelf_chrome.dart';
 part 'library_shelf_entry.dart';
@@ -454,6 +456,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
   final _cachedPositions = <String, _ShelfChapterPosition>{};
   final _updateChecks = UpdateCheckGate();
   final _legadoUpdateChecks = UpdateCheckGate();
+  final _legadoReport = _LegadoUpdateReport();
 
   /// 离线缓存扫描结果（源限定键，如 `book:123`）。扫描完成前「已缓存」
   /// 来源筛选不匹配任何行，页面显示「正在检查离线缓存…」；扫描失败时
@@ -867,59 +870,24 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
     // A pull during an existing background sweep still checks community
     // sources. Never fetch all their catalogues on startup or tab switches.
     if (!force || !mounted || !_visible || _tab != 0) return;
-    await _legadoUpdateChecks.run(
-      _checkLegadoUpdates,
-      interval: Duration.zero,
-      force: true,
-    );
-  }
-
-  Future<void> _checkLegadoUpdates() async {
     if (widget.cacheStore != null && widget.legadoUpdates == null) return;
-    final books = [
+    await _refreshLegado([
       for (final entry in _shelf)
         if (entry.item.kind == 'book' &&
             LegadoReaderBridge.isLegadoItem(entry.item))
           entry.item,
-    ];
-    if (books.isEmpty) return;
-    var changed = false;
-    try {
-      final network = await (widget.connectivity ?? probeConnectivity)();
-      if (!mounted || network?.online != true) return;
-      await (widget.legadoUpdates ?? const LegadoUpdates()).check(
-        books,
-        cache: widget.cacheStore ?? ChapterCacheStore.instance,
-        isCurrent: (item) =>
-            mounted &&
-            _visible &&
-            _tab == 0 &&
-            ShelfStore.instance.containsItem(item),
-        onUpdated: (item, chapters) {
-          changed |= _applyChapterCount(item, chapters.length);
-          final key = ShelfIdentity.contentKeyOf(item);
-          final id = _historyByIdentity[key]?['chapterId']?.toString();
-          final index = chapters.indexWhere((c) => c.itemId == id);
-          final position = id != null && index >= 0
-              ? (id: id, sourceIndex: index, total: chapters.length)
-              : null;
-          if (_cachedPositions[key] != position) {
-            if (position == null) {
-              _cachedPositions.remove(key);
-            } else {
-              _cachedPositions[key] = position;
-            }
-            changed = true;
-          }
-        },
-      );
-    } catch (error, stack) {
-      AppLog.w('shelf', 'Legado 书架查更失败', error: error, stack: stack);
+    ]);
+  }
+
+  Future<void> _refreshLegadoBook(MediaItem item) async {
+    if (_legadoReport.running) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('书架正在查更，请稍候')));
+      return;
     }
-    if (mounted && changed) {
-      _shelfDirty = true;
-      if (_visible) _load();
-    }
+    await _refreshLegado([item]);
+    if (mounted && _legadoShelfCurrent) await _showLegadoReport();
   }
 
   Future<void> _checkUpdates() async {
@@ -1218,6 +1186,10 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   void _readShelfRecords() {
     final records = ShelfStore.instance.records();
+    // A switch from the reader or the quick menu also retires the old row.
+    if (!_legadoReport.running && _legadoReport.results.isNotEmpty) {
+      _legadoReport.prune();
+    }
     final collection = [
       for (final record in records)
         if (_isVideoKind(record.item.kind)) record,
@@ -1409,6 +1381,7 @@ mixin _LibraryPageStateBase on State<LibraryPage>, WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _legadoReport.dispose();
     DramaFeaturePreferences.visibility.removeListener(_onDramaChanged);
     WidgetsBinding.instance.removeObserver(this);
     shellVisibleTab.removeListener(_onShellVisibility);
@@ -1466,6 +1439,7 @@ class _LibraryPageState extends State<LibraryPage>
             // 6dp，再收紧夹缝让顶部整块回到“切换器”的体积。
             const SizedBox(height: 6),
           ],
+          if (_tab == 0 && !_editing) _legadoUpdateStrip(),
           Expanded(
             child: TabSwipeArea(
               index: _tab,

@@ -1308,6 +1308,7 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     guard webView === activeWebView else { return }
     pageNumber += 1
+    captured = false
     mainStatus = 0
   }
 
@@ -1347,6 +1348,7 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
   private func captureAndFinish() {
     guard !captured, let webView = activeWebView, pendingResult != nil else { return }
     captured = true
+    let page = pageNumber
     let finalUrl = webView.url?.absoluteString ?? activeSourceUrl
     // WKNavigationDelegate only sees navigation requests. The rendered page's
     // resource timing entries also cover subresources from this invocation.
@@ -1354,7 +1356,7 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
       "(window.performance && performance.getEntriesByType ? performance.getEntriesByType('resource').map(e => e.name) : [])"
     let script = "[document.documentElement ? document.documentElement.outerHTML : '', " + resources + "]"
     webView.evaluateJavaScript(script) { [weak self] value, _ in
-      guard let self = self, self.activeWebView === webView else { return }
+      guard let self = self, self.activeWebView === webView, self.pageNumber == page else { return }
       let data = value as? [Any]
       let htmlVal = data?.first
       if let data = data, data.count > 1, let urls = data[1] as? [String] {
@@ -1362,10 +1364,10 @@ final class LegadoWebViewBridge: NSObject, WKNavigationDelegate {
       }
       let html = htmlVal as? String ?? ""
       let finishWithJs: (String) -> Void = { jsRes in
-        guard self.activeWebView === webView else { return }
+        guard self.activeWebView === webView, self.pageNumber == page else { return }
         if !self.isProtectedHost(finalUrl), let host = URL(string: finalUrl)?.host?.lowercased() {
           webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
-            guard self.activeWebView === webView else { return }
+            guard self.activeWebView === webView, self.pageNumber == page else { return }
             let header = cookies
               .filter { host == $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased() || host.hasSuffix("." + $0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()) }
               .map { "\($0.name)=\($0.value)" }

@@ -5,12 +5,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
+import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/legado_book_pages.dart';
+import 'package:fqapp/pages/reader_page.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
 import 'package:fqapp/widgets/book_source_switcher.dart';
+
+import 'support/fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -30,6 +34,58 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     LegadoSourceStore.instance.resetForTest();
+  });
+  tearDownAll(disposeReaderPortTestConfiguration);
+
+  testWidgets('正文失败后重试，加载期间保留章节和书源，成功后恢复阅读', (tester) async {
+    setSingleChapterPrefs({'reader_page_mode': 'scroll'});
+    const book = LegadoBookItem(
+      sourceUrl: 'https://search-only.example.test',
+      sourceName: '纯搜索社区源',
+      bookUrl: 'https://search-only.example.test/book/42',
+      name: '山河',
+    );
+    final pending = Completer<String>();
+    var attempts = 0;
+    await pumpReaderWidget(
+      tester,
+      MaterialApp(
+        home: ReaderPage(
+          bookId: book.scopedBookId,
+          title: book.name,
+          shelfItem: LegadoReaderBridge.toShelfMediaItem(
+            searchOnlyLegado,
+            book,
+          ),
+          chapters: [Chapter(itemId: '1', title: '第一章 江边', volumeName: '')],
+          startIndex: 0,
+          localOnly: true,
+          readerStore: MemoryReaderStore(),
+          chapterCache: MemoryChapterCache(),
+          onSwitchBookSource: (_, _, _) async {},
+          chapterLoader: (_) async {
+            if (++attempts == 1) throw StateError('暂时不可用');
+            return pending.future;
+          },
+        ),
+      ),
+    );
+    await pumpReaderAndSettle(tester);
+    expect(
+      find.byKey(const ValueKey('reader-error-switch-source')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('重试'));
+    await tester.pump();
+    expect(find.text('正在加载正文'), findsOneWidget);
+    expect(find.text('第一章 江边'), findsOneWidget);
+    expect(find.text('当前书源 · 纯搜索社区源'), findsOneWidget);
+    pending.complete('雨停了，船靠了岸。');
+    await pumpReaderAndSettle(tester);
+    expect(find.text('正在加载正文'), findsNothing);
+    expect(find.textContaining('雨停了，船靠了岸。'), findsOneWidget);
+    expect(attempts, 2);
+    expect(tester.takeException(), isNull);
   });
 
   test(

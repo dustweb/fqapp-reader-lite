@@ -6,6 +6,7 @@ import '../models/media_item.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
 import '../services/legado_book_service.dart';
+import '../services/legado_http_client.dart';
 import '../services/legado_source_store.dart';
 import '../services/plugin_manager.dart';
 import '../services/user_facing_error.dart';
@@ -291,12 +292,12 @@ List<AggregatedNovelSearchCandidateGroup> groupNovelSearchCandidates(
   return List.unmodifiable(groups.values);
 }
 
-/// Cancels queued source calls and the in-flight Shuqi backend request. Legado
-/// and plugin loaders do not expose transport handles here; generation checks
-/// prevent their late completions from publishing into a newer query.
+/// Cancels queued calls, Shuqi, and the active built-in Legado HTTP requests.
+/// Custom loaders and plugins keep their slots until they actually finish.
 class AggregatedNovelSearchCancellation {
   /// The one Shuqi transport request owned by this aggregate query.
   final BackendRequest shuqiRequest = BackendRequest();
+  final _legadoRequests = <LegadoHttpCancellation>{};
   final Completer<void> _cancelledSignal = Completer<void>();
   bool _cancelled = false;
 
@@ -309,6 +310,10 @@ class AggregatedNovelSearchCancellation {
     _cancelled = true;
     _cancelledSignal.complete();
     shuqiRequest.cancel();
+    for (final request in _legadoRequests) {
+      request.cancel();
+    }
+    _legadoRequests.clear();
   }
 }
 
@@ -319,19 +324,19 @@ class AggregatedNovelSearchService {
     ShuqiSearchLoader? shuqiSearchLoader,
     AggregatedCancellableShuqiSearchLoader? cancellableShuqiSearchLoader,
     AggregatedPluginSearchLoader? pluginSearchLoader,
-    AggregatedLegadoSearchLoader? legadoSearchLoader,
+    this._legadoSearchLoader,
     this.maxConcurrentSources = 6,
-    this.sourceTimeout = const Duration(seconds: 15),
-  }) : _pluginCatalogLoader = pluginCatalogLoader ?? _loadPlugins,
+    Duration? sourceTimeout,
+  }) : sourceTimeout = sourceTimeout ?? const Duration(seconds: 15),
+       _legadoTimeout = sourceTimeout ?? LegadoHttpClient.callTimeout,
+       _pluginCatalogLoader = pluginCatalogLoader ?? _loadPlugins,
        _legadoCatalogLoader = legadoCatalogLoader ?? _loadLegadoSources,
        _shuqiSearchLoader = shuqiSearchLoader ?? ApiClient.instance.shuqiSearch,
        _cancellableShuqiSearchLoader =
            cancellableShuqiSearchLoader ??
            (shuqiSearchLoader == null ? _defaultCancellableShuqiSearch : null),
        _pluginSearchLoader =
-           pluginSearchLoader ?? PluginManager.instance.search,
-       _legadoSearchLoader =
-           legadoSearchLoader ?? LegadoBookService.instance.search {
+           pluginSearchLoader ?? PluginManager.instance.search {
     if (maxConcurrentSources < 1) {
       throw ArgumentError.value(
         maxConcurrentSources,
@@ -346,9 +351,10 @@ class AggregatedNovelSearchService {
   final ShuqiSearchLoader _shuqiSearchLoader;
   final AggregatedCancellableShuqiSearchLoader? _cancellableShuqiSearchLoader;
   final AggregatedPluginSearchLoader _pluginSearchLoader;
-  final AggregatedLegadoSearchLoader _legadoSearchLoader;
+  final AggregatedLegadoSearchLoader? _legadoSearchLoader;
   final int maxConcurrentSources;
   final Duration sourceTimeout;
+  final Duration _legadoTimeout;
 
   static final _SourcePermitPool _defaultSourcePermitPool = _SourcePermitPool(
     6,
@@ -559,9 +565,9 @@ class AggregatedNovelSearchService {
           (provider: NovelSearchProvider.legado, id: source.sourceId),
           source.bookSourceName,
           () async {
-            final books = mergeLegadoSearchBooks(
-              await _legadoSearchLoader(source, query),
-            );
+            final search =
+                _legadoSearchLoader ?? LegadoBookService.instance.search;
+            final books = mergeLegadoSearchBooks(await search(source, query));
             late final sourceKey = source.sourceKey;
             return [
               for (final book in books)
@@ -605,12 +611,15 @@ class AggregatedNovelSearchService {
         final index = nextTask++;
         if (index >= tasks.length) return;
         final task = tasks[index];
+        final budget = task.target.provider == NovelSearchProvider.legado
+            ? _legadoTimeout
+            : sourceTimeout;
         final taskWatch = Stopwatch()..start();
         _SourcePermit? permit;
         try {
           permit = await _sourcePermitPool.acquire(
             cancellation: cancellation,
-            timeout: sourceTimeout,
+            timeout: budget,
           );
         } on TimeoutException catch (error) {
           if (cancellation?.isCancelled == true) return;
@@ -626,19 +635,25 @@ class AggregatedNovelSearchService {
           return;
         }
 
-        final remaining = sourceTimeout - taskWatch.elapsed;
+        final remaining = budget - taskWatch.elapsed;
         if (remaining <= Duration.zero) {
           permit.release();
           publish(
             index,
-            _failedOutcome(task, TimeoutException('等待来源并发名额超时', sourceTimeout)),
+            _failedOutcome(task, TimeoutException('等待来源并发名额超时', budget)),
           );
           continue;
         }
 
         final sourcePermit = permit;
+        final request =
+            _legadoSearchLoader == null &&
+                task.target.provider == NovelSearchProvider.legado
+            ? LegadoHttpCancellation()
+            : null;
+        if (request != null) cancellation?._legadoRequests.add(request);
         final sourceFuture = Future<List<AggregatedNovelSearchEntry>>.sync(
-          task.run,
+          () => request?.run(task.run) ?? task.run(),
         );
         // The UI-facing timeout/cancellation may finish first, but the actual
         // provider slot stays occupied until the unabortable loader settles.
@@ -657,8 +672,11 @@ class AggregatedNovelSearchService {
           if (cancellation?.isCancelled == true) return;
           publish(index, _SourceOutcome(entries: entries));
         } catch (error) {
+          if (error is TimeoutException) request?.cancel();
           if (cancellation?.isCancelled == true) return;
           publish(index, _failedOutcome(task, error));
+        } finally {
+          if (request != null) cancellation?._legadoRequests.remove(request);
         }
       }
     }

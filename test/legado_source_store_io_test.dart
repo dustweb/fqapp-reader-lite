@@ -302,19 +302,33 @@ void main() {
     'LegadoSourceManagerPage batch-validates and disables failed sources',
     (tester) async {
       final store = LegadoSourceStore.instance;
-      await store.upsertAll(LegadoBookSource.parseJsonText(sampleJsonArray));
+      const slow = LegadoBookSource(
+        bookSourceName: '暂时超时源C',
+        bookSourceUrl: 'https://slow.test',
+        bookSourceGroup: '精选',
+      );
+      await store.upsertAll([
+        ...LegadoBookSource.parseJsonText(sampleJsonArray),
+        slow,
+      ]);
 
       await tester.pumpWidget(
         MaterialApp(
           home: LegadoSourceManagerPage(
             validator: (src) async {
               final ok = src.bookSourceUrl == 'https://example-a.test';
+              final timeout = src.sourceId == slow.sourceId;
               return LegadoSourceCheckResult(
                 sourceUrl: src.bookSourceUrl,
                 ok: ok,
+                issue: timeout ? LegadoCheckIssue.network : null,
                 elapsedMs: ok ? 120 : 8000,
                 stage: '搜索校验',
-                message: ok ? '正常' : '连接超时',
+                message: ok
+                    ? '正常'
+                    : timeout
+                    ? '连接超时'
+                    : '搜索规则错误',
               );
             },
           ),
@@ -328,8 +342,9 @@ void main() {
       await tester.tap(find.byTooltip('批量校验失效源'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('可用 1 个，失效 1 个'), findsOneWidget);
-      expect(find.textContaining('校验失败（搜索校验）：连接超时'), findsOneWidget);
+      expect(find.textContaining('可用 1 个，网络或站点异常 1 个，失效 1 个'), findsOneWidget);
+      expect(find.textContaining('网络或站点异常（搜索校验）：连接超时'), findsOneWidget);
+      expect(find.textContaining('校验失败（搜索校验）：搜索规则错误'), findsOneWidget);
 
       await tester.tap(find.text('禁用失效源'));
       await tester.pumpAndSettle();
@@ -340,6 +355,22 @@ void main() {
         contains('失效'),
       );
       expect(store.findByUrl('https://example-a.test')?.enabled, isTrue);
+      expect(store.findByUrl(slow.sourceId)?.enabled, isTrue);
+      expect(store.findByUrl(slow.sourceId)?.groups, slow.groups);
     },
   );
+
+  test('重启后只保留原有分组与耗时，不把历史标记作为批量禁用凭据', () async {
+    final store = LegadoSourceStore.instance;
+    final source = LegadoBookSource.parseJsonText(
+      sampleJsonArray,
+    ).first.copyWith(bookSourceGroup: '精选,搜索失效,失效', respondTime: 180000);
+    await store.upsertAll([source]);
+    store.resetForTest();
+    await store.init();
+    expect(store.checkResultOf(source.sourceId), isNull);
+    expect(await store.disableFailedSources(), 0);
+    expect(store.enabledSources.single.groups, source.groups);
+    expect(store.enabledSources.single.respondTime, 180000);
+  });
 }

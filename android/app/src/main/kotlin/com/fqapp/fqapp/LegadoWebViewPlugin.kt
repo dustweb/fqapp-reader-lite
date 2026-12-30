@@ -145,6 +145,8 @@ class LegadoWebViewPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCa
         }
         var mainStatus = 0
         var captured = false
+        var pageNumber = 0L
+        var startedUrl: String? = null
 
         // Inject ONLY this source's isolated cookies for this specific non-protected URL.
         val cookieManager = CookieManager.getInstance()
@@ -222,13 +224,14 @@ class LegadoWebViewPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCa
             autoCaptureRunnable?.let { handler.removeCallbacks(it) }
             autoCaptureRunnable = null
 
+            val page = pageNumber
             val finalUrl = browser.url.orEmpty().ifEmpty { url }
             browser.evaluateJavascript("(function(){return document.documentElement ? document.documentElement.outerHTML : '';})()") { rawHtml ->
-                if (pending !== result || webView !== browser) return@evaluateJavascript
+                if (pending !== result || webView !== browser || page != pageNumber) return@evaluateJavascript
                 val decodedHtml = decodeJsString(rawHtml)
                 if (js.isNotEmpty()) {
                     browser.evaluateJavascript(js) jsCallback@{ rawJs ->
-                        if (pending !== result || webView !== browser) return@jsCallback
+                        if (pending !== result || webView !== browser || page != pageNumber) return@jsCallback
                         val decodedJs = decodeJsString(rawJs)
                         completeWithPayload(
                             finalUrl = finalUrl,
@@ -294,6 +297,11 @@ class LegadoWebViewPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCa
                 }
 
                 override fun onPageStarted(view: WebView, pageUrl: String?, favicon: Bitmap?) {
+                    if (pending !== result || webView !== view) return
+                    // A redirect can start while DOM or JS evaluation is in flight.
+                    pageNumber++
+                    startedUrl = pageUrl
+                    captured = false
                     mainStatus = 0
                     progress.visibility = View.VISIBLE
                     autoCaptureRunnable?.let { handler.removeCallbacks(it) }
@@ -308,16 +316,19 @@ class LegadoWebViewPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCa
                 }
 
                 override fun onPageFinished(view: WebView, pageUrl: String?) {
+                    if (captured || pending !== result || webView !== view) return
+                    // A dynamic page may change its URL via history.replaceState.
+                    if (pageUrl != null && pageUrl != startedUrl && pageUrl != view.url) return
+                    val page = pageNumber
                     progress.visibility = View.GONE
                     CookieManager.getInstance().flush()
-                    if (captured || pending !== result || webView !== view) return
 
                     // Check if the rendered page is a human/Cloudflare challenge interstitial.
                     // Never attempt to bypass or click challenges — keep visible UI open for user!
                     view.evaluateJavascript(
                         "(function(){return JSON.stringify({t: document.title || '', b: (document.body && document.body.innerText ? document.body.innerText.slice(0, 600) : ''), h: (document.documentElement ? document.documentElement.outerHTML.slice(0, 1500) : '')});})()"
                     ) { infoRaw ->
-                        if (pending !== result || webView !== view) return@evaluateJavascript
+                        if (captured || pending !== result || webView !== view || pageNumber != page) return@evaluateJavascript
                         val infoText = decodeJsString(infoRaw)
                         val isChallenge = looksLikeChallengePage(infoText)
                         if (isChallenge) {
@@ -325,7 +336,7 @@ class LegadoWebViewPlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCa
                         } else if (!interactive) {
                             // Clean non-challenge page loaded: wait briefly for dynamic JS DOM, then capture.
                             val task = Runnable {
-                                if (!captured && pending != null && webView === view) {
+                                if (!captured && pending === result && webView === view && pageNumber == page) {
                                     captureAndFinish(view)
                                 }
                             }

@@ -11,6 +11,7 @@ import '../models/shuqi_book.dart';
 import 'pending_local_marks_store.dart';
 import 'reader_bookmark_store.dart';
 import 'reader_underline_store.dart';
+import 'shelf_store.dart';
 import 'startup_failure.dart';
 
 part 'history_trim.dart';
@@ -416,19 +417,43 @@ class LibraryStore implements ReaderStore {
     }
   }
 
+  // A switched edition retains its own resume point for offline reading and
+  // switching back. Only the selected edition belongs in Recent / Continue.
+  Map<String, dynamic>? _visibleHistory(dynamic key) {
+    final record = _historyRecord(_histBox.get(key), id: key.toString());
+    if (key is String &&
+        key.startsWith('legado:') &&
+        record?['kind'] == 'book' &&
+        record?['legadoSwitchedTo'] is String) {
+      return null;
+    }
+    return record;
+  }
+
   /// A single readable record survives [historySnapshot]'s deduplication.
   bool get hasHistory =>
-      isInitialized &&
-      _histBox.keys.any(
-        (key) => _historyRecord(_histBox.get(key), id: key.toString()) != null,
-      );
+      isInitialized && _histBox.keys.any((key) => _visibleHistory(key) != null);
 
-  List<Map<String, dynamic>> historySnapshot() {
+  /// Include switched-away editions. They can be opened again offline even
+  /// though they are absent from the deduplicated recent history.
+  bool historyUsesCover(bool Function(String) matches) =>
+      isInitialized &&
+      _histBox.values.any((row) {
+        final cover = row is Map ? row['cover'] : null;
+        return cover is String && matches(cover);
+      });
+
+  /// Recent books reflect the current shelf edit. The stored resume record
+  /// and backups keep the source cover even when a local image is removed.
+  List<Map<String, dynamic>> historySnapshot() =>
+      _historySnapshot(withShelfCovers: true);
+
+  List<Map<String, dynamic>> _historySnapshot({bool withShelfCovers = false}) {
     if (!isInitialized) return const [];
     historySnapshotBuilds++;
     final byIdentity = <(String, String, String), Map<String, dynamic>>{};
     for (final key in _histBox.keys) {
-      final record = _historyRecord(_histBox.get(key), id: key.toString());
+      final record = _visibleHistory(key);
       if (record == null) continue;
       final identity = _historyIdentity(record);
       final previous = byIdentity[identity];
@@ -439,6 +464,15 @@ class LibraryStore implements ReaderStore {
       if (previous == null ||
           (scoped && !previousScoped) ||
           (scoped == previousScoped && time > previousTime)) {
+        final (source, kind, contentId) = identity;
+        if (withShelfCovers &&
+            kind == 'book' &&
+            source.startsWith('legado_') &&
+            contentId.startsWith('legado:')) {
+          final shelfKey = ShelfStore.keyFor(kind, contentId, source: source);
+          final cover = ShelfStore.instance.editedCoverOfKey(shelfKey);
+          if (cover != null) record['cover'] = cover;
+        }
         byIdentity[identity] = record;
       }
     }
@@ -469,7 +503,7 @@ class LibraryStore implements ReaderStore {
       for (final key in _watchedBox.keys)
         key.toString(): _watchedRecord(_watchedBox.get(key)),
     };
-    if (!acceptsCurrent(historySnapshot(), oldWatched)) return false;
+    if (!acceptsCurrent(_historySnapshot(), oldWatched)) return false;
     final oldKeys = <dynamic>[];
     for (final key in _histBox.keys) {
       final record = _historyRecord(_histBox.get(key), id: key.toString());
@@ -522,7 +556,7 @@ class LibraryStore implements ReaderStore {
   >
   backupSnapshot() => _serializeResult(
     () async => (
-      history: historySnapshot(),
+      history: _historySnapshot(),
       watched: {
         for (final key in _watchedBox.keys)
           key.toString(): _watchedRecord(_watchedBox.get(key)),
@@ -543,7 +577,7 @@ class LibraryStore implements ReaderStore {
     final guard = ReadingDataWriteGuard(this);
     return _serializeResult(() async {
       if (!guard.canWriteHistory) throw StateError('历史已清理，请重新导入');
-      final identities = historySnapshot().map(_historyIdentity).toSet();
+      final identities = _historySnapshot().map(_historyIdentity).toSet();
       final historyWrites = <String, dynamic>{};
       var addedHistory = 0;
       for (final entry in history) {
@@ -801,6 +835,83 @@ class LibraryStore implements ReaderStore {
   Future<void> addHistory(Map<String, dynamic> entry) {
     return _serialize(() => _addHistoryInWrite(entry));
   }
+
+  /// Keep both editions under the history write lock until the shelf swap
+  /// succeeds. A concurrent progress save or clear wins over a stale preview.
+  Future<void> switchLegadoHistory({
+    required String from,
+    required String to,
+    required Map<String, dynamic>? expectedFrom,
+    required Map<String, dynamic>? expectedTo,
+    required Map<String, dynamic>? progress,
+    required bool sameWork,
+    required Future<void> Function() commit,
+  }) => _serialize(() async {
+    if (from == to ||
+        !from.startsWith('legado:') ||
+        !to.startsWith('legado:')) {
+      throw StateError('无效的书源版本');
+    }
+    final original = _histBox.get(from);
+    final prior = _histBox.get(to);
+    if (!mapEquals(_historyRecord(original, id: from), expectedFrom) ||
+        !mapEquals(_historyRecord(prior, id: to), expectedTo)) {
+      throw StateError('阅读记录已变化，请重新换源');
+    }
+    if (progress == null) return commit();
+    final retire = sameWork && original is Map;
+    try {
+      await _histBox.putAll({
+        if (retire) from: {...original, 'legadoSwitchedTo': to},
+        to: _historyRecord(progress, id: to),
+      });
+      _localHistoryCount = null;
+      await _histBox.flush();
+      await commit();
+    } catch (_) {
+      await _histBox.putAll({if (retire) from: original, to: ?prior});
+      if (prior == null) await _histBox.delete(to);
+      rethrow;
+    }
+  });
+
+  /// Undo only rows still carrying this switch's writes. A later save or
+  /// history clear must not be overwritten when recovery is retried.
+  Future<void> recoverLegadoHistory({
+    required String from,
+    required String to,
+    required Map<String, dynamic>? original,
+    required Map<String, dynamic>? prior,
+    required Map<String, dynamic> progress,
+  }) => _serialize(() async {
+    if (from == to ||
+        !from.startsWith('legado:') ||
+        !to.startsWith('legado:') ||
+        progress['id'] != to ||
+        (prior != null && prior['id'] != to) ||
+        (original != null && original['id'] != from)) {
+      throw const FormatException('换源恢复记录的版本不一致');
+    }
+    if (original != null &&
+        mapEquals(_historyRecord(_histBox.get(from), id: from), {
+          ...original,
+          'legadoSwitchedTo': to,
+        })) {
+      await _histBox.put(from, original);
+    }
+    if (mapEquals(
+      _historyRecord(_histBox.get(to), id: to),
+      _historyRecord(progress, id: to),
+    )) {
+      if (prior == null) {
+        await _histBox.delete(to);
+      } else {
+        await _histBox.put(to, prior);
+      }
+    }
+    _localHistoryCount = null;
+    await _histBox.flush();
+  });
 
   /// A source refresh only relocates an existing position. If the reader saved
   /// a newer one or the user cleared history, let the refresh roll back.

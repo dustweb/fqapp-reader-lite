@@ -1629,6 +1629,14 @@ extension _ReaderPageBuild on _ReaderPageState {
           ),
         );
 
+  Future<void> _toggleReaderShelf({ValueChanged<String>? onMessage}) =>
+      toggleShelf(
+        context,
+        _shelfEntry,
+        onMessage: onMessage,
+        onToggle: widget.onToggleShelf,
+      );
+
   Widget _buildClassicToolbar(ReaderThemePreset preset) {
     // The shelf icon must follow shelf writes without rebuilding the page.
     return ValueListenableBuilder<int>(
@@ -1648,9 +1656,7 @@ extension _ReaderPageBuild on _ReaderPageState {
         onBack: () => Navigator.of(context).pop(),
         onCache: () => unawaited(_openBookCache()),
         onToggleComments: _toggleParagraphComments,
-        onShelf: () => unawaited(
-          toggleShelf(context, _shelfEntry, onMessage: _showMessage),
-        ),
+        onShelf: () => unawaited(_toggleReaderShelf(onMessage: _showMessage)),
         onShare: widget.localOnly || _readerBookIsImported
             ? null
             : () => unawaited(_shareBook()),
@@ -1793,12 +1799,12 @@ extension _ReaderPageBuild on _ReaderPageState {
         await _switchBookSource();
       case 'comments':
         await _showIdeas(focusParaIndex: _chapterEndParagraph());
+      case 'paragraph-bubbles':
+        _toggleParagraphComments();
       case 'refresh-chapter':
         await _refreshCurrentOnlineChapter();
       case 'shelf':
-        await toggleShelf(context, _shelfEntry);
-      case 'paragraph-bubbles':
-        _toggleParagraphComments();
+        await _toggleReaderShelf();
       case 'bookmarks':
         await _showBookmarks();
       case 'find':

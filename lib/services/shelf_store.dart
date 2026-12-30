@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as path;
@@ -311,8 +313,10 @@ class ShelfStore {
 
   /// Read just the edited cover from the in-memory shelf for search/detail.
   /// An empty edit clears the override. Use the source-qualified key.
-  String? editedCoverOf(MediaItem item) {
-    final raw = _openBox?.get(keyOf(item));
+  String? editedCoverOf(MediaItem item) => editedCoverOfKey(keyOf(item));
+
+  String? editedCoverOfKey(String storageKey) {
+    final raw = _openBox?.get(storageKey);
     if (raw is! Map || !_editedFields(raw).contains('cover')) return null;
     final path = raw['cover'];
     if (path is! String || path.trim().isEmpty) return null;
@@ -441,17 +445,10 @@ class ShelfStore {
     _revision.value++;
   }
 
-  /// Re-key one edition without toggling or overwriting another shelf book.
-  /// The original remains readable until its replacement has been persisted.
-  Future<void> replaceBookSource(ShelfRecord expected, MediaItem target) async {
-    final box = _openBox;
-    if (box == null) throw StateError('书架尚未初始化');
-    final from = keyOf(expected.item);
-    final to = keyOf(target);
-    final old = recordOfKey(from);
-    if (old == null || old.addedAt != expected.addedAt || box.containsKey(to)) {
-      throw StateError('书架已变化，请重新打开后换源');
-    }
+  static Map<String, dynamic> _sourceReplacement(
+    ShelfRecord old,
+    MediaItem target,
+  ) {
     final keep = old.editedFields.contains;
     final updated = old.copyWith(
       item: target.copyWith(
@@ -462,10 +459,42 @@ class ShelfStore {
         categories: keep('categories') ? old.item.categories : null,
       ),
     );
+    return _recordOfRecord(updated);
+  }
+
+  static String replacementSnapshot(ShelfRecord old, MediaItem target) =>
+      jsonEncode(_sourceReplacement(old, target));
+
+  Future<void> flushSourceReplacement() async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    await box.flush();
+  }
+
+  /// Re-key one edition without toggling or overwriting another shelf book.
+  /// The original remains readable until its replacement has been persisted.
+  Future<void> replaceBookSource(
+    ShelfRecord expected,
+    MediaItem target, {
+    required Future<void> Function() beforeRemove,
+  }) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    final from = keyOf(expected.item);
+    final to = keyOf(target);
+    final old = recordOfKey(from);
+    if (old == null ||
+        jsonEncode(_recordOfRecord(old)) !=
+            jsonEncode(_recordOfRecord(expected)) ||
+        box.containsKey(to)) {
+      throw StateError('书架已变化，请重新打开后换源');
+    }
     final original = box.get(from);
-    final next = _recordOfRecord(updated);
+    final next = _sourceReplacement(old, target);
     await box.put(to, next);
     try {
+      await box.flush();
+      await beforeRemove();
       if (!identical(box.get(from), original) ||
           !identical(box.get(to), next)) {
         throw StateError('书架已变化，请重新打开后换源');
@@ -477,6 +506,25 @@ class ShelfStore {
     } finally {
       _revision.value++;
     }
+  }
+
+  /// When both entries survived, remove only the provisional copy written
+  /// by this swap. Once the original has gone the swap was committed.
+  Future<bool> recoverSourceReplacement(
+    String from,
+    String to,
+    String snapshot,
+  ) async {
+    final box = _openBox;
+    if (box == null) throw StateError('书架尚未初始化');
+    if (!box.containsKey(from)) return box.containsKey(to);
+    final target = box.get(to);
+    if (target is Map && jsonEncode(target) == snapshot) {
+      await box.delete(to);
+      await box.flush();
+      _revision.value++;
+    }
+    return false;
   }
 
   /// Adds the item, or removes it when it is already on the shelf.

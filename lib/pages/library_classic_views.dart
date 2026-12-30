@@ -239,6 +239,7 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
     return Column(
       children: [
         if (!_editing && tab != 1) _classicToolbar(palette, tab),
+        if (tab == 0 && !_editing) _legadoUpdateStrip(),
         if (_insideFolderForTab(tab) && !_editing)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -531,6 +532,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             return BookshelfGridCard(
               key: ValueKey('shelf-grid-${entry.selectionKey}'),
               item: entry.item,
+              coverAction: tab == 0
+                  ? _itemActionButton(entry, onCover: true)
+                  : null,
               badgeText: unread ? null : entry.badgeText,
               coverBadge: unread ? _unreadBadge(entry) : null,
               infoText: unread ? null : entry.infoText,
@@ -594,6 +598,9 @@ mixin _LibraryClassicViews on _LibraryClassicHeader {
             horizontal: layout.horizontal,
             key: ValueKey('shelf-double-${entry.selectionKey}'),
             item: entry.item,
+            coverAction: tab == 0
+                ? _itemActionButton(entry, onCover: true)
+                : null,
             badgeText: unread ? null : entry.badgeText,
             coverBadge: unread ? _unreadBadge(entry) : null,
             subtitleText: entry.subtitleText,

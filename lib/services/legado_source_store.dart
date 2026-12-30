@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpDate, HttpException;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -78,7 +79,8 @@ class LegadoSourceStore extends ChangeNotifier {
   Map<String, LegadoBookSource>? _bookIndex;
   static final _bookIdPattern = RegExp(r'^legado:([0-9a-f]{12}):[0-9a-f]{16}$');
   final Map<String, LegadoSourceCheckResult> _checkResults = {};
-  final Map<String, Map<String, String>> _cookieCache = {};
+  final Map<String, _SourceCookies> _cookieCache = {};
+  final Map<String, int> _sessionVersions = {};
   final Map<String, String> _loginHeaderCache = {};
   final Map<String, String> _variableCache = {};
 
@@ -591,10 +593,15 @@ class LegadoSourceStore extends ChangeNotifier {
     final applied = <String, LegadoSourceCheckResult>{};
     final next = _sources.map((source) {
       final result = results[source];
-      if (result == null || result.sourceUrl != source.sourceId) {
+      if (result == null ||
+          result.sourceUrl != source.sourceId ||
+          result.issue == LegadoCheckIssue.cancelled) {
         return source;
       }
       applied[result.sourceUrl] = result;
+      if (result.canRetry && !result.failed) {
+        return source.copyWith(respondTime: result.elapsedMs);
+      }
       final groups = source.groups;
       final changed =
           result.failedGroups.any((g) => !groups.contains(g)) ||
@@ -604,7 +611,7 @@ class LegadoSourceStore extends ChangeNotifier {
                 !result.failedGroups.contains(g),
           );
       return source.copyWith(
-        respondTime: result.ok ? result.elapsedMs : 180000,
+        respondTime: result.failed ? 180000 : result.elapsedMs,
         bookSourceGroup: changed
             ? {
                 ...groups.where((g) => !result.checkedGroups.contains(g)),
@@ -627,7 +634,7 @@ class LegadoSourceStore extends ChangeNotifier {
         final result = _checkResults[source.sourceId];
         if (!source.enabled ||
             result == null ||
-            result.ok ||
+            !result.failed ||
             (selected != null && !selected.contains(result))) {
           return source;
         }
@@ -644,45 +651,50 @@ class LegadoSourceStore extends ChangeNotifier {
 
   // ── Per-source isolated cookie jar, login headers, and variables ───────────
 
-  Future<Map<String, String>> _loadCookies(String sourceKey) async {
+  /// Requests that started before a clear must not restore the old session.
+  int sessionVersion(String sourceKey) => _sessionVersions[sourceKey] ?? 0;
+
+  Future<_SourceCookies> _loadCookies(String sourceKey) async {
     final cached = _cookieCache[sourceKey];
     if (cached != null) return cached;
+    final version = sessionVersion(sourceKey);
     try {
       final prefs = await _getPrefs();
-      final raw = prefs.getString('$_cookiesPrefsPrefix$sourceKey');
-      final map = <String, String>{};
-      if (raw != null && raw.isNotEmpty) {
-        try {
-          final decoded = jsonDecode(raw);
-          if (decoded is Map) {
-            decoded.forEach((k, v) => map[k.toString()] = v.toString());
-          }
-        } catch (_) {}
-      }
-      _cookieCache[sourceKey] = map;
-      return map;
+      if (sessionVersion(sourceKey) != version) return _SourceCookies();
+      return _cookieCache.putIfAbsent(sourceKey, () {
+        final raw = prefs.getString('$_cookiesPrefsPrefix$sourceKey');
+        return _SourceCookies(raw);
+      });
     } catch (_) {
-      // Optional per-source cookie state failure must degrade to empty instead
-      // of crashing source requests or poisoning the in-memory cache.
-      return <String, String>{};
+      // Leave the cache uninitialized so a later read can recover.
+      return _SourceCookies();
     }
   }
 
-  Future<String> getCookieHeader(String sourceKey, {String? key}) async {
-    final cookies = await _loadCookies(sourceKey);
-    if (key != null && key.isNotEmpty) {
-      return cookies[key] ?? '';
-    }
-    return cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
-  }
+  Future<String> getCookieHeader(String sourceKey, {String? key}) async =>
+      (await _loadCookies(sourceKey)).header(key);
 
   /// Synchronous snapshot of loaded cookies for JS `cookie.getCookie(...)`.
-  String getCookieHeaderSync(String sourceKey, {String? key}) {
-    final cookies = _cookieCache[sourceKey] ?? const <String, String>{};
-    if (key != null && key.isNotEmpty) {
-      return cookies[key] ?? '';
+  String getCookieHeaderSync(String sourceKey, {String? key}) =>
+      _cookieCache[sourceKey]?.header(key) ?? '';
+
+  Future<void> _saveCookies(String sourceKey, _SourceCookies cookies) async {
+    final prefs = await _getPrefs();
+    if (_cookieCache[sourceKey] != cookies) return;
+    await prefs.setString(
+      '$_cookiesPrefsPrefix$sourceKey',
+      jsonEncode(cookies),
+    );
+  }
+
+  /// Each Set-Cookie has independent lifetime attributes. In contrast,
+  /// WebView and script Cookie headers contain a list of name/value pairs.
+  Future<void> applySetCookies(String sourceKey, List<String> fields) async {
+    final cookies = await _loadCookies(sourceKey);
+    for (final field in fields) {
+      cookies.applySetCookie(field);
     }
-    return cookies.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    await _saveCookies(sourceKey, cookies);
   }
 
   Future<void> mergeCookiesFromHeader(
@@ -690,50 +702,40 @@ class LegadoSourceStore extends ChangeNotifier {
     String cookieHeader,
   ) async {
     final cookies = await _loadCookies(sourceKey);
-    for (final part in cookieHeader.split(';')) {
-      final eq = part.indexOf('=');
-      if (eq <= 0) continue;
-      final k = part.substring(0, eq).trim();
-      final v = part.substring(eq + 1).trim();
-      final lower = k.toLowerCase();
-      if (lower == 'path' ||
-          lower == 'domain' ||
-          lower == 'expires' ||
-          lower == 'max-age' ||
-          lower == 'samesite' ||
-          lower == 'secure' ||
-          lower == 'httponly') {
-        continue;
-      }
-      if (k.isNotEmpty) {
-        cookies[k] = v;
-      }
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      '$_cookiesPrefsPrefix$sourceKey',
-      jsonEncode(cookies),
-    );
+    cookies.merge(cookieHeader);
+    await _saveCookies(sourceKey, cookies);
   }
 
   void setCookieSync(String sourceKey, String cookieHeader) {
-    final cookies = _cookieCache.putIfAbsent(sourceKey, () => {});
-    for (final part in cookieHeader.split(';')) {
-      final eq = part.indexOf('=');
-      if (eq <= 0) continue;
-      final k = part.substring(0, eq).trim();
-      final v = part.substring(eq + 1).trim();
-      if (k.isNotEmpty) cookies[k] = v;
-    }
-    SharedPreferences.getInstance().then((prefs) {
-      prefs.setString('$_cookiesPrefsPrefix$sourceKey', jsonEncode(cookies));
-    });
+    final cookies = _cookieCache.putIfAbsent(sourceKey, _SourceCookies.new);
+    cookies.merge(cookieHeader);
+    _saveCookies(sourceKey, cookies);
   }
 
-  Future<void> removeCookies(String sourceKey) async {
-    _cookieCache.remove(sourceKey);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('$_cookiesPrefsPrefix$sourceKey');
+  Future<void> removeCookies(String sourceKey) =>
+      _clearSession(sourceKey, cookiesOnly: true);
+
+  Future<void> _clearSession(
+    String sourceKey, {
+    required bool cookiesOnly,
+  }) async {
+    _sessionVersions[sourceKey] = sessionVersion(sourceKey) + 1;
+    final cleared = _cookieCache[sourceKey] = _SourceCookies();
+    if (!cookiesOnly) {
+      _loginHeaderCache[sourceKey] = '';
+      _variableCache[sourceKey] = '';
+    }
+    final prefs = await _getPrefs();
+    // A script can synchronously clear and then set new values. Do not
+    // remove a newer write if preferences initialization was still pending.
+    await Future.wait([
+      if (_cookieCache[sourceKey] == cleared && cleared.header(null).isEmpty)
+        prefs.remove('$_cookiesPrefsPrefix$sourceKey'),
+      if (!cookiesOnly && _loginHeaderCache[sourceKey] == '')
+        prefs.remove('$_loginHeaderPrefsPrefix$sourceKey'),
+      if (!cookiesOnly && _variableCache[sourceKey] == '')
+        prefs.remove('$_variablePrefsPrefix$sourceKey'),
+    ]);
   }
 
   Future<String> getLoginHeader(String sourceKey) async {
@@ -742,8 +744,7 @@ class LegadoSourceStore extends ChangeNotifier {
     try {
       final prefs = await _getPrefs();
       final val = prefs.getString('$_loginHeaderPrefsPrefix$sourceKey') ?? '';
-      _loginHeaderCache[sourceKey] = val;
-      return val;
+      return _loginHeaderCache.putIfAbsent(sourceKey, () => val);
     } catch (_) {
       return '';
     }
@@ -755,6 +756,7 @@ class LegadoSourceStore extends ChangeNotifier {
   Future<void> putLoginHeader(String sourceKey, String headerJson) async {
     _loginHeaderCache[sourceKey] = headerJson;
     final prefs = await _getPrefs();
+    if (_loginHeaderCache[sourceKey] != headerJson) return;
     await prefs.setString('$_loginHeaderPrefsPrefix$sourceKey', headerJson);
   }
 
@@ -764,8 +766,7 @@ class LegadoSourceStore extends ChangeNotifier {
     try {
       final prefs = await _getPrefs();
       final val = prefs.getString('$_variablePrefsPrefix$sourceKey') ?? '';
-      _variableCache[sourceKey] = val;
-      return val;
+      return _variableCache.putIfAbsent(sourceKey, () => val);
     } catch (_) {
       return '';
     }
@@ -777,6 +778,7 @@ class LegadoSourceStore extends ChangeNotifier {
   Future<void> setSourceVariable(String sourceKey, String value) async {
     _variableCache[sourceKey] = value;
     final prefs = await _getPrefs();
+    if (_variableCache[sourceKey] != value) return;
     await prefs.setString('$_variablePrefsPrefix$sourceKey', value);
   }
 
@@ -802,15 +804,8 @@ class LegadoSourceStore extends ChangeNotifier {
 
   /// Clear all isolated cookies, login headers, and custom variables for a
   /// single Legado book source. Never touches any other source or host login.
-  Future<void> clearSourceSession(String sourceKey) async {
-    _cookieCache.remove(sourceKey);
-    _loginHeaderCache.remove(sourceKey);
-    _variableCache.remove(sourceKey);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('$_cookiesPrefsPrefix$sourceKey');
-    await prefs.remove('$_loginHeaderPrefsPrefix$sourceKey');
-    await prefs.remove('$_variablePrefsPrefix$sourceKey');
-  }
+  Future<void> clearSourceSession(String sourceKey) =>
+      _clearSession(sourceKey, cookiesOnly: false);
 
   @visibleForTesting
   void resetForTest() {
@@ -819,11 +814,126 @@ class LegadoSourceStore extends ChangeNotifier {
     _bookIndex = null;
     _checkResults.clear();
     _cookieCache.clear();
+    _sessionVersions.clear();
     _loginHeaderCache.clear();
     _variableCache.clear();
     _activeSourceUrl = null;
     _initialized = false;
     _initFuture = null;
     preferencesProviderForTest = null;
+  }
+}
+
+/// A flat, per-source cookie jar. Existing string values remain readable.
+/// Expiring values carry an absolute deadline in the same preference write.
+class _SourceCookies {
+  final _values = <String, String>{};
+  final _expires = <String, int>{};
+
+  _SourceCookies([String? raw]) {
+    if (raw == null || raw.isEmpty) return;
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! Map<String, dynamic>) return;
+    decoded.forEach((name, value) {
+      if (value is String) {
+        _values[name] = value;
+      } else if (value case {
+        'value': final String text,
+        'expires': final int end,
+      }) {
+        _values[name] = text;
+        _expires[name] = end;
+      }
+    });
+  }
+
+  void _prune() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _expires.removeWhere((name, end) {
+      if (end > now) return false;
+      _values.remove(name);
+      return true;
+    });
+  }
+
+  Map<String, Object> toJson() {
+    _prune();
+    return {
+      for (final entry in _values.entries)
+        entry.key: _expires.containsKey(entry.key)
+            ? {'value': entry.value, 'expires': _expires[entry.key]}
+            : entry.value,
+    };
+  }
+
+  String header(String? key) {
+    _prune();
+    if (key != null && key.isNotEmpty) return _values[key] ?? '';
+    return _values.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  void merge(String header) {
+    for (final part in header.split(';')) {
+      final eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      final name = part.substring(0, eq).trim();
+      if (name.isEmpty ||
+          const {
+            'path',
+            'domain',
+            'expires',
+            'max-age',
+            'samesite',
+            'secure',
+            'httponly',
+          }.contains(name.toLowerCase())) {
+        continue;
+      }
+      final value = part.substring(eq + 1).trim();
+      // A WebView snapshot can echo a stored value without its attributes.
+      if (_values[name] != value) _expires.remove(name);
+      _values[name] = value;
+    }
+  }
+
+  void applySetCookie(String field) {
+    final parts = field.split(';');
+    final eq = parts.first.indexOf('=');
+    if (eq <= 0) return;
+    final name = parts.first.substring(0, eq).trim();
+    if (name.isEmpty) return;
+    int? age;
+    int? expires;
+    for (final attr in parts.skip(1)) {
+      final sep = attr.indexOf('=');
+      if (sep <= 0) continue;
+      final value = attr.substring(sep + 1).trim();
+      switch (attr.substring(0, sep).trim().toLowerCase()) {
+        case 'max-age':
+          age = int.tryParse(value);
+        case 'expires':
+          try {
+            expires = HttpDate.parse(value).millisecondsSinceEpoch;
+          } on HttpException {
+            // An invalid date does not invalidate the cookie itself.
+          }
+      }
+    }
+    if (age != null) {
+      expires =
+          DateTime.now().millisecondsSinceEpoch +
+          age.clamp(0, 253402300799) * 1000;
+    }
+    _values[name] = parts.first.substring(eq + 1).trim();
+    if (expires == null) {
+      _expires.remove(name);
+    } else {
+      _expires[name] = expires;
+    }
   }
 }

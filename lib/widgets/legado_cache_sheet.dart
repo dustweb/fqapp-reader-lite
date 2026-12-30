@@ -7,12 +7,14 @@ import '../models/legado_book_source.dart';
 import '../models/media_item.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/chapter_download.dart';
-import '../services/chapter_text_formatter.dart';
 import '../services/legado_book_service.dart';
+import '../services/legado_cache_batch.dart';
 import '../services/legado_cache_foreground.dart';
 import '../services/legado_cache_queue.dart';
+import '../services/legado_reader_bridge.dart';
 import '../services/legado_reader_catalogue.dart';
 import '../services/legado_source_store.dart';
+import '../services/legado_webview_client.dart';
 import '../services/reader_chapter_order.dart';
 import 'home/home_sheet.dart';
 import 'missing_text_chapters.dart';
@@ -29,68 +31,141 @@ Future<void> showLegadoCacheSheet(
   LegadoBookService? service,
   ChapterCache? cache,
 }) async {
-  final catalogue = LegadoReaderCatalogue(chapters);
-  if (catalogue.chapters.isEmpty) {
+  final batch = LegadoCacheBatch(
+    source: source,
+    book: book,
+    chapters: chapters,
+    cache: cache,
+    service: service,
+  );
+  if (batch.saved.chapters.isEmpty) {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('目录中没有可缓存的章节')));
     return;
   }
-  final order = ReaderChapterOrder.instance;
-  await order.load();
+  await ReaderChapterOrder.instance.load();
   if (!context.mounted || ModalRoute.isCurrentOf(context) == false) return;
-  final saved = catalogue.cachedBook(book);
-  final ordered = order.chapters(saved.id, saved.chapters);
-  final current = catalogue.readerIndex(currentIndex);
-  final start = order.isReversed(saved.id)
-      ? ordered.length - current - 1
-      : current;
-  final bookService = service ?? LegadoBookService.instance;
-  Future<String> load(Chapter chapter) async {
-    final text = await catalogue.load(source, book, chapter, bookService);
-    // The Legado text loader already resolved the entire body. A plain string
-    // would ask the shared downloader to re-fetch it for illustrations.
-    return ChapterContent.fromPlainText(
-      text,
-      illustrationsChecked: true,
-    ).toCacheText();
-  }
-
   await showHomeSheet<void>(
     context: context,
     title: '离线缓存',
-    children: [
-      _LegadoCachePanel(
-        source: source,
-        cache: cache ?? ChapterCacheStore.instance,
-        book: saved,
-        ordered: ordered,
-        start: start,
-        fromReader: fromReader,
-        loader: load,
-      ),
-    ],
+    children: [_LegadoCachePanel(batch, currentIndex, fromReader)],
   );
 }
 
-class _LegadoCachePanel extends StatefulWidget {
-  const _LegadoCachePanel({
-    required this.source,
-    required this.cache,
-    required this.book,
-    required this.ordered,
-    required this.start,
-    required this.fromReader,
-    required this.loader,
-  });
+/// Only an explicit tap on the cache action may fetch the directory. Opening
+/// the shelf menu, pausing or resuming a task does not need this lookup.
+Future<void> showShelfLegadoCacheSheet(
+  BuildContext context, {
+  required MediaItem item,
+  ChapterCache? cache,
+  LegadoBookService? service,
+}) async {
+  final store = LegadoSourceStore.instance;
+  final engine = service ?? LegadoBookService.instance;
+  LegadoBookSource? selected;
+  final probe = LegadoBackgroundProbe(
+    () =>
+        context.mounted &&
+        (selected == null || identical(store.findByKey(item.source), selected)),
+  );
+  Future<Widget> load() async {
+    await store.init();
+    final book = await LegadoReaderBridge.loadRememberedBook(item.id);
+    final source = selected = store.findByKey(item.source);
+    if (book == null ||
+        book.scopedBookId != item.id ||
+        source == null ||
+        source.sourceId != book.sourceUrl) {
+      return const Text('找不到原书或书源，请先重新打开书籍或换源。');
+    }
+    if (!source.enabled) {
+      return const Text('原书源已停用，请先启用或换源。');
+    }
+    await ReaderChapterOrder.instance.load();
+    return LegadoBookService.withSession<Widget>(source, () async {
+      probe.check();
+      final needInfo =
+          source.needsBookInitialization ||
+          (book.tocUrl.isEmpty &&
+              (source.ruleBookInfo?.tocUrl.trim().isNotEmpty ?? false));
+      final detail = needInfo ? await engine.bookInfo(source, book) : book;
+      probe.check();
+      final toc = await engine.toc(source, detail);
+      probe.check();
+      final batch = LegadoCacheBatch(
+        source: source,
+        book: detail,
+        chapters: toc,
+        cache: cache,
+        service: engine,
+      );
+      if (batch.saved.chapters.isEmpty) {
+        return const Text('目录中没有可缓存的章节。');
+      }
+      final index = await LegadoReaderBridge.savedChapterIndex(item.id, toc);
+      return _LegadoCachePanel(batch, index, true);
+    });
+  }
 
-  final LegadoBookSource source;
-  final ChapterCache cache;
-  final CachedBook book;
+  // A local failure may arrive before the sheet mounts its FutureBuilder.
+  Future<Widget> panel() async {
+    try {
+      return await probe.run(const Duration(seconds: 30), load);
+    } on LegadoWebViewUnavailableException {
+      return const Text('书源需要验证，请打开书籍完成验证后再试。');
+    } on TimeoutException {
+      return const Text('目录加载超时，请稍后再试。');
+    } catch (_) {
+      return const Text('暂时无法获取目录，请检查网络或换源。');
+    }
+  }
+
+  try {
+    await showHomeSheet<void>(
+      context: context,
+      title: '离线缓存',
+      children: [
+        FutureBuilder<Widget>(
+          future: panel(),
+          builder: (context, snapshot) {
+            return snapshot.data ??
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 24),
+                  child: LinearProgressIndicator(semanticsLabel: '正在读取目录'),
+                );
+          },
+        ),
+      ],
+    );
+  } finally {
+    probe.cancel();
+  }
+}
+
+class _LegadoCachePanel extends StatefulWidget {
+  _LegadoCachePanel(this.batch, int? currentIndex, this.fromReader)
+    : ordered = ReaderChapterOrder.instance.chapters(
+        batch.saved.id,
+        batch.saved.chapters,
+      ) {
+    final current = currentIndex == null
+        ? null
+        : batch.catalogue.readerIndex(currentIndex);
+    start = current == null
+        ? 0
+        : ReaderChapterOrder.instance.isReversed(book.id)
+        ? ordered.length - current - 1
+        : current;
+  }
+
+  final LegadoCacheBatch batch;
+  LegadoBookSource get source => batch.source;
+  ChapterCache get cache => batch.cache;
+  CachedBook get book => batch.saved;
   final List<Chapter> ordered;
-  final int start;
+  late final int start;
   final bool fromReader;
-  final Future<String> Function(Chapter) loader;
 
   @override
   State<_LegadoCachePanel> createState() => _LegadoCachePanelState();
@@ -262,22 +337,10 @@ class _LegadoCachePanelState extends State<_LegadoCachePanel> {
     }
     FocusScope.of(context).unfocus();
     _notice = null;
-    unawaited(LegadoCacheForeground.instance.requestNotifications());
-    final task = WholeBookDownload.start(
-      cache: widget.cache,
-      sourceGate: LegadoBookService.sessionGate(widget.source),
-      canSkipFetchError: canSkipLegadoFetchError,
-      book: widget.book,
-      readingOrder: widget.ordered,
-      loader: widget.loader,
-      startIndex: first,
-      count: last - first + 1,
-    );
-    if (_store != null) {
-      LegadoCacheQueue.instance.track(
-        task,
-        widget.ordered.getRange(first, last + 1),
-      );
+    try {
+      widget.batch.startSelection(widget.ordered.getRange(first, last + 1));
+    } on StateError catch (e) {
+      setState(() => _notice = e.message);
     }
   }
 

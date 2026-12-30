@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/models/legado_book_source.dart';
 import 'package:fqapp/services/legado_book_service.dart';
+import 'package:fqapp/services/legado_http_client.dart';
 import 'package:fqapp/services/legado_js_engine.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_webview_client.dart';
@@ -48,6 +50,97 @@ void main() {
 
   tearDown(() {
     LegadoWebViewClient.debugHandler = null;
+  });
+
+  test('取消加载中的 WebView 立即结束请求且不写回迟到的 Cookie', () async {
+    final started = Completer<void>();
+    final page = Completer<LegadoWebViewResult>();
+    LegadoWebViewClient.debugHandler =
+        ({
+          required source,
+          url,
+          html,
+          method,
+          body,
+          js,
+          sourceRegex,
+          title,
+          headers = const {},
+          initialCookie = '',
+          interactive = false,
+        }) {
+          started.complete();
+          return page.future;
+        };
+    final store = LegadoSourceStore.instance;
+    await store.mergeCookiesFromHeader(sourceA.sourceKey, 'mode=before');
+    final token = LegadoHttpCancellation();
+    final books = LegadoBookService();
+    addTearDown(books.close);
+    final search = token.run(() => books.search(sourceA, 'book'));
+    await started.future.timeout(const Duration(seconds: 3));
+    token.cancel();
+    await expectLater(
+      search.timeout(const Duration(seconds: 3)),
+      throwsA(isA<http.RequestAbortedException>()),
+    );
+    page.complete(
+      LegadoWebViewResult(
+        url: sourceA.bookSourceUrl,
+        html: 'late',
+        cookieHeader: 'mode=late',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(await store.getCookieHeader(sourceA.sourceKey), 'mode=before');
+  });
+
+  test('单行脚本异步返回 WebView 结果，登录头和 Cookie 限同源', () async {
+    final store = LegadoSourceStore.instance;
+    await store.putLoginHeader(sourceA.sourceKey, '{"X-Mode":"signed"}');
+    await store.mergeCookiesFromHeader(sourceA.sourceKey, 'mode=one');
+    final seen = <(String?, String?, String)>[];
+    LegadoWebViewClient.debugHandler =
+        ({
+          required source,
+          url,
+          html,
+          method,
+          body,
+          js,
+          sourceRegex,
+          title,
+          headers = const {},
+          initialCookie = '',
+          interactive = false,
+        }) async {
+          seen.add((url, headers['X-Mode'], initialCookie));
+          return LegadoWebViewResult(url: url!, html: 'rendered');
+        };
+    final books = LegadoBookService();
+    addTearDown(books.close);
+    final ctx = LegadoJsContext(
+      source: sourceA,
+      baseUrl: sourceA.bookSourceUrl,
+    );
+    expect(
+      await books.jsEngine.eval(
+        'source.setVariable("page"); java.webView(null, "/one", "load()");',
+        ctx,
+      ),
+      'rendered',
+    );
+    expect(
+      await books.jsEngine.eval(
+        'const r = java.startBrowserAwait("${sourceB.bookSourceUrl}", "title"); r.body();',
+        ctx,
+      ),
+      'rendered',
+    );
+    expect(seen, [
+      ('${sourceA.bookSourceUrl}/one', 'signed', 'mode=one'),
+      (sourceB.bookSourceUrl, null, ''),
+    ]);
   });
 
   test(

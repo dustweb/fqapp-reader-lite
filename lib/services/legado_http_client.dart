@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:charset/charset.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/legado_book_source.dart';
+import 'backend_transport.dart' show BackendRequest;
 import 'legado_source_store.dart';
 import 'legado_webview_client.dart';
 
@@ -98,6 +100,26 @@ class LegadoHttpStatusError extends StateError {
   final int statusCode;
 }
 
+/// One source operation, including queued session work and JS requests.
+/// WebView policy is independent of cancellation (see LegadoBackgroundProbe).
+class LegadoHttpCancellation extends BackendRequest {
+  static final _key = Object();
+  static LegadoHttpCancellation? get current =>
+      Zone.current[_key] as LegadoHttpCancellation?;
+
+  Future<T> run<T>(Future<T> Function() task) =>
+      runZoned(task, zoneValues: {_key: this});
+
+  void check() {
+    if (isCancelled) throw http.RequestAbortedException();
+  }
+
+  Future<T> _untilCancelled<T>(Future<T> task) => Future.any<T>([
+    task,
+    whenCancelled.then<T>((_) => throw http.RequestAbortedException()),
+  ]);
+}
+
 /// One fixed request window per source, shared by search, reader and prefetch
 /// clients. A timer releases waiters without blocking the UI isolate.
 class _SourceRequestWindow {
@@ -111,7 +133,11 @@ class _SourceRequestWindow {
 
   static final _active = <String, _SourceRequestWindow>{};
 
-  static Future<void> acquire(LegadoBookSource source) async {
+  static Future<void> acquire(
+    LegadoBookSource source,
+    Stopwatch? callTimer,
+    Duration timeout,
+  ) async {
     final fields = source.concurrentRate.split('/');
     if (fields.length > 2) return;
     final limit = fields.length == 1 ? 1 : int.tryParse(fields.first.trim());
@@ -121,8 +147,10 @@ class _SourceRequestWindow {
     }
     // Multiple local variants of one website share its request budget.
     final key = source.bookSourceUrl.trim();
+    final cancellation = LegadoHttpCancellation.current;
     while (true) {
       LegadoBackgroundProbe.current?.check();
+      cancellation?.check();
       var window = _active[key];
       if (window == null ||
           window.limit != limit ||
@@ -142,11 +170,19 @@ class _SourceRequestWindow {
         return;
       }
       final probe = LegadoBackgroundProbe.current;
-      if (probe == null) {
-        await window.expired.future;
-      } else {
-        await Future.any([window.expired.future, probe.abortTrigger]);
+      final remaining = callTimer != null && callTimer.isRunning
+          ? timeout - callTimer.elapsed
+          : null;
+      if (remaining != null && remaining <= Duration.zero) {
+        throw TimeoutException('书源请求超时', timeout);
       }
+      final expired = window.expired.future;
+      var wait = probe == null
+          ? expired
+          : Future.any([expired, probe.abortTrigger]);
+      wait = cancellation?._untilCancelled(wait) ?? wait;
+      if (remaining != null) wait = wait.timeout(remaining);
+      await wait;
     }
   }
 }
@@ -155,9 +191,29 @@ class _SourceRequestWindow {
 /// (UTF-8/GBK/GB18030/Big5), custom headers, and per-source isolated cookies.
 class LegadoHttpClient {
   LegadoHttpClient({http.Client? client, LegadoSourceStore? store})
-    : _client = client ?? http.Client(),
+    : _client = client ?? _createClient(),
       _ownsClient = client == null,
       _store = store ?? LegadoSourceStore.instance;
+
+  static const _connectTimeout = Duration(seconds: 15);
+  static const callTimeout = Duration(seconds: 60);
+
+  // Keep http.runWithClient and any existing platform overrides. Only apply
+  // the connection limit to native clients created inside this factory.
+  static http.Client _createClient() {
+    final parent = Zone.current;
+    return HttpOverrides.runZoned(
+      http.Client.new,
+      createHttpClient: (context) {
+        final client = parent.run(() => HttpClient(context: context));
+        final configured = client.connectionTimeout;
+        if (configured == null || configured > _connectTimeout) {
+          client.connectionTimeout = _connectTimeout;
+        }
+        return client;
+      },
+    );
+  }
 
   // Legado's default selects desktop markup. Mobile layouts often use
   // different selectors. Source headers and URL options still take priority.
@@ -494,22 +550,26 @@ class LegadoHttpClient {
   ///
   /// Book operations supply [bookStage] to check the response before applying
   /// selectors. JS and login scripts need the original HTTP status and body.
+  /// Domain checks disable [followRedirects] to inspect the origin's own reply.
   Future<LegadoHttpResponse> send(
     LegadoRequestSpec spec, {
     LegadoBookSource? source,
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = callTimeout,
     String? bookStage,
     bool deferStatusCheck = false,
+    bool followRedirects = true,
   }) async {
     final webView = spec.useWebView && source != null;
-    if (bookStage == null ||
-        !const {'GET', 'HEAD', 'POST'}.contains(spec.method) ||
-        webView) {
+    final version = source == null
+        ? null
+        : _store.sessionVersion(source.sourceKey);
+    if (!const {'GET', 'HEAD', 'POST'}.contains(spec.method) || webView) {
       final response = await _sendOnce(
         spec,
         source,
         timeout,
-        followRedirects: true,
+        version: version,
+        followRedirects: followRedirects && source == null,
       );
       if (bookStage != null && !deferStatusCheck) {
         checkStatus(response, bookStage, webView: webView);
@@ -523,11 +583,9 @@ class LegadoHttpClient {
         : null;
     var current = spec;
     var sameOrigin = true;
-    // Normal reads have one header timeout across the redirect chain.
-    // Explicit retries keep their configured per-attempt timeout.
-    final readTimer = spec.method != 'POST' && spec.retry == 0
-        ? Stopwatch()
-        : null;
+    // A redirect is part of the same call. An explicit retry starts a new
+    // call, while recovery from a dropped connection shares the deadline.
+    final callTimer = Stopwatch();
     final seen = <(String, Uri)>{};
     for (var hop = 0; ; hop++) {
       final uri = Uri.parse(current.url);
@@ -536,26 +594,40 @@ class LegadoHttpClient {
         current,
         source,
         timeout,
+        version: version,
         followRedirects: false,
         redirected: hop != 0,
         allowSourceHeaders: sameOrigin,
-        readTimer: readTimer,
+        callTimer: callTimer,
+        recover:
+            bookStage != null && spec.method != 'POST' && spec._retry == null,
       );
       final status = response.statusCode;
-      if (status < 300 || status >= 400) {
-        if (!deferStatusCheck) checkStatus(response, bookStage);
+      if (!followRedirects || status < 300 || status >= 400) {
+        if (bookStage != null && !deferStatusCheck) {
+          checkStatus(response, bookStage);
+        }
         return response;
       }
-      final prefix = '$bookStage失败（HTTP $status）';
+      final prefix = '${bookStage ?? '脚本请求'}失败（HTTP $status）';
       final canFollow = current.method == 'POST'
           ? const {301, 302, 303}.contains(status)
           : const {301, 302, 303, 307, 308}.contains(status);
+      // Keep raw non-redirect statuses (e.g. 304) and POST responses
+      // available to scripts. Like IOClient, only follow a script POST on 303.
+      if (bookStage == null &&
+          (!canFollow || (current.method == 'POST' && status != 303))) {
+        return response;
+      }
       if (!canFollow) throw StateError('$prefix，无法自动完成该跳转');
       if (hop >= 5) throw StateError('$prefix，跳转次数超过 5 次');
-      final location =
-          (response.headers['location'] ?? response.headers['Location'])
-              ?.trim();
+      final location = response.headers.entries
+          .where((entry) => entry.key.toLowerCase() == 'location')
+          .firstOrNull
+          ?.value
+          .trim();
       if (location == null || location.isEmpty) {
+        if (bookStage == null) return response;
         throw StateError('$prefix，缺少跳转地址');
       }
       final Uri target;
@@ -622,16 +694,17 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout, {
     required bool followRedirects,
+    required int? version,
     bool redirected = false,
     bool allowSourceHeaders = true,
-    Stopwatch? readTimer,
+    Stopwatch? callTimer,
+    bool recover = false,
   }) async {
     // A source may opt into bounded retries. Each attempt still passes the
     // rate limiter and cancellation checks. Never replay a form or WebView.
     final read =
         !spec.useWebView && (spec.method == 'GET' || spec.method == 'HEAD');
     final retries = read ? spec.retry.clamp(0, 3) : 0;
-    final recover = readTimer != null && spec._retry == null;
     final wasEnabled =
         (retries > 0 || recover) &&
         source != null &&
@@ -639,6 +712,11 @@ class LegadoHttpClient {
     for (var attempt = 0; ; attempt++) {
       if (attempt > 0) {
         LegadoBackgroundProbe.current?.check();
+        if (retries > 0) {
+          callTimer
+            ?..stop()
+            ..reset();
+        }
         if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
           throw StateError('书源「${source.bookSourceName}」已禁用或移除');
         }
@@ -649,9 +727,10 @@ class LegadoHttpClient {
           source,
           timeout,
           followRedirects: followRedirects,
+          version: version,
           redirected: redirected,
           allowSourceHeaders: allowSourceHeaders,
-          readTimer: readTimer,
+          callTimer: callTimer,
         );
         if (attempt >= retries ||
             !const {408, 500, 502, 503, 504}.contains(response.statusCode)) {
@@ -679,18 +758,21 @@ class LegadoHttpClient {
     LegadoBookSource? source,
     Duration timeout, {
     required bool followRedirects,
+    required int? version,
     bool redirected = false,
     required bool allowSourceHeaders,
-    required Stopwatch? readTimer,
+    required Stopwatch? callTimer,
   }) async {
     final probe = LegadoBackgroundProbe.current;
+    final cancellation = LegadoHttpCancellation.current;
     probe?.check();
+    cancellation?.check();
     final uri = Uri.parse(spec.url);
     final headers = <String, String>{...spec.headers};
 
     if (source != null && source.concurrentRate.trim().isNotEmpty) {
       final wasEnabled = _store.findByUrl(source.sourceId)?.enabled == true;
-      await _SourceRequestWindow.acquire(source);
+      await _SourceRequestWindow.acquire(source, callTimer, timeout);
       if (wasEnabled && _store.findByUrl(source.sourceId)?.enabled != true) {
         throw StateError('书源「${source.bookSourceName}」已禁用或移除');
       }
@@ -698,16 +780,8 @@ class LegadoHttpClient {
     if (_closed) throw StateError('书源请求已关闭');
     // A source may explicitly request a separate API or image host. Keep its
     // URL-specific headers but never mix two origins in the saved state.
-    final sourceUri = source == null
-        ? null
-        : Uri.tryParse(source.bookSourceUrl);
     final useSourceState =
-        source != null &&
-        allowSourceHeaders &&
-        sourceUri != null &&
-        sourceUri.scheme == uri.scheme &&
-        sourceUri.host == uri.host &&
-        sourceUri.port == uri.port;
+        source != null && allowSourceHeaders && source.sharesOrigin(uri);
     if (useSourceState) {
       try {
         final loginHdr = await _store.getLoginHeader(source.sourceKey);
@@ -737,8 +811,13 @@ class LegadoHttpClient {
     }
 
     probe?.check();
+    cancellation?.check();
+    if (source != null && version != _store.sessionVersion(source.sourceKey)) {
+      throw StateError('书源「${source.bookSourceName}」登录状态已清除，请重新请求');
+    }
     if (spec.useWebView && source != null) {
       final wv = await LegadoWebViewClient.fetch(
+        request: cancellation,
         source: source,
         url: spec.url,
         method: spec.method,
@@ -812,38 +891,43 @@ class LegadoHttpClient {
 
     // Start after the initial rate-limit wait. Subsequent attempts must
     // still fit the original budget, including any additional waits.
-    readTimer?.start();
-    final remaining = timeout - (readTimer?.elapsed ?? Duration.zero);
+    callTimer?.start();
+    final remaining = timeout - (callTimer?.elapsed ?? Duration.zero);
     if (remaining <= Duration.zero) throw TimeoutException('书源请求超时', timeout);
-    Future<T> wait<T>(Future<T> task, Duration limit) async {
-      try {
-        return await (probe?.untilCancelled(task) ?? task).timeout(limit);
-      } catch (_) {
-        abort.complete();
-        rethrow;
-      }
-    }
-
+    // Headers and body share one budget. Waiting for headers alone must not
+    // use the shorter socket-connect timeout or restart the clock on success.
     final pending = _client.send(req).then((response) async {
       // A client may attach to the abort signal only after TCP connect.
-      if (abort.isCompleted) await response.stream.listen((_) {}).cancel();
-      return response;
+      if (abort.isCompleted) {
+        await response.stream.listen((_) {}).cancel();
+        throw http.RequestAbortedException(uri);
+      }
+      return (response, await response.stream.toBytes());
     });
-    final streamed = await wait(pending, remaining);
-    final bytes = await wait(streamed.stream.toBytes(), timeout);
+    late final (http.StreamedResponse, Uint8List) result;
+    try {
+      final read = probe?.untilCancelled(pending) ?? pending;
+      result = await (cancellation?._untilCancelled(read) ?? read).timeout(
+        remaining,
+      );
+    } catch (_) {
+      abort.complete();
+      rethrow;
+    }
+    final (streamed, bytes) = result;
     probe?.check();
+    cancellation?.check();
     final respHeaders = <String, String>{...streamed.headers};
 
-    if (useSourceState && source.enabledCookieJar) {
+    if (useSourceState &&
+        source.enabledCookieJar &&
+        version == _store.sessionVersion(source.sourceKey)) {
       // package:http joins multiple Set-Cookie fields with commas. Its
       // splitter handles the comma inside an Expires date correctly.
       final setCookie = streamed.headersSplitValues['set-cookie'];
       if (setCookie != null && setCookie.isNotEmpty) {
         try {
-          await _store.mergeCookiesFromHeader(
-            source.sourceKey,
-            setCookie.map((c) => c.split(';').first).join('; '),
-          );
+          await _store.applySetCookies(source.sourceKey, setCookie);
         } catch (_) {
           // Cookie persistence failure must not discard a successful HTTP response.
         }

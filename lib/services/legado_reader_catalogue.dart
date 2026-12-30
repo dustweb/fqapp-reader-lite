@@ -72,12 +72,10 @@ class LegadoReaderCatalogue {
     final cache = ChapterCacheStore.instance;
     final saved = LegadoReaderCatalogue(chapters).cachedBook(book);
     try {
-      if (!await cache.saveBookIfCurrent(saved, token: token)) return false;
-      return await cache.writeIfCurrent(
+      return await cache.savePreviewIfCurrent(
         token: token,
-        bookId: saved.id,
+        book: saved,
         chapterId: chapter.chapterId,
-        title: chapter.title,
         text: content.toCacheText(),
       );
     } catch (_) {

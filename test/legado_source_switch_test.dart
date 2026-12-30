@@ -21,12 +21,15 @@ import 'package:fqapp/services/chapter_cache_store.dart';
 import 'package:fqapp/services/legado_book_service.dart';
 import 'package:fqapp/services/legado_candidates.dart';
 import 'package:fqapp/services/legado_reader_bridge.dart';
+import 'package:fqapp/services/legado_source_io.dart';
 import 'package:fqapp/services/legado_source_store.dart';
 import 'package:fqapp/services/legado_switch.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/plugin_manager.dart';
+import 'package:fqapp/services/reader_bookmark_store.dart';
 import 'package:fqapp/services/reader_characters.dart';
 import 'package:fqapp/services/reader_source_anchor.dart';
+import 'package:fqapp/services/shelf_cover_store.dart';
 import 'package:fqapp/services/shelf_group_store.dart';
 import 'package:fqapp/services/shelf_store.dart';
 import 'package:fqapp/widgets/legado_switch_sheet.dart';
@@ -63,6 +66,18 @@ LegadoBookItem book(LegadoBookSource s) => LegadoBookItem(
 final first = source('甲书库', 'https://first.test');
 final second = source('乙书库', 'https://second.test');
 
+Future<void> _pumpSwitchReader(WidgetTester tester, Widget widget) async {
+  await pumpReaderWidget(tester, widget);
+  // Every ReaderPage loads the bookmark ribbon, even on a failed chapter.
+  // Finish the shared queue before this test's clock and Hive box go away.
+  addTearDown(
+    () => completeReaderIo(
+      tester,
+      ReaderBookmarkStore.instance.drainWritesForTesting,
+    ),
+  );
+}
+
 // A route can be idle while history or chapter data is being saved to Hive.
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
   final timer = Stopwatch()..start();
@@ -72,6 +87,12 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
       () => Future<void>.delayed(const Duration(milliseconds: 10)),
     );
     await tester.pump(const Duration(milliseconds: 50));
+  }
+  if (finder.evaluate().isEmpty) {
+    final visible = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data);
+    fail('等待 $finder 超时，当前页面文本：${visible.join("、")}');
   }
   await pumpReaderAndSettle(tester);
   expect(finder, findsOneWidget);
@@ -252,6 +273,77 @@ void main() {
     expect(await cache.cachedChapterIds(candidate.scopedBookId), {selected});
   });
 
+  test('同址规则导入重载后换源，试读缓存整章分页且不会串入下一章', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final url = 'http://127.0.0.1:${server.port}';
+      final requests = <String>[];
+      server.listen((r) async {
+        requests.add(r.uri.path);
+        r.response.headers.contentType = ContentType.html;
+        r.response.write(switch (r.uri.path) {
+          '/search' => jsonEncode({
+            'results': [
+              {'url': '/book', 'name': '山河录', 'author': '林一'},
+            ],
+          }),
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' =>
+            '<div class="chapter"><a href="/one">第一章 起</a>'
+                '<a href="/two">第二章 风</a></div>',
+          '/one' => '<p>清晨出发。</p><a class="next" href="/part">下一页</a>',
+          '/part' => '<p>夜宿山中。</p><a class="next" href="/two">下一章</a>',
+          '/two' => '<p>风过松林。</p>',
+          _ => throw StateError('意外请求 ${r.uri.path}'),
+        });
+        await r.response.close();
+      });
+      final original = source('新书库', url);
+      final updated = original.copyWith(
+        ruleContent: const LegadoContentRule(
+          content: 'p@text',
+          nextContentUrl: '.next@href',
+        ),
+      );
+      final preview = await LegadoSourceIo.preview(
+        jsonEncode([original.toJson(), updated.toJson()]),
+      );
+      await store.importSelected(
+        store.prepareImport(preview.requireSources()),
+        const LegadoImportOptions(),
+      );
+      store.resetForTest();
+      await store.init();
+      final loaded = store.findByUrl(url)!;
+      final svc = LegadoBookService(
+        tocCacheDirectoryProvider: () async => null,
+      );
+      addTearDown(svc.close);
+      final candidate = (await svc.search(loaded, '山河录')).single;
+      final current = book(first);
+      final switcher = LegadoSwitch(service: svc);
+      final target = (await switcher.prepare(
+        current: current,
+        candidate: candidate,
+        currentChapter: Chapter(itemId: 'old', title: '第一章 起', volumeName: ''),
+        choose: (_, _, _) async => fail('章节应精确匹配'),
+      ))!;
+      await switcher.commit(first, current, target);
+      final saved = await cache.read(
+        bookId: target.book.scopedBookId,
+        chapterId: target.chapters.first.chapterId,
+      );
+      expect(saved, contains('清晨出发。'));
+      expect(saved, contains('夜宿山中。'));
+      expect(saved, isNot(contains('风过松林。')));
+      expect(requests, ['/search', '/book', '/toc', '/one', '/part']);
+      final next = await svc.content(loaded, target.book, target.chapters[1]);
+      expect(next.paragraphs, ['风过松林。']);
+      expect(requests.last, '/two');
+    }, _LocalIO());
+  });
+
   test('真实 HTTP 目录和试读，失败保留原书，成功迁移进度、分组、置顶与编辑内容', () async {
     await HttpOverrides.runWithHttpOverrides(() async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -285,11 +377,11 @@ void main() {
         final added = DateTime.fromMillisecondsSinceEpoch(1000);
         await shelf.updateRecord(
           ShelfRecord(
-            item: old.copyWith(title: '手改书名'),
+            item: old.copyWith(title: '手改书名', cover: '${root.path}/custom.png'),
             addedAt: added,
             pinnedAt: 2000,
             note: '我的笔记',
-            editedFields: {'title'},
+            editedFields: {'title', 'cover'},
           ),
         );
         final group = await groups.addGroup('待读');
@@ -307,7 +399,10 @@ void main() {
           'time': 1,
           'progress': 0.6,
         });
-        final candidate = (await svc.search(other, '山河录')).single;
+        final candidate = (await svc.search(
+          other,
+          '山河录',
+        )).single.copyWith(coverUrl: '${other.bookSourceUrl}/original.jpg');
         final next = LegadoReaderBridge.toShelfMediaItem(other, candidate);
         final coordinator = LegadoSwitch(service: svc);
         Future<LegadoSwitchTarget?> prepare() => coordinator.prepare(
@@ -345,6 +440,16 @@ void main() {
         expect(shelf.containsItem(old), isFalse);
         final record = shelf.recordOf(next)!;
         expect(record.item.title, '手改书名');
+        expect(shelf.editedCoverOf(next), '${root.path}/custom.png');
+        expect(
+          library.historySnapshot().single['cover'],
+          '${root.path}/custom.png',
+        );
+        expect((await library.historyEntry(next.id))!['cover'], next.cover);
+        expect(
+          (await library.backupSnapshot()).history.single['cover'],
+          next.cover,
+        );
         expect(record.addedAt, added);
         expect(record.pinnedAt, 2000);
         expect(record.note, '我的笔记');
@@ -370,6 +475,14 @@ void main() {
           throwsStateError,
         );
         expect(shelf.recordOf(next)!.note, '我的笔记');
+        await LegadoReaderBridge.saveShelfCover(
+          next,
+          const ShelfCoverDraft.link(''),
+          original: record,
+        );
+        expect(shelf.editedCoverOf(next), isNull);
+        expect(library.historySnapshot().single['cover'], next.cover);
+        expect((await library.historyEntry(next.id))!['cover'], next.cover);
       } finally {
         svc.close();
         await server.close(force: true);
@@ -476,6 +589,7 @@ void main() {
     // Both the chapter and history boxes were written from the widget clock.
     // Keep that clock running while Hive flushes the real file handles.
     await completeReaderIo(tester, () async {
+      await ReaderBookmarkStore.instance.drainWritesForTesting();
       await cache.closeForTesting();
       await Hive.close();
     });
@@ -568,11 +682,17 @@ void main() {
     Navigator.of(context).pop();
     await tester.pumpAndSettle();
     await closed;
+    late final CachedBook? catalogue;
+    late final String? chapter;
+    late final Map<String, dynamic>? progress;
     await completeReaderIo(tester, () async {
-      expect((await cache.savedCatalogue(id))!.toMap(), cached.toMap());
-      expect(await cache.read(bookId: id, chapterId: chapterId), '已下载的旧正文');
-      expect((await library.historyEntry(id))!['chapterId'], 'old-only');
+      catalogue = await cache.savedCatalogue(id);
+      chapter = await cache.read(bookId: id, chapterId: chapterId);
+      progress = await library.historyEntry(id);
     });
+    expect(catalogue!.toMap(), cached.toMap());
+    expect(chapter, '已下载的旧正文');
+    expect(progress!['chapterId'], 'old-only');
   });
 
   test('候选持久化后重新过滤停用、删除及不同作者版本', () async {
@@ -601,7 +721,7 @@ void main() {
     });
     final original = book(first);
     final actions = <String>[];
-    await pumpReaderWidget(
+    await _pumpSwitchReader(
       tester,
       MaterialApp(
         home: ReaderPage(
@@ -671,7 +791,7 @@ void main() {
       tester,
       () => LegadoCandidates.save(original, [target]),
     );
-    await pumpReaderWidget(
+    await _pumpSwitchReader(
       tester,
       MaterialApp(theme: ThemeData.dark(), home: const Scaffold()),
     );
@@ -780,7 +900,7 @@ void main() {
             'progress': 0.6,
           });
         });
-        await pumpReaderWidget(
+        await _pumpSwitchReader(
           tester,
           MaterialApp(
             home: LegadoBookDetailPage(
@@ -832,6 +952,9 @@ void main() {
         expect(targetReads, 1);
         final migrated = (await library.historyEntry(target.scopedBookId))!;
         expect(migrated['episode'], 2);
+        expect(library.historySnapshot().map((entry) => entry['id']), [
+          target.scopedBookId,
+        ]);
         if (fromReader) {
           expect(migrated['textOffset'], '第二章 风\n$otherPrefix'.length);
         }
@@ -854,6 +977,94 @@ void main() {
       },
     );
   }
+
+  testWidgets('阅读器连续换源两次，翻章返回后详情按最终阅读位置续读', (tester) async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setString('reader_page_mode', 'paged');
+    final third = source('丙书库', 'https://third.test');
+    final original = book(first);
+    final service = LegadoBookService(
+      tocCacheDirectoryProvider: () async => null,
+      client: MockClient((request) async {
+        final html = switch (request.url.path) {
+          '/book' => '<h1>山河录</h1><a class="toc" href="/toc">目录</a>',
+          '/toc' =>
+            '<div class="chapter"><a href="/1">第一章 起</a>'
+                '<a href="/2">第二章 风</a></div>',
+          '/1' => '<div id="content">${request.url.host} 山路起点。</div>',
+          '/2' => '<div id="content">山风吹过松林。</div>',
+          _ => throw StateError('意外请求 ${request.url}'),
+        };
+        return http.Response(
+          html,
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    addTearDown(service.close);
+    await completeReaderIo(tester, () async {
+      await store.upsertAll([third]);
+      await LegadoCandidates.save(original, [book(second), book(third)]);
+    });
+    await _pumpSwitchReader(
+      tester,
+      MaterialApp(
+        home: LegadoBookDetailPage(
+          source: first,
+          book: original,
+          service: service,
+        ),
+      ),
+    );
+    Future<void> waitFor(Finder finder) => _waitFor(tester, finder);
+    Future<void> showControls() async {
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const ValueKey('reader-page-surface'))),
+      );
+      await pumpReaderAndSettle(tester);
+    }
+
+    await waitFor(find.text('开始阅读'));
+    await tester.tap(find.text('开始阅读'));
+    await waitFor(find.textContaining('first.test 山路起点', findRichText: true));
+    for (final edition in [second, third]) {
+      final targetId = book(edition).scopedBookId;
+      await showControls();
+      await tester.tap(find.byKey(const ValueKey('reader-header-more')));
+      await pumpReaderAndSettle(tester);
+      await tester.tap(find.byKey(const ValueKey('reader-switch-source')));
+      final candidate = find.byKey(ValueKey('switch-$targetId'));
+      await waitFor(candidate);
+      await tester.ensureVisible(candidate);
+      await tester.tap(candidate);
+      final confirm = find.byKey(const ValueKey('legado-confirm-switch'));
+      await waitFor(confirm);
+      await tester.tap(confirm);
+      await pumpReaderAndSettle(tester);
+      // The preview already contains the target chapter. Wait until the
+      // replacement reader owns the text before interacting with its controls.
+      await waitFor(
+        find.descendant(
+          of: find.byWidgetPredicate(
+            (widget) => widget is ReaderPage && widget.bookId == targetId,
+          ),
+          matching: find.textContaining('山路起点', findRichText: true),
+        ),
+      );
+    }
+    await showControls();
+    await tester.tap(find.byKey(const ValueKey('reader-next-chapter')));
+    await waitFor(find.textContaining('山风吹过松林', findRichText: true));
+    Navigator.of(tester.element(find.byType(ReaderPage))).pop();
+    await waitFor(find.text('继续阅读 · 第2章'));
+    expect(find.textContaining('书源：丙书库'), findsOneWidget);
+    expect(
+      (await library.historyEntry(book(third).scopedBookId))!['episode'],
+      1,
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('慢源未完成时可见首条，完成后同书合并并可展开', (tester) async {
     final slow = Completer<List<LegadoBookItem>>();

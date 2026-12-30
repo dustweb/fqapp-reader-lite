@@ -24,17 +24,18 @@ Future<void> closeStartupStorage() async {
 }
 
 Future<void> settleAfterStorage(WidgetTester tester, String text) async {
-  // Windows migration opens a real lock file, even on an initialized profile.
-  // Give the OS time to deliver the I/O events between frames.
-  if (Platform.isWindows) {
-    final timer = Stopwatch()..start();
-    while (find.text(text).evaluate().isEmpty &&
-        timer.elapsed < const Duration(seconds: 5)) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 5)),
-      );
-      await tester.pump(const Duration(milliseconds: 16));
-    }
+  // Journal recovery checks the filesystem on every platform. Windows also
+  // opens a migration lock. Let real I/O finish before settling the animated
+  // startup skeleton, which otherwise keeps scheduling frames indefinitely.
+  final target = find.text(text);
+  final timer = Stopwatch()..start();
+  while (target.evaluate().isEmpty &&
+      timer.elapsed < const Duration(seconds: 5)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
   }
+  expect(target, findsOneWidget);
   await tester.pumpAndSettle();
 }

@@ -283,10 +283,18 @@ class ShelfGroupStore implements ShelfCategoryMatcher {
   Future<void> assignMany(Iterable<MediaItem> items, String group) =>
       assignKeys(items.map(ShelfIdentity.contentKeyOf), group);
 
-  Future<void> assignKeys(Iterable<String> contentKeys, String group) {
+  Future<void> assignKeys(
+    Iterable<String> contentKeys,
+    String group, {
+    String? expectedGroup,
+  }) {
     final keys = contentKeys.toSet();
     return _organize(() async {
       final box = _requireBox();
+      if (expectedGroup != null &&
+          keys.any((key) => groupOfKey(key) != expectedGroup)) {
+        throw StateError('书架分组已变化，请重新换源');
+      }
       if (group != unfiled && !_hasVisibleGroup(group)) {
         throw const FormatException('请选择有效分类');
       }

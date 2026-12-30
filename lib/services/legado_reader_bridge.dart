@@ -19,6 +19,7 @@ import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
+import 'shelf_cover_store.dart';
 import 'shelf_store.dart';
 
 /// Persists Legado book metadata and routes Legado books cleanly into the main
@@ -221,6 +222,7 @@ class LegadoReaderBridge {
     bool resume = false,
     bool replace = false,
     LegadoBookService? service,
+    Future<bool> Function()? onToggleShelf,
   }) async {
     await rememberBook(source, book);
     final catalogue = LegadoReaderCatalogue(chapters);
@@ -264,6 +266,7 @@ class LegadoReaderBridge {
       chapterCache: ChapterCacheStore.instance,
       canRefreshChapter: LegadoReaderCatalogue.isEnabled(source),
       shelfItem: shelfItem,
+      onToggleShelf: onToggleShelf,
       ordinalParagraphIdeas: hasCommentRules,
       onSwitchBookSource: (ctx, chapter, anchor) => showLegadoSwitchSheet(
         ctx,
@@ -458,9 +461,81 @@ class LegadoReaderBridge {
 
   static Future<bool> toggleShelf(
     LegadoBookSource source,
-    LegadoBookItem book,
-  ) async {
+    LegadoBookItem book, {
+    ShelfCoverDraft? draft,
+    bool Function()? stillCurrent,
+  }) async {
+    final item = toShelfMediaItem(source, book);
+    final store = ShelfStore.instance;
+    final before = store.recordOf(item);
+    // A pending cover belongs to an unshelved book. If a concurrent add is
+    // already visible before the shelf notification arrives, never remove it.
+    if (before != null && draft?.custom == true) {
+      throw const FormatException('书架记录已变化，请重新操作');
+    }
     await rememberBook(source, book);
-    return ShelfStore.instance.toggle(toShelfMediaItem(source, book));
+    if (stillCurrent?.call() == false ||
+        before?.addedAt != store.recordOf(item)?.addedAt) {
+      throw const FormatException('书架记录已变化，请重新操作');
+    }
+    if (before == null && draft != null && draft.custom) {
+      await saveShelfCover(
+        item,
+        draft,
+        original: null,
+        stillCurrent: stillCurrent,
+      );
+      return true;
+    }
+    return store.toggle(item);
+  }
+
+  /// Commit only the cover. Keep the original source metadata in the reader
+  /// mapping so resetting an override can always return to the source image.
+  static Future<void> saveShelfCover(
+    MediaItem item,
+    ShelfCoverDraft draft, {
+    required ShelfRecord? original,
+    bool Function()? stillCurrent,
+    ShelfCoverStore? coverStore,
+  }) async {
+    final store = ShelfStore.instance;
+    Future<void> commit(String cover) {
+      final current = store.recordOf(item);
+      if (stillCurrent?.call() == false ||
+          current?.addedAt != original?.addedAt ||
+          current?.item.cover != original?.item.cover ||
+          current?.editedFields.contains('cover') !=
+              original?.editedFields.contains('cover')) {
+        throw const FormatException('书架记录已变化，请重新操作');
+      }
+      final record =
+          original ?? ShelfRecord(item: item, addedAt: DateTime.now());
+      final fields = {...record.editedFields}..remove('cover');
+      if (draft.custom) fields.add('cover');
+      return store.updateRecord(
+        record.copyWith(
+          item: record.item.copyWith(cover: cover),
+          editedFields: fields,
+        ),
+        original: original,
+      );
+    }
+
+    final image = draft.picked;
+    if (image == null) {
+      await commit(draft.custom ? draft.link : item.cover);
+      await (coverStore ?? ShelfCoverStore.instance).releaseUnused(
+        original?.item.cover,
+      );
+    } else {
+      await (coverStore ?? ShelfCoverStore.instance).saveNormalizedCover(
+        contentKey: ShelfStore.contentKeyOf(item),
+        bytes: image.bytes,
+        extension: image.extension,
+        previousCover: original?.item.cover,
+        commit: commit,
+      );
+    }
   }
 }

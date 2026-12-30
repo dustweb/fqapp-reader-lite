@@ -626,6 +626,7 @@ class _DefaultCoverPainter extends CustomPainter {
 /// （[HomePressable] 只暴露 onTap，不为此改动共享的 home 组件）。
 class BookshelfGridCard extends StatelessWidget {
   final MediaItem item;
+  final Widget? coverAction;
   final String? badgeText;
   final Widget? coverBadge;
   final String? infoText;
@@ -637,6 +638,7 @@ class BookshelfGridCard extends StatelessWidget {
 
   const BookshelfGridCard({
     super.key,
+    this.coverAction,
     required this.item,
     required this.onTap,
     this.badgeText,
@@ -703,6 +705,8 @@ class BookshelfGridCard extends StatelessWidget {
                           selected: selected,
                           pinned: !editing && pinned,
                         ),
+                        if (!editing && coverAction != null)
+                          Positioned(right: 0, bottom: 0, child: coverAction!),
                         if (editing)
                           Positioned(
                             top: 5,
@@ -766,6 +770,7 @@ class BookshelfGridCard extends StatelessWidget {
 /// 不成正比；改成顺排 Column 后几何全部由 token 推导，不会重叠。
 class BookshelfDoubleCard extends StatelessWidget {
   final bool horizontal;
+  final Widget? coverAction;
   final MediaItem item;
   final String? badgeText;
   final Widget? coverBadge;
@@ -778,6 +783,7 @@ class BookshelfDoubleCard extends StatelessWidget {
 
   const BookshelfDoubleCard({
     super.key,
+    this.coverAction,
     this.horizontal = false,
     required this.item,
     required this.onTap,
@@ -850,6 +856,8 @@ class BookshelfDoubleCard extends StatelessWidget {
                     selected: selected,
                     pinned: !editing && pinned,
                   ),
+                  if (!editing && coverAction != null)
+                    Positioned(right: 0, bottom: 0, child: coverAction!),
                   if (editing)
                     Positioned(
                       top: 5,

@@ -51,7 +51,7 @@ extension _HistoryTrim on LibraryStore {
     if (localCount > 100) {
       // Legacy backups must not make fifty books look like a hundred books.
       final retained =
-          historySnapshot()
+          _historySnapshot()
               .where((record) => record['fanqieImported'] != true)
               .take(50)
               .map(LibraryStore._historyIdentity)

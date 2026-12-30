@@ -5,6 +5,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/media_item.dart';
 import '../../models/shelf_categories.dart';
 import '../../models/shelf_identity.dart';
+import '../../services/chapter_cache_store.dart';
 import '../../services/imported_book_store.dart';
 import '../../services/shelf_cover_store.dart';
 import '../../services/shelf_group_store.dart';
@@ -12,11 +13,14 @@ import '../../services/shelf_store.dart';
 import '../home/home_design.dart';
 import 'shelf_cover_image.dart';
 import 'shelf_design.dart';
+import 'shelf_legado_actions.dart';
 
 enum ShelfQuickAction {
   pinToggle,
   editInfo,
   switchSource,
+  cacheChapters,
+  checkUpdates,
   linkOriginalFile,
   moveCategory,
   exportEpub,
@@ -30,7 +34,10 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
   required MediaItem item,
   required bool pinned,
   String? groupName,
+  String? readingText,
+  ChapterCache? cache,
 }) {
+  final community = item.kind == 'book' && item.id.startsWith('legado:');
   return showModalBottomSheet<ShelfQuickAction>(
     context: context,
     isScrollControlled: true,
@@ -41,22 +48,38 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
           key: const ValueKey('shelf-book-quick-actions'),
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              title: Text(
-                item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+            if (community)
+              ShelfLegadoActions(
+                item: item,
+                readingText: readingText,
+                groupName: groupName,
+                cache: cache ?? ChapterCacheStore.instance,
+                onEdit: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
+                onCache: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.cacheChapters),
+                onSwitch: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.switchSource),
+                onCheck: () =>
+                    Navigator.pop(sheetContext, ShelfQuickAction.checkUpdates),
+              )
+            else
+              ListTile(
+                title: Text(
+                  item.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  [
+                    if (item.author.trim().isNotEmpty) item.author.trim(),
+                    if (groupName != null && groupName.isNotEmpty) groupName,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              subtitle: Text(
-                [
-                  if (item.author.trim().isNotEmpty) item.author.trim(),
-                  if (groupName != null && groupName.isNotEmpty) groupName,
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
             const Divider(height: 1),
             ListTile(
               key: const Key('shelf-quick-pin'),
@@ -73,14 +96,6 @@ Future<ShelfQuickAction?> showShelfBookQuickActions(
               onTap: () =>
                   Navigator.pop(sheetContext, ShelfQuickAction.editInfo),
             ),
-            if (item.kind == 'book' && item.id.startsWith('legado:'))
-              ListTile(
-                key: const Key('shelf-quick-switch-source'),
-                leading: const Icon(Icons.swap_horiz),
-                title: const Text('换源'),
-                onTap: () =>
-                    Navigator.pop(sheetContext, ShelfQuickAction.switchSource),
-              ),
             if (defaultTargetPlatform == TargetPlatform.android &&
                 item.kind == 'book' &&
                 ImportedBookStore.isLocalBookId(item.id))
@@ -155,6 +170,25 @@ class ShelfBookEditResult {
   final bool coverCleared;
 }
 
+/// Reuse the bookshelf's image picker, preview, URL field and reset action
+/// without exposing the rest of the shelf metadata for an unsaved book.
+Future<ShelfCoverDraft?> showShelfCoverEditor(
+  BuildContext context, {
+  required MediaItem item,
+  required ShelfRecord? saved,
+  ShelfCoverDraft? draft,
+}) => showModalBottomSheet<ShelfCoverDraft>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) => _ShelfBookEditSheet(
+    record: saved ?? ShelfRecord(item: item, addedAt: DateTime.now()),
+    coverStore: ShelfCoverStore.instance,
+    sourceCover: item.cover,
+    draft: draft,
+  ),
+);
+
 /// Opens a scrollable bottom sheet to edit a bookshelf entry's metadata.
 ///
 /// Persists edits to [ShelfStore] (and [ImportedBookStore] for local books) and
@@ -196,20 +230,28 @@ Future<bool> showShelfBookEditSheet(
         item: _copyMediaItem(item, cover: updatedLocal.coverPath ?? ''),
       );
     }
-  } else if (result.pickedCoverBytes != null &&
-      result.pickedCoverExtension != null) {
-    final savedPath = await (coverStore ?? ShelfCoverStore.instance)
-        .saveNormalizedCover(
-          contentKey: contentKey,
-          bytes: result.pickedCoverBytes!,
-          extension: result.pickedCoverExtension!,
-        );
-    finalRecord = finalRecord.copyWith(
-      item: _copyMediaItem(item, cover: savedPath),
-    );
   }
-
-  await ShelfStore.instance.updateRecord(finalRecord, original: record);
+  if (!ImportedBookStore.isLocalBookId(item.id) &&
+      result.pickedCoverBytes != null &&
+      result.pickedCoverExtension != null) {
+    await (coverStore ?? ShelfCoverStore.instance).saveNormalizedCover(
+      contentKey: contentKey,
+      bytes: result.pickedCoverBytes!,
+      extension: result.pickedCoverExtension!,
+      previousCover: record.item.cover,
+      commit: (path) => ShelfStore.instance.updateRecord(
+        finalRecord.copyWith(item: item.copyWith(cover: path)),
+        original: record,
+      ),
+    );
+  } else {
+    await ShelfStore.instance.updateRecord(finalRecord, original: record);
+    if (record.item.cover != finalRecord.item.cover) {
+      await (coverStore ?? ShelfCoverStore.instance).releaseUnused(
+        record.item.cover,
+      );
+    }
+  }
   final groupStore = ShelfGroupStore.instance;
   final nextGroup = result.groupId;
   if (groupStore.isReady &&
@@ -221,10 +263,18 @@ Future<bool> showShelfBookEditSheet(
 }
 
 class _ShelfBookEditSheet extends StatefulWidget {
-  const _ShelfBookEditSheet({required this.record, required this.coverStore});
+  const _ShelfBookEditSheet({
+    required this.record,
+    required this.coverStore,
+    this.sourceCover,
+    this.draft,
+  });
 
   final ShelfRecord record;
   final ShelfCoverStore coverStore;
+  final String? sourceCover;
+  final ShelfCoverDraft? draft;
+  bool get coverOnly => sourceCover != null;
 
   @override
   State<_ShelfBookEditSheet> createState() => _ShelfBookEditSheetState();
@@ -252,7 +302,17 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
     final item = widget.record.item;
     _title = TextEditingController(text: item.title);
     _author = TextEditingController(text: item.author);
-    _cover = TextEditingController(text: item.cover);
+    final draft = widget.draft;
+    _pickedCoverBytes = draft?.picked?.bytes;
+    _pickedCoverExtension = draft?.picked?.extension;
+    _cover = TextEditingController(
+      text: _pickedCoverBytes != null
+          ? '本地图片（已选择）'
+          : draft?.link ??
+                (widget.record.editedFields.contains('cover')
+                    ? item.cover
+                    : widget.sourceCover ?? item.cover),
+    );
     _tags = TextEditingController(text: item.categories.join('、'));
     _intro = TextEditingController(text: item.intro);
     _note = TextEditingController(text: widget.record.note);
@@ -310,6 +370,16 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
   }
 
   void _save() {
+    if (widget.coverOnly) {
+      final url = _cover.text.trim();
+      Navigator.pop(
+        context,
+        _pickedCoverBytes != null
+            ? ShelfCoverDraft.image(_pickedCoverBytes!, _pickedCoverExtension!)
+            : ShelfCoverDraft.link(url == widget.sourceCover ? '' : url),
+      );
+      return;
+    }
     final title = _title.text.trim();
     if (title.isEmpty) {
       setState(() => _error = '书名不能为空');
@@ -393,7 +463,9 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
           ? widget.record.item.title
           : _title.text.trim(),
       author: _author.text.trim(),
-      cover: _coverCleared ? '' : _cover.text.trim(),
+      cover: _coverCleared || _cover.text.trim().isEmpty
+          ? widget.sourceCover ?? ''
+          : _cover.text.trim(),
     );
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -411,10 +483,10 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
               children: [
                 Row(
                   children: [
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        '编辑书籍信息',
-                        style: TextStyle(
+                        widget.coverOnly ? '编辑封面' : '编辑书籍信息',
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
                         ),
@@ -427,7 +499,7 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
                     const SizedBox(width: 4),
                     FilledButton(
                       key: const Key('book-edit-save'),
-                      onPressed: _save,
+                      onPressed: _pickingCover ? null : _save,
                       child: const Text('保存'),
                     ),
                   ],
@@ -513,102 +585,104 @@ class _ShelfBookEditSheetState extends State<_ShelfBookEditSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('book-edit-title-input'),
-                  controller: _title,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '书名',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  key: const Key('book-edit-author-input'),
-                  controller: _author,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '作者',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  key: const Key('book-edit-tags-input'),
-                  controller: _tags,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '标签（用顿号或逗号分隔）',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  key: const Key('book-edit-intro-input'),
-                  controller: _intro,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '简介',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  key: const Key('book-edit-note-input'),
-                  controller: _note,
-                  minLines: 1,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '书架备注（可用于架内搜索）',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                if (groupStore.isReady) ...[
+                if (!widget.coverOnly) ...[
                   const SizedBox(height: 12),
-                  Text(
-                    '所属分组',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: palette.ink,
+                  TextField(
+                    key: const Key('book-edit-title-input'),
+                    controller: _title,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '书名',
+                      border: OutlineInputBorder(),
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      ChoiceChip(
-                        key: const Key('book-edit-group-_unfiled'),
-                        label: const Text('未分类'),
-                        selected: _groupId == ShelfCategory.unfiled,
-                        onSelected: (_) =>
-                            setState(() => _groupId = ShelfCategory.unfiled),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('book-edit-author-input'),
+                    controller: _author,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '作者',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('book-edit-tags-input'),
+                    controller: _tags,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '标签（用顿号或逗号分隔）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('book-edit-intro-input'),
+                    controller: _intro,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '简介',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('book-edit-note-input'),
+                    controller: _note,
+                    minLines: 1,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      labelText: '书架备注（可用于架内搜索）',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (groupStore.isReady) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '所属分组',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: palette.ink,
                       ),
-                      for (final entry in groups.entries)
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
                         ChoiceChip(
-                          key: Key('book-edit-group-${entry.key}'),
-                          label: Text(entry.value),
-                          selected: _groupId == entry.key,
+                          key: const Key('book-edit-group-_unfiled'),
+                          label: const Text('未分类'),
+                          selected: _groupId == ShelfCategory.unfiled,
                           onSelected: (_) =>
-                              setState(() => _groupId = entry.key),
+                              setState(() => _groupId = ShelfCategory.unfiled),
                         ),
-                    ],
+                        for (final entry in groups.entries)
+                          ChoiceChip(
+                            key: Key('book-edit-group-${entry.key}'),
+                            label: Text(entry.value),
+                            selected: _groupId == entry.key,
+                            onSelected: (_) =>
+                                setState(() => _groupId = entry.key),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    key: const Key('book-edit-pin-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('置顶到书架顶部'),
+                    subtitle: const Text('始终排在未置顶书籍之前，不受排序方式影响'),
+                    value: _pinned,
+                    onChanged: (value) => setState(() => _pinned = value),
                   ),
                 ],
-                const SizedBox(height: 6),
-                SwitchListTile(
-                  key: const Key('book-edit-pin-switch'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('置顶到书架顶部'),
-                  subtitle: const Text('始终排在未置顶书籍之前，不受排序方式影响'),
-                  value: _pinned,
-                  onChanged: (value) => setState(() => _pinned = value),
-                ),
               ],
             ),
           ),

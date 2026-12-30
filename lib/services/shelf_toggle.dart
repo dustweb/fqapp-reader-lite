@@ -16,6 +16,7 @@ Future<void> toggleShelf(
   BuildContext context,
   MediaItem item, {
   ValueChanged<String>? onMessage,
+  Future<bool> Function()? onToggle,
 }) async {
   if (!ShelfStore.instance.isReady) {
     if (context.mounted) {
@@ -29,9 +30,15 @@ Future<void> toggleShelf(
     }
     return;
   }
-  final added = await ShelfStore.instance.toggle(item);
+  String message;
+  try {
+    final added = await (onToggle?.call() ?? ShelfStore.instance.toggle(item));
+    message = added ? '已加入书架' : '已移出书架';
+  } catch (error) {
+    if (onToggle == null) rethrow;
+    message = error is FormatException ? error.message : '书架保存失败，请重试';
+  }
   if (!context.mounted) return;
-  final message = added ? '已加入书架' : '已移出书架';
   if (onMessage != null) {
     onMessage(message);
     return;

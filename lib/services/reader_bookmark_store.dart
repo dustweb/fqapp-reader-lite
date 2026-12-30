@@ -137,8 +137,55 @@ class ReaderBookmarkStore {
   Future<void> moveMarks(ReaderMarkMoves moves, {bool undo = false}) =>
       _serialize((box) async {
         await moves.apply(box, undo: undo);
+        await box.flush();
         changes.value++;
       });
+
+  /// Switches always use disjoint edition keys. A kill between putAll and
+  /// deleteAll can leave both copies. Only a matching destination proves
+  /// that we moved a mark, and an independently edited note takes precedence.
+  Future<void> recoverSwitchMarks(
+    String from,
+    String to,
+    Map<String, dynamic> data,
+  ) => _serialize((box) async {
+    final before = (data['before'] as Map).entries.toList();
+    final after = (data['after'] as Map).entries.toList();
+    if (before.length != after.length) throw const FormatException('书签迁移记录不完整');
+    final restore = <String, dynamic>{};
+    final remove = <String>[];
+    for (var i = 0; i < before.length; i++) {
+      final a = before[i], b = after[i];
+      final old = ReaderBookmark.fromMap(a.value);
+      final next = ReaderBookmark.fromMap(b.value);
+      if (old == null ||
+          next == null ||
+          old.bookId != from ||
+          next.bookId != to ||
+          old.key != a.key ||
+          next.key != b.key ||
+          old.createdAt != next.createdAt ||
+          old.note != next.note ||
+          old.text != next.text) {
+        throw const FormatException('书签恢复记录与书源不匹配');
+      }
+      final current = box.get(next.key);
+      if (current is! Map || !mapEquals(current, b.value as Map)) continue;
+      final original = box.get(old.key);
+      if (original == null) {
+        restore[old.key] = old.toMap();
+      } else if (original is! Map || !mapEquals(original, a.value as Map)) {
+        continue;
+      }
+      remove.add(next.key);
+    }
+    if (remove.isEmpty) return;
+    await box.putAll(restore);
+    await box.flush();
+    await box.deleteAll(remove);
+    await box.flush();
+    changes.value++;
+  });
 
   Future<List<ReaderBookmark>> backupSnapshot() => _snapshot(null);
 

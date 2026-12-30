@@ -102,6 +102,7 @@ import 'services/last_read_launcher.dart';
 import 'services/legado_cache_foreground.dart';
 import 'services/legado_cache_queue.dart';
 import 'services/legado_source_store.dart';
+import 'services/legado_switch_journal.dart';
 import 'services/legacy_ui_notice.dart';
 import 'services/plugin_manager.dart';
 import 'services/rank_cache.dart';
@@ -397,6 +398,9 @@ Future<void> _loadLocalData() async {
     optional(() async => TabletPreferences.instance.load(await spFuture)),
     themeStyleFuture,
   ]);
+  // Resolve any interrupted edition swap before sync, cache restoration
+  // or the first reader can observe both versions.
+  await optional(LegadoSwitchJournal.recover);
   LegadoCacheForeground.instance.install();
   await optional(LegadoCacheQueue.instance.restore);
   unawaited(optional(AudioPreferences.instance.load));

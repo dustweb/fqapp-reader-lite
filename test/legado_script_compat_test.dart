@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -35,6 +36,300 @@ void main() {
     LegadoWebViewClient.debugHandler = null;
     service.close();
   });
+
+  test('异步脚本返回整段执行结果，单行语句、分号和显式 return 不重复请求', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      await Future<void>.delayed(Duration.zero);
+      return http.Response('value', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    Future<dynamic> eval(String js) => books.jsEngine.eval(js, ctx);
+    expect(
+      await eval(
+        'java.put("key","a;b"); java.ajax(["/one","/unused"]).toUpperCase();',
+      ),
+      'VALUE',
+    );
+    expect(
+      await eval(
+        'const reply = java.connect("/two"); reply.code() + ":" + reply.body(); // ok',
+      ),
+      '200:value',
+    );
+    expect(
+      await eval(
+        'const text = java.ajax("/three"); return text + java.get("key");',
+      ),
+      'valuea;b',
+    );
+    expect(
+      await eval(
+        'const text = java.ajax("/four");\n'
+        '[text, "return;"].map(x => x.toUpperCase()).join("|")',
+      ),
+      'VALUE|RETURN;',
+    );
+    expect(paths, ['/one', '/two', '/three', '/four']);
+  });
+
+  test('动态请求头中的单行 ajax 只执行一次并返回末尾 JSON', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      if (request.url.path == '/mode') {
+        expect(request.headers['X-Mode'], isNull);
+        return http.Response('wide', 200);
+      }
+      expect(request.headers['X-Mode'], 'wide');
+      return http.Response('<a>One</a>', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    final source = _source.copyWith(
+      header:
+          '@js:const mode=java.ajax("/mode"); JSON.stringify({"X-Mode":mode});',
+      ruleSearch: const LegadoSearchRule(bookList: 'a', name: 'text'),
+    );
+    expect((await books.search(source, 'book')).single.name, 'One');
+    expect(paths, ['/mode', '/search']);
+  });
+
+  test('只改写真实宿主调用，字符串、注释和同步辅助函数保持原样', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('book', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script = '''
+      function upper(value) { return value.toUpperCase(); }
+      const sample = 'java.ajax("/literal")'; // java.connect("/unused")
+      java.put("a,b", "saved");
+      upper(java.ajax("/actual")) + "|" + sample + "|" + java.get("a,b");
+    ''';
+    expect(
+      await books.jsEngine.eval(script, ctx),
+      'BOOK|java.ajax("/literal")|saved',
+    );
+    expect(paths, ['/actual']);
+  });
+
+  test('嵌套请求先读取参数，正则中的括号不截断请求或改变辅助函数作用域', () async {
+    final calls = <String>[];
+    final client = MockClient((request) async {
+      calls.add(request.url.path);
+      return http.Response(
+        request.url.path == '/path' ? '/book)' : 'done',
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script = r'''
+      function fetchBook() {
+        return java.ajax(java.connect("/path").body().replace(/\)/g, ""));
+      }
+      fetchBook();
+    ''';
+    expect(await books.jsEngine.eval(script, ctx), 'done');
+    expect(calls, ['/path', '/book']);
+  });
+
+  test('提升具名函数与其调用链，保留同名同步方法和显式 await', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('book', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script = '''
+      function title() { return fetch().toUpperCase(); }
+      function fetch() { return java.ajax('/title'); }
+      const local = {fetch:function(){ return "sync"; }};
+      title().slice(0, 2) + "|" + local.fetch() + "|" + (await fetch());
+    ''';
+    final lifted = LegadoJsEngine.liftAsyncHostCalls(script);
+    expect(lifted, contains('(await fetch()).toUpperCase()'));
+    expect(lifted, contains('(await fetch());'));
+    expect(lifted, isNot(contains('await local.fetch')));
+    expect(LegadoJsEngine.liftAsyncHostCalls(lifted), lifted);
+    expect(await books.jsEngine.eval(script, ctx), 'BO|sync|book');
+    expect(paths, ['/title', '/title']);
+  });
+
+  test('只提升目标对象的 init 调用，保留字符串、注释和其他对象', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('first', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script = '''
+      const section = {content: {init:function(){return java.ajax("/init")}}};
+      const local = {init: function(){return "second"}};
+      const sample = "section.content.init()"; // section.content.init()
+      section.content.init().toUpperCase() + "|" + local.init() + "|" + sample;
+    ''';
+    final lifted = LegadoJsEngine.liftAsyncHostCalls(script);
+    expect(lifted, contains('// section.content.init()'));
+    expect(lifted, isNot(contains('await local.init')));
+    expect(
+      await books.jsEngine.eval(script, ctx),
+      'FIRST|second|section.content.init()',
+    );
+    expect(paths, ['/init']);
+  });
+
+  test('模板表达式内读取请求地址，模板静态文本和普通插值保持原样', () async {
+    final urls = <String>[];
+    final client = MockClient((request) async {
+      urls.add(request.url.toString());
+      return http.Response('result', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script = r'''
+      const term = "novel";
+      const url = `${java.connect(source.getKey()).raw().request().url()}/search?q=${term}`;
+      `java.ajax("literal")|${java.connect(url).body()}`;
+    ''';
+    expect(
+      await books.jsEngine.eval(script, ctx),
+      'java.ajax("literal")|result',
+    );
+    expect(urls, [_base, '$_base/search?q=novel']);
+  });
+
+  for (final entry in <String, String>{
+    '对象别名':
+        "const obj={init:function(){return java.ajax('/title')}}; "
+        'const alias=obj; const text=alias.init(); text.trim();',
+    '嵌套对象和多级别名':
+        "const obj={content:{init:function(){return java.ajax('/title')}}}; "
+        'const alias=obj; const nested=alias.content; nested.init().trim();',
+    '函数别名':
+        "function title(){return java.ajax('/title')} "
+        'const alias=title; alias().trim();',
+    '表达式箭头': "const title=()=>java.ajax('/title'); title().trim();",
+    '块箭头': "const title=()=>{return java.ajax('/title')}; title().trim();",
+    '带参数箭头': "const title=url=>java.ajax(url); title('/title').trim();",
+    '箭头调用链':
+        "const fetch=()=>java.ajax('/title'); "
+        'const title=()=>fetch().trim(); title();',
+    '对象箭头': "const obj={title:()=>java.ajax('/title')}; obj.title().trim();",
+  }.entries) {
+    test('异步辅助函数通过${entry.key}读取结果后再调用字符串方法', () async {
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        await Future<void>.delayed(Duration.zero);
+        return http.Response(' Book ', 200);
+      });
+      addTearDown(client.close);
+      final books = LegadoBookService(client: client);
+      addTearDown(books.close);
+      final lifted = LegadoJsEngine.liftAsyncHostCalls(entry.value);
+      expect(LegadoJsEngine.liftAsyncHostCalls(lifted), lifted);
+      expect(await books.jsEngine.eval(entry.value, ctx), 'Book');
+      expect(paths, ['/title']);
+    });
+  }
+
+  test('无网络插值保留原文，字符串和正则中的花括号不截断模板', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('body', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    ctx.variables['title'] = 'Bo}ok';
+    const template = r"`${java.get('title').replace(/}/g,'')}|${'}'}`";
+    final script = "const body=java.ajax('/x');\n$template";
+    expect(LegadoJsEngine.liftAsyncHostCalls(script), contains(template));
+    expect(await books.jsEngine.eval(script, ctx), 'Book|}');
+    expect(paths, ['/x']);
+  });
+
+  test('同步模板插值的注释保持原文，不触发网络改写', () {
+    const template = r"`${/* } */ java.get('title')}`";
+    final script = "const body=java.ajax('/x');\n$template";
+    expect(LegadoJsEngine.liftAsyncHostCalls(script), contains(template));
+  });
+
+  test('网络模板正确跨过正则、字符串和注释中的花括号', () async {
+    final paths = <String>[];
+    final client = MockClient((request) async {
+      paths.add(request.url.path);
+      return http.Response('Bo}ok', 200);
+    });
+    addTearDown(client.close);
+    final books = LegadoBookService(client: client);
+    addTearDown(books.close);
+    const script =
+        r"`书名：${java.ajax('/title').replace(/}/g, '') /* } */ + '}'}|${'ok'}`";
+    expect(await books.jsEngine.eval(script, ctx), '书名：Book}|ok');
+    expect(paths, ['/title']);
+  });
+
+  for (final helper in [
+    "function title(){return java.ajax('/title')}",
+    "const title=()=>java.ajax('/title');",
+    "const title=()=>{return java.ajax('/title')};",
+    "const obj={title:function(){return java.ajax('/title')}}; const alias=obj; "
+        'const title=()=>alias.title();',
+  ]) {
+    test('模板间接读取异步函数并保留其他同步插值：$helper', () async {
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response(' Book ', 200);
+      });
+      addTearDown(client.close);
+      final books = LegadoBookService(client: client);
+      addTearDown(books.close);
+      final script = helper + r" `书名：${title().trim()}|${'}'}`";
+      expect(await books.jsEngine.eval(script, ctx), '书名：Book|}');
+      expect(paths, ['/title']);
+    });
+  }
+
+  for (final method in ['ajax', 'connect']) {
+    test('java.$method 的毫秒超时会中断仍在等待的请求', () async {
+      final aborted = Completer<void>();
+      final client = MockClient.streaming((request, stream) async {
+        await stream.drain<void>();
+        await (request as http.Abortable).abortTrigger!;
+        aborted.complete();
+        throw http.RequestAbortedException(request.url);
+      });
+      addTearDown(client.close);
+      final books = LegadoBookService(client: client);
+      addTearDown(books.close);
+      final args = method == 'ajax' ? '"/slow", 50' : '"/slow", null, 50';
+      await expectLater(
+        books.jsEngine
+            .eval('java.$method($args)', ctx)
+            .timeout(const Duration(seconds: 3)),
+        throwsA(predicate((e) => e.toString().contains('TimeoutException'))),
+      );
+      expect(aborted.isCompleted, isTrue);
+    });
+  }
 
   test('CSS 的 nth-child(n) 按元素在兄弟节点中的位置匹配书名', () async {
     const html =

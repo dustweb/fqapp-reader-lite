@@ -487,6 +487,44 @@ void main() {
     expect(store.activeSourceUrl, isNull);
   });
 
+  test('取消不会提前释放正在运行的自定义书源加载器名额', () async {
+    final source = _legado('https://custom.test', '自定义书源');
+    final started = Completer<void>();
+    final pending = Completer<List<LegadoBookItem>>();
+    final calls = <String>[];
+    final engine = AggregatedNovelSearchService(
+      maxConcurrentSources: 1,
+      legadoCatalogLoader: () async => [source],
+      legadoSearchLoader: (source, query) async {
+        calls.add(query);
+        if (query == '旧书') {
+          started.complete();
+          return pending.future;
+        }
+        return [_legadoBook(source, '2', query)];
+      },
+    );
+    final cancellation = AggregatedNovelSearchCancellation();
+    final first = engine.search(
+      '旧书',
+      legadoOnly: true,
+      cancellation: cancellation,
+    );
+    await started.future;
+    cancellation.cancel();
+    expect((await first).entries, isEmpty);
+    final next = engine.search('新书', legadoOnly: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(calls, ['旧书']);
+    expect(engine.activeProviderRequests, 1);
+    expect(engine.queuedProviderRequests, 1);
+    pending.complete([]);
+    expect((await next).entries.single.title, '新书');
+    expect(calls, ['旧书', '新书']);
+    expect(engine.activeProviderRequests, 0);
+    expect(engine.queuedProviderRequests, 0);
+  });
+
   test('按搜索选择并发数，并受已有来源上限约束', () async {
     int active = 0, peak = 0;
     final service = AggregatedNovelSearchService(

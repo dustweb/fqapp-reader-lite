@@ -22,6 +22,49 @@ extension _ReaderPageContent on _ReaderPageState {
     );
   }
 
+  Widget _loadingChapter(ReaderThemePreset preset) {
+    final palette = preset.paletteOf(context);
+    final spinner = CircularProgressIndicator(color: palette.accentColor);
+    if (widget.onSwitchBookSource == null || _chapters.isEmpty) {
+      return Center(child: spinner);
+    }
+    final badge = _shelfEntry.badge;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Semantics(
+          liveRegion: true,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                _chapter.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(color: palette.textColor),
+              ),
+              if (badge.isNotEmpty)
+                Text(
+                  '当前书源 · $badge',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: palette.textColor),
+                ),
+              const SizedBox(height: 16),
+              spinner,
+              const SizedBox(height: 12),
+              Text('正在加载正文', style: TextStyle(color: palette.textColor)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildContent(ReaderThemePreset preset, EdgeInsets windowPadding) {
     final epubWindow = _epubPreparedWindow;
     if (_nativeEpub && _loading && epubWindow != null) {
@@ -52,11 +95,7 @@ extension _ReaderPageContent on _ReaderPageState {
         },
         child: showError
             ? _errorView(textColor: preset.paletteOf(context).textColor)
-            : Center(
-                child: CircularProgressIndicator(
-                  color: preset.paletteOf(context).accentColor,
-                ),
-              ),
+            : _loadingChapter(preset),
       );
     }
     if (_replacement?.bodyIsEmpty(_chapter.title) == true) {

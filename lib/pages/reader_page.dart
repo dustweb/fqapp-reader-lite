@@ -270,6 +270,10 @@ class ReaderPage extends StatefulWidget {
   onSwitchBookSource;
   final Future<void> Function(BuildContext, Chapter)? onCacheBook;
 
+  /// Allows a detail page to include pending edits in the same shelf write.
+  /// Returns whether the book is on the shelf after the operation.
+  final Future<bool> Function()? onToggleShelf;
+
   /// Whether the current source loader can explicitly refetch online content.
   /// Defaults to the built-in online reader policy. Other online sources opt
   /// in independently from [localOnly], which controls Fanqie-only actions.
@@ -325,6 +329,7 @@ class ReaderPage extends StatefulWidget {
     this.chapterLoader,
     this.onSwitchBookSource,
     this.onCacheBook,
+    this.onToggleShelf,
     this.canRefreshChapter,
     this.readerStore,
     this.bookmarkStore,

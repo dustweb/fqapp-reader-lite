@@ -45,9 +45,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
 
   void _select(_Entry entry) {
     _entry = entry;
-    _input.text = entry == _Entry.search
-        ? widget.source.ruleSearch?.checkKeyWord ?? ''
-        : '';
+    _input.text = entry == _Entry.search ? widget.source.checkKeyword() : '';
     _clearResult();
   }
 
@@ -67,10 +65,6 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
 
   void _cancel() {
     _running?.close();
-    setState(() {
-      _running = null;
-      _log.add((stage: '已停止', message: '调试已停止', ok: false));
-    });
   }
 
   Future<void> _run() async {
@@ -104,6 +98,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
         keyword: direct ? '' : value,
         markGroups: false,
       ),
+      interactive: true,
       bookUrl: direct && _entry != _Entry.content ? value : '',
       chapterUrl: _entry == _Entry.content ? value : '',
       onStage: (stage) {
@@ -125,7 +120,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
     setState(() {
       _running = null;
       _result = result;
-      if (_log.isEmpty) {
+      if (_log.isEmpty && result.issue != LegadoCheckIssue.cancelled) {
         _log.add((stage: result.stage, message: result.message, ok: result.ok));
       }
     });
@@ -140,7 +135,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
       appBar: AppBar(
         title: const Text('调试书源'),
         actions: [
-          if (!running && _log.isNotEmpty)
+          if (result != null)
             IconButton(
               tooltip: '清空调试结果',
               icon: const Icon(Icons.clear_all),
@@ -180,7 +175,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
                   controller: _input,
                   enabled: !running,
                   onChanged: (_) {
-                    if (_log.isNotEmpty) setState(_clearResult);
+                    if (_result != null) setState(_clearResult);
                   },
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
@@ -209,7 +204,7 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
               label: Text(
                 running
                     ? '停止'
-                    : result?.ok == false
+                    : result?.canRetry == true
                     ? '重新调试'
                     : '开始调试',
               ),
@@ -231,17 +226,23 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
                     Semantics(
                       liveRegion: true,
                       child: Text(
-                        result.ok
+                        result.searchMissed
+                            ? '搜索未命中 · ${result.elapsedMs} ms'
+                            : result.ok
                             ? '通过 ${_log.length} 步 · ${result.elapsedMs} ms'
-                            : '${result.stage}失败 · ${result.elapsedMs} ms',
+                            : result.failed
+                            ? '${result.stage}失败 · ${result.elapsedMs} ms'
+                            : '${result.stage} · ${result.issue!.label} · ${result.elapsedMs} ms',
                         style: theme.textTheme.titleSmall?.copyWith(
-                          color: result.ok
+                          color: !result.ok && !result.failed
+                              ? theme.colorScheme.onSurfaceVariant
+                              : result.ok
                               ? theme.colorScheme.primary
                               : theme.colorScheme.error,
                         ),
                       ),
                     ),
-                    if (!result.ok && _log.any((item) => item.ok))
+                    if (result.canRetry && _log.any((item) => item.ok))
                       FilterChip(
                         label: const Text('只看失败'),
                         selected: _failuresOnly,
@@ -251,25 +252,38 @@ class _LegadoSourceDebugPageState extends State<LegadoSourceDebugPage> {
                   ],
                 ),
               ),
-            for (final item in _log.where((item) => !_failuresOnly || !item.ok))
+            if (result?.issue == LegadoCheckIssue.cancelled)
               Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${item.ok ? '通过' : '失败'} · ${item.stage}',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: item.ok
-                            ? theme.colorScheme.primary
-                            : theme.colorScheme.error,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    SelectableText(item.message),
-                  ],
-                ),
+                padding: const EdgeInsets.only(top: 8),
+                child: Text('${result!.message}。'),
               ),
+            if (result?.searchMissed == true)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('请换个关键词重试。'),
+              )
+            else
+              for (final item in _log.where(
+                (item) => !_failuresOnly || !item.ok,
+              ))
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${item.ok ? '通过' : '失败'} · ${item.stage}',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: item.ok
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.error,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      SelectableText(item.message),
+                    ],
+                  ),
+                ),
           ],
         ),
       ),

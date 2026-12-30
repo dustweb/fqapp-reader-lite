@@ -21,11 +21,15 @@ class ChapterCacheWriteToken {
     required this.bookId,
     required this.clearRevision,
     required this.bookRevision,
+    this.inventoryRevision = 0,
   });
 
   final String bookId;
   final int clearRevision;
   final int bookRevision;
+  // Only a confirmed removal or a switch preview needs an unchanged edition.
+  // A download must still be able to write many chapters under one token.
+  final int inventoryRevision;
 }
 
 abstract interface class ChapterCache {
@@ -484,6 +488,7 @@ class ChapterCacheStore
   int _clearAllOperations = 0;
   final Map<String, int> _bookClearOperations = {};
   final Map<String, int> _bookClearRevisions = {};
+  final Map<String, int> _inventoryRevisions = {};
   final Map<String, int> _accessTimes = {};
   // Only retain eviction metadata, never chapter text. Once the automatic
   // cache is full, each newly fetched chapter would otherwise re-read up to
@@ -719,7 +724,21 @@ class ChapterCacheStore
     bookId: bookId,
     clearRevision: _clearRevision,
     bookRevision: _bookClearRevisions[bookId] ?? 0,
+    inventoryRevision: _inventoryRevisions[bookId] ?? 0,
   );
+
+  void _inventoryChanged(String bookId) {
+    _inventoryRevisions[bookId] = (_inventoryRevisions[bookId] ?? 0) + 1;
+  }
+
+  bool _sameInventory(ChapterCacheWriteToken token) =>
+      _isWriteTokenCurrent(token) &&
+      token.inventoryRevision == (_inventoryRevisions[token.bookId] ?? 0);
+
+  /// A switch can outlive the preview write while moving marks and history.
+  /// Normal downloads may continue, but an explicit clear cancels the swap.
+  bool wasClearedSince(ChapterCacheWriteToken token) =>
+      !_isWriteTokenCurrent(token);
 
   bool _isWriteTokenCurrent(ChapterCacheWriteToken token) =>
       !_clearingAll &&
@@ -746,6 +765,34 @@ class ChapterCacheStore
       pinned: pinned,
       token: token,
     );
+  });
+
+  /// A switch preview must not replace a newer offline copy. Commit the
+  /// directory with the chapter's counts, after the body write succeeds.
+  Future<bool> savePreviewIfCurrent({
+    required ChapterCacheWriteToken token,
+    required CachedBook book,
+    required String chapterId,
+    required String text,
+  }) => _serialize((box) async {
+    if (token.bookId != book.id || !_sameInventory(token)) return false;
+    final chapter = book.chapters
+        .where((c) => c.itemId == chapterId)
+        .singleOrNull;
+    if (chapter == null) return false;
+    final saved = await _writeChapter(
+      box,
+      bookId: book.id,
+      chapterId: chapterId,
+      title: chapter.title,
+      text: text,
+      pinned: false,
+      token: token,
+      catalogue: book,
+    );
+    return saved &&
+        _isWriteTokenCurrent(token) &&
+        box.containsKey(_key(book.id, chapterId));
   });
 
   /// Commit fresh pinned chapters with a single catalogue update. Check for
@@ -813,6 +860,7 @@ class ChapterCacheStore
       rethrow;
     }
     _invalidChapterKeys.removeAll(bodies.keys);
+    _inventoryChanged(bookId);
     changes.value++;
     return true;
   });
@@ -825,6 +873,7 @@ class ChapterCacheStore
     required String text,
     required bool pinned,
     ChapterCacheWriteToken? token,
+    CachedBook? catalogue,
   }) async {
     if (token != null && !_isWriteTokenCurrent(token)) return false;
     if (bookId.isEmpty || chapterId.isEmpty || text.trim().isEmpty) {
@@ -846,6 +895,7 @@ class ChapterCacheStore
     final previousBytes = previousValid ? _bytes(previous as Map) : 0;
     final wasPinned = previousValid && _isPinned(previous as Map);
     final keepPinned = pinned || wasPinned;
+    if (catalogue != null && !keepPinned && maxEntries <= 0) return false;
     // Replacing a value leaves the key count unchanged. Invalidate the
     // independent size check before touching the body, including a promotion
     // of an automatic chapter to a manual download.
@@ -882,6 +932,7 @@ class ChapterCacheStore
         bytes: bytes,
         previousBytes: previousValid ? previousBytes : null,
         pinned: keepPinned,
+        catalogue: catalogue,
       );
     } catch (error, stackTrace) {
       try {
@@ -900,6 +951,7 @@ class ChapterCacheStore
       _restoreAccessTime(key, previousAccessTime);
       Error.throwWithStackTrace(error, stackTrace);
     }
+    _inventoryChanged(bookId);
     // A pinned write does not consume the automatic budget, so it cannot make
     // an unpinned chapter overflow. Skipping trim here avoids scanning a
     // whole-book cache once per downloaded chapter.
@@ -941,8 +993,21 @@ class ChapterCacheStore
 
   Future<void> _saveBook(_ChapterCatalog box, CachedBook book) async {
     if (book.id.isEmpty || book.chapters.isEmpty) return;
-    final record = book.toMap();
     final previous = await box.read('book:${book.id}');
+    final record = _bookRecord(book, previous);
+    await box.put('book:${book.id}', record);
+    _inventoryChanged(book.id);
+    // Refreshing an attached directory cannot add a detached entry.
+    // A cold sweep here would decode every other book ahead of the first
+    // queued chapter read. New/detached catalogues and eviction still sweep.
+    final count = record['cachedChapterCount'];
+    if (count is! num || count <= 0) {
+      await _sweepCatalogues(box, keepBook: book.id);
+    }
+  }
+
+  Map<String, dynamic> _bookRecord(CachedBook book, dynamic previous) {
+    final record = book.toMap();
     if (previous is Map) {
       final old = CachedBook.fromMap(previous);
       final counts = {
@@ -968,14 +1033,7 @@ class ChapterCacheStore
     record.putIfAbsent('cachedChapterIds', () => <String>[]);
     record.putIfAbsent('cachedChapterCount', () => 0);
     record.putIfAbsent('cachedByteCount', () => 0);
-    await box.put('book:${book.id}', record);
-    // Refreshing an attached directory cannot add a detached entry.
-    // A cold sweep here would decode every other book ahead of the first
-    // queued chapter read. New/detached catalogues and eviction still sweep.
-    final count = record['cachedChapterCount'];
-    if (count is! num || count <= 0) {
-      await _sweepCatalogues(box, keepBook: book.id);
-    }
+    return record;
   }
 
   /// Batches concurrent word-count backfills per book into one catalogue write
@@ -1024,10 +1082,13 @@ class ChapterCacheStore
     required int bytes,
     required int? previousBytes,
     required bool pinned,
+    CachedBook? catalogue,
   }) async {
     final box = await _catalogBox();
     final raw = await box.read('book:$bookId');
-    final record = raw is Map
+    final record = catalogue != null
+        ? _bookRecord(catalogue, raw)
+        : raw is Map
         ? _map(raw)
         : <String, dynamic>{
             'id': bookId,
@@ -1102,6 +1163,21 @@ class ChapterCacheStore
         final record = await box.read('book:$bookId');
         return record is Map ? _cachedIds(record).toSet() : <String>{};
       });
+
+  /// The switch list needs only counts for the displayed editions. Do not
+  /// decode every directory or enumerate the entire offline library per row.
+  Future<Map<String, int>> cachedChapterCounts(Iterable<String> bookIds) {
+    final ids = bookIds.toSet();
+    return _serializeCatalog((box) async {
+      await _ensureCatalogueCoverage(box);
+      final counts = <String, int>{};
+      for (final id in ids) {
+        final raw = await box.summary('book:$id');
+        counts[id] = raw == null ? 0 : _statsOf(raw).chapterCount;
+      }
+      return counts;
+    });
+  }
 
   Future<ChapterCacheStats> stats({String? bookId}) =>
       _serializeCatalog((box) async {
@@ -1410,6 +1486,7 @@ class ChapterCacheStore
       }
     }
     final delta = await _offlineImages.write(bookId, chapterId, url, bytes);
+    _inventoryChanged(bookId);
     if (token != null && !_isWriteTokenCurrent(token)) return false;
     await _adjustOfflineImageBytes(catalog, bookId, delta);
     offlineImageChanges.value = (
@@ -1427,12 +1504,43 @@ class ChapterCacheStore
   ) => _enqueue(() async {
     final removed = await _offlineImages.remove(bookId, chapterId, url);
     if (removed <= 0) return false;
+    _inventoryChanged(bookId);
     final catalog = await _catalogBox();
     await _adjustOfflineImageBytes(catalog, bookId, -removed);
     return true;
   });
 
   Future<void> clear({String? bookId}) {
+    _beginClear(bookId);
+    return _enqueue(() => _clearNow(bookId));
+  }
+
+  /// Check and clear inside one queue entry. A stale dialog must not cancel
+  /// a new download, even when the replacement contains as many chapters.
+  Future<bool> clearEditionIfUnchanged({
+    required ChapterCacheWriteToken token,
+    required int expectedCount,
+    required bool Function() isCurrent,
+  }) => _enqueue(() async {
+    final id = token.bookId;
+    if (id.isEmpty || expectedCount <= 0 || !_sameInventory(token)) {
+      return false;
+    }
+    final catalog = await _catalogBox();
+    await _ensureCatalogueCoverage(catalog);
+    final raw = await catalog.summary('book:$id');
+    if (raw == null ||
+        _statsOf(raw).chapterCount != expectedCount ||
+        !_sameInventory(token) ||
+        !isCurrent()) {
+      return false;
+    }
+    _beginClear(id);
+    await _clearNow(id);
+    return true;
+  });
+
+  void _beginClear(String? bookId) {
     if (bookId == null) {
       _clearAllOperations++;
       _clearingAll = true;
@@ -1451,65 +1559,64 @@ class ChapterCacheStore
         ifAbsent: () => 1,
       );
     }
-    return _serialize((box) async {
-      try {
-        final catalog = await _catalogBox();
-        _trimMetadata.clear();
-        await _offlineImages.clear(bookId: bookId);
-        offlineImageChanges.value = (
-          bookId: bookId,
-          chapterId: null,
-          url: null,
+  }
+
+  Future<void> _clearNow(String? bookId) async {
+    try {
+      final box = await _box();
+      final catalog = await _catalogBox();
+      _trimMetadata.clear();
+      await _offlineImages.clear(bookId: bookId);
+      offlineImageChanges.value = (bookId: bookId, chapterId: null, url: null);
+      if (bookId == null) {
+        await box.clear();
+        await catalog.clear();
+        _invalidChapterKeys.clear();
+        _accessTimes.clear();
+        _pendingWordCounts.clear();
+        _inventoryRevisions.clear();
+      } else {
+        await box.deleteAll([
+          'book:$bookId',
+          for (final key in box.keys)
+            if ((_chapterKeyParts(key)?.first ?? '') == bookId) key,
+        ]);
+        await catalog.deleteAll(['book:$bookId', 'size:$bookId']);
+        _invalidChapterKeys.removeWhere(
+          (key) => _chapterKeyParts(key)?.first == bookId,
         );
-        if (bookId == null) {
-          await box.clear();
-          await catalog.clear();
-          _invalidChapterKeys.clear();
-          _accessTimes.clear();
-          _pendingWordCounts.clear();
+        _pendingWordCounts.remove(bookId);
+        _inventoryRevisions.remove(bookId);
+        _accessTimes.removeWhere((key, _) {
+          final parts = _chapterKeyParts(key);
+          return key == 'book:$bookId' || (parts != null && parts[0] == bookId);
+        });
+      }
+      await box.compact();
+      await catalog.box.compact();
+      changes.value++;
+    } finally {
+      // Also invalidate work that captured a token while deletion was
+      // pending. A fresh user initiated download can start after clear ends.
+      if (bookId == null) {
+        _clearRevision++;
+        _clearAllOperations--;
+        _clearingAll = _clearAllOperations > 0;
+      } else {
+        _bookClearRevisions.update(
+          bookId,
+          (revision) => revision + 1,
+          ifAbsent: () => 1,
+        );
+        final operations = (_bookClearOperations[bookId] ?? 1) - 1;
+        if (operations <= 0) {
+          _bookClearOperations.remove(bookId);
+          _clearingBooks.remove(bookId);
         } else {
-          await box.deleteAll([
-            'book:$bookId',
-            for (final key in box.keys)
-              if ((_chapterKeyParts(key)?.first ?? '') == bookId) key,
-          ]);
-          await catalog.deleteAll(['book:$bookId', 'size:$bookId']);
-          _invalidChapterKeys.removeWhere(
-            (key) => _chapterKeyParts(key)?.first == bookId,
-          );
-          _pendingWordCounts.remove(bookId);
-          _accessTimes.removeWhere((key, _) {
-            final parts = _chapterKeyParts(key);
-            return key == 'book:$bookId' ||
-                (parts != null && parts[0] == bookId);
-          });
-        }
-        await box.compact();
-        await catalog.box.compact();
-        changes.value++;
-      } finally {
-        // Also invalidate work that captured a token while deletion was
-        // pending. A fresh user initiated download can start after clear ends.
-        if (bookId == null) {
-          _clearRevision++;
-          _clearAllOperations--;
-          _clearingAll = _clearAllOperations > 0;
-        } else {
-          _bookClearRevisions.update(
-            bookId,
-            (revision) => revision + 1,
-            ifAbsent: () => 1,
-          );
-          final operations = (_bookClearOperations[bookId] ?? 1) - 1;
-          if (operations <= 0) {
-            _bookClearOperations.remove(bookId);
-            _clearingBooks.remove(bookId);
-          } else {
-            _bookClearOperations[bookId] = operations;
-          }
+          _bookClearOperations[bookId] = operations;
         }
       }
-    });
+    }
   }
 
   /// A chapter the user asked to download, as opposed to one the reader cached
@@ -1601,6 +1708,7 @@ class ChapterCacheStore
       for (final entry in removed) {
         _accessTimes.remove(entry.key);
         _trimMetadata.remove(entry.key);
+        _inventoryChanged(entry.bookId);
       }
       await _removeFromCatalogue(removed);
     }

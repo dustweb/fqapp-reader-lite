@@ -53,6 +53,18 @@ class LegadoBookSource {
   String get sourceId => variantName == null
       ? bookSourceUrl
       : jsonEncode([bookSourceUrl, variantName]);
+
+  /// Persisted login and cookie state belongs to a single web origin.
+  bool sharesOrigin(Uri? target) {
+    final source = Uri.tryParse(bookSourceUrl);
+    return source != null &&
+        target != null &&
+        target.host.isNotEmpty &&
+        source.scheme == target.scheme &&
+        source.host == target.host &&
+        source.port == target.port;
+  }
+
   final String bookSourceGroup;
 
   /// `0` = text novel, `1` = audio, `2` = image/comic, `3` = file.
@@ -120,6 +132,7 @@ class LegadoBookSource {
     return rule.init.trim().isNotEmpty ||
         rule.toJson().values.whereType<String>().any(
           (value) =>
+              value.toLowerCase().contains('@put:') ||
               value.contains('@js:') ||
               value.toLowerCase().contains('<js>') ||
               value.contains('{{'),
@@ -131,6 +144,20 @@ class LegadoBookSource {
       ((ruleSearch?.bookList.trim().isNotEmpty ?? false) ||
           // Some sources redirect an exact title straight to its detail page.
           (ruleBookInfo?.name.trim().isNotEmpty ?? false));
+
+  /// Legado also accepts debugger commands in checkKeyWord. Only ordinary
+  /// keywords are suitable for a batch search.
+  String checkKeyword([String fallback = '我的']) {
+    final value = ruleSearch?.checkKeyWord.trim() ?? '';
+    if (value.isNotEmpty &&
+        !value.toLowerCase().contains('http') &&
+        !value.contains('::') &&
+        !value.contains('++') &&
+        !value.contains('--')) {
+      return value;
+    }
+    return fallback.trim().isEmpty ? '我的' : fallback.trim();
+  }
 
   bool get supportsExplore =>
       enabledExplore &&
@@ -310,7 +337,14 @@ class LegadoBookSource {
       }
     }
 
-    final re = _rule('ruleExplore', j['ruleExplore']);
+    // Some search-only exports use [] for the unused discovery rule.
+    // Keep rejecting arrays when a discovery URL actually needs the rule.
+    final exploreUrl = _asStr(j['exploreUrl']);
+    final exploreRule = j['ruleExplore'];
+    final re =
+        exploreRule is List && exploreRule.isEmpty && exploreUrl.trim().isEmpty
+        ? null
+        : _rule('ruleExplore', exploreRule);
     final rs = _rule('ruleSearch', j['ruleSearch']);
     final bi = _rule('ruleBookInfo', j['ruleBookInfo']);
     final rt = _rule('ruleToc', j['ruleToc']);
@@ -335,7 +369,7 @@ class LegadoBookSource {
       concurrentRate: _asStr(j['concurrentRate']),
       jsLib: _asStr(j['jsLib']),
       variableComment: _asStr(j['variableComment']),
-      exploreUrl: _asStr(j['exploreUrl']),
+      exploreUrl: exploreUrl,
       searchUrl: _asStr(j['searchUrl']),
       lastUpdateTime: _asInt(j['lastUpdateTime'], 0),
       respondTime: _asInt(j['respondTime'], 180000),
@@ -707,6 +741,7 @@ class LegadoContentRule {
   const LegadoContentRule({
     this.extraFields = const {},
     this.content = '',
+    this.subContent = '',
     this.title = '',
     this.nextContentUrl = '',
     this.webJs = '',
@@ -718,6 +753,7 @@ class LegadoContentRule {
 
   final Map<String, dynamic> extraFields;
   final String content;
+  final String subContent;
   final String title;
   final String nextContentUrl;
   final String webJs;
@@ -732,6 +768,7 @@ class LegadoContentRule {
       LegadoContentRule(
         extraFields: _extraRuleFields(j, const {
           'content',
+          'subContent',
           'title',
           'nextContentUrl',
           'webJs',
@@ -741,6 +778,7 @@ class LegadoContentRule {
           'payAction',
         }),
         content: _s(j['content']),
+        subContent: _s(j['subContent']),
         title: _s(j['title']),
         nextContentUrl: _s(j['nextContentUrl']),
         webJs: _s(j['webJs']),
@@ -753,6 +791,7 @@ class LegadoContentRule {
   Map<String, dynamic> toJson() => {
     ...extraFields,
     if (content.isNotEmpty) 'content': content,
+    if (subContent.isNotEmpty) 'subContent': subContent,
     if (title.isNotEmpty) 'title': title,
     if (nextContentUrl.isNotEmpty) 'nextContentUrl': nextContentUrl,
     if (webJs.isNotEmpty) 'webJs': webJs,
@@ -763,22 +802,48 @@ class LegadoContentRule {
   };
 }
 
+enum LegadoCheckIssue {
+  network('网络或站点异常'),
+  verification('需要登录或验证'),
+  rule('规则失效'),
+  cancelled('已停止');
+
+  const LegadoCheckIssue(this.label);
+  final String label;
+}
+
 /// Result of checking whether a Legado book source is reachable and healthy.
 class LegadoSourceCheckResult {
   const LegadoSourceCheckResult({
     required this.sourceUrl,
     required this.ok,
     required this.elapsedMs,
+    this.searchHitCount,
     this.stage = '',
     this.message = '',
     this.checkedAtMs = 0,
     this.checkedGroups = const {},
     this.failedGroups = const {},
-  });
+    LegadoCheckIssue? issue,
+  }) : issue = ok || searchHitCount == 0
+           ? null
+           : issue ?? LegadoCheckIssue.rule;
 
   final String sourceUrl;
   final bool ok;
   final int elapsedMs;
+
+  /// Search-only checks report the count. Multi-stage checks report zero
+  /// only when search was empty and no other stage failed.
+  final int? searchHitCount;
+
+  final LegadoCheckIssue? issue;
+  bool get searchMissed => searchHitCount == 0;
+  bool get canRetry => issue != null && issue != LegadoCheckIssue.cancelled;
+
+  /// Only confirmed failures participate in the manual disable action.
+  bool get failed => issue == LegadoCheckIssue.rule;
+
   final String stage;
   final String message;
   final int checkedAtMs;

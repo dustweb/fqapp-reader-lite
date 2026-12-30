@@ -28,13 +28,13 @@ final _sources = [
 
 LegadoBookItem _book(int index) => _edition(_sources[index]);
 
-LegadoBookItem _edition(LegadoBookSource source) {
+LegadoBookItem _edition(LegadoBookSource source, {String author = '作者：林一'}) {
   return LegadoBookItem(
     sourceName: source.bookSourceName,
     sourceUrl: source.sourceId,
     bookUrl: '${source.bookSourceUrl}/book',
     name: '星海Ａ：归途',
-    author: '作者：林一',
+    author: author,
     lastChapter: '原记录',
   );
 }
@@ -368,6 +368,7 @@ void main() {
       legadoCatalogLoader: () async => [_sources[2], _sources[3]],
       legadoSearchLoader: (source, _) async {
         if (source == _sources[3]) {
+          if (round == 1) return [_edition(source, author: '')];
           if (round == 2) throw StateError('来源未响应');
           return [];
         }
@@ -395,6 +396,12 @@ void main() {
 
     expect(await refresh(), ['书源a', '书源b']);
     expect(find.text('作者未核实，请确认章节'), findsOneWidget);
+    expect(find.text('作者不一致，无法换源'), findsOneWidget);
+    ListTile candidate(int index) => tester.widget<ListTile>(
+      find.byKey(ValueKey('switch-${_book(index).scopedBookId}')),
+    );
+    expect(candidate(2).onTap, isNull);
+    expect(candidate(3).onTap, isNotNull);
     expect(find.text('书源b'), findsOneWidget);
     expect(await refresh(), ['书源a', '书源b', '书源c']);
     expect(find.textContaining('1 个来源未响应'), findsOneWidget);

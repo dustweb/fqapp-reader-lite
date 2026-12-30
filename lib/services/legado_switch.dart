@@ -9,58 +9,23 @@ import 'legado_candidates.dart';
 import 'legado_reader_bridge.dart';
 import 'legado_reader_catalogue.dart';
 import 'legado_source_store.dart';
+import 'legado_switch_bookmarks.dart';
+import 'legado_switch_journal.dart';
 import 'legado_webview_client.dart';
 import 'library_store.dart';
 import 'reader_history.dart';
+import 'reader_mark_moves.dart';
 import 'reader_source_anchor.dart';
-import 'shelf_group_store.dart';
 import 'shelf_store.dart';
 
-/// A title can occur in more than one volume. Never use the old numerical
-/// position as proof of an edition match.
-int? matchingLegadoChapter(
-  List<LegadoChapterItem> chapters,
-  String title, {
-  String? previous,
-  String? next,
-}) {
-  final key = chapterTitleKey(title);
-  if (key.isEmpty) return null;
-  final matches = <int>[
-    for (var i = 0; i < chapters.length; i++)
-      if (!chapters[i].isVolume && chapterTitleKey(chapters[i].title) == key) i,
-  ];
-  if (matches.length == 1) return matches.single;
-  bool neighbor(int i, int direction, String? expected) {
-    if (expected == null) return false;
-    for (var j = i + direction; j >= 0 && j < chapters.length; j += direction) {
-      if (!chapters[j].isVolume) {
-        return chapterTitlesMatch(chapters[j].title, expected);
-      }
-    }
-    return false;
-  }
-
-  // Editions can repeat a run of headings in several volumes. Prefer both
-  // neighbours over a single matching neighbour, but never break a tie by
-  // list order or by the old chapter index.
-  int? best;
-  var score = 0;
-  for (final i in matches) {
-    final count =
-        (neighbor(i, -1, previous) ? 1 : 0) + (neighbor(i, 1, next) ? 1 : 0);
-    if (count > score) {
-      score = count;
-      best = i;
-    } else if (count == score) {
-      best = null;
-    }
-  }
-  return best;
-}
+export 'legado_switch_bookmarks.dart' show matchingLegadoChapter;
 
 class LegadoSwitchTarget {
   const LegadoSwitchTarget._(
+    this._originalId,
+    this._guard,
+    this._originalPosition,
+    this._originalChapters,
     this.source,
     this.book,
     this.chapters,
@@ -69,6 +34,10 @@ class LegadoSwitchTarget {
     this._cacheToken,
     this.preview,
   );
+  final String _originalId;
+  final ReadingDataWriteGuard _guard;
+  final Map<String, dynamic>? _originalPosition;
+  final List<Chapter> _originalChapters;
   final LegadoBookSource source;
   final LegadoBookItem book;
   final List<LegadoChapterItem> chapters;
@@ -85,6 +54,7 @@ class LegadoSwitch {
     : service = service ?? LegadoBookService.instance;
   final LegadoBookService service;
   final _probes = <LegadoBackgroundProbe>{};
+  int retainedBookmarks = 0;
 
   void cancelInspections() {
     for (final probe in _probes) {
@@ -183,12 +153,16 @@ class LegadoSwitch {
     if (source == null || current.scopedBookId == candidate.scopedBookId) {
       throw StateError('请选择其他可用书源');
     }
+    if (LegadoCandidates.conflicts(current, candidate)) {
+      throw StateError('书名或作者不一致，无法换源');
+    }
     _validate(source);
     if (ShelfStore.instance.containsItem(
       LegadoReaderBridge.toShelfMediaItem(source, candidate),
     )) {
       throw StateError('该版本已在书架，请从书架直接打开');
     }
+    final guard = ReadingDataWriteGuard(LibraryStore.instance);
     final history = LibraryStore.instance.isInitialized
         ? await ReaderHistory(LibraryStore.instance).load(current.scopedBookId)
         : null;
@@ -196,15 +170,19 @@ class LegadoSwitch {
     String? title = currentChapter?.title;
     int fallback = (history?['episode'] as num?)?.toInt() ?? 0;
     String? previous, next;
+    var list = currentToc != null
+        ? LegadoReaderBridge.readerChaptersOf(currentToc)
+        : const <Chapter>[];
     if (id != null) {
       // A failed first load may not have written a catalogue yet. The live
       // directory still disambiguates repeated headings by their neighbours.
-      final list = currentToc != null
-          ? LegadoReaderBridge.readerChaptersOf(currentToc)
-          : (await ChapterCacheStore.instance.savedCatalogue(
-                  current.scopedBookId,
-                ))?.chapters ??
-                const <Chapter>[];
+      if (currentToc == null) {
+        list =
+            (await ChapterCacheStore.instance.savedCatalogue(
+              current.scopedBookId,
+            ))?.chapters ??
+            const <Chapter>[];
+      }
       final i = list.indexWhere((c) => c.itemId == id);
       // Some sources reuse a URL when a directory changes. Neighbours of
       // the old heading are not evidence for the chapter currently on screen.
@@ -214,6 +192,23 @@ class LegadoSwitch {
         title ??= list[i].title;
         if (i > 0) previous = list[i - 1].title;
         if (i + 1 < list.length) next = list[i + 1].title;
+        final offset = history?['textOffset'];
+        if (currentChapter == null &&
+            history?['positionVersion'] == 2 &&
+            offset is int &&
+            offset > 0) {
+          final raw = await ChapterCacheStore.instance.read(
+            bookId: current.scopedBookId,
+            chapterId: list[i].itemId,
+          );
+          if (raw != null) {
+            anchor = ReaderSourcePreview.anchorAt(
+              title,
+              ChapterContent.fromCacheText(raw),
+              offset,
+            );
+          }
+        }
       }
     }
     _validate(source);
@@ -224,6 +219,10 @@ class LegadoSwitch {
         _validate(source);
         final book = await service.bookInfo(source, candidate);
         _validate(source);
+        if (book.scopedBookId != candidate.scopedBookId ||
+            LegadoCandidates.conflicts(current, book)) {
+          throw StateError('书籍详情与原书不符，无法换源');
+        }
         return (book, await service.toc(source, book));
       },
     );
@@ -234,7 +233,7 @@ class LegadoSwitch {
     int? index = same && title != null
         ? matchingLegadoChapter(chapters, title, previous: previous, next: next)
         : null;
-    final matchedChapter = index != null && currentChapter != null;
+    final matchedChapter = index != null;
     if (same && history == null && currentChapter == null) index = first;
     final positions = [
       for (var i = 0; i < chapters.length; i++)
@@ -259,6 +258,10 @@ class LegadoSwitch {
     }
     _validate(source);
     return LegadoSwitchTarget._(
+      current.scopedBookId,
+      guard,
+      history,
+      list,
       source,
       book,
       chapters,
@@ -280,21 +283,37 @@ class LegadoSwitch {
     LegadoBookItem current,
     LegadoSwitchTarget target, {
     Map<String, dynamic>? expectedProgress,
-  }) async {
-    _validate(target.source);
+  }) => LegadoSwitchJournal.exclusive(() async {
+    void validate() {
+      _validate(target.source);
+      if (!target._guard.canWriteHistory) throw StateError('阅读记录已清空，请重新换源');
+      if (ChapterCacheStore.instance.wasClearedSince(target._cacheToken)) {
+        throw StateError('目标缓存已清理，请重新试读');
+      }
+    }
+
+    if (target._originalId != current.scopedBookId ||
+        current.sourceUrl != origin.sourceId ||
+        LegadoCandidates.conflicts(current, target.book)) {
+      throw StateError('原书或作者已变化，请重新换源');
+    }
+    validate();
     final shelf = ShelfStore.instance;
-    final groups = ShelfGroupStore.instance;
     final before = LegadoReaderBridge.toShelfMediaItem(origin, current);
     final after = LegadoReaderBridge.toShelfMediaItem(
       target.source,
       target.book,
     );
     final old = shelf.recordOf(before);
+    final same = LegadoCandidates.sameWork(current, target.book);
     final library = LibraryStore.instance;
     final history = ReaderHistory(library);
     final key = after.id;
     final sourcePosition = await history.load(before.id);
     final oldProgress = await history.load(key);
+    if (!mapEquals(sourcePosition, target._originalPosition)) {
+      throw StateError('原书阅读记录已变化，请重新换源');
+    }
     if (!mapEquals(oldProgress, expectedProgress)) {
       throw StateError('目标阅读记录已变化，请重新换源');
     }
@@ -304,6 +323,30 @@ class LegadoSwitch {
     if (index < 0) throw StateError('未找到目标章节');
     _validate(target.source);
     if (shelf.containsItem(after)) throw StateError('目标版本已在书架中，请从书架直接打开');
+    final saved = await LegadoReaderBridge.loadRememberedBook(before.id);
+    final destination = await LegadoReaderBridge.loadRememberedBook(key);
+    if ((saved != null &&
+            (saved.scopedBookId != before.id ||
+                LegadoCandidates.conflicts(current, saved))) ||
+        (destination != null &&
+            (destination.scopedBookId != key ||
+                LegadoCandidates.conflicts(target.book, destination) ||
+                LegadoCandidates.conflicts(current, destination)))) {
+      throw StateError('书源的书籍资料已变化，请重新换源');
+    }
+    retainedBookmarks = 0;
+    final plan = same
+        ? await planLegadoBookmarks(
+            from: before.id,
+            to: after.id,
+            originalChapters: target._originalChapters,
+            chapters: target.chapters,
+            sampleIndex: target.index,
+            sample: target._sample,
+          )
+        : (moves: ReaderMarkMoves(), retained: 0);
+    retainedBookmarks = plan.retained;
+    validate();
     final cached = await LegadoReaderCatalogue.cacheVerifiedChapter(
       target.book,
       target.chapters,
@@ -311,71 +354,63 @@ class LegadoSwitch {
       target._sample,
       target._cacheToken,
     );
-    if (!cached) throw StateError('试读章节未能写入缓存，请检查剩余空间后重试');
+    if (!cached) throw StateError('目标缓存已变化或保存失败，请检查剩余空间后重新试读');
     _validate(target.source);
+    if (same &&
+        (saved == null || !LegadoCandidates.sameWork(current, saved)) &&
+        !await LegadoReaderBridge.rememberBook(origin, current)) {
+      throw StateError('无法保存上个书源');
+    }
     if (!await LegadoReaderBridge.rememberBook(target.source, target.book)) {
       throw StateError('无法保存新书源');
     }
     _validate(target.source);
-    final group = groups.groupOf(before);
-    final priorGroup = groups.groupOf(after);
-    final moveGroup = old != null && group != priorGroup && groups.isReady;
-    var wroteProgress = false;
-    var wroteGroup = false;
-    try {
-      if (moveGroup) {
-        await groups.assignMany([after], group);
-        wroteGroup = true;
-      }
-      final preview = target.preview;
-      if (sourcePosition != null ||
-          oldProgress != null ||
-          index > 0 ||
-          preview.matchedParagraph != null) {
-        final fraction = preview.sourceTextLength == 0
-            ? 0.0
-            : preview.textOffset / preview.sourceTextLength;
-        await history.save({
-          'id': key,
-          'bookId': key,
-          'kind': 'book',
-          'source': after.source,
-          'contentId': key,
-          'title': after.title,
-          'cover': after.cover,
-          'chapterId': ch.chapterId,
-          'episode': index,
-          'chapterCount': newChapters.length,
-          'position': 0.0,
-          'positionVersion': 2,
-          'maxScroll': 0.0,
-          'textOffset': preview.textOffset,
-          if (preview.matchedParagraph != null)
-            'sourceTextLength': preview.sourceTextLength,
-          'progress': (index + fraction) / newChapters.length,
-          'time': DateTime.now().millisecondsSinceEpoch,
-        }, requireWrite: true);
-        wroteProgress = true;
-      }
-      _validate(target.source);
-      if (old != null) await shelf.replaceBookSource(old, after);
-    } catch (_) {
-      try {
-        if (wroteProgress) {
-          if (oldProgress != null) {
-            await history.save(oldProgress, requireWrite: true);
-          } else {
-            await library.removeHistoryEntry(key, 'book', source: after.source);
-          }
-        }
-      } finally {
-        if (wroteGroup) await groups.assignMany([after], priorGroup);
-      }
-      rethrow;
+    Map<String, dynamic>? progress;
+    final preview = target.preview;
+    if (sourcePosition != null ||
+        oldProgress != null ||
+        index > 0 ||
+        preview.matchedParagraph != null) {
+      final fraction = preview.sourceTextLength == 0
+          ? 0.0
+          : preview.textOffset / preview.sourceTextLength;
+      progress = {
+        'id': key,
+        'bookId': key,
+        'kind': 'book',
+        'source': after.source,
+        'contentId': key,
+        'title': after.title,
+        'author': after.author,
+        // The shelf owns custom images. Keep history usable after a reset.
+        'cover': after.cover,
+        'chapterId': ch.chapterId,
+        'episode': index,
+        'chapterCount': newChapters.length,
+        'position': 0.0,
+        'positionVersion': 2,
+        'maxScroll': 0.0,
+        'textOffset': preview.textOffset,
+        if (preview.matchedParagraph != null)
+          'sourceTextLength': preview.sourceTextLength,
+        'progress': (index + fraction) / newChapters.length,
+        'time': DateTime.now().millisecondsSinceEpoch,
+      };
     }
+    await LegadoSwitchJournal.apply(
+      before: before,
+      after: after,
+      old: old,
+      sameWork: same,
+      moves: plan.moves,
+      original: sourcePosition,
+      prior: oldProgress,
+      progress: progress,
+      validate: validate,
+    );
     // Listeners consume the event synchronously. Release the complete TOC
     // and source rules once existing detail pages have followed the reader.
     changed.value = (oldId: current.scopedBookId, target: target);
     changed.value = null;
-  }
+  });
 }

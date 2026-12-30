@@ -2,10 +2,28 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import 'library_store.dart';
 import 'platform_channel.dart';
+import 'shelf_store.dart';
+
+/// A picked image stays in memory while the user previews it. An empty link
+/// explicitly restores the source cover, whereas cancelling returns no draft.
+class ShelfCoverDraft {
+  const ShelfCoverDraft.link(this.link) : picked = null;
+  ShelfCoverDraft.image(Uint8List bytes, String extension)
+    : link = '',
+      picked = (bytes: bytes, extension: extension);
+
+  final String link;
+  final ({Uint8List bytes, String extension})? picked;
+
+  bool get custom => picked != null || link.isNotEmpty;
+}
 
 /// Persists user-picked custom book covers into `<appSupport>/shelf_covers/`.
 ///
@@ -65,22 +83,28 @@ class ShelfCoverStore {
     required String contentKey,
     required Uint8List bytes,
     required String extension,
+    required Future<void> Function(String path) commit,
+    String? previousCover,
   }) async {
     final ext = extension == 'png' ? 'png' : 'jpg';
     final root = await _coverDir();
     final safeKey = _sanitizeKey(contentKey);
-    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
     final target = File(
       '${root.path}${Platform.pathSeparator}${safeKey}_$stamp.$ext',
     );
     final tmp = File('${target.path}.tmp');
     await tmp.writeAsBytes(bytes, flush: true);
     await tmp.rename(target.path);
-    await _cleanupOldCovers(
-      root,
-      safeKey,
-      keepName: target.uri.pathSegments.last,
-    );
+    // The record may have been removed, moved to another source or edited
+    // while writing. Keep its old cover until the actual shelf write succeeds.
+    try {
+      await commit(target.path);
+    } catch (_) {
+      if (await target.exists()) await target.delete();
+      rethrow;
+    }
+    await releaseUnused(previousCover);
     return target.path;
   }
 
@@ -93,23 +117,39 @@ class ShelfCoverStore {
     return dir;
   }
 
-  Future<void> _cleanupOldCovers(
-    Directory dir,
-    String safeKey, {
-    required String keepName,
-  }) async {
+  // A switched edition or another book linked to the same path may still
+  // own this image. Never sweep by filename prefix or remove external files.
+  Future<void> releaseUnused(String? previousCover) async {
+    if (previousCover == null ||
+        !path.isAbsolute(previousCover) ||
+        path.basename(path.dirname(previousCover)) != 'shelf_covers' ||
+        !RegExp(
+          r'^[a-zA-Z0-9_-]+_\d{13,16}\.(jpg|png)$',
+        ).hasMatch(path.basename(previousCover))) {
+      return;
+    }
     try {
-      final prefix = '${safeKey}_';
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is! File) continue;
-        final name = entity.path.replaceAll('\\', '/').split('/').last;
-        if (name != keepName && name.startsWith(prefix)) {
-          try {
-            await entity.delete();
-          } catch (_) {}
-        }
-      }
-    } catch (_) {}
+      final root = path.join((await _supportDirectory()).path, 'shelf_covers');
+      if (!path.equals(path.dirname(previousCover), root)) return;
+      final shelf = ShelfStore.instance;
+      final library = LibraryStore.instance;
+      if (!shelf.isReady || !library.isInitialized) return;
+      final imageUri = Uri.file(previousCover);
+      bool matches(String cover) =>
+          cover == previousCover ||
+          (path.isAbsolute(cover) && path.equals(cover, previousCover)) ||
+          (cover.startsWith('file:') && Uri.tryParse(cover) == imageUri);
+      if (shelf.records().any((record) => matches(record.item.cover))) return;
+      // Older source switches wrote the local override into history.
+      if (library.historyUsesCover(matches)) return;
+      await File(previousCover).delete();
+    } on FileSystemException {
+      // The shelf update succeeded. A missing or busy image can be left alone.
+    } on MissingPlatformDirectoryException {
+      debugPrint('暂时无法定位应用目录，已保留原封面');
+    } on PlatformException catch (error) {
+      debugPrint('暂时无法清理原封面（${error.code}）');
+    }
   }
 
   static String _sanitizeKey(String key) {

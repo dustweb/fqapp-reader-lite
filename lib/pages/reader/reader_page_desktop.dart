@@ -126,7 +126,7 @@ extension _ReaderDesktop on _ReaderPageState {
       case DesktopReaderAction.theme:
         _toggleNightTheme();
       case DesktopReaderAction.shelf:
-        await toggleShelf(context, _shelfEntry, onMessage: _showMessage);
+        await _toggleReaderShelf(onMessage: _showMessage);
       case DesktopReaderAction.bubbles:
         _toggleParagraphComments();
       case DesktopReaderAction.download:

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -262,6 +263,94 @@ result;
       '$_base/entry/2',
     ]);
     expect(items.map((item) => item.kind), ['1-One', '2-Two']);
+  });
+
+  test('按标签索引时，同名外层标签与子标签都占位', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '''
+<div class="nr_nr">Heading<div>Chapter<br>Body</div><div>Next</div></div>''';
+    Future<String> value(String rule) =>
+        rules.evalString(rule, content: html, ctx: ctx);
+    expect(await value('class.nr_nr@tag.div.1@textNodes'), 'Chapter\nBody');
+    expect(await value('class.nr_nr@tag.DIV.0@ownText'), 'Heading');
+    expect(await value('class.nr_nr@tag.div.-1@text'), 'Next');
+    expect(await value('tag.body@tag.div.0@ownText'), 'Heading');
+  });
+
+  test('快眼看书的 span:eq 链从每行提取书名、地址和作者', () async {
+    final service = _service(
+      (_) async => http.Response('''
+<ul class="librarylist">
+  <li><div class="info">
+    <span><a href="/book/1">One</a></span>
+    <!-- separator --><span>Alice</span>
+  </div></li>
+  <li><div class="info">
+    <span><a href="/book/2">Two</a></span>
+    <span>Bob</span><span>Extra</span>
+  </div></li>
+</ul>''', 200),
+    );
+    final source = _source.copyWith(
+      ruleSearch: const LegadoSearchRule(
+        bookList: 'class.librarylist@tag.li',
+        name: 'class.info@span:eq(0)@a@text',
+        bookUrl: 'class.info@span:eq(0)@a@href',
+        author: 'class.info@span:eq(1)@text',
+      ),
+    );
+    final books = await service.search(source, 'test');
+    expect(books.map((item) => item.name), ['One', 'Two']);
+    expect(books.map((item) => item.bookUrl), [
+      '$_base/book/1',
+      '$_base/book/2',
+    ]);
+    expect(books.map((item) => item.author), ['Alice', 'Bob']);
+  });
+
+  test('Jsoup :eq 按各自父节点的元素序号匹配，异名元素占位，文本不占位', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '''
+<div><i>First</i><span>A</span></div>
+<div>text<span>B</span> <!-- gap --><span>C</span></div>''';
+    Future<List<String>> values(String selector) =>
+        rules.evalStringList('$selector@text', content: html, ctx: ctx);
+    expect(await values('span:eq(0)'), ['B']);
+    expect(await values('@css:div > span:EQ( 1 )'), ['A', 'C']);
+    expect(await values('span:eq(2)'), isEmpty);
+    expect(await values('span.0'), ['A']);
+  });
+
+  test('组合 CSS 选择器独立计算兄弟序号，合并时按文档顺序去重', () async {
+    final rules = _service((_) async => fail('无需请求')).ruleEngine;
+    final ctx = LegadoJsContext(source: _source, baseUrl: _base);
+    const html = '''
+<div><h1 data-key="n,1">A</h1><span class="pick">B</span>
+<!-- gap --><span>C,D</span><span>E</span></div>''';
+    Future<List<String>> values(String selector) =>
+        rules.evalStringList('@css:$selector@text', content: html, ctx: ctx);
+    expect(await values('h1,span:eq(1)'), ['A', 'B']);
+    expect(await values('span:eq(1),h1,span.pick'), ['A', 'B']);
+    expect(await values('span:nth-child(2n),h1'), ['A', 'B', 'E']);
+    expect(await values('span:eq(2), div > span:nth-child(2)'), ['B', 'C,D']);
+    expect(await values('span:contains(C,D),h1[data-key="n,1"],span:eq(1)'), [
+      'A',
+      'B',
+      'C,D',
+    ]);
+    expect(await values('span:eq(1),span:not([data-key="n,1"])'), [
+      'B',
+      'C,D',
+      'E',
+    ]);
+    final rows = await rules.evalElements(
+      '@css:span:eq(1),div:eq(0),div',
+      content: html,
+      ctx: ctx,
+    );
+    expect(rows, [startsWith('<div>'), '<span class="pick">B</span>']);
   });
 
   test('支持混合组合规则、引号内分隔符以及不区分大小写的规则前缀', () async {
@@ -723,6 +812,242 @@ result;
     await cold.refreshToc(changed, refresh);
     expect(calls, hasLength(6));
     expect(calls.last, (firstKey, 2, 'fresh'));
+  });
+
+  for (final explore in [false, true]) {
+    test('${explore ? "发现" : "GET 搜索"}同页列表去重后跨实例和副本复用详情及目录', () async {
+      final calls = <String>[];
+      Future<http.Response> lookup(http.Request request) async {
+        calls.add(request.url.path);
+        return _json({
+          'intro': request.url.path == '/normal' ? '普通详情' : '同页详情',
+          'cover': 'cover.jpg',
+          'rows': [
+            {'name': '第一本'},
+            {'name': '同页重复', 'url': '/folder/lookup', 'author': '作者'},
+            {'name': '普通书', 'url': '/normal'},
+            {'name': '普通重复', 'url': '/normal'},
+          ],
+          'chapters': [
+            {'name': '第一章', 'url': 'read'},
+          ],
+        });
+      }
+
+      final first = _service(lookup);
+      final second = _service(lookup);
+      final source = _source.copyWith(
+        searchUrl: '/folder/lookup',
+        ruleBookInfo: const LegadoBookInfoRule(
+          intro: r'$.intro',
+          coverUrl: r'$.cover',
+        ),
+        ruleToc: const LegadoTocRule(
+          chapterList: r'$.chapters',
+          chapterName: r'$.name',
+          chapterUrl: r'$.url',
+        ),
+      );
+      final books = explore
+          ? await first.explore(source, '/folder/lookup')
+          : await first.search(source, '书');
+      expect(books.map((b) => b.name), ['第一本', '普通书']);
+      expect(books.first.author, '作者');
+      expect(books.first.bookUrl, '$_base/folder/lookup');
+      final info = await second.bookInfo(
+        source.copyWith(),
+        books.first.copyWith(),
+      );
+      expect(info.intro, '同页详情');
+      expect(info.coverUrl, '$_base/folder/cover.jpg');
+      final toc = await first.probeToc(source, info.copyWith());
+      expect(toc.single.url, '$_base/folder/read');
+      expect(calls, ['/folder/lookup']);
+      // Consuming a copied result consumes the original handoff as well.
+      await first.bookInfo(source, books.first);
+      expect(calls, ['/folder/lookup', '/folder/lookup']);
+      final normal = await second.bookInfo(source, books.last);
+      expect(normal.intro, '普通详情');
+      expect(normal.bookUrl, '$_base/normal');
+      expect(
+        normal.scopedBookId,
+        const LegadoBookItem(
+          sourceUrl: _base,
+          sourceName: '引擎测试',
+          bookUrl: '$_base/normal',
+          name: '普通书',
+        ).scopedBookId,
+      );
+      expect(calls.last, '/normal');
+    });
+  }
+
+  test('POST 列表缺失及同页链接使用可恢复搜索地址，普通书保持原地址', () async {
+    final calls = <(String, String, int)>[];
+    Future<http.Response> lookup(http.Request request) async {
+      expect(request.method, 'POST');
+      final body = jsonDecode(request.body) as Map;
+      calls.add((
+        request.headers['x-mode']!,
+        body['q'] as String,
+        body['p'] as int,
+      ));
+      return _json({
+        'intro': 'POST 详情',
+        'cover': 'cover.jpg',
+        'toc': '/folder/lookup',
+        'rows': [
+          {'name': '书'},
+          {'name': '重复', 'url': '/folder/lookup'},
+          {'name': '普通书', 'url': '/normal'},
+        ],
+        'chapters': [
+          {'name': '第一章', 'url': 'read'},
+        ],
+      });
+    }
+
+    final service = _service(lookup);
+    final source = _source.copyWith(
+      header: '{"X-Mode":"old"}',
+      searchUrl:
+          '/folder/lookup,{"method":"POST","body":{"q":"{{key}}","p":{{page}}}}',
+      ruleBookInfo: const LegadoBookInfoRule(
+        intro: r'$.intro',
+        coverUrl: r'$.cover',
+        tocUrl: r'$.toc',
+      ),
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.chapters',
+        chapterName: r'$.name',
+        chapterUrl: r'$.url',
+      ),
+    );
+    const key = '甲 +&"';
+    final books = await service.search(source, key, page: 3);
+    expect(books, hasLength(2));
+    final book = books.first;
+    final uri = Uri.parse(book.bookUrl);
+    expect(uri.scheme, 'legado-search');
+    expect(uri.queryParameters, {'key': key, 'page': '3'});
+    expect(books.last.bookUrl, '$_base/normal');
+    final other = _service(lookup);
+    final info = await other.bookInfo(source, book.copyWith());
+    expect(info.coverUrl, '$_base/folder/cover.jpg');
+    expect(info.tocUrl, info.bookUrl);
+    expect(
+      (await service.probeToc(source, info.copyWith())).single.url,
+      '$_base/folder/read',
+    );
+    expect(calls, [('old', key, 3)]);
+    expect(await LegadoReaderBridge.rememberBook(source, info), isTrue);
+    final restored = await LegadoReaderBridge.loadRememberedBook(
+      book.scopedBookId,
+    );
+    final changed = source.copyWith(header: '{"X-Mode":"new"}');
+    final cold = _service(lookup);
+    final fresh = await cold.bookInfo(changed, restored!);
+    expect(fresh.scopedBookId, book.scopedBookId);
+    expect(
+      (await cold.probeToc(changed, fresh)).single.url,
+      '$_base/folder/read',
+    );
+    expect(calls, [('old', key, 3), ('new', key, 3)]);
+  });
+
+  test('同页响应会在会话清理、源修改和显式刷新时失效', () async {
+    var calls = 0;
+    final service = _service((request) async {
+      calls++;
+      return _json({
+        'intro': '详情-$calls',
+        'rows': [
+          {'name': '书'},
+        ],
+        'chapters': [
+          {'name': '章-$calls', 'url': '/read'},
+        ],
+      });
+    });
+    final source = _source.copyWith(
+      searchUrl: '/lookup',
+      ruleBookInfo: const LegadoBookInfoRule(intro: r'$.intro'),
+      ruleToc: const LegadoTocRule(
+        chapterList: r'$.chapters',
+        chapterName: r'$.name',
+        chapterUrl: r'$.url',
+      ),
+    );
+    final cleared = (await service.search(source, '书')).single;
+    await LegadoSourceStore.instance.clearSourceSession(source.sourceKey);
+    final fresh = await service.bookInfo(source, cleared.copyWith());
+    expect(fresh.intro, '详情-2');
+    await LegadoSourceStore.instance.clearSourceSession(source.sourceKey);
+    expect((await service.probeToc(source, fresh)).single.title, '章-3');
+    final changed = (await service.search(source, '书')).single;
+    await service.bookInfo(
+      source.copyWith(header: '{"X-Mode":"new"}'),
+      changed,
+    );
+    expect(calls, 5);
+    final refresh = (await service.search(source, '书')).single;
+    expect((await service.refreshToc(source, refresh)).single.title, '章-7');
+    expect(calls, 7);
+  });
+
+  test('同页响应到期释放后重新请求详情', () {
+    fakeAsync((clock) {
+      var calls = 0;
+      final service = _service((_) async {
+        calls++;
+        return _json({
+          'intro': '详情-$calls',
+          'rows': [
+            {'name': '书'},
+          ],
+        });
+      });
+      final source = _source.copyWith(
+        ruleBookInfo: const LegadoBookInfoRule(intro: r'$.intro'),
+      );
+      LegadoBookItem? book;
+      service.search(source, '书').then((books) => book = books.single);
+      clock.flushMicrotasks();
+      expect(book, isNotNull);
+      expect(calls, 1);
+      clock.elapse(const Duration(minutes: 1));
+      LegadoBookItem? info;
+      service.bookInfo(source, book!).then((value) => info = value);
+      clock.flushMicrotasks();
+      expect(info!.intro, '详情-2');
+      expect(calls, 2);
+      clock.elapse(const Duration(minutes: 1));
+    });
+  });
+
+  test('直达详情解析到独立目录后直接打开目录不复用详情响应', () async {
+    final paths = <String>[];
+    final service = _service((request) async {
+      paths.add(request.url.path);
+      if (request.url.path == '/toc') {
+        return _json({
+          'rows': [
+            {'name': '目录章', 'url': '/read'},
+          ],
+        });
+      }
+      return _json({'name': '直达书', 'toc': '/toc'});
+    });
+    final source = _source.copyWith(
+      ruleSearch: const LegadoSearchRule(),
+      ruleBookInfo: const LegadoBookInfoRule(name: r'$.name', tocUrl: r'$.toc'),
+    );
+    final book = (await service.search(source, '书')).single;
+    expect(
+      (await service.probeToc(source, book.copyWith())).single.title,
+      '目录章',
+    );
+    expect(paths, ['/search', '/toc']);
   });
 
   test('URL 串联脚本支持 @result，多分支页码，保留 JSON 请求体中的引号', () async {

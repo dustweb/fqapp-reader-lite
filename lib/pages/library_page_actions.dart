@@ -242,6 +242,8 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
       item: entry.item,
       pinned: entry.pinned,
       groupName: groupName,
+      readingText: entry.readingText,
+      cache: widget.cacheStore,
     );
     if (!mounted || action == null) return;
     switch (action) {
@@ -251,6 +253,14 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
         await _editBookInfo(entry);
       case ShelfQuickAction.switchSource:
         await switchLegadoShelfBook(context, entry.item);
+      case ShelfQuickAction.cacheChapters:
+        await showShelfLegadoCacheSheet(
+          context,
+          item: entry.item,
+          cache: widget.cacheStore,
+        );
+      case ShelfQuickAction.checkUpdates:
+        await _refreshLegadoBook(entry.item);
       case ShelfQuickAction.linkOriginalFile:
         await _linkOriginalFile(entry.item);
       case ShelfQuickAction.moveCategory:
@@ -439,17 +449,26 @@ mixin _LibraryPageActions on _LibraryPageStateBase {
     );
   }
 
-  Widget? _itemActionButton(_ShelfEntry entry) {
+  Widget? _itemActionButton(_ShelfEntry entry, {bool onCover = false}) {
     if (_editing || _tab == 1) return null;
+    if (onCover && !LegadoReaderBridge.isLegadoItem(entry.item)) return null;
     final palette = HomePalette.of(context);
     return IconButton(
       key: Key('shelf-item-actions-${entry.contentKey}'),
       tooltip: '书籍操作',
       onPressed: () => unawaited(_openBookQuickActions(entry)),
       visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      constraints: onCover
+          ? const BoxConstraints.tightFor(width: 48, height: 48)
+          : const BoxConstraints(minWidth: 32, minHeight: 32),
       padding: EdgeInsets.zero,
-      icon: Icon(Icons.more_vert, size: 18, color: palette.muted),
+      icon: onCover
+          ? const CircleAvatar(
+              radius: 13,
+              backgroundColor: Colors.black54,
+              child: Icon(Icons.more_horiz, size: 18, color: Colors.white),
+            )
+          : Icon(Icons.more_vert, size: 18, color: palette.muted),
     );
   }
 

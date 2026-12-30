@@ -161,6 +161,43 @@ void main() {
     expect(_book.groups, ['古典 文学', '小说', '热门', '长篇', '短篇']);
   });
 
+  test('同址书源导入重载后采用最后一份搜索规则，仅无发现地址时兼容空数组占位', () async {
+    final record = {
+      ..._book.toJson(),
+      'searchUrl': '/search?q={{key}}',
+      'ruleSearch': {'bookList': 'article'},
+    };
+    final preview = await LegadoSourceIo.preview(
+      jsonEncode([
+        record,
+        {
+          ...record,
+          'bookSourceUrl': '  ${_book.bookSourceUrl} ',
+          'ruleSearch': {'bookList': '.results li'},
+          'ruleExplore': [],
+        },
+        {...record, 'exploreUrl': '榜单::/new', 'ruleExplore': []},
+        {
+          ...record,
+          'ruleExplore': ['invalid'],
+        },
+      ]),
+    );
+    expect(preview.skippedReasons, {'地址重复，使用最后一条': 1, 'ruleExplore 格式无效': 2});
+    await store.importSelected(
+      store.prepareImport(preview.requireSources()),
+      const LegadoImportOptions(),
+    );
+    store.resetForTest();
+    await store.init();
+    final saved = store.sources.single;
+    expect(saved.bookSourceUrl, _book.bookSourceUrl);
+    expect(saved.ruleSearch?.bookList, '.results li');
+    expect(saved.supportsSearch, isTrue);
+    expect(saved.ruleExplore, isNull);
+    expect(saved.supportsExplore, isFalse);
+  });
+
   test('无效规则不能覆盖同址书源，导入跳过坏行，备份拒绝整批替换', () async {
     final local = _book.copyWith(
       ruleSearch: const LegadoSearchRule(bookList: 'article'),

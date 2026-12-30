@@ -242,6 +242,43 @@ void main() {
       );
     }
 
+    for (final layout in [BookshelfLayout.grid, BookshelfLayout.doubleColumn]) {
+      testWidgets('经典书架 $layout 书源封面可打开快捷操作，长按仍进入多选', (tester) async {
+        await _size(tester);
+        await tester.runAsync(() async {
+          await ClassicShelfLayout.instance.setLayout(layout);
+          await ShelfStore.instance.add(_item());
+          await ShelfStore.instance.add(
+            MediaItem(
+              id: 'legado:demo:story',
+              source: 'legado_demo',
+              title: '山河录',
+              author: '林一',
+              badge: '松风书院',
+              kind: 'book',
+              cover: '',
+              ep: '18',
+            ),
+          );
+        });
+        await pumpReaderWidget(tester, _app(_style()));
+        await pumpReaderAndSettle(tester);
+        final action = find.byTooltip('书籍操作');
+        expect(action, findsOneWidget);
+        await tester.tap(action);
+        await pumpReaderAndSettle(tester);
+        expect(find.text('查更'), findsOneWidget);
+        expect(find.text('缓存'), findsOneWidget);
+        expect(find.text('换源'), findsOneWidget);
+        await tester.tapAt(const Offset(6, 6));
+        await pumpReaderAndSettle(tester);
+        await tester.longPress(find.text('山河录').last);
+        await pumpReaderAndSettle(tester);
+        expect(action, findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('toolbar pills clip press feedback to the visible capsule', (
       tester,
     ) async {

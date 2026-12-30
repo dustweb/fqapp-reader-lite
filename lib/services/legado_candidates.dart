@@ -68,6 +68,15 @@ abstract final class LegadoCandidates {
       novelAuthorKey(a.author).isNotEmpty &&
       _work(a) == _work(b);
 
+  /// Missing authors still need a manual chapter choice. Two known,
+  /// different authors are never interchangeable, even if titles match.
+  static bool conflicts(LegadoBookItem a, LegadoBookItem b) {
+    final first = novelAuthorKey(a.author);
+    final second = novelAuthorKey(b.author);
+    return novelTitleKey(a.name) != novelTitleKey(b.name) ||
+        (first.isNotEmpty && second.isNotEmpty && first != second);
+  }
+
   static String _ratingKey(LegadoBookItem book) {
     final known =
         novelTitleKey(book.name).isNotEmpty &&
